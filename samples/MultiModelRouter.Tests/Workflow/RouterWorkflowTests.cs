@@ -15,19 +15,25 @@ namespace MultiModelRouter.Tests.Workflow;
 [Property("Category", "Unit")]
 public class RouterWorkflowTests
 {
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that RouterWorkflow.Create returns a valid definition.
     /// </summary>
     [Test]
     public async Task Create_ReturnsValidDefinition()
     {
-        // Act
         var workflow = RouterWorkflow.Create();
 
-        // Assert
         await Assert.That(workflow).IsNotNull();
         await Assert.That(workflow.Name).IsEqualTo("multi-model-router");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RouterWorkflow has the correct entry step.
@@ -35,13 +41,15 @@ public class RouterWorkflowTests
     [Test]
     public async Task Create_HasCorrectEntryStep()
     {
-        // Act
         var workflow = RouterWorkflow.Create();
 
-        // Assert
         await Assert.That(workflow.EntryStep).IsNotNull();
         await Assert.That(workflow.EntryStep!.StepType).IsEqualTo(typeof(ClassifyQuery));
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RouterWorkflow has the correct terminal step.
@@ -49,13 +57,15 @@ public class RouterWorkflowTests
     [Test]
     public async Task Create_HasCorrectTerminalStep()
     {
-        // Act
         var workflow = RouterWorkflow.Create();
 
-        // Assert
         await Assert.That(workflow.TerminalStep).IsNotNull();
         await Assert.That(workflow.TerminalStep!.StepType).IsEqualTo(typeof(RecordFeedback));
     }
+
+    // Act
+    //
+    // Assert - ClassifyQuery, SelectModel, GenerateResponse, RecordFeedback
 
     /// <summary>
     /// Verifies that RouterWorkflow has four steps.
@@ -63,12 +73,14 @@ public class RouterWorkflowTests
     [Test]
     public async Task Create_HasFourSteps()
     {
-        // Act
         var workflow = RouterWorkflow.Create();
 
-        // Assert - ClassifyQuery, SelectModel, GenerateResponse, RecordFeedback
         await Assert.That(workflow.Steps).HasCount().EqualTo(4);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RouterWorkflow has correct step sequence.
@@ -76,10 +88,8 @@ public class RouterWorkflowTests
     [Test]
     public async Task Create_HasCorrectStepSequence()
     {
-        // Act
         var workflow = RouterWorkflow.Create();
 
-        // Assert
         var stepTypes = workflow.Steps.Select(s => s.StepType).ToList();
         await Assert.That(stepTypes).Contains(typeof(ClassifyQuery));
         await Assert.That(stepTypes).Contains(typeof(SelectModel));

@@ -17,6 +17,8 @@ public class ParagraphChunkerTests
         await Assert.That(result[0].Content).IsEqualTo(text);
     }
 
+    // Each paragraph is ~12 words (~9 tokens), with MaxTokens=30 (~40 words)
+    // we should get multiple chunks since 5 paragraphs x 12 words = 60 words
     [Test]
     public async Task Chunk_MultipleParagraphs_SplitsAtDoubleNewline()
     {
@@ -27,24 +29,26 @@ public class ParagraphChunkerTests
 
         var result = _sut.Chunk(text, new ChunkOptions { MaxTokens = 30, OverlapTokens = 0 });
 
-        // Each paragraph is ~12 words (~9 tokens), with MaxTokens=30 (~40 words)
-        // we should get multiple chunks since 5 paragraphs x 12 words = 60 words
         await Assert.That(result.Count).IsGreaterThan(1);
     }
 
+    // Single paragraph with 500+ words - no double newlines
+    //
+    // Should still produce multiple chunks via sentence/word fallback
     [Test]
     public async Task Chunk_LargeParagraph_FallsBackToSentenceSplitting()
     {
-        // Single paragraph with 500+ words - no double newlines
         var words = Enumerable.Range(1, 500).Select(i => $"word{i}");
         var text = string.Join(" ", words) + ".";
 
         var result = _sut.Chunk(text, new ChunkOptions { MaxTokens = 100, OverlapTokens = 0 });
 
-        // Should still produce multiple chunks via sentence/word fallback
         await Assert.That(result.Count).IsGreaterThan(1);
     }
 
+    // Each paragraph is ~2 words (~1.5 tokens), with MaxTokens=10 (~13 words)
+    // All paragraphs should fit in one chunk or split based on the boundary
+    // At minimum, verify we get at least 1 chunk and offsets are correct
     [Test]
     public async Task Chunk_MixedLineEndings_HandlesRNAndN()
     {
@@ -52,9 +56,6 @@ public class ParagraphChunkerTests
 
         var result = _sut.Chunk(text, new ChunkOptions { MaxTokens = 10, OverlapTokens = 0 });
 
-        // Each paragraph is ~2 words (~1.5 tokens), with MaxTokens=10 (~13 words)
-        // All paragraphs should fit in one chunk or split based on the boundary
-        // At minimum, verify we get at least 1 chunk and offsets are correct
         await Assert.That(result.Count).IsGreaterThanOrEqualTo(1);
 
         foreach (var chunk in result)

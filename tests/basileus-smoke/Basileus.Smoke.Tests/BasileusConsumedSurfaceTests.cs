@@ -97,13 +97,13 @@ internal sealed class BasileusSurfaceProbe
 [Property("Category", "Smoke")]
 public sealed class BasileusConsumedSurfaceTests
 {
+    // The very existence of BasileusSurfaceProbe (above) is the
+    // compile-time guarantee. The runtime assertion below just
+    // anchors the test in the TUnit runner so it shows up in the
+    // CI report.
     [Test]
     public async Task BasileusConsumedSurface_AfterMeai105Adoption_StillCompiles()
     {
-        // The very existence of BasileusSurfaceProbe (above) is the
-        // compile-time guarantee. The runtime assertion below just
-        // anchors the test in the TUnit runner so it shows up in the
-        // CI report.
         var probe = new BasileusSurfaceProbe();
         await Assert.That(probe).IsNotNull();
         await Assert.That(probe).IsAssignableTo<IConversationThreadManager>();
@@ -111,13 +111,13 @@ public sealed class BasileusConsumedSurfaceTests
         await Assert.That(probe).IsAssignableTo<IStreamingHandler>();
     }
 
+    // Reach the production assembly via an interface guaranteed to
+    // be present in the package. Going through the packed assembly
+    // (PackageReference, not ProjectReference) is the load-bearing
+    // detail: this proves the artifact basileus restores is clean.
     [Test]
     public async Task BasileusConsumedSurface_OldSingleArityIAgentStepAndAgentStepBase_AreAbsent()
     {
-        // Reach the production assembly via an interface guaranteed to
-        // be present in the package. Going through the packed assembly
-        // (PackageReference, not ProjectReference) is the load-bearing
-        // detail: this proves the artifact basileus restores is clean.
         var assembly = typeof(IConversationThreadManager).Assembly;
 
         var singleArityInterfaces = assembly.GetTypes()

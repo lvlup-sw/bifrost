@@ -126,12 +126,13 @@ public class OscillationPatternBenchmarks
         return CreateLedgerWithEntries(entries);
     }
 
+    // Use deterministic "random" sequence for reproducible benchmarks
+
     /// <summary>
     /// Creates a ledger with random actions (no oscillation pattern).
     /// </summary>
     private static IProgressLedger CreateNoPeriodLedger()
     {
-        // Use deterministic "random" sequence for reproducible benchmarks
         var entries = Enumerable.Range(0, WindowSize)
             .Select(i => CreateEntry($"random_action_{(i * 7 + 3) % 13}"))
             .ToArray();

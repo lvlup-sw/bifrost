@@ -15,26 +15,35 @@ namespace AgenticCoder.Tests.State;
 [Property("Category", "Unit")]
 public class CoderStateTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that CoderState implements IWorkflowState.
     /// </summary>
     [Test]
     public async Task CoderState_Implements_IWorkflowState()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
 
-        // Act
         var state = new CoderState
         {
             WorkflowId = workflowId,
             TaskDescription = "Implement FizzBuzz",
         };
 
-        // Assert
         await Assert.That(state).IsAssignableTo<IWorkflowState>();
         await Assert.That(state.WorkflowId).IsEqualTo(workflowId);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that CoderState has required properties.
@@ -42,11 +51,9 @@ public class CoderStateTests
     [Test]
     public async Task CoderState_HasRequiredProperties()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         var plan = "Step 1: Write function. Step 2: Add tests.";
 
-        // Act
         var state = new CoderState
         {
             WorkflowId = workflowId,
@@ -54,7 +61,6 @@ public class CoderStateTests
             Plan = plan,
         };
 
-        // Assert
         await Assert.That(state.TaskDescription).IsEqualTo("Implement FizzBuzz");
         await Assert.That(state.Plan).IsEqualTo(plan);
         await Assert.That(state.Attempts).IsEmpty();
@@ -63,19 +69,23 @@ public class CoderStateTests
         await Assert.That(state.HumanApproved).IsFalse();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Attempts collection can be appended.
     /// </summary>
     [Test]
     public async Task CoderState_Attempts_CanBeAppended()
     {
-        // Arrange
         var attempt = new CodeAttempt(
             "public int Add(int a, int b) => a + b;",
             "Simple implementation for addition",
             DateTimeOffset.UtcNow);
 
-        // Act
         var state = new CoderState
         {
             WorkflowId = Guid.NewGuid(),
@@ -83,10 +93,15 @@ public class CoderStateTests
             Attempts = [attempt],
         };
 
-        // Assert
         await Assert.That(state.Attempts).HasCount().EqualTo(1);
         await Assert.That(state.Attempts[0].Code).IsEqualTo("public int Add(int a, int b) => a + b;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that TestResults can be set.
@@ -94,10 +109,8 @@ public class CoderStateTests
     [Test]
     public async Task CoderState_TestResults_CanBeSet()
     {
-        // Arrange
         var testResults = new TestResults(false, ["Test_Add_ReturnsSum: Expected 5, got 4"]);
 
-        // Act
         var state = new CoderState
         {
             WorkflowId = Guid.NewGuid(),
@@ -105,11 +118,16 @@ public class CoderStateTests
             LatestTestResults = testResults,
         };
 
-        // Assert
         await Assert.That(state.LatestTestResults).IsNotNull();
         await Assert.That(state.LatestTestResults!.Passed).IsFalse();
         await Assert.That(state.LatestTestResults.Failures).HasCount().EqualTo(1);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that CoderState is immutable.
@@ -117,7 +135,6 @@ public class CoderStateTests
     [Test]
     public async Task CoderState_IsImmutable_WithExpression()
     {
-        // Arrange
         var originalState = new CoderState
         {
             WorkflowId = Guid.NewGuid(),
@@ -125,10 +142,8 @@ public class CoderStateTests
             AttemptCount = 0,
         };
 
-        // Act
         var updatedState = originalState with { AttemptCount = 1 };
 
-        // Assert
         await Assert.That(originalState.AttemptCount).IsEqualTo(0);
         await Assert.That(updatedState.AttemptCount).IsEqualTo(1);
         await Assert.That(originalState.TaskDescription).IsEqualTo(updatedState.TaskDescription);

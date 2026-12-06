@@ -16,6 +16,12 @@ namespace Strategos.Tests.Orchestration.Ledgers;
 /// </summary>
 public sealed class TaskEntrySerializationTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that TaskEntry can be serialized and deserialized with MemoryPack,
     /// preserving all property values through the round-trip.
@@ -23,7 +29,6 @@ public sealed class TaskEntrySerializationTests
     [Test]
     public async Task TaskEntry_MemoryPackSerialize_RoundTrips()
     {
-        // Arrange
         var original = TaskEntry.Create(
             description: "Test task description",
             priority: 5,
@@ -37,11 +42,9 @@ public sealed class TaskEntrySerializationTests
             Metadata = new Dictionary<string, string> { ["key1"] = "value1", ["key2"] = "value2" }
         };
 
-        // Act
         var bytes = MemoryPackSerializer.Serialize(original);
         var deserialized = MemoryPackSerializer.Deserialize<TaskEntry>(bytes);
 
-        // Assert
         await Assert.That(deserialized).IsNotNull();
         await Assert.That(deserialized!.TaskId).IsEqualTo(original.TaskId);
         await Assert.That(deserialized.Description).IsEqualTo(original.Description);
@@ -57,20 +60,23 @@ public sealed class TaskEntrySerializationTests
         await Assert.That(deserialized.Metadata["key2"]).IsEqualTo("value2");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that TaskEntry with minimal properties can be serialized and deserialized.
     /// </summary>
     [Test]
     public async Task TaskEntry_MemoryPackSerialize_MinimalProperties_RoundTrips()
     {
-        // Arrange
         var original = TaskEntry.Create(description: "Minimal task");
 
-        // Act
         var bytes = MemoryPackSerializer.Serialize(original);
         var deserialized = MemoryPackSerializer.Deserialize<TaskEntry>(bytes);
 
-        // Assert
         await Assert.That(deserialized).IsNotNull();
         await Assert.That(deserialized!.TaskId).IsEqualTo(original.TaskId);
         await Assert.That(deserialized.Description).IsEqualTo(original.Description);
@@ -83,24 +89,27 @@ public sealed class TaskEntrySerializationTests
         await Assert.That(deserialized.Metadata).IsNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that TaskEntry created with CreateWithId can be serialized and deserialized.
     /// </summary>
     [Test]
     public async Task TaskEntry_MemoryPackSerialize_WithExplicitId_RoundTrips()
     {
-        // Arrange
         var original = TaskEntry.CreateWithId(
             taskId: "explicit-task-id",
             description: "Task with explicit ID",
             priority: 10,
             dependencies: new[] { "dep-a" });
 
-        // Act
         var bytes = MemoryPackSerializer.Serialize(original);
         var deserialized = MemoryPackSerializer.Deserialize<TaskEntry>(bytes);
 
-        // Assert
         await Assert.That(deserialized).IsNotNull();
         await Assert.That(deserialized!.TaskId).IsEqualTo("explicit-task-id");
         await Assert.That(deserialized.Description).IsEqualTo("Task with explicit ID");

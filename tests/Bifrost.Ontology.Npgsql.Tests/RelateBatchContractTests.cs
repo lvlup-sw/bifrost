@@ -21,14 +21,14 @@ namespace Strategos.Ontology.Npgsql.Tests;
 /// </remarks>
 public class RelateBatchContractTests
 {
+    // A bogus data source: the throw must happen BEFORE any connection is
+    // opened, so the provider never reaches the (unreachable) database.
     [Test]
     public async Task RelateBatchAsync_Npgsql_ThrowsNotSupportedUntilIngestion()
     {
         var embedding = Substitute.For<IEmbeddingProvider>();
         embedding.Dimensions.Returns(3);
 
-        // A bogus data source: the throw must happen BEFORE any connection is
-        // opened, so the provider never reaches the (unreachable) database.
         await using var dataSource = NpgsqlDataSource.Create(
             "Host=unreachable.invalid;Database=none;Username=none;Password=none");
 

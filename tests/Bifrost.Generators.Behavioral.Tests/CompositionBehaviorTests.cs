@@ -71,6 +71,16 @@ public sealed class CompositionBehaviorTests
         this.host = host;
     }
 
+    // Retry precedence: the all-four step ran exactly three times (initial +
+    // two retries lowered from .WithRetry(2)), composed with the other three.
+    //
+    // Kickoff + the primary finish step each ran once (high-confidence success).
+    //
+    // Precedence proof: success with acceptable confidence did NOT route to the
+    // OnLowConfidence handler...
+    //
+    // ...and did NOT trip the compensation (failure) path.
+
     // The saga reached its terminal phase via the primary finish step's
     // MarkCompleted() — it only gets there if retry carried the step through.
     /// <summary>
@@ -97,21 +107,25 @@ public sealed class CompositionBehaviorTests
 
         await Assert.That(reachedTerminal).IsTrue();
 
-        // Retry precedence: the all-four step ran exactly three times (initial +
-        // two retries lowered from .WithRetry(2)), composed with the other three.
         await Assert.That(this.host.Invocations.CountFor(nameof(TransientAllResilienceStep))).IsEqualTo(3);
 
-        // Kickoff + the primary finish step each ran once (high-confidence success).
         await Assert.That(this.host.Invocations.CountFor(nameof(TransientKickoffStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(TransientFinishStep))).IsEqualTo(1);
 
-        // Precedence proof: success with acceptable confidence did NOT route to the
-        // OnLowConfidence handler...
         await Assert.That(this.host.Invocations.CountFor(nameof(TransientReviewStep))).IsEqualTo(0);
 
-        // ...and did NOT trip the compensation (failure) path.
         await Assert.That(this.host.Invocations.CountFor(nameof(TransientRollbackStep))).IsEqualTo(0);
     }
+
+    // The step succeeded on its FIRST attempt (no retry needed).
+    //
+    // Precedence proof: confidence 0.5 < 0.85 → the OnLowConfidence handler ran...
+    //
+    // ...the compensation (failure) path did NOT run — a low-confidence success
+    // is not a failure, so it must not roll back...
+    //
+    // ...and the primary finish step was skipped (the gate diverted to the
+    // handler, which completed the saga).
 
     // The saga reached its terminal phase via the OnLowConfidence handler's
     // MarkCompleted().
@@ -139,21 +153,27 @@ public sealed class CompositionBehaviorTests
 
         await Assert.That(reachedTerminal).IsTrue();
 
-        // The step succeeded on its FIRST attempt (no retry needed).
         await Assert.That(this.host.Invocations.CountFor(nameof(LowConfAllResilienceStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(LowConfKickoffStep))).IsEqualTo(1);
 
-        // Precedence proof: confidence 0.5 < 0.85 → the OnLowConfidence handler ran...
         await Assert.That(this.host.Invocations.CountFor(nameof(LowConfReviewStep))).IsEqualTo(1);
 
-        // ...the compensation (failure) path did NOT run — a low-confidence success
-        // is not a failure, so it must not roll back...
         await Assert.That(this.host.Invocations.CountFor(nameof(LowConfRollbackStep))).IsEqualTo(0);
 
-        // ...and the primary finish step was skipped (the gate diverted to the
-        // handler, which completed the saga).
         await Assert.That(this.host.Invocations.CountFor(nameof(LowConfFinishStep))).IsEqualTo(0);
     }
+
+    // Retry precedence: the always-throwing step ran exactly three times
+    // (initial + two retries) before retries exhausted.
+    //
+    // Compensation precedence: the rollback ran exactly once after exhaustion.
+    //
+    // The kickoff ran once.
+    //
+    // Precedence proof: a thrown (never-completed) step did NOT route to the
+    // confidence handler (there was no completed event to gate)...
+    //
+    // ...and the happy-path finish step never ran (compensation routed to Failed).
 
     // The saga reached its terminal Failed phase: the compensation completed
     // handler calls MarkCompleted(), removing the persisted saga document.
@@ -181,23 +201,33 @@ public sealed class CompositionBehaviorTests
 
         await Assert.That(reachedTerminal).IsTrue();
 
-        // Retry precedence: the always-throwing step ran exactly three times
-        // (initial + two retries) before retries exhausted.
         await Assert.That(this.host.Invocations.CountFor(nameof(FailAllResilienceStep))).IsEqualTo(3);
 
-        // Compensation precedence: the rollback ran exactly once after exhaustion.
         await Assert.That(this.host.Invocations.CountFor(nameof(FailRollbackStep))).IsEqualTo(1);
 
-        // The kickoff ran once.
         await Assert.That(this.host.Invocations.CountFor(nameof(FailKickoffStep))).IsEqualTo(1);
 
-        // Precedence proof: a thrown (never-completed) step did NOT route to the
-        // confidence handler (there was no completed event to gate)...
         await Assert.That(this.host.Invocations.CountFor(nameof(FailReviewStep))).IsEqualTo(0);
 
-        // ...and the happy-path finish step never ran (compensation routed to Failed).
         await Assert.That(this.host.Invocations.CountFor(nameof(FailFinishStep))).IsEqualTo(0);
     }
+
+    // The saga reached its terminal Failed phase exactly once: the timeout's
+    // MarkCompleted() removed the saga document, and the absence is the
+    // authoritative terminal signal. (Idempotency: the race-guarded timeout
+    // handler routes to Failed only while the step's phase is current; the
+    // saga's document then being gone means no later message re-failed it.)
+    //
+    // The kickoff ran once; at least one slow attempt started (so the timeout
+    // genuinely raced an in-flight retry, not a never-started step).
+    //
+    // Late-completion idempotency: the step AFTER the timed step never ran. The
+    // timeout routed the saga to Failed + MarkCompleted() before its start
+    // command could be cascaded, and no late completion / retry resurrected the
+    // saga to push the chain forward.
+    //
+    // Give any in-flight late retry one more poll budget to (not) resurrect the
+    // saga, then re-confirm it stayed terminal and never reached the next step.
 
     /// <summary>
     /// T020 — timeout-vs-retry race + late-completion idempotency: a step with
@@ -224,30 +254,25 @@ public sealed class CompositionBehaviorTests
             workflowId,
             startCommand);
 
-        // The saga reached its terminal Failed phase exactly once: the timeout's
-        // MarkCompleted() removed the saga document, and the absence is the
-        // authoritative terminal signal. (Idempotency: the race-guarded timeout
-        // handler routes to Failed only while the step's phase is current; the
-        // saga's document then being gone means no later message re-failed it.)
         await Assert.That(reachedTerminal).IsTrue();
 
-        // The kickoff ran once; at least one slow attempt started (so the timeout
-        // genuinely raced an in-flight retry, not a never-started step).
         await Assert.That(this.host.Invocations.CountFor(nameof(RaceKickoffStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(RaceSlowStep))).IsGreaterThanOrEqualTo(1);
         await Assert.That(this.host.Race.AttemptStarts.Count).IsGreaterThanOrEqualTo(1);
 
-        // Late-completion idempotency: the step AFTER the timed step never ran. The
-        // timeout routed the saga to Failed + MarkCompleted() before its start
-        // command could be cascaded, and no late completion / retry resurrected the
-        // saga to push the chain forward.
         await Assert.That(this.host.Invocations.CountFor(nameof(RaceNeverReachedStep))).IsEqualTo(0);
 
-        // Give any in-flight late retry one more poll budget to (not) resurrect the
-        // saga, then re-confirm it stayed terminal and never reached the next step.
         await Task.Delay(TimeSpan.FromMilliseconds(500), CancellationToken.None);
         await Assert.That(this.host.Invocations.CountFor(nameof(RaceNeverReachedStep))).IsEqualTo(0);
     }
+
+    // The retried step ran exactly three times (initial + two retries).
+    //
+    // INV-7: the probe captured one input per attempt.
+    //
+    // Every attempt received the SAME immutable input value: identical record
+    // value (structural equality) across all attempts, and the per-run token was
+    // never mutated across retries.
 
     // The saga reached its terminal Completed phase (the step eventually
     // succeeded on its third attempt and the finish step completed).
@@ -276,16 +301,11 @@ public sealed class CompositionBehaviorTests
 
         await Assert.That(reachedTerminal).IsTrue();
 
-        // The retried step ran exactly three times (initial + two retries).
         await Assert.That(this.host.Invocations.CountFor(nameof(ImmutableRetriedStep))).IsEqualTo(3);
 
-        // INV-7: the probe captured one input per attempt.
         var seenInputs = this.host.Immutable.SeenInputs;
         await Assert.That(seenInputs.Count).IsEqualTo(3);
 
-        // Every attempt received the SAME immutable input value: identical record
-        // value (structural equality) across all attempts, and the per-run token was
-        // never mutated across retries.
         var first = seenInputs[0];
         foreach (var seen in seenInputs)
         {
@@ -294,6 +314,12 @@ public sealed class CompositionBehaviorTests
             await Assert.That(seen.WorkflowId).IsEqualTo(workflowId);
         }
     }
+
+    // The retried step ran three times (initial + two retries) for every shape.
+    //
+    // Property: for ANY input shape, every attempt sees the same immutable value
+    // the kickoff folded forward (the kickoff increments StepCount once before
+    // the retried step), with the seeded token preserved across all attempts.
 
     /// <summary>
     /// T021 (property-style) — INV-7 over a couple of distinct
@@ -333,15 +359,11 @@ public sealed class CompositionBehaviorTests
 
         await Assert.That(reachedTerminal).IsTrue();
 
-        // The retried step ran three times (initial + two retries) for every shape.
         await Assert.That(this.host.Invocations.CountFor(nameof(ImmutableRetriedStep))).IsEqualTo(3);
 
         var seenInputs = this.host.Immutable.SeenInputs;
         await Assert.That(seenInputs.Count).IsEqualTo(3);
 
-        // Property: for ANY input shape, every attempt sees the same immutable value
-        // the kickoff folded forward (the kickoff increments StepCount once before
-        // the retried step), with the seeded token preserved across all attempts.
         var first = seenInputs[0];
         foreach (var seen in seenInputs)
         {

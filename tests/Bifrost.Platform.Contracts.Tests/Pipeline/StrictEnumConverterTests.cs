@@ -21,6 +21,8 @@ namespace Strategos.Contracts.Tests.Pipeline;
 [Property("Category", "Pipeline")]
 public class StrictEnumConverterTests
 {
+    // "quantum_annealing" is not a member of CodingAttemptOutcome.
+
     /// <summary>
     /// Deserializing an unknown wire token for a closed enum throws
     /// <see cref="JsonException"/> — the strict, closed-set posture. If this ever
@@ -30,7 +32,6 @@ public class StrictEnumConverterTests
     [Test]
     public async Task EmittedEnumConverter_UnknownMember_ThrowsJsonException()
     {
-        // "quantum_annealing" is not a member of CodingAttemptOutcome.
         var act = () => JsonSerializer.Deserialize<CodingAttemptOutcome>("\"quantum_annealing\"");
 
         await Assert.That(act).Throws<JsonException>()

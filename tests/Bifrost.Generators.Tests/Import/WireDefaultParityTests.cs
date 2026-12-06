@@ -297,6 +297,10 @@ public sealed class WireDefaultParityTests
                 "expected the bridged step to carry a compensation model.");
     }
 
+    // The running test assembly carries the public Fid* step types, so the bridge
+    // resolves the wire monikers against real IWorkflowStep<FidState> types.
+    //
+    // Ignore assemblies that cannot be loaded as references.
     private static List<MetadataReference> BridgeReferences()
     {
         var references = new List<MetadataReference>();
@@ -311,8 +315,6 @@ public sealed class WireDefaultParityTests
             }
         }
 
-        // The running test assembly carries the public Fid* step types, so the bridge
-        // resolves the wire monikers against real IWorkflowStep<FidState> types.
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
             if (!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
@@ -323,7 +325,6 @@ public sealed class WireDefaultParityTests
                 }
                 catch (Exception exception) when (exception is IOException or NotSupportedException or ArgumentException)
                 {
-                    // Ignore assemblies that cannot be loaded as references.
                 }
             }
         }

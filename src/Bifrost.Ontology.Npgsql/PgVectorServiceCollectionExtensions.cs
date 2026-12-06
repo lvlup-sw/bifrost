@@ -46,6 +46,15 @@ public static class PgVectorServiceCollectionExtensions
         return services;
     }
 
+    // In the lambda passed to AddServiceRegistration:
+    // DR-13/R5: enable Npgsql AUTO-PREPARE so the stable, repeated
+    // relate/unrelate/traversal statements are server-side-prepared
+    // transparently across the pooled connections (a per-connection plan
+    // cache) — without the provider holding a connection to call
+    // PrepareAsync explicitly, which a data-source-per-command provider
+    // cannot do. Only set when the caller's connection string did not
+    // already specify it, so an explicit choice is never overridden.
+
     /// <summary>
     /// Shorthand to register pgvector-backed object sets using a connection string.
     /// Configures <see cref="NpgsqlDataSource"/>, <see cref="IObjectSetProvider"/>, and <see cref="IObjectSetWriter"/>.
@@ -67,13 +76,6 @@ public static class PgVectorServiceCollectionExtensions
             var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
             dataSourceBuilder.UseVector();
 
-            // DR-13/R5: enable Npgsql AUTO-PREPARE so the stable, repeated
-            // relate/unrelate/traversal statements are server-side-prepared
-            // transparently across the pooled connections (a per-connection plan
-            // cache) — without the provider holding a connection to call
-            // PrepareAsync explicitly, which a data-source-per-command provider
-            // cannot do. Only set when the caller's connection string did not
-            // already specify it, so an explicit choice is never overridden.
             if (dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare == 0)
             {
                 dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = DefaultMaxAutoPrepare;

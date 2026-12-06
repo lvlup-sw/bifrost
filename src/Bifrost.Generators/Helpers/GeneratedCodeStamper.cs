@@ -48,6 +48,8 @@ internal static class GeneratedCodeStamper
         context.AddSource(hintName, SourceText.From(Stamp(source), Encoding.UTF8));
     }
 
+    // Match the source's dominant newline so inserted attribute lines do not mix EOLs.
+
     /// <summary>
     /// Returns <paramref name="source"/> with the generated-code attributes added to every
     /// top-level type and top-level delegate declaration. Nested types are left untouched — the
@@ -75,7 +77,6 @@ internal static class GeneratedCodeStamper
             return source;
         }
 
-        // Match the source's dominant newline so inserted attribute lines do not mix EOLs.
         var endOfLine = source.IndexOf("\r\n", StringComparison.Ordinal) >= 0
             ? SyntaxFactory.EndOfLine("\r\n")
             : SyntaxFactory.EndOfLine("\n");
@@ -117,12 +118,16 @@ internal static class GeneratedCodeStamper
         }
     }
 
+    // [GeneratedCode] is valid on every type and on delegates. [ExcludeFromCodeCoverage] is
+    // only valid on class/struct/record — the compiler rejects it on enum/interface/delegate
+    // with CS0592, and those carry no executable code to cover, so they get only the
+    // [GeneratedCode] marker.
+    //
+    // Move the member's leading trivia (XML doc + blank lines) onto the first inserted
+    // attribute list so the doc comment still precedes the attributes, then strip it from
+    // the member. Top-level members sit at column 0, so there is no indentation to realign.
     private static MemberDeclarationSyntax StampMember(MemberDeclarationSyntax member, SyntaxTrivia endOfLine)
     {
-        // [GeneratedCode] is valid on every type and on delegates. [ExcludeFromCodeCoverage] is
-        // only valid on class/struct/record — the compiler rejects it on enum/interface/delegate
-        // with CS0592, and those carry no executable code to cover, so they get only the
-        // [GeneratedCode] marker.
         var supportsExcludeFromCoverage = member is ClassDeclarationSyntax
             or StructDeclarationSyntax
             or RecordDeclarationSyntax;
@@ -147,9 +152,6 @@ internal static class GeneratedCodeStamper
             attributesToAdd.Add(BuildExcludeFromCoverageAttribute());
         }
 
-        // Move the member's leading trivia (XML doc + blank lines) onto the first inserted
-        // attribute list so the doc comment still precedes the attributes, then strip it from
-        // the member. Top-level members sit at column 0, so there is no indentation to realign.
         var leadingTrivia = member.GetLeadingTrivia();
 
         for (var i = 0; i < attributesToAdd.Count; i++)

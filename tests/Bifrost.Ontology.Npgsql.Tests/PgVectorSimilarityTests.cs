@@ -33,11 +33,13 @@ public class PgVectorSimilarityTests
         await Assert.That(sql).Contains("SELECT id, data, (embedding <#> @query) AS distance");
     }
 
+    // Verify that when QueryVector is null, the provider would need to call EmbedAsync.
+    // We test this indirectly through the SimilarityExpression construction.
+    //
+    // The embedding provider mock would be called in the real provider
     [Test]
     public async Task ExecuteSimilarityAsync_NullQueryVector_CallsEmbeddingProvider()
     {
-        // Verify that when QueryVector is null, the provider would need to call EmbedAsync.
-        // We test this indirectly through the SimilarityExpression construction.
         var root = new RootExpression(typeof(TestDoc), nameof(TestDoc));
         var expression = new SimilarityExpression(
             root,
@@ -50,7 +52,6 @@ public class PgVectorSimilarityTests
         await Assert.That(expression.QueryVector).IsNull();
         await Assert.That(expression.QueryText).IsEqualTo("search term");
 
-        // The embedding provider mock would be called in the real provider
         var embeddingProvider = Substitute.For<IEmbeddingProvider>();
         embeddingProvider.EmbedAsync("search term", Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new float[] { 0.1f, 0.2f, 0.3f }));
@@ -60,6 +61,9 @@ public class PgVectorSimilarityTests
         await embeddingProvider.Received(1).EmbedAsync("search term", Arg.Any<CancellationToken>());
     }
 
+    // When QueryVector is provided, embedding provider should NOT be called
+    //
+    // Simulate the provider logic: use QueryVector if available
     [Test]
     public async Task ExecuteSimilarityAsync_WithQueryVector_BypassesEmbedding()
     {
@@ -76,10 +80,8 @@ public class PgVectorSimilarityTests
         await Assert.That(expression.QueryVector).IsNotNull();
         await Assert.That(expression.QueryVector).IsEqualTo(queryVector);
 
-        // When QueryVector is provided, embedding provider should NOT be called
         var embeddingProvider = Substitute.For<IEmbeddingProvider>();
 
-        // Simulate the provider logic: use QueryVector if available
         var vector = expression.QueryVector ?? await embeddingProvider.EmbedAsync(expression.QueryText);
 
         await Assert.That(vector).IsEqualTo(queryVector);

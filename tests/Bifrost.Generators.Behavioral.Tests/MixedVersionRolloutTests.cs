@@ -72,6 +72,24 @@ public sealed class MixedVersionRolloutTests
         "CompensationRollbackFinished",
     ];
 
+    // A saga document in the shape the derived runtime writes it: schema version 1 and one
+    // completed journal entry for the first forward occurrence, matching the exact topology
+    // the generated handler journals.
+    //
+    // The row really carries the derived members before the older build touches it.
+    //
+    // The older build's round-trip: it cannot map these members, so they are absent from
+    // the document it writes back.
+    //
+    // Reloading the stripped row through the full type does not throw: the schema version
+    // takes its CLR default and the journal's property initializer wins, so the loss is
+    // silent rather than loud.
+    //
+    // Drive the next forward completion through the current build.
+    //
+    // Control: the same message against the same document, unstripped, is a no-op. Without
+    // this the assertion above would also pass for a saga that was simply never journaled.
+
     /// <summary>
     /// A saga whose derived members were dropped by an older build is parked in
     /// <c>Failed</c> with the corruption message on its next forward completion, while the
@@ -90,13 +108,9 @@ public sealed class MixedVersionRolloutTests
         var strippedId = Guid.NewGuid();
         var controlId = Guid.NewGuid();
 
-        // A saga document in the shape the derived runtime writes it: schema version 1 and one
-        // completed journal entry for the first forward occurrence, matching the exact topology
-        // the generated handler journals.
         await StoreAsync(store, BuildInFlightSaga(strippedId, forwardExecutionId));
         await StoreAsync(store, BuildInFlightSaga(controlId, forwardExecutionId));
 
-        // The row really carries the derived members before the older build touches it.
         var keysBefore = await ReadDocumentKeysAsync(postgres.ConnectionString, strippedId);
         foreach (var member in DerivedCompensationMembers)
         {
@@ -104,8 +118,6 @@ public sealed class MixedVersionRolloutTests
                 .Because("the strip below is only meaningful if the member was persisted");
         }
 
-        // The older build's round-trip: it cannot map these members, so they are absent from
-        // the document it writes back.
         await StripDerivedMembersAsync(postgres.ConnectionString, strippedId);
 
         var keysAfter = await ReadDocumentKeysAsync(postgres.ConnectionString, strippedId);
@@ -114,9 +126,6 @@ public sealed class MixedVersionRolloutTests
             await Assert.That(keysAfter).DoesNotContain(member);
         }
 
-        // Reloading the stripped row through the full type does not throw: the schema version
-        // takes its CLR default and the journal's property initializer wins, so the loss is
-        // silent rather than loud.
         var stripped = await LoadAsync(store, strippedId);
         await Assert.That(stripped).IsNotNull()
             .Because("unmapped-member handling is Skip, so a stripped row still deserializes");
@@ -124,7 +133,6 @@ public sealed class MixedVersionRolloutTests
         await Assert.That(stripped.CompensationJournal).IsNotNull();
         await Assert.That(stripped.CompensationJournal).IsEmpty();
 
-        // Drive the next forward completion through the current build.
         var completion = new DerivedForwardAStepCompleted(
             strippedId,
             forwardExecutionId,
@@ -141,8 +149,6 @@ public sealed class MixedVersionRolloutTests
             .Because(
                 "the message an operator reads names the journal, not the deploy that stripped it");
 
-        // Control: the same message against the same document, unstripped, is a no-op. Without
-        // this the assertion above would also pass for a saga that was simply never journaled.
         var controlCompletion = new DerivedForwardAStepCompleted(
             controlId,
             forwardExecutionId,

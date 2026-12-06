@@ -16,13 +16,18 @@ namespace MultiModelRouter.Tests.Steps;
 [Property("Category", "Unit")]
 public class ClassifyQueryTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that a factual query is classified correctly.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_FactualQuery_ReturnsFactualCategory()
     {
-        // Arrange
         var step = new ClassifyQuery();
         var state = new RouterState
         {
@@ -31,12 +36,16 @@ public class ClassifyQueryTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(ClassifyQuery), "Classify");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Factual);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that a creative query is classified correctly.
@@ -44,7 +53,6 @@ public class ClassifyQueryTests
     [Test]
     public async Task ExecuteAsync_CreativeQuery_ReturnsCreativeCategory()
     {
-        // Arrange
         var step = new ClassifyQuery();
         var state = new RouterState
         {
@@ -53,12 +61,16 @@ public class ClassifyQueryTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(ClassifyQuery), "Classify");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Creative);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that a technical query is classified correctly.
@@ -66,7 +78,6 @@ public class ClassifyQueryTests
     [Test]
     public async Task ExecuteAsync_TechnicalQuery_ReturnsTechnicalCategory()
     {
-        // Arrange
         var step = new ClassifyQuery();
         var state = new RouterState
         {
@@ -75,12 +86,16 @@ public class ClassifyQueryTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(ClassifyQuery), "Classify");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Technical);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that a conversational query is classified correctly.
@@ -88,7 +103,6 @@ public class ClassifyQueryTests
     [Test]
     public async Task ExecuteAsync_ConversationalQuery_ReturnsConversationalCategory()
     {
-        // Arrange
         var step = new ClassifyQuery();
         var state = new RouterState
         {
@@ -97,12 +111,16 @@ public class ClassifyQueryTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(ClassifyQuery), "Classify");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Conversational);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the original state is preserved after classification.
@@ -110,7 +128,6 @@ public class ClassifyQueryTests
     [Test]
     public async Task ExecuteAsync_PreservesOriginalState()
     {
-        // Arrange
         var step = new ClassifyQuery();
         var workflowId = Guid.NewGuid();
         var state = new RouterState
@@ -120,10 +137,8 @@ public class ClassifyQueryTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(ClassifyQuery), "Classify");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.WorkflowId).IsEqualTo(workflowId);
         await Assert.That(result.UpdatedState.UserQuery).IsEqualTo("What is the capital of France?");
     }

@@ -23,20 +23,26 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section A: Guard Clause Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Emit throws ArgumentNullException when StringBuilder is null.
     /// </summary>
     [Test]
     public async Task Emit_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var model = CreateModelWithFailureHandler();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(null!, model))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Emit throws ArgumentNullException when model is null.
@@ -44,11 +50,9 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(sb, null!))
             .Throws<ArgumentNullException>();
     }
@@ -57,16 +61,18 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section B: Interface Implementation Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the class implements ISagaComponentEmitter.
     /// </summary>
     [Test]
     public async Task Class_ImplementsISagaComponentEmitter()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
 
-        // Assert
         await Assert.That(emitter is ISagaComponentEmitter).IsTrue();
     }
 
@@ -74,21 +80,26 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section C: No Failure Handlers Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // No failure handlers
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit produces no output when workflow has no failure handlers.
     /// </summary>
     [Test]
     public async Task Emit_NoFailureHandlers_ProducesNoOutput()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
-        var model = CreateMinimalModel(); // No failure handlers
+        var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).IsEmpty();
     }
@@ -97,13 +108,28 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section D: Terminal Failure Handler Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Trigger handler
+    //
+    // Start handler for first step
+    //
+    // Completed handler for first step chains to second
+    //
+    // Start handler for second step
+    //
+    // Final completed handler
+
     /// <summary>
     /// Verifies that Emit generates trigger, start, and completed handlers for terminal failure handler.
     /// </summary>
     [Test]
     public async Task Emit_TerminalFailureHandler_GeneratesTriggerStartCompletedHandlers()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -113,28 +139,27 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Trigger handler
         await Assert.That(output).Contains("TriggerTestWorkflowFailureHandlerCommand");
 
-        // Start handler for first step
         await Assert.That(output).Contains("StartFailureHandler_workflow_failure_LogFailureCommand");
         await Assert.That(output).Contains("ExecuteFailureHandler_workflow_failure_LogFailureWorkerCommand");
 
-        // Completed handler for first step chains to second
         await Assert.That(output).Contains("FailureHandler_workflow_failure_LogFailureCompleted");
 
-        // Start handler for second step
         await Assert.That(output).Contains("StartFailureHandler_workflow_failure_NotifyAdminCommand");
 
-        // Final completed handler
         await Assert.That(output).Contains("FailureHandler_workflow_failure_NotifyAdminCompleted");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that terminal failure handler marks workflow as Failed and completed.
@@ -142,7 +167,6 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_TerminalFailureHandler_MarksFailedAndCompletes()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -152,10 +176,8 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).Contains("Phase = TestWorkflowPhase.Failed;");
         await Assert.That(output).Contains("MarkCompleted();");
@@ -165,13 +187,24 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section E: Multi-Step Failure Handler Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Step1 completed should return start command for Step2
+    //
+    // Step2 completed should return start command for Step3
+    //
+    // Step3 is last - no chaining, just mark completed
+
     /// <summary>
     /// Verifies that multi-step failure handler chains steps correctly.
     /// </summary>
     [Test]
     public async Task Emit_MultiStepFailureHandler_ChainsStepsCorrectly()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -181,21 +214,22 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Step1 completed should return start command for Step2
         await Assert.That(output).Contains("return RecordStepStart(new StartFailureHandler_multi_step_Step2Command");
 
-        // Step2 completed should return start command for Step3
         await Assert.That(output).Contains("return RecordStepStart(new StartFailureHandler_multi_step_Step3Command");
 
-        // Step3 is last - no chaining, just mark completed
         await Assert.That(output).Contains("FailureHandler_multi_step_Step3Completed");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that each step in failure handler gets phase transition.
@@ -203,7 +237,6 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_MultiStepFailureHandler_EmitsPhaseTransitionsForEachStep()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -213,10 +246,8 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).Contains("Phase = TestWorkflowPhase.FailureHandler_multi_phase_Alpha;");
         await Assert.That(output).Contains("Phase = TestWorkflowPhase.FailureHandler_multi_phase_Beta;");
@@ -226,13 +257,23 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section F: Non-Terminal Failure Handler Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Should NOT contain MarkCompleted for non-terminal handler
+    // The last step handler should just update state without marking completed
+    //
+    // Extract just the handler method
+
     /// <summary>
     /// Verifies that non-terminal failure handler does not call MarkCompleted.
     /// </summary>
     [Test]
     public async Task Emit_NonTerminalFailureHandler_DoesNotCallMarkCompleted()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -242,14 +283,10 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: false);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Should NOT contain MarkCompleted for non-terminal handler
-        // The last step handler should just update state without marking completed
         var lines = output.Split('\n');
         var recoverCompletedHandlerStart = -1;
         var recoverCompletedHandlerEnd = -1;
@@ -268,7 +305,6 @@ public class SagaFailureHandlerComponentEmitterTests
             }
         }
 
-        // Extract just the handler method
         if (recoverCompletedHandlerStart > 0 && recoverCompletedHandlerEnd > recoverCompletedHandlerStart)
         {
             var handlerCode = string.Join("\n", lines[recoverCompletedHandlerStart..recoverCompletedHandlerEnd]);
@@ -276,13 +312,18 @@ public class SagaFailureHandlerComponentEmitterTests
         }
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that non-terminal failure handler still updates state.
     /// </summary>
     [Test]
     public async Task Emit_NonTerminalFailureHandler_UpdatesState()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -292,10 +333,8 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: false);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).Contains("State = TestStateReducer.Reduce(State, evt.UpdatedState);");
     }
@@ -304,13 +343,20 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section G: Exception Context Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Trigger handler should store exception context
+
     /// <summary>
     /// Verifies that trigger handler stores failed step name and exception message.
     /// </summary>
     [Test]
     public async Task Emit_WithExceptionContext_StoresFailedStepAndMessage()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -320,16 +366,21 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Trigger handler should store exception context
         await Assert.That(output).Contains("FailedStepName = cmd.FailedStepName;");
         await Assert.That(output).Contains("FailureExceptionMessage = cmd.ExceptionMessage;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Worker command should receive failure context (now includes type and stack trace)
 
     /// <summary>
     /// Verifies that worker command includes exception context.
@@ -337,7 +388,6 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_WorkerCommand_IncludesExceptionContext()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -347,13 +397,10 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Worker command should receive failure context (now includes type and stack trace)
         await Assert.That(output).Contains("FailedStepName!,");
         await Assert.That(output).Contains("FailureExceptionMessage,");
         await Assert.That(output).Contains("FailureExceptionType,");
@@ -364,13 +411,20 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section H: Handler ID Sanitization Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Dashes should be replaced with underscores
+
     /// <summary>
     /// Verifies that handler ID with dashes is sanitized for identifiers.
     /// </summary>
     [Test]
     public async Task Emit_HandlerIdWithDashes_SanitizesForIdentifiers()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -380,13 +434,10 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Dashes should be replaced with underscores
         await Assert.That(output).Contains("FailureHandler_my_error_handler_Handle");
         await Assert.That(output).DoesNotContain("my-error-handler");
     }
@@ -395,13 +446,18 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section I: XML Documentation Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that emitted handlers include XML documentation.
     /// </summary>
     [Test]
     public async Task Emit_AllHandlers_IncludeXmlDocumentation()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -411,10 +467,8 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).Contains("/// <summary>");
         await Assert.That(output).Contains("/// <param name=\"cmd\">");
@@ -425,13 +479,18 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section J: Reducer Integration Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that completed handlers use reducer for state updates.
     /// </summary>
     [Test]
     public async Task Emit_CompletedHandlers_UseReducerForStateUpdate()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -441,10 +500,8 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).Contains("TestStateReducer.Reduce(State, evt.UpdatedState)");
     }
@@ -453,13 +510,20 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section K: Full Exception Context Tests (Task E1)
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Trigger handler should store exception type from command
+
     /// <summary>
     /// Verifies that trigger handler captures exception type name.
     /// </summary>
     [Test]
     public async Task Emit_TriggerHandler_CapturesExceptionTypeName()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -469,15 +533,20 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Trigger handler should store exception type from command
         await Assert.That(output).Contains("FailureExceptionType = cmd.ExceptionType;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Trigger handler should store stack trace from command
 
     /// <summary>
     /// Verifies that trigger handler captures stack trace.
@@ -485,7 +554,6 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_TriggerHandler_CapturesStackTrace()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -495,15 +563,20 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Trigger handler should store stack trace from command
         await Assert.That(output).Contains("FailureStackTrace = cmd.StackTrace;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Trigger handler should record timestamp of failure
 
     /// <summary>
     /// Verifies that trigger handler records failure timestamp.
@@ -511,7 +584,6 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_TriggerHandler_RecordsFailureTimestamp()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -521,15 +593,20 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Trigger handler should record timestamp of failure
         await Assert.That(output).Contains("FailureTimestamp = ");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Worker command should receive exception type
 
     /// <summary>
     /// Verifies that worker command receives exception type.
@@ -537,7 +614,6 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_WorkerCommand_IncludesExceptionType()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -547,15 +623,20 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Worker command should receive exception type
         await Assert.That(output).Contains("FailureExceptionType");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Worker command should receive stack trace
 
     /// <summary>
     /// Verifies that worker command receives stack trace.
@@ -563,7 +644,6 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_WorkerCommand_IncludesStackTrace()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -573,13 +653,10 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: true);
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Worker command should receive stack trace
         await Assert.That(output).Contains("FailureStackTrace");
     }
 
@@ -587,13 +664,16 @@ public class SagaFailureHandlerComponentEmitterTests
     // Section L: Step-Scoped Failure Handler Tests (Task E3)
     // ====================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that step-scoped failure handler model can be created with trigger step name.
     /// </summary>
     [Test]
     public async Task StepScopedHandler_CanBeCreatedWithTriggerStepName()
     {
-        // Arrange & Act
         var handler = FailureHandlerModel.Create(
             handlerId: "step-failure",
             scope: FailureHandlerScope.Step,
@@ -601,11 +681,20 @@ public class SagaFailureHandlerComponentEmitterTests
             isTerminal: false,
             triggerStepName: "PaymentStep");
 
-        // Assert
         await Assert.That(handler.Scope).IsEqualTo(FailureHandlerScope.Step);
         await Assert.That(handler.TriggerStepName).IsEqualTo("PaymentStep");
         await Assert.That(handler.IsWorkflowScoped).IsFalse();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Should generate trigger handler
+    //
+    // Should generate start and completed handlers for the step
 
     /// <summary>
     /// Verifies that emitter generates handlers for step-scoped failure handlers.
@@ -613,7 +702,6 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_StepScopedFailureHandler_GeneratesHandlers()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -624,19 +712,27 @@ public class SagaFailureHandlerComponentEmitterTests
             triggerStepName: "RiskyStep");
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Should generate trigger handler
         await Assert.That(output).Contains("TriggerTestWorkflowFailureHandlerCommand");
 
-        // Should generate start and completed handlers for the step
         await Assert.That(output).Contains("StartFailureHandler_step_scoped_failure_RecoverFromErrorCommand");
         await Assert.That(output).Contains("FailureHandler_step_scoped_failure_RecoverFromErrorCompleted");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Find the completed handler for this step
+    //
+    // Extract the handler method
+    //
+    // Should NOT contain MarkCompleted for non-terminal handler
 
     /// <summary>
     /// Verifies that non-terminal step-scoped handler updates state without marking completed.
@@ -644,7 +740,6 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_StepScopedNonTerminalHandler_DoesNotMarkCompleted()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var handler = FailureHandlerModel.Create(
@@ -655,24 +750,29 @@ public class SagaFailureHandlerComponentEmitterTests
             triggerStepName: "FailingStep");
         var model = CreateMinimalModel(failureHandlers: [handler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Find the completed handler for this step
         var completedHandlerIndex = output.IndexOf("FailureHandler_recover_handler_AttemptRecoveryCompleted", StringComparison.Ordinal);
         await Assert.That(completedHandlerIndex).IsGreaterThan(-1);
 
-        // Extract the handler method
         var handlerStart = completedHandlerIndex;
         var handlerEnd = output.IndexOf("    }", handlerStart, StringComparison.Ordinal) + 5;
         var handlerCode = output.Substring(handlerStart, handlerEnd - handlerStart);
 
-        // Should NOT contain MarkCompleted for non-terminal handler
         await Assert.That(handlerCode).DoesNotContain("MarkCompleted");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Workflow handler steps
+    //
+    // Step handler steps
 
     /// <summary>
     /// Verifies that multiple failure handlers (workflow and step-scoped) can coexist.
@@ -680,7 +780,6 @@ public class SagaFailureHandlerComponentEmitterTests
     [Test]
     public async Task Emit_MultipleFailureHandlers_GeneratesAllHandlers()
     {
-        // Arrange
         var emitter = new SagaFailureHandlerComponentEmitter();
         var sb = new StringBuilder();
         var workflowHandler = FailureHandlerModel.Create(
@@ -696,16 +795,12 @@ public class SagaFailureHandlerComponentEmitterTests
             triggerStepName: "ProcessPayment");
         var model = CreateMinimalModel(failureHandlers: [workflowHandler, stepHandler]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Workflow handler steps
         await Assert.That(output).Contains("FailureHandler_workflow_failure_LogAndNotify");
 
-        // Step handler steps
         await Assert.That(output).Contains("FailureHandler_payment_failure_RetryPayment");
         await Assert.That(output).Contains("FailureHandler_payment_failure_RefundIfNeeded");
     }

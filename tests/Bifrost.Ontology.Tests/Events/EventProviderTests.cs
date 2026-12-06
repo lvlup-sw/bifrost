@@ -4,10 +4,14 @@ namespace Strategos.Ontology.Tests.Events;
 
 public class EventProviderTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task IEventStreamProvider_QueryEventsAsync_MethodSignatureExists()
     {
-        // Arrange
         var provider = Substitute.For<IEventStreamProvider>();
         var query = new EventQuery("CRM", "Contact");
         var expected = new OntologyEvent("CRM", "Contact", "c-1", "Created", DateTimeOffset.UtcNow, null);
@@ -21,25 +25,24 @@ public class EventProviderTests
         provider.QueryEventsAsync(query, Arg.Any<CancellationToken>())
             .Returns(CreateStream(expected));
 
-        // Act
         var events = new List<OntologyEvent>();
         await foreach (var evt in provider.QueryEventsAsync(query, CancellationToken.None))
         {
             events.Add(evt);
         }
 
-        // Assert
         await Assert.That(events).HasCount().EqualTo(1);
         await Assert.That(events[0].Domain).IsEqualTo("CRM");
     }
 
+    // Arrange & Act
+    //
+    // Assert
     [Test]
     public async Task IOntologyProjection_InterfaceExists()
     {
-        // Arrange & Act
         var type = typeof(IOntologyProjection);
 
-        // Assert
         await Assert.That(type.IsInterface).IsTrue();
     }
 }

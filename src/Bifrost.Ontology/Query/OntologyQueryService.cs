@@ -84,6 +84,10 @@ internal sealed class OntologyQueryService : IOntologyQuery
             new UnreachableInitialPatternDetector(),
         ];
 
+    // Thread the resolved descriptor name (ot.Name) — which may differ from
+    // typeof(T).Name when the caller registered the type under an explicit
+    // name via Object<T>(name, ...) — into the RootExpression so providers
+    // dispatch against the correct descriptor partition.
     public ObjectSet<T> GetObjectSet<T>(string objectType) where T : class
     {
         ArgumentNullException.ThrowIfNull(objectType);
@@ -102,10 +106,6 @@ internal sealed class OntologyQueryService : IOntologyQuery
                 "when constructing the OntologyQueryService.");
         }
 
-        // Thread the resolved descriptor name (ot.Name) — which may differ from
-        // typeof(T).Name when the caller registered the type under an explicit
-        // name via Object<T>(name, ...) — into the RootExpression so providers
-        // dispatch against the correct descriptor partition.
         return new ObjectSet<T>(
             graph,
             ot,
@@ -335,6 +335,9 @@ internal sealed class OntologyQueryService : IOntologyQuery
             .AsReadOnly();
     }
 
+    // Find actions that trigger transitions FROM this state
+    //
+    // Also include actions without lifecycle constraints (no transition references)
     public IReadOnlyList<ActionDescriptor> GetActionsForState(
         string objectType, string stateName)
     {
@@ -344,13 +347,11 @@ internal sealed class OntologyQueryService : IOntologyQuery
             return ot?.Actions ?? [];
         }
 
-        // Find actions that trigger transitions FROM this state
         var actionsForState = ot.Lifecycle.Transitions
             .Where(t => t.FromState == stateName && t.TriggerActionName is not null)
             .Select(t => t.TriggerActionName!)
             .ToHashSet();
 
-        // Also include actions without lifecycle constraints (no transition references)
         var lifecycleActionNames = ot.Lifecycle.Transitions
             .Where(t => t.TriggerActionName is not null)
             .Select(t => t.TriggerActionName!)
@@ -453,6 +454,11 @@ internal sealed class OntologyQueryService : IOntologyQuery
         return ot.Actions.FirstOrDefault(a => a.Name == mapping.ConcreteActionName);
     }
 
+    // The owning domain is known here (ot.DomainName), so the inverse-link
+    // hop must use the domain-qualified lookup. Otherwise a same-named
+    // target type registered in a different domain would trip the
+    // bare-name ambiguity throw on an internal hop that should never
+    // have been ambiguous.
     public IReadOnlyList<LinkDescriptor> GetInverseLinks(string objectType, string linkName)
     {
         var ot = FindObjectType(objectType);
@@ -467,11 +473,6 @@ internal sealed class OntologyQueryService : IOntologyQuery
             return [];
         }
 
-        // The owning domain is known here (ot.DomainName), so the inverse-link
-        // hop must use the domain-qualified lookup. Otherwise a same-named
-        // target type registered in a different domain would trip the
-        // bare-name ambiguity throw on an internal hop that should never
-        // have been ambiguous.
         var targetOt = FindObjectType(ot.DomainName, link.TargetTypeName);
         if (targetOt is null)
         {
@@ -507,6 +508,9 @@ internal sealed class OntologyQueryService : IOntologyQuery
             .AsReadOnly();
     }
 
+    // Normalize crossHops too — leaving BFS discovery order makes the
+    // result vary with seed ordering and graph registration order, which
+    // breaks the determinism contract documented on EstimateBlastRadius.
     public BlastRadius EstimateBlastRadius(
         IReadOnlyList<OntologyNodeRef> touchedNodes,
         BlastRadiusOptions? options = null)
@@ -568,9 +572,6 @@ internal sealed class OntologyQueryService : IOntologyQuery
             .ThenBy(n => n.Key ?? string.Empty, StringComparer.Ordinal)
             .ToArray();
 
-        // Normalize crossHops too — leaving BFS discovery order makes the
-        // result vary with seed ordering and graph registration order, which
-        // breaks the determinism contract documented on EstimateBlastRadius.
         var crossHopsOrdered = crossHops
             .OrderBy(h => h.FromDomain, StringComparer.Ordinal)
             .ThenBy(h => h.ToDomain, StringComparer.Ordinal)
@@ -584,13 +585,23 @@ internal sealed class OntologyQueryService : IOntologyQuery
         return new BlastRadius(directlyOrdered, transitivelyOrdered, crossHopsOrdered, scope);
     }
 
+    // Strict domain-qualified lookup only: a domain-agnostic fallback can
+    // resolve to an object type from a different domain that happens to
+    // share a simple name, corrupting blast-radius traversal across
+    // multi-domain graphs.
+    //
+    // Derivation edges (design §4.6 step 2): for each property on the
+    // current type, every external derivation source is a neighbor.
+    // Local sources stay within the current ObjectType so they don't
+    // produce a node-level neighbor.
+    //
+    // Postcondition edges (design §4.6 step 3): each action's
+    // postconditions that name a TargetTypeName produce an
+    // intra-domain neighbor (cross-domain postcondition propagation
+    // is already covered by the CrossDomainLinks pass below).
     private IEnumerable<(OntologyNodeRef Neighbor, CrossDomainHop? Hop)> ExpandNeighbors(
         OntologyNodeRef current)
     {
-        // Strict domain-qualified lookup only: a domain-agnostic fallback can
-        // resolve to an object type from a different domain that happens to
-        // share a simple name, corrupting blast-radius traversal across
-        // multi-domain graphs.
         var ot = graph.GetObjectType(current.Domain, current.ObjectTypeName);
 
         if (ot is not null)
@@ -600,10 +611,6 @@ internal sealed class OntologyQueryService : IOntologyQuery
                 yield return (new OntologyNodeRef(ot.DomainName, link.TargetTypeName), null);
             }
 
-            // Derivation edges (design §4.6 step 2): for each property on the
-            // current type, every external derivation source is a neighbor.
-            // Local sources stay within the current ObjectType so they don't
-            // produce a node-level neighbor.
             foreach (var prop in ot.Properties)
             {
                 var sources = prop.TransitiveDerivedFrom.Count > 0
@@ -631,10 +638,6 @@ internal sealed class OntologyQueryService : IOntologyQuery
                 }
             }
 
-            // Postcondition edges (design §4.6 step 3): each action's
-            // postconditions that name a TargetTypeName produce an
-            // intra-domain neighbor (cross-domain postcondition propagation
-            // is already covered by the CrossDomainLinks pass below).
             foreach (var action in ot.Actions)
             {
                 foreach (var post in action.Postconditions)
@@ -935,6 +938,11 @@ internal sealed class OntologyQueryService : IOntologyQuery
     // a source interface that the action's Subject does not implement.
     private sealed class MissingExtensionPointPatternDetector : IPatternDetector
     {
+        // Domain-qualified lookup. A global simple-name match
+        // would inspect the wrong descriptor when the target
+        // type name appears in multiple domains. The link
+        // postcondition is owned by `ot`, so the target lives
+        // in the same domain.
         public IEnumerable<PatternViolation> Detect(
             OntologyGraph graph,
             DesignIntent intent,
@@ -972,11 +980,6 @@ internal sealed class OntologyQueryService : IOntologyQuery
                         continue;
                     }
 
-                    // Domain-qualified lookup. A global simple-name match
-                    // would inspect the wrong descriptor when the target
-                    // type name appears in multiple domains. The link
-                    // postcondition is owned by `ot`, so the target lives
-                    // in the same domain.
                     var target = graph.GetObjectType(ot.DomainName, targetTypeName);
 
                     if (target is null || target.ExternalLinkExtensionPoints.Count == 0)
@@ -1107,16 +1110,16 @@ internal sealed class OntologyQueryService : IOntologyQuery
     // not blocked.
     private sealed class UnreachableInitialPatternDetector : IPatternDetector
     {
+        // Scope to the affected node set so we don't surface lifecycle
+        // violations for object types that are unrelated to the design
+        // intent being validated. Other detectors (ComputedWrite,
+        // MissingExtensionPoint, MissingPrecondition) follow the same
+        // contract.
         public IEnumerable<PatternViolation> Detect(
             OntologyGraph graph,
             DesignIntent intent,
             IReadOnlyList<OntologyNodeRef> affectedNodes)
         {
-            // Scope to the affected node set so we don't surface lifecycle
-            // violations for object types that are unrelated to the design
-            // intent being validated. Other detectors (ComputedWrite,
-            // MissingExtensionPoint, MissingPrecondition) follow the same
-            // contract.
             var inScope = new HashSet<(string Domain, string Name)>(affectedNodes
                 .Select(n => (n.Domain, n.ObjectTypeName)));
 
@@ -1153,10 +1156,10 @@ internal sealed class OntologyQueryService : IOntologyQuery
         }
     }
 
+    // Strict domain-qualified lookup only. A simple-name fallback would
+    // reintroduce the same multi-domain ambiguity that was removed from
+    // ExpandNeighbors — running detectors against the wrong descriptor
+    // is worse than returning null and skipping the subject.
     private static ObjectTypeDescriptor? ResolveSubject(OntologyGraph graph, OntologyNodeRef subject)
-        // Strict domain-qualified lookup only. A simple-name fallback would
-        // reintroduce the same multi-domain ambiguity that was removed from
-        // ExpandNeighbors — running detectors against the wrong descriptor
-        // is worse than returning null and skipping the subject.
         => graph.GetObjectType(subject.Domain, subject.ObjectTypeName);
 }

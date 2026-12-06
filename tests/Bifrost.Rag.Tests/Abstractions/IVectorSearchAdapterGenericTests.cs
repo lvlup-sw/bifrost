@@ -14,53 +14,59 @@ namespace Strategos.Rag.Tests.Abstractions;
 [Property("Category", "Unit")]
 public class IVectorSearchAdapterGenericTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task IVectorSearchAdapter_Generic_HasSearchAsyncMethod()
     {
-        // Arrange
         var interfaceType = typeof(IVectorSearchAdapter<>);
 
-        // Act
         var searchAsyncMethod = interfaceType.GetMethod("SearchAsync");
 
-        // Assert
         await Assert.That(searchAsyncMethod).IsNotNull();
         await Assert.That(searchAsyncMethod!.ReturnType.GetGenericTypeDefinition())
             .IsEqualTo(typeof(Task<>));
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task IVectorSearchAdapter_SearchAsync_AcceptsFilters()
     {
-        // Arrange
         var interfaceType = typeof(IVectorSearchAdapter<>);
         var searchAsyncMethod = interfaceType.GetMethod("SearchAsync");
 
-        // Act
         var parameters = searchAsyncMethod!.GetParameters();
         var filtersParam = parameters.FirstOrDefault(p => p.Name == "filters");
 
-        // Assert
         await Assert.That(filtersParam).IsNotNull();
         await Assert.That(filtersParam!.ParameterType.GetGenericTypeDefinition())
             .IsEqualTo(typeof(IReadOnlyDictionary<,>));
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - all optional parameters should have defaults
     [Test]
     public async Task IVectorSearchAdapter_SearchAsync_HasDefaultParameters()
     {
-        // Arrange
         var interfaceType = typeof(IVectorSearchAdapter<>);
         var searchAsyncMethod = interfaceType.GetMethod("SearchAsync");
 
-        // Act
         var parameters = searchAsyncMethod!.GetParameters();
         var topKParam = parameters.FirstOrDefault(p => p.Name == "topK");
         var minRelevanceParam = parameters.FirstOrDefault(p => p.Name == "minRelevance");
         var filtersParam = parameters.FirstOrDefault(p => p.Name == "filters");
         var cancellationTokenParam = parameters.FirstOrDefault(p => p.Name == "cancellationToken");
 
-        // Assert - all optional parameters should have defaults
         await Assert.That(topKParam!.HasDefaultValue).IsTrue();
         await Assert.That(topKParam.DefaultValue).IsEqualTo(5);
         await Assert.That(minRelevanceParam!.HasDefaultValue).IsTrue();
@@ -70,17 +76,19 @@ public class IVectorSearchAdapterGenericTests
         await Assert.That(cancellationTokenParam!.HasDefaultValue).IsTrue();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task IVectorSearchAdapter_Generic_HasTypeConstraint()
     {
-        // Arrange
         var interfaceType = typeof(IVectorSearchAdapter<>);
 
-        // Act
         var typeParams = interfaceType.GetGenericArguments();
         var constraints = typeParams[0].GetGenericParameterConstraints();
 
-        // Assert
         await Assert.That(constraints).Contains(typeof(IRagCollection));
     }
 

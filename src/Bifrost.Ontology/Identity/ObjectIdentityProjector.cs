@@ -33,6 +33,10 @@ public sealed class ObjectIdentityProjector : IObjectIdentityProjector
     private const char NullComponentMarker = 'N';
     private const char ValueComponentMarker = 'V';
 
+    // CONFIG error: the descriptor was assembled without an id accessor.
+    //
+    // DATA error: the accessor ran but the instance's key was null.
+
     /// <inheritdoc />
     public string ProjectId(ObjectTypeDescriptor descriptor, object instance)
     {
@@ -42,29 +46,27 @@ public sealed class ObjectIdentityProjector : IObjectIdentityProjector
         var accessor = descriptor.IdAccessor;
         if (accessor is null)
         {
-            // CONFIG error: the descriptor was assembled without an id accessor.
             throw new MissingIdAccessorException(descriptor.Name);
         }
 
         var keyValue = accessor(instance);
         if (keyValue is null)
         {
-            // DATA error: the accessor ran but the instance's key was null.
             throw new NullKeyValueException(descriptor.Name);
         }
 
         return Format(keyValue);
     }
 
+    // Composite keys (ValueTuple / Tuple) encode each element with a
+    // length-prefix and a null/value discriminator, joined by the reserved
+    // separator, deterministically and in declaration order. The encoding is
+    // injective: a component whose own text contains the separator cannot be
+    // confused with a boundary, and a null element is distinguishable from
+    // the empty string (see NullComponentMarker / ValueComponentMarker).
+    // Single-value keys are formatted invariantly via ToString().
     private static string Format(object keyValue)
     {
-        // Composite keys (ValueTuple / Tuple) encode each element with a
-        // length-prefix and a null/value discriminator, joined by the reserved
-        // separator, deterministically and in declaration order. The encoding is
-        // injective: a component whose own text contains the separator cannot be
-        // confused with a boundary, and a null element is distinguishable from
-        // the empty string (see NullComponentMarker / ValueComponentMarker).
-        // Single-value keys are formatted invariantly via ToString().
         if (keyValue is ITuple tuple)
         {
             var builder = new StringBuilder();

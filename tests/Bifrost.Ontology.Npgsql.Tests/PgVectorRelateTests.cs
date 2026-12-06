@@ -31,16 +31,17 @@ public class PgVectorRelateTests
     // Junction-table naming agrees with the T8 BuildJunctionTableDdl lowering
     // -----------------------------------------------------------------------
 
+    // The relate/unrelate SQL must target the SAME physical junction table
+    // the T8 BuildJunctionTableDdl creates: {source}_{snake(link)}.
+    //
+    // And the DDL the table is created by contains that exact identifier,
+    // so writes can never drift from the schema.
     [Test]
     public async Task JunctionTableName_MatchesT8DdlLowering()
     {
-        // The relate/unrelate SQL must target the SAME physical junction table
-        // the T8 BuildJunctionTableDdl creates: {source}_{snake(link)}.
         var name = SqlGenerator.JunctionTableName("document", "WrittenBy");
         await Assert.That(name).IsEqualTo("document_written_by");
 
-        // And the DDL the table is created by contains that exact identifier,
-        // so writes can never drift from the schema.
         var ddl = SqlGenerator.BuildJunctionTableDdl(
             schema: "public",
             sourceTableName: "document",
@@ -53,6 +54,18 @@ public class PgVectorRelateTests
     // Relate -> idempotent INSERT into the junction table
     // -----------------------------------------------------------------------
 
+    // Targets the T8 junction table's endpoint FK columns.
+    //
+    // Resolves each endpoint's surrogate id uuid from its object table by the
+    // BUSINESS id stored in data jsonb — parameterized, never interpolated.
+    // Both endpoint tables are joined (aliased) in the SELECT source.
+    //
+    // Idempotent on the T8 UNIQUE(source_id, target_id): a duplicate relate
+    // is a no-op, mirroring the in-memory store's idempotency.
+    //
+    // Parameterized — the business ids never appear as literals.
+    //
+    // INV-2: raw Npgsql/pgvector — no event-store machinery.
     [Test]
     public async Task BuildRelateInsertSql_EmitsParameterizedIdempotentInsert()
     {
@@ -64,36 +77,28 @@ public class PgVectorRelateTests
             targetTableName: "author",
             targetKeyProperty: "Id");
 
-        // Targets the T8 junction table's endpoint FK columns.
         await Assert.That(sql).Contains("INSERT INTO \"public\".\"document_written_by\" (source_id, target_id)");
 
-        // Resolves each endpoint's surrogate id uuid from its object table by the
-        // BUSINESS id stored in data jsonb — parameterized, never interpolated.
-        // Both endpoint tables are joined (aliased) in the SELECT source.
         await Assert.That(sql).Contains("\"public\".\"document\" s");
         await Assert.That(sql).Contains("\"public\".\"author\" t");
         await Assert.That(sql).Contains("data->>'Id' = @srcId");
         await Assert.That(sql).Contains("data->>'Id' = @tgtId");
 
-        // Idempotent on the T8 UNIQUE(source_id, target_id): a duplicate relate
-        // is a no-op, mirroring the in-memory store's idempotency.
         await Assert.That(sql).Contains("ON CONFLICT (source_id, target_id) DO NOTHING");
 
-        // Parameterized — the business ids never appear as literals.
         await Assert.That(sql).Contains("@srcId");
         await Assert.That(sql).Contains("@tgtId");
 
-        // INV-2: raw Npgsql/pgvector — no event-store machinery.
         await Assert.That(sql).DoesNotContain("Marten");
         await Assert.That(sql).DoesNotContain("Wolverine");
     }
 
+    // Endpoints may key on differently-named properties; each subquery must
+    // use its OWN endpoint's key property name (INV-8: identity by
+    // descriptor, never a shared assumption).
     [Test]
     public async Task BuildRelateInsertSql_HonoursDistinctEndpointKeyProperties()
     {
-        // Endpoints may key on differently-named properties; each subquery must
-        // use its OWN endpoint's key property name (INV-8: identity by
-        // descriptor, never a shared assumption).
         var sql = SqlGenerator.BuildRelateInsertSql(
             schema: "public",
             junctionTableName: "person_employed_by",
@@ -110,6 +115,12 @@ public class PgVectorRelateTests
     // Unrelate -> DELETE of the junction row for the endpoint pair
     // -----------------------------------------------------------------------
 
+    // Deletes from the junction table, keyed on the endpoint pair resolved
+    // from business ids via the same data->>'key' subqueries as the insert.
+    //
+    // Parameterized.
+    //
+    // INV-2.
     [Test]
     public async Task BuildUnrelateDeleteSql_EmitsParameterizedDelete()
     {
@@ -121,19 +132,15 @@ public class PgVectorRelateTests
             targetTableName: "author",
             targetKeyProperty: "Id");
 
-        // Deletes from the junction table, keyed on the endpoint pair resolved
-        // from business ids via the same data->>'key' subqueries as the insert.
         await Assert.That(sql).Contains("DELETE FROM \"public\".\"document_written_by\"");
         await Assert.That(sql).Contains("source_id = (SELECT id FROM \"public\".\"document\"");
         await Assert.That(sql).Contains("target_id = (SELECT id FROM \"public\".\"author\"");
         await Assert.That(sql).Contains("data->>'Id' = @srcId");
         await Assert.That(sql).Contains("data->>'Id' = @tgtId");
 
-        // Parameterized.
         await Assert.That(sql).Contains("@srcId");
         await Assert.That(sql).Contains("@tgtId");
 
-        // INV-2.
         await Assert.That(sql).DoesNotContain("Marten");
         await Assert.That(sql).DoesNotContain("Wolverine");
     }
@@ -142,12 +149,16 @@ public class PgVectorRelateTests
     // Eager endpoint validation (DR-8) -> per-endpoint SELECT EXISTS
     // -----------------------------------------------------------------------
 
+    // DR-8: before any junction row is written, each endpoint's existence is
+    // probed by its business id so a missing endpoint surfaces a typed
+    // RelationEndpointNotFoundException and no row is written.
+    //
+    // Parameterized — never interpolates the id.
+    //
+    // INV-2.
     [Test]
     public async Task BuildEndpointExistsSql_EmitsParameterizedExistenceProbe()
     {
-        // DR-8: before any junction row is written, each endpoint's existence is
-        // probed by its business id so a missing endpoint surfaces a typed
-        // RelationEndpointNotFoundException and no row is written.
         var sql = SqlGenerator.BuildEndpointExistsSql(
             schema: "public",
             tableName: "author",
@@ -158,20 +169,18 @@ public class PgVectorRelateTests
         await Assert.That(sql).Contains("FROM \"public\".\"author\"");
         await Assert.That(sql).Contains("data->>'Id' = @id");
 
-        // Parameterized — never interpolates the id.
         await Assert.That(sql).Contains("@id");
 
-        // INV-2.
         await Assert.That(sql).DoesNotContain("Marten");
         await Assert.That(sql).DoesNotContain("Wolverine");
     }
 
+    // The probe must use the caller-supplied parameter name (so source and
+    // target probes can be distinguished) and the endpoint's own key
+    // property name.
     [Test]
     public async Task BuildEndpointExistsSql_HonoursParameterAndKeyName()
     {
-        // The probe must use the caller-supplied parameter name (so source and
-        // target probes can be distinguished) and the endpoint's own key
-        // property name.
         var sql = SqlGenerator.BuildEndpointExistsSql(
             schema: "public",
             tableName: "company",
@@ -218,22 +227,22 @@ public class PgVectorRelateTests
             .WithExceptionType(typeof(InvalidOperationException));
     }
 
+    // Relate is a graph-aware operation: it needs the descriptors' key
+    // property names to resolve endpoints. A graph-less provider cannot
+    // serve it, so the resolver throws rather than emitting wrong SQL.
     [Test]
     public async Task ResolveRelateEndpoint_NullGraph_Throws()
     {
-        // Relate is a graph-aware operation: it needs the descriptors' key
-        // property names to resolve endpoints. A graph-less provider cannot
-        // serve it, so the resolver throws rather than emitting wrong SQL.
         await Assert.That(() => PgVectorObjectSetProvider.ResolveRelateEndpoint(graph: null, "Document"))
             .ThrowsException()
             .WithExceptionType(typeof(InvalidOperationException));
     }
 
+    // The resolver output feeds the SQL builders unchanged: pin the full
+    // provider dispatch -> SQL path the production RelateAsync walks.
     [Test]
     public async Task ResolveRelateEndpoint_FeedsRelateInsertSql_EndToEnd()
     {
-        // The resolver output feeds the SQL builders unchanged: pin the full
-        // provider dispatch -> SQL path the production RelateAsync walks.
         var graph = new OntologyGraphBuilder()
             .AddDomain<RelateDomainOntology>()
             .Build();

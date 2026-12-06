@@ -170,6 +170,7 @@ public sealed class ContextFreeApprovalImportTests
         return driver.RunGenerators(compilation).GetRunResult();
     }
 
+    // Ignore assemblies that can't be loaded as references.
     private static List<MetadataReference> GetReferences()
     {
         var references = new List<MetadataReference>();
@@ -194,7 +195,6 @@ public sealed class ContextFreeApprovalImportTests
                 }
                 catch
                 {
-                    // Ignore assemblies that can't be loaded as references.
                 }
             }
         }

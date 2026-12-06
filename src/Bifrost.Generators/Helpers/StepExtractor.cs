@@ -182,6 +182,8 @@ internal static class StepExtractor
         return diagnostics;
     }
 
+    // Walk the invocation chain and collect step information
+
     /// <summary>
     /// Extracts step information including loop context from the workflow DSL.
     /// </summary>
@@ -201,7 +203,6 @@ internal static class StepExtractor
             return [];
         }
 
-        // Walk the invocation chain and collect step information
         var steps = new List<StepInfo>();
         WalkInvocationChainWithLoopsAndContext(
             context.FinallyInvocation,
@@ -260,6 +261,10 @@ internal static class StepExtractor
             .ToList();
     }
 
+    // Walk the invocation chain and collect step information with context
+    //
+    // Return WITHOUT deduplication - caller needs to see duplicates for validation
+
     /// <summary>
     /// Extracts step information WITHOUT deduplication, including execution context.
     /// </summary>
@@ -287,7 +292,6 @@ internal static class StepExtractor
             return [];
         }
 
-        // Walk the invocation chain and collect step information with context
         var steps = new List<StepInfo>();
         WalkInvocationChainWithLoopsAndContext(
             context.FinallyInvocation,
@@ -298,9 +302,17 @@ internal static class StepExtractor
             currentContext: StepContext.Linear,
             context.CancellationToken);
 
-        // Return WITHOUT deduplication - caller needs to see duplicates for validation
         return steps;
     }
+
+    // Walk the invocation chain and collect step models
+    //
+    // Collapse repeated phase names to the FIRST occurrence, matching the position rule
+    // CollapseRepeatedPhaseNames applies to the phase-name representation. The two lists are
+    // asserted to agree as an ordered sequence, so both must collapse the same way. A shared
+    // phase may only stand for one ontology action and one compensation program, however:
+    // silently retaining the first differing declaration would make proof and rollback
+    // depend on source order.
 
     /// <summary>
     /// Extracts step models with full type information for DI registration and handler generation.
@@ -317,16 +329,9 @@ internal static class StepExtractor
             return [];
         }
 
-        // Walk the invocation chain and collect step models
         var steps = new List<StepModel>();
         WalkInvocationChainForStepModels(context.FinallyInvocation, steps, context.SemanticModel, currentLoopPrefix: null, context.CancellationToken);
 
-        // Collapse repeated phase names to the FIRST occurrence, matching the position rule
-        // CollapseRepeatedPhaseNames applies to the phase-name representation. The two lists are
-        // asserted to agree as an ordered sequence, so both must collapse the same way. A shared
-        // phase may only stand for one ontology action and one compensation program, however:
-        // silently retaining the first differing declaration would make proof and rollback
-        // depend on source order.
         return steps
             .GroupBy(s => s.PhaseName, StringComparer.Ordinal)
             .Select(occurrences =>
@@ -447,6 +452,18 @@ internal static class StepExtractor
         return TryGetStepModel(invocation, semanticModel, loopName: null, validationPredicate, validationErrorMessage, out stepModel);
     }
 
+    // Check if this is a DSL method
+    //
+    // Check if it's generic (has type argument)
+    //
+    // Get the type argument
+    //
+    // Try to get the symbol for better naming
+    //
+    // Fallback to syntax-based name
+    //
+    // Check for instance name argument: Then<T>("InstanceName")
+
     /// <summary>
     /// Tries to get the step name and optional instance name from an invocation expression.
     /// </summary>
@@ -469,27 +486,23 @@ internal static class StepExtractor
             return false;
         }
 
-        // Check if this is a DSL method
         var methodName = SyntaxHelper.GetMethodName(memberAccess);
         if (!DslMethodNames.Contains(methodName))
         {
             return false;
         }
 
-        // Check if it's generic (has type argument)
         if (memberAccess.Name is not GenericNameSyntax genericName)
         {
             return false;
         }
 
-        // Get the type argument
         var typeArgument = genericName.TypeArgumentList.Arguments.FirstOrDefault();
         if (typeArgument is null)
         {
             return false;
         }
 
-        // Try to get the symbol for better naming
         var symbolInfo = semanticModel.GetSymbolInfo(typeArgument);
         if (symbolInfo.Symbol is INamedTypeSymbol namedType)
         {
@@ -497,7 +510,6 @@ internal static class StepExtractor
         }
         else
         {
-            // Fallback to syntax-based name
             stepName = SyntaxHelper.GetTypeNameFromSyntax(typeArgument);
             if (string.IsNullOrEmpty(stepName))
             {
@@ -505,7 +517,6 @@ internal static class StepExtractor
             }
         }
 
-        // Check for instance name argument: Then<T>("InstanceName")
         var arguments = invocation.ArgumentList?.Arguments;
         if (arguments is not null && arguments.Value.Count > 0)
         {
@@ -552,6 +563,26 @@ internal static class StepExtractor
         return true;
     }
 
+    // Check if this is a RepeatUntil call
+    //
+    // Insert body steps (in reverse order since we insert at beginning)
+    // Body steps already have their correct StepInfo with full prefix and context
+    //
+    // Process fork path steps with ForkPath context. This walker runs BACKWARDS, so the
+    // path's document-ordered steps splice in at the front — the same direction every
+    // other construct here uses.
+    //
+    // Process branch path steps with BranchPath context, spliced at the front for the
+    // same reason.
+    //
+    // Add join step - Linear context (after fork paths complete)
+    //
+    // Regular step - insert at beginning since we're walking backwards
+    //
+    // Walk to the receiver (previous call in the chain)
+    //
+    // The receiver could be another invocation
+
     /// <summary>
     /// Walks the invocation chain collecting steps with their execution context.
     /// </summary>
@@ -572,7 +603,6 @@ internal static class StepExtractor
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Check if this is a RepeatUntil call
         if (TryParseRepeatUntilWithContext(
             invocation,
             semanticModel,
@@ -583,8 +613,6 @@ internal static class StepExtractor
             out var bodySteps,
             cancellationToken))
         {
-            // Insert body steps (in reverse order since we insert at beginning)
-            // Body steps already have their correct StepInfo with full prefix and context
             for (var i = bodySteps.Count - 1; i >= 0; i--)
             {
                 steps.Insert(0, bodySteps[i]);
@@ -592,9 +620,6 @@ internal static class StepExtractor
         }
         else if (SyntaxHelper.IsMethodCall(invocation, "Fork"))
         {
-            // Process fork path steps with ForkPath context. This walker runs BACKWARDS, so the
-            // path's document-ordered steps splice in at the front — the same direction every
-            // other construct here uses.
             steps.InsertRange(
                 0,
                 ParseForkPathStepsWithContext(
@@ -606,8 +631,6 @@ internal static class StepExtractor
         }
         else if (SyntaxHelper.IsMethodCall(invocation, "Branch"))
         {
-            // Process branch path steps with BranchPath context, spliced at the front for the
-            // same reason.
             steps.InsertRange(
                 0,
                 ParseBranchPathStepsWithContext(
@@ -619,7 +642,6 @@ internal static class StepExtractor
         }
         else if (SyntaxHelper.IsMethodCall(invocation, "Join"))
         {
-            // Add join step - Linear context (after fork paths complete)
             if (TryGetJoinStepName(invocation, semanticModel, out var joinStepName))
             {
                 steps.Insert(0, new StepInfo(
@@ -632,7 +654,6 @@ internal static class StepExtractor
         }
         else if (TryGetStepNameAndInstanceName(invocation, semanticModel, out var stepName, out var instanceName))
         {
-            // Regular step - insert at beginning since we're walking backwards
             steps.Insert(0, new StepInfo(
                 stepName,
                 instanceName,
@@ -641,10 +662,8 @@ internal static class StepExtractor
                 currentLoopPath));
         }
 
-        // Walk to the receiver (previous call in the chain)
         if (invocation.Expression is MemberAccessExpressionSyntax memberAccess)
         {
-            // The receiver could be another invocation
             if (SyntaxHelper.StripTransparent(memberAccess.Expression) is InvocationExpressionSyntax previousInvocation)
             {
                 WalkInvocationChainWithLoopsAndContext(
@@ -659,6 +678,9 @@ internal static class StepExtractor
         }
     }
 
+    // Use shared utility for loop parsing
+    //
+    // Process the lambda body - collect direct Then<T>() calls and nested RepeatUntil
     private static bool TryParseRepeatUntil(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -669,19 +691,22 @@ internal static class StepExtractor
     {
         bodySteps = new List<StepInfo>();
 
-        // Use shared utility for loop parsing
         if (!InvocationChainWalker.TryParseRepeatUntil(invocation, parentLoopPrefix, out effectivePrefix, out var bodyLambda)
             || bodyLambda is null)
         {
             return false;
         }
 
-        // Process the lambda body - collect direct Then<T>() calls and nested RepeatUntil
         ParseLoopBody(bodyLambda, semanticModel, effectivePrefix, bodySteps, cancellationToken);
 
         return true;
     }
 
+    // Use shared utility for loop parsing
+    //
+    // Process the lambda body with context tracking
+    // A chained InvocationExpression starts at the beginning of its receiver, so sibling
+    // fluent calls can share SpanStart. The argument-list start belongs to this call alone.
     private static bool TryParseRepeatUntilWithContext(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -694,16 +719,12 @@ internal static class StepExtractor
     {
         bodySteps = new List<StepInfo>();
 
-        // Use shared utility for loop parsing
         if (!InvocationChainWalker.TryParseRepeatUntil(invocation, parentLoopPrefix, out effectivePrefix, out var bodyLambda)
             || bodyLambda is null)
         {
             return false;
         }
 
-        // Process the lambda body with context tracking
-        // A chained InvocationExpression starts at the beginning of its receiver, so sibling
-        // fluent calls can share SpanStart. The argument-list start belongs to this call alone.
         var currentLoopPath = parentLoopPath.Add(invocation.ArgumentList.SpanStart);
         ParseLoopBodyWithContext(
             bodyLambda,
@@ -717,6 +738,19 @@ internal static class StepExtractor
         return true;
     }
 
+    // Use shared utility to collect invocations (excludes nested lambdas)
+    //
+    // Check if this is a Then<T>() call
+    //
+    // Add all nested steps (they already have the correct prefix)
+    //
+    // Process fork path steps - they execute in parallel after the previous step
+    //
+    // Add join step - executes after all fork paths complete
+    //
+    // NOTE: Branch() constructs are NOT parsed here.
+    // Branch steps are handled separately by BranchExtractor and
+    // emitted by SagaStepHandlersEmitter in a dedicated branch loop.
     private static void ParseLoopBody(
         LambdaExpressionSyntax bodyLambda,
         SemanticModel semanticModel,
@@ -724,7 +758,6 @@ internal static class StepExtractor
         List<StepInfo> steps,
         CancellationToken cancellationToken)
     {
-        // Use shared utility to collect invocations (excludes nested lambdas)
         var directInvocations = InvocationChainWalker.CollectInvocationsInLambda(bodyLambda);
 
         foreach (var inv in directInvocations)
@@ -733,7 +766,6 @@ internal static class StepExtractor
 
             if (SyntaxHelper.IsMethodCall(inv, "Then"))
             {
-                // Check if this is a Then<T>() call
                 if (TryGetStepName(inv, semanticModel, out var stepName))
                 {
                     steps.Add(new StepInfo(stepName, InstanceName: null, LoopName: currentPrefix));
@@ -743,30 +775,35 @@ internal static class StepExtractor
             {
                 if (TryParseRepeatUntil(inv, semanticModel, currentPrefix, out _, out var nestedSteps, cancellationToken))
                 {
-                    // Add all nested steps (they already have the correct prefix)
                     steps.AddRange(nestedSteps);
                 }
             }
             else if (SyntaxHelper.IsMethodCall(inv, "Fork"))
             {
-                // Process fork path steps - they execute in parallel after the previous step
                 ParseForkPathSteps(inv, semanticModel, currentPrefix, steps, cancellationToken);
             }
             else if (SyntaxHelper.IsMethodCall(inv, "Join"))
             {
-                // Add join step - executes after all fork paths complete
                 if (TryGetJoinStepName(inv, semanticModel, out var joinStepName))
                 {
                     steps.Add(new StepInfo(joinStepName, currentPrefix));
                 }
             }
-
-            // NOTE: Branch() constructs are NOT parsed here.
-            // Branch steps are handled separately by BranchExtractor and
-            // emitted by SagaStepHandlersEmitter in a dedicated branch loop.
         }
     }
 
+    // Use shared utility to collect invocations (excludes nested lambdas)
+    //
+    // Check if this is a Then<T>() call
+    //
+    // Add all nested steps (they already have the correct prefix and context)
+    //
+    // Process fork path steps with ForkPath context. This walker runs FORWARDS
+    // through the loop body, so the path's document-ordered steps append.
+    //
+    // Process branch path steps with BranchPath context, appended for the same reason.
+    //
+    // Add join step - executes after all fork paths complete (Linear context)
     private static void ParseLoopBodyWithContext(
         LambdaExpressionSyntax bodyLambda,
         SemanticModel semanticModel,
@@ -776,7 +813,6 @@ internal static class StepExtractor
         List<StepInfo> steps,
         CancellationToken cancellationToken)
     {
-        // Use shared utility to collect invocations (excludes nested lambdas)
         var directInvocations = InvocationChainWalker.CollectInvocationsInLambda(bodyLambda);
 
         foreach (var inv in directInvocations)
@@ -785,7 +821,6 @@ internal static class StepExtractor
 
             if (SyntaxHelper.IsMethodCall(inv, "Then"))
             {
-                // Check if this is a Then<T>() call
                 if (TryGetStepNameAndInstanceName(inv, semanticModel, out var stepName, out var instanceName))
                 {
                     steps.Add(new StepInfo(
@@ -808,14 +843,11 @@ internal static class StepExtractor
                     out var nestedSteps,
                     cancellationToken))
                 {
-                    // Add all nested steps (they already have the correct prefix and context)
                     steps.AddRange(nestedSteps);
                 }
             }
             else if (SyntaxHelper.IsMethodCall(inv, "Fork"))
             {
-                // Process fork path steps with ForkPath context. This walker runs FORWARDS
-                // through the loop body, so the path's document-ordered steps append.
                 steps.AddRange(
                     ParseForkPathStepsWithContext(
                         inv,
@@ -826,7 +858,6 @@ internal static class StepExtractor
             }
             else if (SyntaxHelper.IsMethodCall(inv, "Branch"))
             {
-                // Process branch path steps with BranchPath context, appended for the same reason.
                 steps.AddRange(
                     ParseBranchPathStepsWithContext(
                         inv,
@@ -837,7 +868,6 @@ internal static class StepExtractor
             }
             else if (SyntaxHelper.IsMethodCall(inv, "Join"))
             {
-                // Add join step - executes after all fork paths complete (Linear context)
                 if (TryGetJoinStepName(inv, semanticModel, out var joinStepName))
                 {
                     steps.Add(new StepInfo(
@@ -850,6 +880,12 @@ internal static class StepExtractor
             }
         }
     }
+
+    // Extract path builder lambda: path => path.Then<Step>()
+    //
+    // Find Then<T>() calls in the path lambda
+    // F1: only this path's OWN Then<> steps — never Then<> calls nested inside a step's
+    // configure/OnLowConfidence lambda (which would surface as phantom path steps).
 
     /// <summary>
     /// Parses fork path steps from a Fork invocation and adds them to the steps list.
@@ -872,7 +908,6 @@ internal static class StepExtractor
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Extract path builder lambda: path => path.Then<Step>()
             var pathLambda = arg.Expression switch
             {
                 SimpleLambdaExpressionSyntax simple => (LambdaExpressionSyntax)simple,
@@ -885,9 +920,6 @@ internal static class StepExtractor
                 continue;
             }
 
-            // Find Then<T>() calls in the path lambda
-            // F1: only this path's OWN Then<> steps — never Then<> calls nested inside a step's
-            // configure/OnLowConfidence lambda (which would surface as phantom path steps).
             var pathInvocations = CollectDirectThenInvocations(pathLambda);
 
             foreach (var inv in pathInvocations)
@@ -899,6 +931,14 @@ internal static class StepExtractor
             }
         }
     }
+
+    // Extract path builder lambda: path => path.Then<Step>()
+    //
+    // Find Then<T>() calls in the path lambda
+    // F1: only this path's OWN Then<> steps — never Then<> calls nested inside a step's
+    // configure/OnLowConfidence lambda (which would surface as phantom path steps).
+    //
+    // Fork path steps have ForkPath context
 
     /// <summary>
     /// Parses fork path steps with ForkPath context from a Fork invocation, in document order.
@@ -929,7 +969,6 @@ internal static class StepExtractor
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Extract path builder lambda: path => path.Then<Step>()
             var pathLambda = arg.Expression switch
             {
                 SimpleLambdaExpressionSyntax simple => (LambdaExpressionSyntax)simple,
@@ -942,16 +981,12 @@ internal static class StepExtractor
                 continue;
             }
 
-            // Find Then<T>() calls in the path lambda
-            // F1: only this path's OWN Then<> steps — never Then<> calls nested inside a step's
-            // configure/OnLowConfidence lambda (which would surface as phantom path steps).
             var pathInvocations = CollectDirectThenInvocations(pathLambda);
 
             foreach (var inv in pathInvocations)
             {
                 if (TryGetStepNameAndInstanceName(inv, semanticModel, out var stepName, out var instanceName))
                 {
-                    // Fork path steps have ForkPath context
                     steps.Add(new StepInfo(
                         stepName,
                         instanceName,
@@ -964,6 +999,8 @@ internal static class StepExtractor
 
         return steps;
     }
+
+    // Skip first argument (discriminator), remaining are BranchCase.When()/Otherwise()
 
     /// <summary>
     /// Parses branch path steps with BranchPath context from a Branch invocation, in document
@@ -989,7 +1026,6 @@ internal static class StepExtractor
         var steps = new List<StepInfo>();
         var arguments = branchInvocation.ArgumentList.Arguments;
 
-        // Skip first argument (discriminator), remaining are BranchCase.When()/Otherwise()
         for (var i = 1; i < arguments.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1011,6 +1047,10 @@ internal static class StepExtractor
         return steps;
     }
 
+    // BranchCase.When() or BranchCase.Otherwise() returns an invocation
+    //
+    // When(value, path => path.Then<Step>()) or Otherwise(path => path.Then<Step>())
+
     /// <summary>
     /// Tries to extract the path builder lambda from a branch case argument (When or Otherwise).
     /// </summary>
@@ -1020,13 +1060,11 @@ internal static class StepExtractor
     {
         pathLambda = null!;
 
-        // BranchCase.When() or BranchCase.Otherwise() returns an invocation
         if (caseArg.Expression is not InvocationExpressionSyntax caseInvocation)
         {
             return false;
         }
 
-        // When(value, path => path.Then<Step>()) or Otherwise(path => path.Then<Step>())
         var caseArgs = caseInvocation.ArgumentList.Arguments;
         ArgumentSyntax? pathBuilderArg = null;
 
@@ -1079,6 +1117,9 @@ internal static class StepExtractor
             .ToList();
     }
 
+    // F1: only this path's OWN Then<> steps — never Then<> calls nested inside a step's
+    // configure/OnLowConfidence lambda (which would surface as phantom path steps).
+
     /// <summary>
     /// Collects Then steps from a path lambda and adds them to the steps list.
     /// </summary>
@@ -1090,8 +1131,6 @@ internal static class StepExtractor
         StepContext context,
         List<StepInfo> steps)
     {
-        // F1: only this path's OWN Then<> steps — never Then<> calls nested inside a step's
-        // configure/OnLowConfidence lambda (which would surface as phantom path steps).
         var pathInvocations = CollectDirectThenInvocations(pathLambda);
 
         foreach (var inv in pathInvocations)
@@ -1107,6 +1146,14 @@ internal static class StepExtractor
             }
         }
     }
+
+    // Check if this is Join<T>()
+    //
+    // Get the type argument
+    //
+    // Try to get the symbol for better naming
+    //
+    // Fallback to syntax-based name
 
     /// <summary>
     /// Tries to get the step name from a Join invocation expression.
@@ -1127,7 +1174,6 @@ internal static class StepExtractor
             return false;
         }
 
-        // Check if this is Join<T>()
         if (memberAccess.Name is not GenericNameSyntax genericName)
         {
             return false;
@@ -1138,14 +1184,12 @@ internal static class StepExtractor
             return false;
         }
 
-        // Get the type argument
         var typeArgument = genericName.TypeArgumentList.Arguments.FirstOrDefault();
         if (typeArgument is null)
         {
             return false;
         }
 
-        // Try to get the symbol for better naming
         var symbolInfo = semanticModel.GetSymbolInfo(typeArgument);
         if (symbolInfo.Symbol is INamedTypeSymbol namedType)
         {
@@ -1153,11 +1197,11 @@ internal static class StepExtractor
             return true;
         }
 
-        // Fallback to syntax-based name
         stepName = SyntaxHelper.GetTypeNameFromSyntax(typeArgument);
         return !string.IsNullOrEmpty(stepName);
     }
 
+    // Track pending validation info that will be applied to the next step found
     private static void WalkInvocationChainForStepModels(
         InvocationExpressionSyntax invocation,
         List<StepModel> steps,
@@ -1165,7 +1209,6 @@ internal static class StepExtractor
         string? currentLoopPrefix,
         CancellationToken cancellationToken)
     {
-        // Track pending validation info that will be applied to the next step found
         string? pendingValidationPredicate = null;
         string? pendingValidationErrorMessage = null;
 
@@ -1179,6 +1222,32 @@ internal static class StepExtractor
             cancellationToken);
     }
 
+    // Check if this is a RepeatUntil call
+    //
+    // Insert body steps at the beginning
+    //
+    // Extract step models from fork path lambdas
+    //
+    // Insert fork path steps at the beginning (deduplication happens in caller)
+    //
+    // Extract step models from branch case path lambdas. Branch case steps are
+    // routed through the shared TryGetStepModel path so any per-step resilience
+    // declared via the Then<TStep>(step => step.WithRetry(...)) configure-lambda
+    // overload (DR-7) is captured into the StepModel IR, exactly as fork-path steps
+    // are. Branch handler EMISSION is still owned by BranchExtractor/the dedicated
+    // branch loop in SagaStepHandlersEmitter (keyed by step name), so surfacing the
+    // configured StepModel here only enriches the deduplicated step IR; it does not
+    // change which steps are emitted.
+    //
+    // Insert branch path steps at the beginning (deduplication happens in caller)
+    //
+    // Extract validation info - it will be applied to the next step
+    //
+    // Regular step - insert at beginning since we're walking backwards
+    //
+    // Clear pending validation after applying it
+    //
+    // Walk to the receiver (previous call in the chain)
     private static void WalkInvocationChainForStepModelsInternal(
         InvocationExpressionSyntax invocation,
         List<StepModel> steps,
@@ -1190,12 +1259,10 @@ internal static class StepExtractor
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Check if this is a RepeatUntil call
         if (SyntaxHelper.IsMethodCall(invocation, "RepeatUntil"))
         {
             if (TryParseRepeatUntilForStepModels(invocation, semanticModel, currentLoopPrefix, out var effectivePrefix, out var bodyStepModels, cancellationToken))
             {
-                // Insert body steps at the beginning
                 for (var i = bodyStepModels.Count - 1; i >= 0; i--)
                 {
                     steps.Insert(0, bodyStepModels[i]);
@@ -1204,10 +1271,8 @@ internal static class StepExtractor
         }
         else if (SyntaxHelper.IsMethodCall(invocation, "Fork"))
         {
-            // Extract step models from fork path lambdas
             if (TryParseForkForStepModels(invocation, semanticModel, currentLoopPrefix, out var forkPathStepModels, cancellationToken))
             {
-                // Insert fork path steps at the beginning (deduplication happens in caller)
                 for (var i = forkPathStepModels.Count - 1; i >= 0; i--)
                 {
                     steps.Insert(0, forkPathStepModels[i]);
@@ -1216,18 +1281,9 @@ internal static class StepExtractor
         }
         else if (SyntaxHelper.IsMethodCall(invocation, "Branch"))
         {
-            // Extract step models from branch case path lambdas. Branch case steps are
-            // routed through the shared TryGetStepModel path so any per-step resilience
-            // declared via the Then<TStep>(step => step.WithRetry(...)) configure-lambda
-            // overload (DR-7) is captured into the StepModel IR, exactly as fork-path steps
-            // are. Branch handler EMISSION is still owned by BranchExtractor/the dedicated
-            // branch loop in SagaStepHandlersEmitter (keyed by step name), so surfacing the
-            // configured StepModel here only enriches the deduplicated step IR; it does not
-            // change which steps are emitted.
             var branchPathStepModels = new List<StepModel>();
             ParseBranchPathStepModels(invocation, semanticModel, currentLoopPrefix, branchPathStepModels, cancellationToken);
 
-            // Insert branch path steps at the beginning (deduplication happens in caller)
             for (var i = branchPathStepModels.Count - 1; i >= 0; i--)
             {
                 steps.Insert(0, branchPathStepModels[i]);
@@ -1235,20 +1291,16 @@ internal static class StepExtractor
         }
         else if (SyntaxHelper.IsMethodCall(invocation, "ValidateState"))
         {
-            // Extract validation info - it will be applied to the next step
             (pendingValidationPredicate, pendingValidationErrorMessage) = ValidationParser.Extract(invocation);
         }
         else if (TryGetStepModel(invocation, semanticModel, currentLoopPrefix, pendingValidationPredicate, pendingValidationErrorMessage, out var stepModel))
         {
-            // Regular step - insert at beginning since we're walking backwards
             steps.Insert(0, stepModel);
 
-            // Clear pending validation after applying it
             pendingValidationPredicate = null;
             pendingValidationErrorMessage = null;
         }
 
-        // Walk to the receiver (previous call in the chain)
         if (invocation.Expression is MemberAccessExpressionSyntax memberAccess)
         {
             if (SyntaxHelper.StripTransparent(memberAccess.Expression) is InvocationExpressionSyntax previousInvocation)
@@ -1265,6 +1317,9 @@ internal static class StepExtractor
         }
     }
 
+    // Use shared utility for loop parsing
+    //
+    // Process the lambda body for step models
     private static bool TryParseRepeatUntilForStepModels(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -1275,18 +1330,18 @@ internal static class StepExtractor
     {
         bodyStepModels = new List<StepModel>();
 
-        // Use shared utility for loop parsing
         if (!InvocationChainWalker.TryParseRepeatUntil(invocation, parentLoopPrefix, out effectivePrefix, out var bodyLambda)
             || bodyLambda is null)
         {
             return false;
         }
 
-        // Process the lambda body for step models
         ParseLoopBodyForStepModels(bodyLambda, semanticModel, effectivePrefix, bodyStepModels, cancellationToken);
 
         return true;
     }
+
+    // Parse fork path step models using existing helper
 
     /// <summary>
     /// Tries to parse step models from a Fork invocation's path lambdas.
@@ -1306,12 +1361,21 @@ internal static class StepExtractor
     {
         forkPathStepModels = new List<StepModel>();
 
-        // Parse fork path step models using existing helper
         ParseForkPathStepModels(invocation, semanticModel, currentLoopPrefix, forkPathStepModels, cancellationToken);
 
         return forkPathStepModels.Count > 0;
     }
 
+    // Use shared utility to collect invocations (excludes nested lambdas)
+    //
+    // Process fork path step models
+    //
+    // Add join step model
+    //
+    // Loop-exit and loop-internal branch actions must retain the same
+    // configured StepModel as a top-level branch occurrence. The
+    // BranchExtractor still owns routing; this projection supplies
+    // contract/resilience metadata to the shared workflow IR.
     private static void ParseLoopBodyForStepModels(
         LambdaExpressionSyntax bodyLambda,
         SemanticModel semanticModel,
@@ -1319,7 +1383,6 @@ internal static class StepExtractor
         List<StepModel> stepModels,
         CancellationToken cancellationToken)
     {
-        // Use shared utility to collect invocations (excludes nested lambdas)
         var directInvocations = InvocationChainWalker.CollectInvocationsInLambda(bodyLambda);
 
         string? pendingValidationPredicate = null;
@@ -1351,12 +1414,10 @@ internal static class StepExtractor
             }
             else if (SyntaxHelper.IsMethodCall(inv, "Fork"))
             {
-                // Process fork path step models
                 ParseForkPathStepModels(inv, semanticModel, currentPrefix, stepModels, cancellationToken);
             }
             else if (SyntaxHelper.IsMethodCall(inv, "Join"))
             {
-                // Add join step model
                 if (TryGetJoinStepModel(inv, semanticModel, currentPrefix, out var joinStepModel))
                 {
                     stepModels.Add(joinStepModel);
@@ -1364,10 +1425,6 @@ internal static class StepExtractor
             }
             else if (SyntaxHelper.IsMethodCall(inv, "Branch"))
             {
-                // Loop-exit and loop-internal branch actions must retain the same
-                // configured StepModel as a top-level branch occurrence. The
-                // BranchExtractor still owns routing; this projection supplies
-                // contract/resilience metadata to the shared workflow IR.
                 ParseBranchPathStepModels(
                     inv,
                     semanticModel,
@@ -1377,6 +1434,15 @@ internal static class StepExtractor
             }
         }
     }
+
+    // F1: only this path's OWN Then<> steps — never Then<> calls nested inside a step's
+    // configure/OnLowConfidence lambda (which would surface as phantom path steps).
+    //
+    // Thread per-step ValidateState configuration declared via the
+    // Then<TStep>(step => step.ValidateState(...)) configure-lambda overload
+    // into the StepModel, so the fork-path step's validation guard lowers into
+    // the saga exactly as a top-level/loop step's does. The validation lives in
+    // this Then call's own configure lambda, so scope the lookup to its arguments.
 
     /// <summary>
     /// Parses fork path step models from a Fork invocation.
@@ -1406,17 +1472,10 @@ internal static class StepExtractor
                 continue;
             }
 
-            // F1: only this path's OWN Then<> steps — never Then<> calls nested inside a step's
-            // configure/OnLowConfidence lambda (which would surface as phantom path steps).
             var pathInvocations = CollectDirectThenInvocations(pathLambda);
 
             foreach (var inv in pathInvocations)
             {
-                // Thread per-step ValidateState configuration declared via the
-                // Then<TStep>(step => step.ValidateState(...)) configure-lambda overload
-                // into the StepModel, so the fork-path step's validation guard lowers into
-                // the saga exactly as a top-level/loop step's does. The validation lives in
-                // this Then call's own configure lambda, so scope the lookup to its arguments.
                 var (validationPredicate, validationErrorMessage) = ExtractConfiguredValidation(inv);
 
                 if (TryGetStepModel(inv, semanticModel, currentPrefix, validationPredicate, validationErrorMessage, out var stepModel))
@@ -1426,6 +1485,15 @@ internal static class StepExtractor
             }
         }
     }
+
+    // Skip first argument (discriminator); remaining are BranchCase.When()/Otherwise().
+    //
+    // F1: only this path's OWN Then<> steps — never Then<> calls nested inside a step's
+    // configure/OnLowConfidence lambda (which would surface as phantom path steps).
+    //
+    // Scope the per-step validation lookup to this Then call's own configure lambda,
+    // identically to the fork-path parse, so branch-path steps lower their validation
+    // and resilience config the same way.
 
     /// <summary>
     /// Parses branch case path step models from a <c>Branch</c> invocation.
@@ -1454,7 +1522,6 @@ internal static class StepExtractor
     {
         var arguments = branchInvocation.ArgumentList.Arguments;
 
-        // Skip first argument (discriminator); remaining are BranchCase.When()/Otherwise().
         for (var i = 1; i < arguments.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1464,15 +1531,10 @@ internal static class StepExtractor
                 continue;
             }
 
-            // F1: only this path's OWN Then<> steps — never Then<> calls nested inside a step's
-            // configure/OnLowConfidence lambda (which would surface as phantom path steps).
             var pathInvocations = CollectDirectThenInvocations(pathLambda);
 
             foreach (var inv in pathInvocations)
             {
-                // Scope the per-step validation lookup to this Then call's own configure lambda,
-                // identically to the fork-path parse, so branch-path steps lower their validation
-                // and resilience config the same way.
                 var (validationPredicate, validationErrorMessage) = ExtractConfiguredValidation(inv);
 
                 if (TryGetStepModel(inv, semanticModel, currentPrefix, validationPredicate, validationErrorMessage, out var stepModel))
@@ -1482,6 +1544,15 @@ internal static class StepExtractor
             }
         }
     }
+
+    // The configure lambda is the Action<IStepConfiguration<TState>> argument.
+    //
+    // F1 (G-6 review, #143): scope the validation walk to THIS configure lambda's own
+    // body, mirroring ExtractConfiguredResilience. A raw DescendantNodes() walk would
+    // capture a ValidateState call from a NESTED lambda — e.g.
+    // OnLowConfidence(alt => alt.Then<Y>(c => c.ValidateState(...))) — and wrongly attach
+    // Y's guard to the parent step. CollectInvocationsInLambda filters out invocations
+    // nested inside inner lambdas.
 
     /// <summary>
     /// Extracts validation info from a step's configure lambda, e.g.
@@ -1503,18 +1574,11 @@ internal static class StepExtractor
 
         foreach (var arg in arguments.Value)
         {
-            // The configure lambda is the Action<IStepConfiguration<TState>> argument.
             if (arg.Expression is not LambdaExpressionSyntax configureLambda)
             {
                 continue;
             }
 
-            // F1 (G-6 review, #143): scope the validation walk to THIS configure lambda's own
-            // body, mirroring ExtractConfiguredResilience. A raw DescendantNodes() walk would
-            // capture a ValidateState call from a NESTED lambda — e.g.
-            // OnLowConfidence(alt => alt.Then<Y>(c => c.ValidateState(...))) — and wrongly attach
-            // Y's guard to the parent step. CollectInvocationsInLambda filters out invocations
-            // nested inside inner lambdas.
             var validateCall = InvocationChainWalker
                 .CollectInvocationsInLambda(configureLambda)
                 .FirstOrDefault(call => SyntaxHelper.IsMethodCall(call, "ValidateState"));
@@ -1528,6 +1592,11 @@ internal static class StepExtractor
         return (null, null);
     }
 
+    // Join is a class-based step occurrence and therefore uses the same
+    // configuration/action extraction path as StartWith, Then, and Finally.
+    // Loop parsing reaches joins through this dedicated branch, while a
+    // top-level join already reaches TryGetStepModel directly.
+
     /// <summary>
     /// Tries to get a step model from a Join invocation expression.
     /// </summary>
@@ -1537,10 +1606,6 @@ internal static class StepExtractor
         string? loopName,
         out StepModel stepModel)
     {
-        // Join is a class-based step occurrence and therefore uses the same
-        // configuration/action extraction path as StartWith, Then, and Finally.
-        // Loop parsing reaches joins through this dedicated branch, while a
-        // top-level join already reaches TryGetStepModel directly.
         return TryGetStepModel(
             invocation,
             semanticModel,
@@ -1550,6 +1615,14 @@ internal static class StepExtractor
             out stepModel);
     }
 
+    // Thread validation declared via the configure-lambda overload
+    // (Then<TStep>(step => step.ValidateState(...))) uniformly, exactly as
+    // ExtractConfiguredResilience already threads WithRetry/WithTimeout/Compensate/
+    // confidence from the same lambda. A pending predicate supplied by the caller
+    // (the legacy separately-chained .ValidateState(...) form, or a fork/branch
+    // pre-extraction) takes precedence; otherwise fall back to this step's own
+    // configure lambda so top-level/loop steps lower their guard like fork-path and
+    // branch-path steps do.
     private static bool TryGetStepModel(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -1591,14 +1664,6 @@ internal static class StepExtractor
         var resilience = ExtractConfiguredResilience(invocation, semanticModel);
         var action = ExtractConfiguredActionReference(invocation, semanticModel);
 
-        // Thread validation declared via the configure-lambda overload
-        // (Then<TStep>(step => step.ValidateState(...))) uniformly, exactly as
-        // ExtractConfiguredResilience already threads WithRetry/WithTimeout/Compensate/
-        // confidence from the same lambda. A pending predicate supplied by the caller
-        // (the legacy separately-chained .ValidateState(...) form, or a fork/branch
-        // pre-extraction) takes precedence; otherwise fall back to this step's own
-        // configure lambda so top-level/loop steps lower their guard like fork-path and
-        // branch-path steps do.
         if (validationPredicate is null)
         {
             (validationPredicate, validationErrorMessage) = ExtractConfiguredValidation(invocation);
@@ -1703,6 +1768,11 @@ internal static class StepExtractor
         return (null, WorkflowActionReferenceResolution.Missing);
     }
 
+    // In an error-tolerant consumer compilation Roslyn can retain the resolved target
+    // method while representing an earlier receiver in the fluent chain as invalid.
+    // Fall back to the syntax chain, but still resolve its root identifier to the exact
+    // configure-parameter symbol; source ordering must not turn a legal Performs call
+    // into an apparently missing declaration.
     private static bool IsStepConfigurationPerformsCall(
         InvocationExpressionSyntax invocation,
         IParameterSymbol configureParameter,
@@ -1715,11 +1785,6 @@ internal static class StepExtractor
             return false;
         }
 
-        // In an error-tolerant consumer compilation Roslyn can retain the resolved target
-        // method while representing an earlier receiver in the fluent chain as invalid.
-        // Fall back to the syntax chain, but still resolve its root identifier to the exact
-        // configure-parameter symbol; source ordering must not turn a legal Performs call
-        // into an apparently missing declaration.
         return IsOperationRootedAtParameter(operation.Instance, configureParameter)
             || IsInvocationSyntaxRootedAtParameter(
                 invocation,
@@ -1950,6 +2015,13 @@ internal static class StepExtractor
         return true;
     }
 
+    // The configure lambda is the Action<IStepConfiguration<TState>> argument.
+    //
+    // F1: scope the resilience walk to THIS configure lambda's own body. Walking
+    // raw DescendantNodes() would capture WithRetry/WithTimeout/Compensate calls from
+    // a NESTED lambda — e.g. OnLowConfidence(alt => alt.Then<Y>(c => c.WithTimeout(t)))
+    // — and wrongly attach Y's resilience to the parent step.
+
     /// <summary>
     /// Extracts per-step resilience configuration from a step's configure lambda, e.g.
     /// <c>Then&lt;TStep&gt;(step =&gt; step.WithRetry(3, TimeSpan.FromSeconds(5)).WithTimeout(...)
@@ -1987,7 +2059,6 @@ internal static class StepExtractor
 
         foreach (var arg in arguments.Value)
         {
-            // The configure lambda is the Action<IStepConfiguration<TState>> argument.
             if (arg.Expression is not LambdaExpressionSyntax configureLambda)
             {
                 continue;
@@ -2009,10 +2080,6 @@ internal static class StepExtractor
                 continue;
             }
 
-            // F1: scope the resilience walk to THIS configure lambda's own body. Walking
-            // raw DescendantNodes() would capture WithRetry/WithTimeout/Compensate calls from
-            // a NESTED lambda — e.g. OnLowConfidence(alt => alt.Then<Y>(c => c.WithTimeout(t)))
-            // — and wrongly attach Y's resilience to the parent step.
             var configInvocations = InvocationChainWalker.CollectInvocationsInLambda(configureLambda);
 
             foreach (var configCall in configInvocations)
@@ -2060,6 +2127,10 @@ internal static class StepExtractor
         return (retry, timeout, compensation, confidence);
     }
 
+    // A malformed surrounding construct can leave an otherwise ordinary configure
+    // callback without a target type. Preserve the parser's error-tolerant behavior only
+    // when Roslyn has no competing method symbol at all; a resolved homonym never enters
+    // the Strategos configuration model.
     private static bool IsStepConfigurationCall(
         InvocationExpressionSyntax invocation,
         IParameterSymbol configureParameter,
@@ -2083,10 +2154,6 @@ internal static class StepExtractor
             return string.Equals(method.Name, methodName, StringComparison.Ordinal);
         }
 
-        // A malformed surrounding construct can leave an otherwise ordinary configure
-        // callback without a target type. Preserve the parser's error-tolerant behavior only
-        // when Roslyn has no competing method symbol at all; a resolved homonym never enters
-        // the Strategos configuration model.
         var symbolInfo = semanticModel.GetSymbolInfo(invocation);
         if (symbolInfo.Symbol is IMethodSymbol
             || symbolInfo.CandidateSymbols.OfType<IMethodSymbol>().Any())
@@ -2096,6 +2163,24 @@ internal static class StepExtractor
 
         return SyntaxHelper.IsMethodCall(invocation, methodName);
     }
+
+    // DR-8 / INV-5 (CompensateNotAStep): record whether the compensation type resolves to a
+    // type implementing IWorkflowStep<TState>. The DSL's generic constraint also
+    // rejects non-steps at the C# call site, but capturing the verdict lets the
+    // generator surface a clearer, suppressible diagnostic. Unresolved symbols are
+    // treated as valid (true) so the analyzer does not double-report on a type that
+    // simply could not be bound (the C# compiler reports that independently).
+    //
+    // Four authoring overloads share this call site, so the inverse-action argument and
+    // the inverse-deadline argument are located by SHAPE, not by fixed position:
+    //   Compensate<T>()                            -> no arguments
+    //   Compensate<T>(timeout)                      -> duration in position 0
+    //   Compensate<T>(inverseAction)                -> reference in position 0
+    //   Compensate<T>(inverseAction, timeout)       -> reference then duration
+    // A duration literal and a WorkflowActionReference construction are disjoint shapes,
+    // so probing position 0 for a duration first cannot misread a typed declaration.
+    //
+    // Compensate<T>(timeout): legacy (untyped) inverse identity plus a deadline.
 
     /// <summary>
     /// Resolves a <c>Compensate&lt;TCompensation&gt;(inverseAction)</c> call into a <see cref="CompensationModel"/>,
@@ -2116,23 +2201,9 @@ internal static class StepExtractor
             return null;
         }
 
-        // DR-8 / INV-5 (CompensateNotAStep): record whether the compensation type resolves to a
-        // type implementing IWorkflowStep<TState>. The DSL's generic constraint also
-        // rejects non-steps at the C# call site, but capturing the verdict lets the
-        // generator surface a clearer, suppressible diagnostic. Unresolved symbols are
-        // treated as valid (true) so the analyzer does not double-report on a type that
-        // simply could not be bound (the C# compiler reports that independently).
         var symbol = semanticModel.GetSymbolInfo(typeArgument).Symbol as INamedTypeSymbol;
         var isRegisteredStep = symbol is null || ImplementsWorkflowStep(symbol);
 
-        // Four authoring overloads share this call site, so the inverse-action argument and
-        // the inverse-deadline argument are located by SHAPE, not by fixed position:
-        //   Compensate<T>()                            -> no arguments
-        //   Compensate<T>(timeout)                      -> duration in position 0
-        //   Compensate<T>(inverseAction)                -> reference in position 0
-        //   Compensate<T>(inverseAction, timeout)       -> reference then duration
-        // A duration literal and a WorkflowActionReference construction are disjoint shapes,
-        // so probing position 0 for a duration first cannot misread a typed declaration.
         var arguments = compensateInvocation.ArgumentList.Arguments;
         var firstExpression = arguments.Count > 0 ? arguments[0].Expression : null;
 
@@ -2146,7 +2217,6 @@ internal static class StepExtractor
 
         if (ResilienceParser.TryGetTimeSpanArgument(firstExpression, out var timeoutOnly))
         {
-            // Compensate<T>(timeout): legacy (untyped) inverse identity plus a deadline.
             return new CompensationModel(
                 compensationTypeName,
                 IsRegisteredStep: isRegisteredStep,
@@ -2205,6 +2275,9 @@ internal static class StepExtractor
                 StringComparison.Ordinal);
     }
 
+    // The confidence gate routes to the FIRST handler step; retain it (and its simple
+    // name) for back-compat with the saga routing surface.
+
     /// <summary>
     /// Folds a <c>RequireConfidence(double)</c> or <c>OnLowConfidence(alt =&gt; alt.Then&lt;THandler&gt;())</c>
     /// call into the accumulating <see cref="ConfidenceModel"/>.
@@ -2242,8 +2315,6 @@ internal static class StepExtractor
             {
                 handlerChain = extracted;
 
-                // The confidence gate routes to the FIRST handler step; retain it (and its simple
-                // name) for back-compat with the saga routing surface.
                 handlerStep = extracted.Steps[0];
                 handlerId = extracted.Steps[0].StepName;
             }
@@ -2251,6 +2322,19 @@ internal static class StepExtractor
 
         return new ConfidenceModel(threshold, handlerId, handlerStep, handlerChain);
     }
+
+    // Collect every Then<THandler>() call inside the handler lambda, in source order. A
+    // fluent chain "alt.Then<A>().Then<B>()" nests A's invocation INSIDE B's (B is the outer
+    // invocation whose receiver is the A invocation), and BOTH spans START at the leftmost
+    // token ("alt"), so ordering by SpanStart is ambiguous. The inner (earlier-declared)
+    // invocation has the smaller Span.End, so ordering by Span.End yields declaration order
+    // (A before B). Nested configure/OnLowConfidence lambdas on a handler step would surface
+    // phantom Then calls, but the confidence handler DSL does not nest those today; we still
+    // scope to the lambda body only.
+    //
+    // Exit semantics (Task 4.2): the handler REJOINS the main flow only when it explicitly
+    // declares .RejoinMainFlow(); otherwise it TERMINATES (back-compat default, preserving the
+    // single-step terminating handler shipped in DR-5).
 
     /// <summary>
     /// Extracts the ordered <c>OnLowConfidence</c> handler chain (G-4 / #139) — every
@@ -2272,14 +2356,6 @@ internal static class StepExtractor
             return null;
         }
 
-        // Collect every Then<THandler>() call inside the handler lambda, in source order. A
-        // fluent chain "alt.Then<A>().Then<B>()" nests A's invocation INSIDE B's (B is the outer
-        // invocation whose receiver is the A invocation), and BOTH spans START at the leftmost
-        // token ("alt"), so ordering by SpanStart is ambiguous. The inner (earlier-declared)
-        // invocation has the smaller Span.End, so ordering by Span.End yields declaration order
-        // (A before B). Nested configure/OnLowConfidence lambdas on a handler step would surface
-        // phantom Then calls, but the confidence handler DSL does not nest those today; we still
-        // scope to the lambda body only.
         var thenCalls = handlerLambda
             .DescendantNodes()
             .OfType<InvocationExpressionSyntax>()
@@ -2308,9 +2384,6 @@ internal static class StepExtractor
             return null;
         }
 
-        // Exit semantics (Task 4.2): the handler REJOINS the main flow only when it explicitly
-        // declares .RejoinMainFlow(); otherwise it TERMINATES (back-compat default, preserving the
-        // single-step terminating handler shipped in DR-5).
         var rejoinsMainFlow = handlerLambda
             .DescendantNodes()
             .OfType<InvocationExpressionSyntax>()
@@ -2319,12 +2392,12 @@ internal static class StepExtractor
         return new LowConfidenceHandlerChainModel(steps, rejoinsMainFlow);
     }
 
+    // Unary minus over a numeric literal (e.g. RequireConfidence(-0.1)) — recognized so a
+    // negative (out-of-range) threshold reaches the IR and trips the out-of-range diagnostic.
     private static bool TryGetDoubleLiteral(ExpressionSyntax expression, out double value)
     {
         value = 0;
 
-        // Unary minus over a numeric literal (e.g. RequireConfidence(-0.1)) — recognized so a
-        // negative (out-of-range) threshold reaches the IR and trips the out-of-range diagnostic.
         if (expression is PrefixUnaryExpressionSyntax unary
             && unary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.UnaryMinusExpression)
             && TryGetDoubleLiteral(unary.Operand, out var operand))

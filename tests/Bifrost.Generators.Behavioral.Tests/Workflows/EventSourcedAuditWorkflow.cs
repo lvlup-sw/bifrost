@@ -79,14 +79,15 @@ public sealed record EventSourcedAuditState : IEventSourcedState<EventSourcedAud
     public EventSourcedAuditState Apply(EventSourcedHappyFinishStepCompleted evt) =>
         this with { StepCount = this.StepCount + 1 };
 
+    // The saga's in-memory fold (INV-1): count every step-completed event.
+    // Unrecognized events (Started, audit events) pass through unchanged —
+    // they are observational, not state-bearing.
+
     /// <inheritdoc />
     public EventSourcedAuditState ApplyEvent(IProgressEvent evt)
     {
         ArgumentNullException.ThrowIfNull(evt, nameof(evt));
 
-        // The saga's in-memory fold (INV-1): count every step-completed event.
-        // Unrecognized events (Started, audit events) pass through unchanged —
-        // they are observational, not state-bearing.
         return evt switch
         {
             EventSourcedHappyStepCompleted => this with { StepCount = this.StepCount + 1 },

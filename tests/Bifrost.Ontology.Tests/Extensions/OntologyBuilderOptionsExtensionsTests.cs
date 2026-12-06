@@ -34,10 +34,10 @@ public class OntologyBuilderOptionsExtensionsTests
         await Assert.That(resolved[0]).IsTypeOf<DiTestOntologySource>();
     }
 
+    // Transient lifetime contract — each resolution is a fresh instance.
     [Test]
     public async Task AddSource_ResolvedTwice_YieldsDistinctInstances()
     {
-        // Transient lifetime contract — each resolution is a fresh instance.
         var services = new ServiceCollection();
 
         services.AddOntology(opts =>
@@ -53,11 +53,11 @@ public class OntologyBuilderOptionsExtensionsTests
         await Assert.That(first).IsNotSameReferenceAs(second);
     }
 
+    // AddSource<T> must accumulate registrations — registering two
+    // distinct source types both surface in IEnumerable<IOntologySource>.
     [Test]
     public async Task AddSource_MultipleSources_AllRegistered()
     {
-        // AddSource<T> must accumulate registrations — registering two
-        // distinct source types both surface in IEnumerable<IOntologySource>.
         var services = new ServiceCollection();
 
         services.AddOntology(opts =>

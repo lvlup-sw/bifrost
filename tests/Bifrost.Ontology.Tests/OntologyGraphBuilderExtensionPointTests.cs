@@ -90,13 +90,13 @@ public class OntologyGraphBuilderExtensionPointTests
             .IsEqualTo("KnowledgeInformsStrategy");
     }
 
+    // The knowledge domain's ExtTestNote implements ITestKnowledgeSource
+    // The trading domain's extension point requires ITestKnowledgeSource
+    // Since the cross-domain link resolves from ExtTestNote (which does implement),
+    // this should match and NOT produce a warning
     [Test]
     public async Task ExtensionPointMatching_InterfaceConstraintUnsatisfied_AddsWarning()
     {
-        // The knowledge domain's ExtTestNote implements ITestKnowledgeSource
-        // The trading domain's extension point requires ITestKnowledgeSource
-        // Since the cross-domain link resolves from ExtTestNote (which does implement),
-        // this should match and NOT produce a warning
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new ExtTestKnowledgeDomainOntology());
         graphBuilder.AddDomain(new ExtTestTradingDomainOntology());
@@ -123,10 +123,10 @@ public class OntologyGraphBuilderExtensionPointTests
         await Assert.That(graph.Warnings.Count).IsEqualTo(0);
     }
 
+    // Trading domain has extension point but no knowledge domain is registered
     [Test]
     public async Task ExtensionPointWithNoMatchingLinks_MatchedLinkNamesEmpty()
     {
-        // Trading domain has extension point but no knowledge domain is registered
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new ExtTestTradingDomainOntology());
 

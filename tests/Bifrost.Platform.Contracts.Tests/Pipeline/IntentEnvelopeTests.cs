@@ -56,6 +56,11 @@ public sealed class IntentEnvelopeTests
             .Because("ResponseMetaV1.DegradedReason must be { get; init; } (INV-7).");
     }
 
+    // BY NAME, not ordinal: each member serializes to its snake_case wire moniker
+    // and deserializes back to the same member regardless of declaration order.
+    //
+    // The exact snake_case wire values cross-product consumers match on.
+
     /// <summary>
     /// Asserts the <c>DegradedReason</c> closed enum (#64) carries the 8 canonical
     /// members and round-trips BY NAME (not ordinal): each snake_case wire moniker
@@ -87,8 +92,6 @@ public sealed class IntentEnvelopeTests
         await Assert.That(names.Length).IsEqualTo(canonical.Length)
             .Because("DegradedReason is the exact 8-member canonical set (no extras).");
 
-        // BY NAME, not ordinal: each member serializes to its snake_case wire moniker
-        // and deserializes back to the same member regardless of declaration order.
         foreach (var name in names)
         {
             var value = Enum.Parse(reason, name);
@@ -101,7 +104,6 @@ public sealed class IntentEnvelopeTests
                 .Because($"{name} must round-trip by name through JSON: {json}");
         }
 
-        // The exact snake_case wire values cross-product consumers match on.
         var modelTimeout = Enum.Parse(reason, "ModelTimeout");
         await Assert.That(JsonSerializer.Serialize(modelTimeout, reason, ContractsJson.Options))
             .IsEqualTo("\"model_timeout\"");
@@ -136,6 +138,10 @@ public sealed class IntentEnvelopeTests
         }
     }
 
+    // Spreads the base degraded seam.
+    //
+    // Merge-context fields.
+
     /// <summary>
     /// Asserts the <c>MergeQueueMetaV1</c> SMQ <c>_meta</c> block (#63) spreads the
     /// universal <c>ResponseMetaV1</c> base (carrying <c>Degraded</c> +
@@ -151,7 +157,6 @@ public sealed class IntentEnvelopeTests
         await Assert.That(meta!.IsSealed).IsTrue()
             .Because("MergeQueueMetaV1 must be a sealed record (INV-6).");
 
-        // Spreads the base degraded seam.
         var degraded = meta.GetProperty("Degraded");
         await Assert.That(degraded).IsNotNull()
             .Because("MergeQueueMetaV1 spreads ResponseMetaV1.Degraded.");
@@ -163,7 +168,6 @@ public sealed class IntentEnvelopeTests
         await Assert.That(Nullable.GetUnderlyingType(reason!.PropertyType)!.Name)
             .IsEqualTo("DegradedReason");
 
-        // Merge-context fields.
         foreach (var fieldName in new[] { "HeadSha", "BaseSha", "MergeGroupId", "EvaluatorTier" })
         {
             var field = meta.GetProperty(fieldName);

@@ -257,6 +257,11 @@ public sealed class MinimalJsonReaderTests
             .Throws<JsonParseException>();
     }
 
+    // 1,000,000 opening brackets: far past any depth guard, and deep enough that recursing one
+    // CLR frame per level (the pre-fix behavior) reliably overflows the ~1 MB thread stack — an
+    // UNCATCHABLE crash. The guard trips at its bound (a few hundred frames in), so this throws a
+    // CATCHABLE JsonParseException instead, fast, without ever building the deep structure.
+
     /// <summary>
     /// M1: deeply-nested input surfaces a CATCHABLE <see cref="JsonParseException"/> at the
     /// nesting-depth guard rather than recursing until an UNCATCHABLE
@@ -268,15 +273,14 @@ public sealed class MinimalJsonReaderTests
     [Test]
     public async Task Parse_DeeplyNestedInput_ThrowsJsonParseExceptionNotStackOverflow()
     {
-        // 1,000,000 opening brackets: far past any depth guard, and deep enough that recursing one
-        // CLR frame per level (the pre-fix behavior) reliably overflows the ~1 MB thread stack — an
-        // UNCATCHABLE crash. The guard trips at its bound (a few hundred frames in), so this throws a
-        // CATCHABLE JsonParseException instead, fast, without ever building the deep structure.
         var deeplyNested = new string('[', 1_000_000);
 
         await Assert.That(() => MinimalJsonReader.Parse(deeplyNested))
             .Throws<JsonParseException>();
     }
+
+    // 40 levels of nested arrays around a scalar — deeper than any real workflow document, still
+    // comfortably under the depth bound.
 
     /// <summary>
     /// M1 (negative control): a legitimately-nested document well within the depth bound still parses,
@@ -286,8 +290,6 @@ public sealed class MinimalJsonReaderTests
     [Test]
     public async Task Parse_ModeratelyNestedInput_ParsesWithoutError()
     {
-        // 40 levels of nested arrays around a scalar — deeper than any real workflow document, still
-        // comfortably under the depth bound.
         const int levels = 40;
         var doc = new string('[', levels) + "1" + new string(']', levels);
 

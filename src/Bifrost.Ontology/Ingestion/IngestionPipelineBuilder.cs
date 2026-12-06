@@ -119,6 +119,8 @@ public sealed class IngestionPipelineBuilder<T>
         return this;
     }
 
+    // When no chunker is set, use a default that returns the full text as a single chunk.
+
     /// <summary>
     /// Builds and returns the configured <see cref="IngestionPipeline{T}"/>.
     /// </summary>
@@ -141,7 +143,6 @@ public sealed class IngestionPipelineBuilder<T>
             throw new InvalidOperationException("WriteTo(IObjectSetWriter) must be called before Build().");
         }
 
-        // When no chunker is set, use a default that returns the full text as a single chunk.
         var chunker = _chunker ?? new PassthroughChunker();
 
         return new IngestionPipeline<T>(chunker, _chunkOptions, _embedder, _mapper, _writer, _progress, _descriptorName);

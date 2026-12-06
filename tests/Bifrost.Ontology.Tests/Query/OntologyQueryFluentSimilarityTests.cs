@@ -39,10 +39,20 @@ public class OntologyQueryFluentSimilarityTests
         }
     }
 
+    // Arrange — fake embedding provider returning a deterministic query vector
+    //
+    // Seed 5 docs with distinct embeddings — closest to query [1,0,0] is doc-1.
+    //
+    // Build a minimal ontology so OntologyQueryService can resolve TestDoc by name.
+    //
+    // Act — execute the full fluent chain end-to-end
+    //
+    // Assert — wiring is correct: top-K honored, min-relevance honored, scores descending.
+    //
+    // The closest match (doc-1, exact embedding) must be the top hit.
     [Test]
     public async Task OntologyQuery_ExecutesFluentSimilarityChainViaInMemoryProvider()
     {
-        // Arrange — fake embedding provider returning a deterministic query vector
         var embedder = Substitute.For<IEmbeddingProvider>();
         embedder.Dimensions.Returns(3);
         embedder.EmbedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
@@ -50,14 +60,12 @@ public class OntologyQueryFluentSimilarityTests
 
         var provider = new InMemoryObjectSetProvider(embedder);
 
-        // Seed 5 docs with distinct embeddings — closest to query [1,0,0] is doc-1.
         provider.Seed(new TestDoc { Id = "doc-1", Content = "exact match", Embedding = [1f, 0f, 0f] }, "exact match");
         provider.Seed(new TestDoc { Id = "doc-2", Content = "near match", Embedding = [0.9f, 0.1f, 0f] }, "near match");
         provider.Seed(new TestDoc { Id = "doc-3", Content = "distant", Embedding = [0f, 1f, 0f] }, "distant");
         provider.Seed(new TestDoc { Id = "doc-4", Content = "very distant", Embedding = [0f, 0f, 1f] }, "very distant");
         provider.Seed(new TestDoc { Id = "doc-5", Content = "negated", Embedding = [-1f, 0f, 0f] }, "negated");
 
-        // Build a minimal ontology so OntologyQueryService can resolve TestDoc by name.
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new TestDocOntology());
         var ontology = graphBuilder.Build();
@@ -66,7 +74,6 @@ public class OntologyQueryFluentSimilarityTests
         var eventStream = Substitute.For<IEventStreamProvider>();
         var query = new OntologyQueryService(ontology, provider, dispatcher, eventStream);
 
-        // Act — execute the full fluent chain end-to-end
         var hits = await query
             .GetObjectSet<TestDoc>("TestDoc")
             .SimilarTo("test query")
@@ -74,7 +81,6 @@ public class OntologyQueryFluentSimilarityTests
             .Take(3)
             .ExecuteAsync(CancellationToken.None);
 
-        // Assert — wiring is correct: top-K honored, min-relevance honored, scores descending.
         await Assert.That(hits.Items.Count).IsLessThanOrEqualTo(3);
         await Assert.That(hits.Scores.All(s => s >= 0.5)).IsTrue();
         for (var i = 1; i < hits.Scores.Count; i++)
@@ -82,7 +88,6 @@ public class OntologyQueryFluentSimilarityTests
             await Assert.That(hits.Scores[i]).IsLessThanOrEqualTo(hits.Scores[i - 1]);
         }
 
-        // The closest match (doc-1, exact embedding) must be the top hit.
         await Assert.That(hits.Items.Count).IsGreaterThan(0);
         await Assert.That(hits.Items[0].Id).IsEqualTo("doc-1");
     }
@@ -120,13 +125,13 @@ public class OntologyQueryFluentSimilarityTests
     {
         public override string DomainName => "multi-reg-test";
 
+        // Two descriptor registrations of the same leaf CLR type. No links
+        // are declared on either registration — multi-registered types
+        // cannot participate in structural links under AONT041, and this
+        // test intentionally models the Basileus happy path (a content
+        // carrier type partitioned across logical collections).
         protected override void Define(IOntologyBuilder builder)
         {
-            // Two descriptor registrations of the same leaf CLR type. No links
-            // are declared on either registration — multi-registered types
-            // cannot participate in structural links under AONT041, and this
-            // test intentionally models the Basileus happy path (a content
-            // carrier type partitioned across logical collections).
             builder.Object<SemanticDocument>("trading_documents", obj =>
             {
                 obj.Key(d => d.Id);
@@ -141,19 +146,43 @@ public class OntologyQueryFluentSimilarityTests
         }
     }
 
+    // Arrange — build an ontology with SemanticDocument registered twice
+    // under distinct descriptor names in the same domain.
+    //
+    // Use the InMemory provider with no embedding provider — scoring
+    // falls back to keyword matching, and with MinRelevance(0.0) every
+    // item in the queried partition passes the filter. The assertion is
+    // about partition isolation, not ranking quality.
+    //
+    // Write path — seed each partition through the explicit-name
+    // StoreAsync overload. If the writer still reached for typeof(T).Name
+    // instead of descriptorName, all four items would collide on a single
+    // "SemanticDocument" partition and the isolation assertions below
+    // would fail with 4-item bleed-through.
+    //
+    // Act — execute the full fluent similarity chain for the trading
+    // partition. The whole chain (GetObjectSet → SimilarTo →
+    // WithMinRelevance → Take → ExecuteAsync) must thread the descriptor
+    // name from the ObjectSet root through the SimilarityExpression into
+    // the provider's partition lookup.
+    //
+    // Assert — only items seeded under trading_documents are returned.
+    //
+    // Act — execute the chain for the knowledge partition with a distinct
+    // query. The same service instance must dispatch to a different
+    // partition based solely on the descriptor name passed to GetObjectSet.
+    //
+    // Assert — only items seeded under knowledge_documents are returned.
+    //
+    // Assert — the public reverse-index API surfaces both registrations
+    // in registration order (Track D3).
     [Test]
     public async Task EndToEnd_MultiRegistration_FluentSimilarityChain_IsolatesByDescriptorName()
     {
-        // Arrange — build an ontology with SemanticDocument registered twice
-        // under distinct descriptor names in the same domain.
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new MultiRegistrationTestDomain());
         var ontology = graphBuilder.Build();
 
-        // Use the InMemory provider with no embedding provider — scoring
-        // falls back to keyword matching, and with MinRelevance(0.0) every
-        // item in the queried partition passes the filter. The assertion is
-        // about partition isolation, not ranking quality.
         var provider = new InMemoryObjectSetProvider();
 
         var dispatcher = Substitute.For<IActionDispatcher>();
@@ -165,22 +194,12 @@ public class OntologyQueryFluentSimilarityTests
         var knowledgeDoc1 = new SemanticDocument { Id = "k-1", Content = "how authentication works" };
         var knowledgeDoc2 = new SemanticDocument { Id = "k-2", Content = "kubernetes pod lifecycle" };
 
-        // Write path — seed each partition through the explicit-name
-        // StoreAsync overload. If the writer still reached for typeof(T).Name
-        // instead of descriptorName, all four items would collide on a single
-        // "SemanticDocument" partition and the isolation assertions below
-        // would fail with 4-item bleed-through.
         IObjectSetWriter writer = provider;
         await writer.StoreAsync("trading_documents", tradingDoc1);
         await writer.StoreAsync("trading_documents", tradingDoc2);
         await writer.StoreAsync("knowledge_documents", knowledgeDoc1);
         await writer.StoreAsync("knowledge_documents", knowledgeDoc2);
 
-        // Act — execute the full fluent similarity chain for the trading
-        // partition. The whole chain (GetObjectSet → SimilarTo →
-        // WithMinRelevance → Take → ExecuteAsync) must thread the descriptor
-        // name from the ObjectSet root through the SimilarityExpression into
-        // the provider's partition lookup.
         var tradingResults = await query
             .GetObjectSet<SemanticDocument>("trading_documents")
             .SimilarTo("market data")
@@ -188,7 +207,6 @@ public class OntologyQueryFluentSimilarityTests
             .Take(10)
             .ExecuteAsync();
 
-        // Assert — only items seeded under trading_documents are returned.
         var tradingContent = tradingResults.Items.Select(d => d.Content).ToList();
         await Assert.That(tradingResults.Items).HasCount().EqualTo(2);
         await Assert.That(tradingContent).Contains("market data for AAPL");
@@ -196,9 +214,6 @@ public class OntologyQueryFluentSimilarityTests
         await Assert.That(tradingContent).DoesNotContain("how authentication works");
         await Assert.That(tradingContent).DoesNotContain("kubernetes pod lifecycle");
 
-        // Act — execute the chain for the knowledge partition with a distinct
-        // query. The same service instance must dispatch to a different
-        // partition based solely on the descriptor name passed to GetObjectSet.
         var knowledgeResults = await query
             .GetObjectSet<SemanticDocument>("knowledge_documents")
             .SimilarTo("auth flow")
@@ -206,7 +221,6 @@ public class OntologyQueryFluentSimilarityTests
             .Take(10)
             .ExecuteAsync();
 
-        // Assert — only items seeded under knowledge_documents are returned.
         var knowledgeContent = knowledgeResults.Items.Select(d => d.Content).ToList();
         await Assert.That(knowledgeResults.Items).HasCount().EqualTo(2);
         await Assert.That(knowledgeContent).Contains("how authentication works");
@@ -214,8 +228,6 @@ public class OntologyQueryFluentSimilarityTests
         await Assert.That(knowledgeContent).DoesNotContain("market data for AAPL");
         await Assert.That(knowledgeContent).DoesNotContain("bond yields");
 
-        // Assert — the public reverse-index API surfaces both registrations
-        // in registration order (Track D3).
         var allNames = query.GetObjectTypeNames<SemanticDocument>();
         await Assert.That(allNames).HasCount().EqualTo(2);
         await Assert.That(allNames).Contains("trading_documents");
@@ -224,15 +236,15 @@ public class OntologyQueryFluentSimilarityTests
 
     // ---- G1 optional extras ----
 
+    // Mirror of the G1 test but exercising the non-similarity materialization
+    // path (ObjectSet<T>.ExecuteAsync → provider.ExecuteAsync) — confirms
+    // that plain read dispatch respects the descriptor name too, not only
+    // the similarity path. Guards against a regression that re-introduces
+    // typeof(T).Name lookup on the Execute path while leaving similarity
+    // correct.
     [Test]
     public async Task EndToEnd_MultiRegistration_NonSimilarityExecute_IsolatesByDescriptorName()
     {
-        // Mirror of the G1 test but exercising the non-similarity materialization
-        // path (ObjectSet<T>.ExecuteAsync → provider.ExecuteAsync) — confirms
-        // that plain read dispatch respects the descriptor name too, not only
-        // the similarity path. Guards against a regression that re-introduces
-        // typeof(T).Name lookup on the Execute path while leaving similarity
-        // correct.
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new MultiRegistrationTestDomain());
         var ontology = graphBuilder.Build();
@@ -264,13 +276,19 @@ public class OntologyQueryFluentSimilarityTests
         await Assert.That(knowledgeResult.Items.Select(d => d.Id)).Contains("k-1");
     }
 
+    // Exercises the end-to-end ingestion pipeline with an explicit
+    // descriptor name (Track F6). The pipeline must dispatch its batch
+    // write through the explicit-name StoreBatchAsync overload so the
+    // seeded chunks land in the named partition, not under typeof(T).Name.
+    //
+    // Deterministic fake embedder — IngestionPipeline requires an
+    // embedding provider to Build(); content correctness is asserted
+    // by the downstream ObjectSet read, not by embedding fidelity.
+    //
+    // Both chunks should land in trading_documents only.
     [Test]
     public async Task EndToEnd_MultiRegistration_IngestionPipeline_WritesToCorrectPartition()
     {
-        // Exercises the end-to-end ingestion pipeline with an explicit
-        // descriptor name (Track F6). The pipeline must dispatch its batch
-        // write through the explicit-name StoreBatchAsync overload so the
-        // seeded chunks land in the named partition, not under typeof(T).Name.
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new MultiRegistrationTestDomain());
         var ontology = graphBuilder.Build();
@@ -280,9 +298,6 @@ public class OntologyQueryFluentSimilarityTests
         var eventStream = Substitute.For<IEventStreamProvider>();
         var query = new OntologyQueryService(ontology, provider, dispatcher, eventStream);
 
-        // Deterministic fake embedder — IngestionPipeline requires an
-        // embedding provider to Build(); content correctness is asserted
-        // by the downstream ObjectSet read, not by embedding fidelity.
         var embedder = Substitute.For<IEmbeddingProvider>();
         embedder.Dimensions.Returns(3);
         embedder.EmbedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
@@ -308,7 +323,6 @@ public class OntologyQueryFluentSimilarityTests
 
         await pipeline.ExecuteAsync(new[] { "AAPL spot price", "bond yield curve" });
 
-        // Both chunks should land in trading_documents only.
         var tradingResult = await query
             .GetObjectSet<SemanticDocument>("trading_documents")
             .ExecuteAsync();

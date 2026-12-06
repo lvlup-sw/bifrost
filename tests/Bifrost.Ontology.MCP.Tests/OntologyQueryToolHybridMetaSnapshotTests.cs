@@ -21,11 +21,11 @@ public sealed class OntologyQueryToolHybridMetaSnapshotTests
     private IObjectSetProvider _objectSetProvider = null!;
     private IEventStreamProvider _eventStreamProvider = null!;
 
+    // Reset the process-wide warn-once latch (issue #78 item 4) so the
+    // no-provider snapshot does not consume the warning another suite asserts on.
     [Before(Test)]
     public void Setup()
     {
-        // Reset the process-wide warn-once latch (issue #78 item 4) so the
-        // no-provider snapshot does not consume the warning another suite asserts on.
         HybridQueryCoordinator.ResetWarnOnceLatch();
         _graph = TestOntologyGraphFactory.CreateTradingGraph();
         _objectSetProvider = Substitute.For<IObjectSetProvider>();

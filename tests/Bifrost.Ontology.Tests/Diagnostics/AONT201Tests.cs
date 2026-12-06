@@ -42,14 +42,16 @@ public class AONT201Tests
         }
     }
 
+    // Ingested descriptor with the SAME name + domain but missing the
+    // hand-declared "Quantity" property; after MergeTwo the merged
+    // descriptor carries "Symbol" (ingested-present, will land in hand
+    // anyway) and "Quantity" (hand-only) — Quantity is hand-only and
+    // hence "missing on the ingested side": AONT201.
+    //
+    // Hint about Pass-6b rename matcher (DR-7 AC3).
     [Test]
     public async Task Build_HandDeclaresPropertyMissingFromIngested_AONT201Error()
     {
-        // Ingested descriptor with the SAME name + domain but missing the
-        // hand-declared "Quantity" property; after MergeTwo the merged
-        // descriptor carries "Symbol" (ingested-present, will land in hand
-        // anyway) and "Quantity" (hand-only) — Quantity is hand-only and
-        // hence "missing on the ingested side": AONT201.
         var ingested = new ObjectTypeDescriptor
         {
             Name = "Position",
@@ -94,15 +96,17 @@ public class AONT201Tests
         var aont201 = caught!.Diagnostics.FirstOrDefault(d => d.Id == "AONT201");
         await Assert.That(aont201).IsNotNull();
         await Assert.That(aont201!.Message).Contains("Quantity");
-        // Hint about Pass-6b rename matcher (DR-7 AC3).
         await Assert.That(aont201.Message).Contains("Pass-6b rename matcher");
     }
 
+    // Ingested side carries BOTH hand-declared properties — no
+    // AONT201 should fire.
+    //
+    // No AONT201 should appear in NonFatalDiagnostics either — the
+    // hand property is fully accounted for on the ingested side.
     [Test]
     public async Task Build_HandDeclaresPropertyPresentInIngested_NoAONT201()
     {
-        // Ingested side carries BOTH hand-declared properties — no
-        // AONT201 should fire.
         var ingested = new ObjectTypeDescriptor
         {
             Name = "Position",
@@ -135,8 +139,6 @@ public class AONT201Tests
             .AddSources(new IOntologySource[] { source })
             .Build();
 
-        // No AONT201 should appear in NonFatalDiagnostics either — the
-        // hand property is fully accounted for on the ingested side.
         await Assert.That(graph.NonFatalDiagnostics.Any(d => d.Id == "AONT201"))
             .IsFalse();
     }

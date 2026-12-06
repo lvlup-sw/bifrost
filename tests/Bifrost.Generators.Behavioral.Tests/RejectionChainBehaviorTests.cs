@@ -51,6 +51,17 @@ public sealed class RejectionChainBehaviorTests
         this.host = host;
     }
 
+    // The checkpoint really was reached and refused: without this a run that never
+    // paused for a decision would satisfy every other assertion here.
+    //
+    // Exact per-step counts, never a whole-log total: a workflow that fails to
+    // terminate outlives the test that started it and keeps incrementing the shared
+    // log, so a total is not a stable oracle.
+    //
+    // The discriminating assertion. Nothing dispatches the chain's SECOND step but the
+    // completed handler of the step before it, so this count is zero exactly when that
+    // handler completed the saga instead of chaining.
+
     /// <summary>
     /// The rejected route walks the whole chain: the checkpoint is refused, both rejection
     /// steps run once each in declaration order, and the saga completes.
@@ -70,23 +81,15 @@ public sealed class RejectionChainBehaviorTests
                 "the rejection chain declares Complete(), so walking it to the end must complete "
                 + $"the saga — {outcome.Diagnostic}");
 
-        // The checkpoint really was reached and refused: without this a run that never
-        // paused for a decision would satisfy every other assertion here.
         await Assert.That(
                 this.host.Invocations.CountFor(PurchasingManagerApprovalDecisionHandler.ApprovalRequested))
             .IsEqualTo(1)
             .Because("the saga must ask for a decision exactly once before taking the rejection route");
 
-        // Exact per-step counts, never a whole-log total: a workflow that fails to
-        // terminate outlives the test that started it and keeps incrementing the shared
-        // log, so a total is not a stable oracle.
         await Assert.That(this.host.Invocations.CountFor(nameof(RecordRequisitionRejection)))
             .IsEqualTo(1)
             .Because("the approval component dispatches the chain's first step on a rejected decision");
 
-        // The discriminating assertion. Nothing dispatches the chain's SECOND step but the
-        // completed handler of the step before it, so this count is zero exactly when that
-        // handler completed the saga instead of chaining.
         await Assert.That(this.host.Invocations.CountFor(nameof(NotifyRequisitionOriginator)))
             .IsEqualTo(1)
             .Because(

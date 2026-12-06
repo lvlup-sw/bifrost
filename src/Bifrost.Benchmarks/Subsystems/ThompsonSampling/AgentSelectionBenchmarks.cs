@@ -44,22 +44,26 @@ public class AgentSelectionBenchmarks
     [Params(5, 25, 100)]
     public int CandidateCount { get; set; }
 
+    // Create a populated belief store with beliefs for all agents
+    //
+    // Create selector with a fixed seed for reproducible benchmarks
+    //
+    // Create agent IDs
+    //
+    // Create the selection context
+
     /// <summary>
     /// Sets up the benchmark by creating the selector with a populated belief store.
     /// </summary>
     [GlobalSetup]
     public void Setup()
     {
-        // Create a populated belief store with beliefs for all agents
         var beliefStore = TestAgents.CreatePopulatedBeliefStore(CandidateCount, categoriesPerAgent: 5);
 
-        // Create selector with a fixed seed for reproducible benchmarks
         _selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
 
-        // Create agent IDs
         _agentIds = TestAgents.CreateAgentIds(CandidateCount);
 
-        // Create the selection context
         _context = new AgentSelectionContext
         {
             WorkflowId = Guid.NewGuid(),

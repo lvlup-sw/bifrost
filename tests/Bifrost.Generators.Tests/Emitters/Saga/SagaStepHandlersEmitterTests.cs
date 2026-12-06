@@ -25,20 +25,26 @@ public class SagaStepHandlersEmitterTests
     // Section A: Guard Clause Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Emit throws ArgumentNullException when StringBuilder is null.
     /// </summary>
     [Test]
     public async Task Emit_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
         var model = CreateMinimalModel();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(null!, model))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Emit throws ArgumentNullException when model is null.
@@ -46,11 +52,9 @@ public class SagaStepHandlersEmitterTests
     [Test]
     public async Task Emit_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
         var sb = new StringBuilder();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(sb, null!))
             .Throws<ArgumentNullException>();
     }
@@ -59,16 +63,18 @@ public class SagaStepHandlersEmitterTests
     // Section B: Interface Implementation Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the class implements ISagaComponentEmitter.
     /// </summary>
     [Test]
     public async Task Class_ImplementsISagaComponentEmitter()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
 
-        // Assert
         await Assert.That(emitter is ISagaComponentEmitter).IsTrue();
     }
 
@@ -76,29 +82,34 @@ public class SagaStepHandlersEmitterTests
     // Section C: Linear Workflow Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Start handlers
+    //
+    // Completed event handlers
+
     /// <summary>
     /// Verifies that Emit emits start and completed handlers for each step.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_EmitsStartAndCompletedForEachStep()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel(stepNames: ["Analyze", "Process", "Complete"]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Start handlers
         await Assert.That(output).Contains("StartAnalyzeCommand");
         await Assert.That(output).Contains("StartProcessCommand");
         await Assert.That(output).Contains("StartCompleteCommand");
 
-        // Completed event handlers
         await Assert.That(output).Contains("AnalyzeCompleted");
         await Assert.That(output).Contains("ProcessCompleted");
         await Assert.That(output).Contains("CompleteCompleted");
@@ -145,32 +156,43 @@ public class SagaStepHandlersEmitterTests
         await Assert.That(output).DoesNotContain("ExecuteAnalyzeStepWorkerCommand");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Start handler should come before completed for the same step
+    //
+    // First step handlers should come before second step handlers
+
     /// <summary>
     /// Verifies that Emit emits handlers in the correct order (Start before Completed for each step).
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_EmitsHandlersInStepOrder()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel(stepNames: ["First", "Second"]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Start handler should come before completed for the same step
         var startFirstIndex = output.IndexOf("StartFirstCommand", StringComparison.Ordinal);
         var completedFirstIndex = output.IndexOf("FirstCompleted", StringComparison.Ordinal);
         await Assert.That(startFirstIndex).IsLessThan(completedFirstIndex);
 
-        // First step handlers should come before second step handlers
         var startSecondIndex = output.IndexOf("StartSecondCommand", StringComparison.Ordinal);
         await Assert.That(completedFirstIndex).IsLessThan(startSecondIndex);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the last step handler calls MarkCompleted.
@@ -178,15 +200,12 @@ public class SagaStepHandlersEmitterTests
     [Test]
     public async Task Emit_LastStep_EmitsMarkCompletedHandler()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel(stepNames: ["FirstStep", "LastStep"]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).Contains("MarkCompleted();");
     }
@@ -195,13 +214,20 @@ public class SagaStepHandlersEmitterTests
     // Section D: Loop Handling Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Should contain loop-related condition check
+
     /// <summary>
     /// Verifies that Emit emits loop completed handler for last step in loop body.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithLoop_EmitsLoopCompletedHandlerForLastLoopStep()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
         var sb = new StringBuilder();
         var loop = LoopModel.Create(
@@ -219,13 +245,10 @@ public class SagaStepHandlersEmitterTests
             stepNames: ["Analyze", "Refine", "Complete"],
             loops: [loop]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Should contain loop-related condition check
         await Assert.That(output).Contains("ShouldExitRefinementLoop");
         await Assert.That(output).Contains("RefinementIterationCount");
     }
@@ -234,13 +257,20 @@ public class SagaStepHandlersEmitterTests
     // Section E: Branch Handling Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Should contain switch expression for routing
+
     /// <summary>
     /// Verifies that Emit emits routing handler after branch step.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithBranch_EmitsRoutingHandlerAfterBranchStep()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
         var sb = new StringBuilder();
         var branchCase = BranchCaseModel.Create(
@@ -261,16 +291,23 @@ public class SagaStepHandlersEmitterTests
             stepNames: ["Validate", "Approved_Process", "Complete"],
             branches: [branch]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Should contain switch expression for routing
         await Assert.That(output).Contains("State.Status switch");
         await Assert.That(output).Contains("OrderStatus.Approved");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Should contain handler for last branch step
+    //
+    // Should route to rejoin step
 
     /// <summary>
     /// Verifies that Emit emits path end handler for last step in branch path.
@@ -278,7 +315,6 @@ public class SagaStepHandlersEmitterTests
     [Test]
     public async Task Emit_WorkflowWithBranchPath_EmitsPathEndHandler()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
         var sb = new StringBuilder();
         var branchCase = BranchCaseModel.Create(
@@ -299,16 +335,12 @@ public class SagaStepHandlersEmitterTests
             stepNames: ["Validate", "Approved_Process", "Approved_Complete", "Finalize"],
             branches: [branch]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Should contain handler for last branch step
         await Assert.That(output).Contains("Approved_CompleteCompleted");
 
-        // Should route to rejoin step
         await Assert.That(output).Contains("StartFinalizeCommand");
     }
 
@@ -379,13 +411,18 @@ public class SagaStepHandlersEmitterTests
     // Section F: Validation Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit emits yield-based handler for step with validation.
     /// </summary>
     [Test]
     public async Task Emit_StepWithValidation_EmitsYieldBasedHandler()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
         var sb = new StringBuilder();
         var step = StepModel.Create(
@@ -397,10 +434,8 @@ public class SagaStepHandlersEmitterTests
             stepNames: ["Process", "Complete"],
             steps: [step]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).Contains("IEnumerable<object>");
         await Assert.That(output).Contains("yield return");
@@ -463,6 +498,15 @@ public class SagaStepHandlersEmitterTests
         }
     }
 
+    // Scan one: the workflow model's main-flow lookup, observed through the rejoin target
+    // of the low-confidence handler chain gated on the join step.
+    //
+    // Scan two: this emitter's handler context, observed through the terminal's completed
+    // handler. The terminal is followed only by the lowered handler step, so it has no
+    // successor and must complete the saga.
+    //
+    // Scan three: the approval resume, observed through the command it returns.
+
     /// <summary>
     /// All three successor scans resolve the same successor. Each is observed through what it
     /// actually produces, so re-introducing a private skip list in any of them turns this red.
@@ -480,17 +524,12 @@ public class SagaStepHandlersEmitterTests
             .IsEqualTo("ShipOrder")
             .Because("every entry between the join and the terminal is a fork-path step");
 
-        // Scan one: the workflow model's main-flow lookup, observed through the rejoin target
-        // of the low-confidence handler chain gated on the join step.
         var (_, _, rejoinStepName) = model.GetConfidenceHandlerChainRouting("ReviewAllocation");
 
         await Assert.That(rejoinStepName)
             .IsEqualTo(afterJoin)
             .Because("the model's main-flow lookup must agree with the shared classification");
 
-        // Scan two: this emitter's handler context, observed through the terminal's completed
-        // handler. The terminal is followed only by the lowered handler step, so it has no
-        // successor and must complete the saga.
         await Assert.That(classification.NextMainFlowStepNameAfter("ShipOrder")).IsNull();
 
         var shipOrder = CompletedHandlerBodyFor(EmitStepHandlers(model), "ShipOrder");
@@ -503,7 +542,6 @@ public class SagaStepHandlersEmitterTests
             .DoesNotContain("StartReviewAllocationCommand")
             .Because("a lowered handler step is never a main-flow successor");
 
-        // Scan three: the approval resume, observed through the command it returns.
         await Assert.That(EmitApprovalHandlers(model))
             .Contains($"Start{afterJoin}Command")
             .Because("the approval resume must agree with the shared classification");

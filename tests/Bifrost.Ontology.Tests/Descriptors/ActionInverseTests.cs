@@ -458,11 +458,11 @@ public sealed class ActionInverseTests
             .IsEquivalentTo([ActionResource.Property("alpha"), ActionResource.Property("zeta")]);
     }
 
+    // A requires y=0 and writes x; B writes y. Both inverse contracts prove in
+    // isolation and their frames are disjoint, but A^-1 still reads y.
     [Test]
     public async Task ParallelRollbackRejectsWriteReadInterferenceInBothDirections()
     {
-        // A requires y=0 and writes x; B writes y. Both inverse contracts prove in
-        // isolation and their frames are disjoint, but A^-1 still reads y.
         var actionA = ActionCalculus.DeriveRollbackPlan(
             ProvenPairWithRead("set-x", "restore-x", "x", "y"));
         var actionB = ActionCalculus.DeriveRollbackPlan(

@@ -56,6 +56,12 @@ internal sealed class NpgsqlRationaleEvaluator : IRationaleEvaluator
             : ReadFarNode(hop, traversal.SourceId);
     }
 
+    // QuoteIdentifier the {role}_id FK column to stay identifier-identical
+    // with the quoted DDL column (review M1).
+    //
+    // Escape single quotes so a key carrying an apostrophe cannot break (or
+    // inject into) the JSON-path string literal embedded in the SQL below.
+
     // Edge-view read-back: the reified association objects whose SOURCE endpoint
     // FK references the anchor source row's surrogate id.
     private IReadOnlyList<RationaleNode> ReadEdgeView(
@@ -63,14 +69,10 @@ internal sealed class NpgsqlRationaleEvaluator : IRationaleEvaluator
     {
         var sourceEndpoint = association.AssociationEndpoints
             .First(e => e.DescriptorName == sourceDescriptor);
-        // QuoteIdentifier the {role}_id FK column to stay identifier-identical
-        // with the quoted DDL column (review M1).
         var sourceColumn = SqlGenerator.QuoteIdentifier($"{TypeMapper.ToSnakeCase(sourceEndpoint.Role)}_id");
 
         var assocTable = TypeMapper.ToSnakeCase(association.Name);
         var sourceTable = TypeMapper.ToSnakeCase(sourceDescriptor);
-        // Escape single quotes so a key carrying an apostrophe cannot break (or
-        // inject into) the JSON-path string literal embedded in the SQL below.
         var sourceKey = ResolveKey(sourceDescriptor).Replace("'", "''");
 
         var sql =

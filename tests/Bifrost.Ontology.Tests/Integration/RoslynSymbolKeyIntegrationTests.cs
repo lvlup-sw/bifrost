@@ -58,6 +58,20 @@ public class RoslynSymbolKeyIntegrationTests
         }
         """;
 
+    // --- Arrange: compile a small C# snippet via Roslyn ---
+    //
+    // SymbolKey is internal in Roslyn; the public, mechanically-
+    // derived alternative is GetDocumentationCommentId() (cref ID).
+    // See type-doc remarks above for the rationale.
+    //
+    // --- Act: build an ObjectTypeDescriptor that carries the
+    // serialized symbol identity, push it through the source-drain
+    // path so it lands via OntologyBuilder.ApplyDelta in
+    // OntologyGraphBuilder.Build(). ---
+    //
+    // --- Assert: the descriptor reached the graph and its
+    // SymbolKey survived bit-for-bit. ---
+
     /// <summary>
     /// Verifies that the Roslyn-derived symbol identity put on an
     /// ingested <see cref="ObjectTypeDescriptor"/> survives the
@@ -69,7 +83,6 @@ public class RoslynSymbolKeyIntegrationTests
     [SkipIfRoslynIntegrationDisabled]
     public async Task RoslynSymbolKey_RoundTripThroughBuilder_PreservesIdentity()
     {
-        // --- Arrange: compile a small C# snippet via Roslyn ---
         var syntaxTree = CSharpSyntaxTree.ParseText(TradeOrderSource);
         var compilation = CSharpCompilation.Create(
             assemblyName: "RoslynSymbolKeyRoundTrip",
@@ -83,17 +96,10 @@ public class RoslynSymbolKeyIntegrationTests
         var symbol = compilation.GetTypeByMetadataName("Trading.Polyglot.TradeOrder");
         await Assert.That(symbol).IsNotNull();
 
-        // SymbolKey is internal in Roslyn; the public, mechanically-
-        // derived alternative is GetDocumentationCommentId() (cref ID).
-        // See type-doc remarks above for the rationale.
         var serializedSymbolKey = symbol!.GetDocumentationCommentId();
         await Assert.That(serializedSymbolKey).IsNotNull();
         await Assert.That(serializedSymbolKey!).IsNotEmpty();
 
-        // --- Act: build an ObjectTypeDescriptor that carries the
-        // serialized symbol identity, push it through the source-drain
-        // path so it lands via OntologyBuilder.ApplyDelta in
-        // OntologyGraphBuilder.Build(). ---
         var descriptor = new ObjectTypeDescriptor
         {
             Name = "TradeOrder",
@@ -122,8 +128,6 @@ public class RoslynSymbolKeyIntegrationTests
             .AddSources(new IOntologySource[] { source })
             .Build();
 
-        // --- Assert: the descriptor reached the graph and its
-        // SymbolKey survived bit-for-bit. ---
         var landed = graph.ObjectTypes.FirstOrDefault(
             ot => ot.DomainName == "Trading" && ot.Name == "TradeOrder");
 

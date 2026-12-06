@@ -46,6 +46,13 @@ public sealed class HostFixtureTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase: MarkCompleted() removed the
+    // persisted saga document, which the host observes as completion.
+    //
+    // Each instrumented step ran exactly once.
+    //
+    // Total step invocations across the run is exactly two (no replays).
+
     /// <summary>
     /// Starts the generated happy-path workflow saga and awaits completion,
     /// asserting that every step ran exactly once and the saga reached its
@@ -64,15 +71,11 @@ public sealed class HostFixtureTests
 
         var completed = await this.host.RunWorkflowAsync(workflowId, startCommand);
 
-        // The saga reached its terminal phase: MarkCompleted() removed the
-        // persisted saga document, which the host observes as completion.
         await Assert.That(completed).IsTrue();
 
-        // Each instrumented step ran exactly once.
         await Assert.That(this.host.Invocations.CountFor(nameof(RecordFirstStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(RecordSecondStep))).IsEqualTo(1);
 
-        // Total step invocations across the run is exactly two (no replays).
         await Assert.That(this.host.Invocations.TotalCount).IsEqualTo(2);
     }
 }

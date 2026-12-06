@@ -43,6 +43,9 @@ internal sealed class FakeAgentIdentityAccessor : IAgentIdentityAccessor
     /// <inheritdoc/>
     public AgentIdentity? CurrentAgent => this.TryGet(StrategosHeaders.AgentIdentity, v => new AgentIdentity(v));
 
+    // DR-5: invalid header value must not crash the accessor — silently
+    // degrade so projections, debuggers, and hosted-service inspection
+    // paths can continue.
     private T? TryGet<T>(string headerKey, Func<string, T> factory)
         where T : class
     {
@@ -62,9 +65,6 @@ internal sealed class FakeAgentIdentityAccessor : IAgentIdentityAccessor
         }
         catch (ArgumentException)
         {
-            // DR-5: invalid header value must not crash the accessor — silently
-            // degrade so projections, debuggers, and hosted-service inspection
-            // paths can continue.
             return null;
         }
     }

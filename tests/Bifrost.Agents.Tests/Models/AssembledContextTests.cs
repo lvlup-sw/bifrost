@@ -16,18 +16,24 @@ public class AssembledContextTests
     // A. Empty Context Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Empty has no segments.
     /// </summary>
     [Test]
     public async Task AssembledContext_Empty_HasNoSegments()
     {
-        // Arrange & Act
         var context = AssembledContext.Empty;
 
-        // Assert
         await Assert.That(context.Segments).HasCount(0);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Empty IsEmpty returns true.
@@ -35,10 +41,8 @@ public class AssembledContextTests
     [Test]
     public async Task AssembledContext_Empty_IsEmptyReturnsTrue()
     {
-        // Arrange & Act
         var context = AssembledContext.Empty;
 
-        // Assert
         await Assert.That(context.IsEmpty).IsTrue();
     }
 
@@ -46,27 +50,36 @@ public class AssembledContextTests
     // B. Context with Segments Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that context with segments stores them correctly.
     /// </summary>
     [Test]
     public async Task AssembledContext_WithSegments_StoresSegments()
     {
-        // Arrange
         var segments = new List<ContextSegment>
         {
             new LiteralContextSegment("First segment"),
             new StateContextSegment("field", "value"),
         };
 
-        // Act
         var context = new AssembledContext(segments);
 
-        // Assert
         await Assert.That(context.Segments).HasCount(2);
         await Assert.That(context.Segments[0]).IsTypeOf<LiteralContextSegment>();
         await Assert.That(context.Segments[1]).IsTypeOf<StateContextSegment>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that context with segments IsEmpty returns false.
@@ -74,16 +87,13 @@ public class AssembledContextTests
     [Test]
     public async Task AssembledContext_WithSegments_IsEmptyReturnsFalse()
     {
-        // Arrange
         var segments = new List<ContextSegment>
         {
             new LiteralContextSegment("Content"),
         };
 
-        // Act
         var context = new AssembledContext(segments);
 
-        // Assert
         await Assert.That(context.IsEmpty).IsFalse();
     }
 
@@ -91,13 +101,18 @@ public class AssembledContextTests
     // C. ToPromptString Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ToPromptString joins segments with double newlines.
     /// </summary>
     [Test]
     public async Task AssembledContext_ToPromptString_JoinsSegmentsWithNewlines()
     {
-        // Arrange
         var segments = new List<ContextSegment>
         {
             new LiteralContextSegment("First segment content"),
@@ -106,15 +121,19 @@ public class AssembledContextTests
         };
         var context = new AssembledContext(segments);
 
-        // Act
         var result = context.ToPromptString();
 
-        // Assert
         await Assert.That(result).Contains("First segment content");
         await Assert.That(result).Contains("value content");
         await Assert.That(result).Contains("Third segment content");
         await Assert.That(result).Contains("\n\n");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ToPromptString on empty context returns empty string.
@@ -122,15 +141,18 @@ public class AssembledContextTests
     [Test]
     public async Task AssembledContext_ToPromptString_EmptyContextReturnsEmpty()
     {
-        // Arrange
         var context = AssembledContext.Empty;
 
-        // Act
         var result = context.ToPromptString();
 
-        // Assert
         await Assert.That(result).IsEqualTo(string.Empty);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that segments are returned in order.
@@ -138,7 +160,6 @@ public class AssembledContextTests
     [Test]
     public async Task AssembledContext_ToPromptString_PreservesOrder()
     {
-        // Arrange
         var segments = new List<ContextSegment>
         {
             new LiteralContextSegment("AAA"),
@@ -147,10 +168,8 @@ public class AssembledContextTests
         };
         var context = new AssembledContext(segments);
 
-        // Act
         var result = context.ToPromptString();
 
-        // Assert
         var aIndex = result.IndexOf("AAA", StringComparison.Ordinal);
         var bIndex = result.IndexOf("BBB", StringComparison.Ordinal);
         var cIndex = result.IndexOf("CCC", StringComparison.Ordinal);
@@ -163,17 +182,19 @@ public class AssembledContextTests
     // D. Singleton Pattern Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Empty is a singleton.
     /// </summary>
     [Test]
     public async Task AssembledContext_Empty_IsSingleton()
     {
-        // Arrange & Act
         var empty1 = AssembledContext.Empty;
         var empty2 = AssembledContext.Empty;
 
-        // Assert
         await Assert.That(ReferenceEquals(empty1, empty2)).IsTrue();
     }
 }

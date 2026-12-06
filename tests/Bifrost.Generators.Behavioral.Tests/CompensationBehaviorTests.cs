@@ -53,6 +53,14 @@ public sealed class CompensationBehaviorTests
         this.host = host;
     }
 
+    // The compensation step ran exactly once: this is the compensation proof.
+    //
+    // The failing step ran three times (initial attempt + two retries lowered
+    // from .WithRetry(2)) before compensation fired.
+    //
+    // The deterministic prepare step ran once; the terminal step never ran
+    // because compensation routed the saga to Failed before the happy path.
+
     // The saga reached its terminal phase: the saga document is deleted by
     // MarkCompleted() on the compensation completed handler, so its absence is
     // the terminal-Failed signal.
@@ -80,15 +88,10 @@ public sealed class CompensationBehaviorTests
 
         await Assert.That(reachedTerminal).IsTrue();
 
-        // The compensation step ran exactly once: this is the compensation proof.
         await Assert.That(this.host.Invocations.CountFor(nameof(RollbackStep))).IsEqualTo(1);
 
-        // The failing step ran three times (initial attempt + two retries lowered
-        // from .WithRetry(2)) before compensation fired.
         await Assert.That(this.host.Invocations.CountFor(nameof(CompensatedFailingStep))).IsEqualTo(3);
 
-        // The deterministic prepare step ran once; the terminal step never ran
-        // because compensation routed the saga to Failed before the happy path.
         await Assert.That(this.host.Invocations.CountFor(nameof(CompensationPrepareStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(CompensationNeverReachedStep))).IsEqualTo(0);
     }

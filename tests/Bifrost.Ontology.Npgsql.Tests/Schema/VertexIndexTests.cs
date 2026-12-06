@@ -24,12 +24,19 @@ namespace Strategos.Ontology.Npgsql.Tests.Schema;
 /// </remarks>
 public class VertexIndexTests
 {
+    // A vertex table whose descriptor declares key property "Symbol" must get
+    // a UNIQUE expression index on (data->>'Symbol') so the relate-path
+    // endpoint resolution subquery has a single deterministic row per key.
+    //
+    // The unique expression index is on the JSON key-path the resolution
+    // subqueries use, double-parenthesized (an expression index).
+    //
+    // The existing table + vector index are still emitted.
+    //
+    // INV-2: raw DDL only.
     [Test]
     public async Task EnsureSchema_EmitsUniqueExpressionIndex_OnDataKeyPropertyPath()
     {
-        // A vertex table whose descriptor declares key property "Symbol" must get
-        // a UNIQUE expression index on (data->>'Symbol') so the relate-path
-        // endpoint resolution subquery has a single deterministic row per key.
         var ddl = SqlGenerator.BuildSchemaCreationDdl(
             "public",
             "stock",
@@ -37,26 +44,22 @@ public class VertexIndexTests
             indexType: PgVectorIndexType.IvfFlat,
             keyPropertyName: "Symbol");
 
-        // The unique expression index is on the JSON key-path the resolution
-        // subqueries use, double-parenthesized (an expression index).
         await Assert.That(ddl).Contains("CREATE UNIQUE INDEX IF NOT EXISTS");
         await Assert.That(ddl).Contains("ON \"public\".\"stock\" ((data->>'Symbol'))");
 
-        // The existing table + vector index are still emitted.
         await Assert.That(ddl).Contains("CREATE TABLE IF NOT EXISTS \"public\".\"stock\"");
         await Assert.That(ddl).Contains("USING ivfflat");
 
-        // INV-2: raw DDL only.
         await Assert.That(ddl).DoesNotContain("Marten");
         await Assert.That(ddl).DoesNotContain("Wolverine");
     }
 
+    // A vertex with NO declared key property (the legacy pgvector-only table)
+    // must keep its pre-DR-13 DDL exactly — no key-property unique index. This
+    // is the back-compat path that the established PgVectorSchemaTests pin.
     [Test]
     public async Task EnsureSchema_WithoutKeyProperty_OmitsUniqueExpressionIndex()
     {
-        // A vertex with NO declared key property (the legacy pgvector-only table)
-        // must keep its pre-DR-13 DDL exactly — no key-property unique index. This
-        // is the back-compat path that the established PgVectorSchemaTests pin.
         var ddl = SqlGenerator.BuildSchemaCreationDdl(
             "public",
             "document_chunk",
@@ -68,13 +71,13 @@ public class VertexIndexTests
         await Assert.That(ddl).Contains("CREATE TABLE IF NOT EXISTS \"public\".\"document_chunk\"");
     }
 
+    // The key-property name is interpolated into a single-quoted JSON-path
+    // literal (it is not parameter-bindable), so an embedded apostrophe must
+    // be doubled — matching the EscapeStringLiteral posture the relate SQL
+    // builders use (review M1).
     [Test]
     public async Task EnsureSchema_KeyPropertyWithApostrophe_EscapesLiteral()
     {
-        // The key-property name is interpolated into a single-quoted JSON-path
-        // literal (it is not parameter-bindable), so an embedded apostrophe must
-        // be doubled — matching the EscapeStringLiteral posture the relate SQL
-        // builders use (review M1).
         var ddl = SqlGenerator.BuildSchemaCreationDdl(
             "public",
             "quirky",
@@ -85,12 +88,12 @@ public class VertexIndexTests
         await Assert.That(ddl).Contains("((data->>'o''clock'))");
     }
 
+    // EnsureSchemaAsync resolves the key property from the same graph
+    // descriptor it resolves the table name from. A descriptor with
+    // obj.Key(f => f.Id) must surface "Id" as the unique-index key property.
     [Test]
     public async Task ResolveEnsureSchemaKeyProperty_FromGraphDescriptor_ReturnsDeclaredKey()
     {
-        // EnsureSchemaAsync resolves the key property from the same graph
-        // descriptor it resolves the table name from. A descriptor with
-        // obj.Key(f => f.Id) must surface "Id" as the unique-index key property.
         var graph = new OntologyGraphBuilder()
             .AddDomain<VertexKeyOntology>()
             .Build();
@@ -101,12 +104,12 @@ public class VertexIndexTests
         await Assert.That(keyProperty).IsEqualTo("Id");
     }
 
+    // No graph in scope (direct unit-test / DI without a graph): there is no
+    // descriptor to read a key property from, so the resolver returns null and
+    // the DDL omits the unique index (back-compat with the pgvector-only table).
     [Test]
     public async Task ResolveEnsureSchemaKeyProperty_GraphAbsent_ReturnsNull()
     {
-        // No graph in scope (direct unit-test / DI without a graph): there is no
-        // descriptor to read a key property from, so the resolver returns null and
-        // the DDL omits the unique index (back-compat with the pgvector-only table).
         var keyProperty = PgVectorObjectSetProvider
             .ResolveEnsureSchemaKeyProperty<VertexKeyRow>(descriptorName: "keyed_vertex", graph: null);
 

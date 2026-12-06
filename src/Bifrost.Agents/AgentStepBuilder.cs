@@ -207,6 +207,14 @@ public sealed class AgentStepBuilder<TState, TResult>
         return new AgentStepBase<TState, TResult>(composedChatClient, configuration);
     }
 
+    // 1. Host configurator runs FIRST so its middleware ends up OUTERMOST in the chain.
+    //
+    // 2. Surface the Strategos-registered AIFunctions as an inspectable chain step.
+    //    Registered tool sources (if any) are resolved lazily on first request by the
+    //    middleware itself — Build() stays sync (T-016 invariant).
+    //
+    // 3. Automatic function-call invocation, bounded by _maxToolIterations (DR-8).
+
     /// <summary>
     /// Composes the IChatClient pipeline in fixed order (DR-6):
     /// host configurator → <c>UseStrategosFunctions</c> → <c>UseFunctionInvocation</c>.
@@ -238,15 +246,10 @@ public sealed class AgentStepBuilder<TState, TResult>
         var maxIterations = _maxToolIterations ?? AgentStepBase<TState, TResult>.DefaultMaxToolIterations;
         var builder = new ChatClientBuilder(innerClient);
 
-        // 1. Host configurator runs FIRST so its middleware ends up OUTERMOST in the chain.
         _chatClientConfigurator?.Invoke(builder);
 
-        // 2. Surface the Strategos-registered AIFunctions as an inspectable chain step.
-        //    Registered tool sources (if any) are resolved lazily on first request by the
-        //    middleware itself — Build() stays sync (T-016 invariant).
         builder.UseStrategosFunctions(tools, toolSources);
 
-        // 3. Automatic function-call invocation, bounded by _maxToolIterations (DR-8).
         builder.UseFunctionInvocation(
             loggerFactory: null,
             configure: client => client.MaximumIterationsPerRequest = maxIterations);

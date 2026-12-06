@@ -19,15 +19,18 @@ public class StateReducerDiagnosticTests
     // A. Diagnostic Descriptor Tests
     // =============================================================================
 
+    // Assert
+
     /// <summary>
     /// Verifies that AGSR001 diagnostic has correct ID.
     /// </summary>
     [Test]
     public async Task AppendOnNonCollectionDiagnostic_HasCorrectId()
     {
-        // Assert
         await Assert.That(StateReducerDiagnostics.AppendOnNonCollection.Id).IsEqualTo("AGSR001");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that AGSR001 diagnostic has Error severity.
@@ -35,10 +38,11 @@ public class StateReducerDiagnosticTests
     [Test]
     public async Task AppendOnNonCollectionDiagnostic_IsError()
     {
-        // Assert
         await Assert.That(StateReducerDiagnostics.AppendOnNonCollection.DefaultSeverity)
             .IsEqualTo(DiagnosticSeverity.Error);
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that AGSR002 diagnostic has correct ID.
@@ -46,9 +50,10 @@ public class StateReducerDiagnosticTests
     [Test]
     public async Task MergeOnNonDictionaryDiagnostic_HasCorrectId()
     {
-        // Assert
         await Assert.That(StateReducerDiagnostics.MergeOnNonDictionary.Id).IsEqualTo("AGSR002");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that AGSR002 diagnostic has Error severity.
@@ -56,7 +61,6 @@ public class StateReducerDiagnosticTests
     [Test]
     public async Task MergeOnNonDictionaryDiagnostic_IsError()
     {
-        // Assert
         await Assert.That(StateReducerDiagnostics.MergeOnNonDictionary.DefaultSeverity)
             .IsEqualTo(DiagnosticSeverity.Error);
     }
@@ -65,13 +69,18 @@ public class StateReducerDiagnosticTests
     // B. Diagnostic Generation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that [Append] on a non-collection property produces AGSR001 diagnostic.
     /// </summary>
     [Test]
     public async Task Generator_AppendOnNonCollection_ProducesDiagnostic()
     {
-        // Arrange
         var source = """
             using Strategos.Attributes;
 
@@ -85,13 +94,17 @@ public class StateReducerDiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunStateReducerGenerator(source);
 
-        // Assert
         var agsr001 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGSR001");
         await Assert.That(agsr001).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that [Merge] on a non-dictionary property produces AGSR002 diagnostic.
@@ -99,7 +112,6 @@ public class StateReducerDiagnosticTests
     [Test]
     public async Task Generator_MergeOnNonDictionary_ProducesDiagnostic()
     {
-        // Arrange
         var source = """
             using System.Collections.Generic;
             using Strategos.Attributes;
@@ -114,13 +126,15 @@ public class StateReducerDiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunStateReducerGenerator(source);
 
-        // Assert
         var agsr002 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGSR002");
         await Assert.That(agsr002).IsNotNull();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that valid state produces no diagnostics.
@@ -128,12 +142,16 @@ public class StateReducerDiagnosticTests
     [Test]
     public async Task Generator_ValidState_ProducesNoDiagnostics()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunStateReducerGenerator(SourceTexts.StateWithMixedProperties);
 
-        // Assert
         await Assert.That(result.Diagnostics).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that diagnostic for [Append] on non-collection includes property name.
@@ -141,7 +159,6 @@ public class StateReducerDiagnosticTests
     [Test]
     public async Task Generator_AppendOnNonCollection_DiagnosticIncludesPropertyName()
     {
-        // Arrange
         var source = """
             using Strategos.Attributes;
 
@@ -155,14 +172,18 @@ public class StateReducerDiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunStateReducerGenerator(source);
 
-        // Assert
         var agsr001 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGSR001");
         await Assert.That(agsr001).IsNotNull();
         await Assert.That(agsr001!.GetMessage()).Contains("MyIntProperty");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that diagnostic for [Merge] on non-dictionary includes property name.
@@ -170,7 +191,6 @@ public class StateReducerDiagnosticTests
     [Test]
     public async Task Generator_MergeOnNonDictionary_DiagnosticIncludesPropertyName()
     {
-        // Arrange
         var source = """
             using Strategos.Attributes;
 
@@ -184,10 +204,8 @@ public class StateReducerDiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunStateReducerGenerator(source);
 
-        // Assert
         var agsr002 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGSR002");
         await Assert.That(agsr002).IsNotNull();
         await Assert.That(agsr002!.GetMessage()).Contains("MyStringProperty");

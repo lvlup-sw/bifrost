@@ -16,25 +16,32 @@ public class ApprovalEscalationDefinitionTests
     // A. Factory Method Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create with valid params returns a definition.
     /// </summary>
     [Test]
     public async Task Create_WithValidParams_ReturnsDefinition()
     {
-        // Arrange
         var steps = new List<StepDefinition>
         {
             StepDefinition.Create(typeof(TestNotifyStep))
         };
 
-        // Act
         var escalation = ApprovalEscalationDefinition.Create(steps, [], isTerminal: true);
 
-        // Assert
         await Assert.That(escalation.Steps.Count).IsEqualTo(1);
         await Assert.That(escalation.IsTerminal).IsTrue();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create generates a unique EscalationId.
@@ -42,14 +49,14 @@ public class ApprovalEscalationDefinitionTests
     [Test]
     public async Task Create_GeneratesUniqueEscalationId()
     {
-        // Act
         var escalation1 = ApprovalEscalationDefinition.Create([], [], isTerminal: false);
         var escalation2 = ApprovalEscalationDefinition.Create([], [], isTerminal: false);
 
-        // Assert
         await Assert.That(escalation1.EscalationId).IsNotNull();
         await Assert.That(escalation1.EscalationId).IsNotEqualTo(escalation2.EscalationId);
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws for null steps.
@@ -57,10 +64,11 @@ public class ApprovalEscalationDefinitionTests
     [Test]
     public async Task Create_WithNullSteps_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => ApprovalEscalationDefinition.Create(null!, [], isTerminal: true))
             .Throws<ArgumentNullException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws for null nested approvals.
@@ -68,7 +76,6 @@ public class ApprovalEscalationDefinitionTests
     [Test]
     public async Task Create_WithNullNestedApprovals_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => ApprovalEscalationDefinition.Create([], null!, isTerminal: true))
             .Throws<ArgumentNullException>();
     }
@@ -77,18 +84,26 @@ public class ApprovalEscalationDefinitionTests
     // B. Steps Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that empty steps is allowed.
     /// </summary>
     [Test]
     public async Task Create_WithEmptySteps_Succeeds()
     {
-        // Act
         var escalation = ApprovalEscalationDefinition.Create([], [], isTerminal: true);
 
-        // Assert
         await Assert.That(escalation.Steps).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that step order is preserved.
@@ -96,17 +111,14 @@ public class ApprovalEscalationDefinitionTests
     [Test]
     public async Task Steps_PreservesOrder()
     {
-        // Arrange
         var steps = new List<StepDefinition>
         {
             StepDefinition.Create(typeof(TestNotifyStep)),
             StepDefinition.Create(typeof(TestEscalateStep)),
         };
 
-        // Act
         var escalation = ApprovalEscalationDefinition.Create(steps, [], isTerminal: true);
 
-        // Assert
         await Assert.That(escalation.Steps[0].StepTypeName).IsEqualTo("TestNotifyStep");
         await Assert.That(escalation.Steps[1].StepTypeName).IsEqualTo("TestEscalateStep");
     }
@@ -115,25 +127,28 @@ public class ApprovalEscalationDefinitionTests
     // C. Nested Approvals Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that nested approvals can be added.
     /// </summary>
     [Test]
     public async Task Create_WithNestedApprovals_StoresApprovals()
     {
-        // Arrange
         var nestedApproval = ApprovalDefinition.Create(
             typeof(SupervisorApprover),
             ApprovalConfiguration.Default,
             "nested-step");
 
-        // Act
         var escalation = ApprovalEscalationDefinition.Create(
             [],
             [nestedApproval],
             isTerminal: false);
 
-        // Assert
         await Assert.That(escalation.NestedApprovals.Count).IsEqualTo(1);
         await Assert.That(escalation.NestedApprovals[0].ApproverType).IsEqualTo(typeof(SupervisorApprover));
     }
@@ -142,18 +157,24 @@ public class ApprovalEscalationDefinitionTests
     // D. IsTerminal Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that IsTerminal true terminates workflow on timeout.
     /// </summary>
     [Test]
     public async Task IsTerminal_True_IndicatesWorkflowTermination()
     {
-        // Act
         var escalation = ApprovalEscalationDefinition.Create([], [], isTerminal: true);
 
-        // Assert
         await Assert.That(escalation.IsTerminal).IsTrue();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that IsTerminal false rejoins main flow.
@@ -161,10 +182,8 @@ public class ApprovalEscalationDefinitionTests
     [Test]
     public async Task IsTerminal_False_IndicatesRejoin()
     {
-        // Act
         var escalation = ApprovalEscalationDefinition.Create([], [], isTerminal: false);
 
-        // Assert
         await Assert.That(escalation.IsTerminal).IsFalse();
     }
 
@@ -172,19 +191,22 @@ public class ApprovalEscalationDefinitionTests
     // E. Immutability Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act - Use record with syntax
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ApprovalEscalationDefinition is an immutable record.
     /// </summary>
     [Test]
     public async Task ApprovalEscalationDefinition_IsImmutableRecord()
     {
-        // Arrange
         var original = ApprovalEscalationDefinition.Create([], [], isTerminal: false);
 
-        // Act - Use record with syntax
         var modified = original with { IsTerminal = true };
 
-        // Assert
         await Assert.That(original.IsTerminal).IsFalse();
         await Assert.That(modified.IsTerminal).IsTrue();
         await Assert.That(original).IsNotEqualTo(modified);

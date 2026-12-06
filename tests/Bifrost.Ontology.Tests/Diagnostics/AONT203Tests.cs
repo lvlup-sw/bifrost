@@ -39,14 +39,15 @@ public class AONT203Tests
     {
         public override string DomainName => "Trading";
 
+        // In the lambda passed to Object:
+        // Quantity (ingested-only) is intentionally not declared
+        // here so AONT203 fires under Strict.
         protected override void Define(IOntologyBuilder builder)
         {
             builder.Object<StrictPos>("Position", obj =>
             {
                 obj.Key(p => p.Id);
                 obj.Property(p => p.Symbol);
-                // Quantity (ingested-only) is intentionally not declared
-                // here so AONT203 fires under Strict.
             });
         }
     }
@@ -107,11 +108,11 @@ public class AONT203Tests
         await Assert.That(aont203.TypeName).IsEqualTo("Position");
     }
 
+    // LooseQuote is not annotated with [DomainEntity(Strict=true)] —
+    // missing ingested-only properties should NOT fire AONT203.
     [Test]
     public async Task Build_NonStrictTypeMissingIngestedProperty_NoAONT203()
     {
-        // LooseQuote is not annotated with [DomainEntity(Strict=true)] —
-        // missing ingested-only properties should NOT fire AONT203.
         var ingested = new ObjectTypeDescriptor
         {
             Name = "Quote",

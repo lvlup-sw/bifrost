@@ -25,22 +25,27 @@ public class WorkflowTests
     // A. Create Factory Method Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create with a valid name returns a workflow builder.
     /// </summary>
     [Test]
     public async Task Create_WithValidName_ReturnsWorkflowBuilder()
     {
-        // Arrange
         const string workflowName = "test-workflow";
 
-        // Act
         var builder = Workflow<TestWorkflowState>.Create(workflowName);
 
-        // Assert
         await Assert.That(builder).IsNotNull();
         await Assert.That(builder).IsTypeOf<IWorkflowBuilder<TestWorkflowState>>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws ArgumentNullException for null name.
@@ -48,10 +53,11 @@ public class WorkflowTests
     [Test]
     public async Task Create_WithNullName_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => Workflow<TestWorkflowState>.Create(null!))
             .Throws<ArgumentNullException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws ArgumentException for empty name.
@@ -59,10 +65,11 @@ public class WorkflowTests
     [Test]
     public async Task Create_WithEmptyName_ThrowsArgumentException()
     {
-        // Act & Assert
         await Assert.That(() => Workflow<TestWorkflowState>.Create(string.Empty))
             .Throws<ArgumentException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws ArgumentException for whitespace-only name.
@@ -70,7 +77,6 @@ public class WorkflowTests
     [Test]
     public async Task Create_WithWhitespaceName_ThrowsArgumentException()
     {
-        // Act & Assert
         await Assert.That(() => Workflow<TestWorkflowState>.Create("   "))
             .Throws<ArgumentException>();
     }

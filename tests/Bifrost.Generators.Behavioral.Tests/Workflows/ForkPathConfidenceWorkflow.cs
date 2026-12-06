@@ -53,14 +53,15 @@ public sealed record ForkPathConfidenceState : IEventSourcedState<ForkPathConfid
     public ForkPathConfidenceState Apply(ForkConfIntakeStepCompleted evt) =>
         this with { Id = evt.WorkflowId, WorkflowId = evt.WorkflowId, StepCount = this.StepCount + 1 };
 
+    // The saga's in-memory fold. This fixture asserts on the LowConfidenceRouted
+    // audit event landing in the stream, not on folded state, so every event passes
+    // through unchanged (audit events are observational, not state-bearing).
+
     /// <inheritdoc />
     public ForkPathConfidenceState ApplyEvent(IProgressEvent evt)
     {
         ArgumentNullException.ThrowIfNull(evt, nameof(evt));
 
-        // The saga's in-memory fold. This fixture asserts on the LowConfidenceRouted
-        // audit event landing in the stream, not on folded state, so every event passes
-        // through unchanged (audit events are observational, not state-bearing).
         return this;
     }
 }

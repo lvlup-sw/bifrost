@@ -20,21 +20,30 @@ public class XmlDocHelperTests
     // A. AppendSummary Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AppendSummary emits opening summary tag.
     /// </summary>
     [Test]
     public async Task AppendSummary_EmitsOpeningTag()
     {
-        // Arrange
         var sb = new StringBuilder();
 
-        // Act
         XmlDocHelper.AppendSummary(sb, "Test summary");
 
-        // Assert
         await Assert.That(sb.ToString()).Contains("/// <summary>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AppendSummary emits the summary text.
@@ -42,15 +51,18 @@ public class XmlDocHelperTests
     [Test]
     public async Task AppendSummary_EmitsSummaryText()
     {
-        // Arrange
         var sb = new StringBuilder();
 
-        // Act
         XmlDocHelper.AppendSummary(sb, "Test summary");
 
-        // Assert
         await Assert.That(sb.ToString()).Contains("/// Test summary");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AppendSummary emits closing summary tag.
@@ -58,15 +70,18 @@ public class XmlDocHelperTests
     [Test]
     public async Task AppendSummary_EmitsClosingTag()
     {
-        // Arrange
         var sb = new StringBuilder();
 
-        // Act
         XmlDocHelper.AppendSummary(sb, "Test summary");
 
-        // Assert
         await Assert.That(sb.ToString()).Contains("/// </summary>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AppendSummary applies indent.
@@ -74,14 +89,11 @@ public class XmlDocHelperTests
     [Test]
     public async Task AppendSummary_WithIndent_AppliesIndent()
     {
-        // Arrange
         var sb = new StringBuilder();
 
-        // Act
         XmlDocHelper.AppendSummary(sb, "Test summary", "    ");
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("    /// <summary>");
         await Assert.That(result).Contains("    /// Test summary");
         await Assert.That(result).Contains("    /// </summary>");
@@ -91,21 +103,30 @@ public class XmlDocHelperTests
     // B. AppendParam Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AppendParam emits param tag with name attribute.
     /// </summary>
     [Test]
     public async Task AppendParam_EmitsParamTagWithName()
     {
-        // Arrange
         var sb = new StringBuilder();
 
-        // Act
         XmlDocHelper.AppendParam(sb, "input", "The input parameter");
 
-        // Assert
         await Assert.That(sb.ToString()).Contains("/// <param name=\"input\">");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AppendParam emits param description.
@@ -113,15 +134,18 @@ public class XmlDocHelperTests
     [Test]
     public async Task AppendParam_EmitsDescription()
     {
-        // Arrange
         var sb = new StringBuilder();
 
-        // Act
         XmlDocHelper.AppendParam(sb, "input", "The input parameter");
 
-        // Assert
         await Assert.That(sb.ToString()).Contains("The input parameter</param>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AppendParam applies indent.
@@ -129,13 +153,10 @@ public class XmlDocHelperTests
     [Test]
     public async Task AppendParam_WithIndent_AppliesIndent()
     {
-        // Arrange
         var sb = new StringBuilder();
 
-        // Act
         XmlDocHelper.AppendParam(sb, "input", "The input parameter", "    ");
 
-        // Assert
         await Assert.That(sb.ToString()).Contains("    /// <param name=\"input\">The input parameter</param>");
     }
 
@@ -143,21 +164,30 @@ public class XmlDocHelperTests
     // C. AppendReturns Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AppendReturns emits returns tag.
     /// </summary>
     [Test]
     public async Task AppendReturns_EmitsReturnsTag()
     {
-        // Arrange
         var sb = new StringBuilder();
 
-        // Act
         XmlDocHelper.AppendReturns(sb, "The result");
 
-        // Assert
         await Assert.That(sb.ToString()).Contains("/// <returns>The result</returns>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AppendReturns applies indent.
@@ -165,13 +195,10 @@ public class XmlDocHelperTests
     [Test]
     public async Task AppendReturns_WithIndent_AppliesIndent()
     {
-        // Arrange
         var sb = new StringBuilder();
 
-        // Act
         XmlDocHelper.AppendReturns(sb, "The result", "    ");
 
-        // Assert
         await Assert.That(sb.ToString()).Contains("    /// <returns>The result</returns>");
     }
 

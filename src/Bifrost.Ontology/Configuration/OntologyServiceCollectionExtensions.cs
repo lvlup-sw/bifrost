@@ -13,6 +13,22 @@ namespace Strategos.Ontology.Configuration;
 /// </summary>
 public static class OntologyServiceCollectionExtensions
 {
+    // DR-3 (Task 12): instantiate each registered IOntologySource for
+    // the graph-builder source-drain. Sources are also registered as
+    // transient in `services` via options.ServiceRegistrations so
+    // live-invalidation consumers (v2.6.0+) resolve fresh instances
+    // from the real container; the activator path below is the
+    // bootstrap drain used at compose time, before the real container
+    // is built.
+    //
+    // Register IOntologyQuery as a factory so that IObjectSetProvider/IActionDispatcher/
+    // IEventStreamProvider and optional predicate evaluators — registered later via
+    // OntologyOptions service registrations — can be resolved at activation time.
+    // Methods that require an absent backing service throw a clear diagnostic.
+    //
+    // Auto-detect: if the registered IObjectSetProvider also implements IObjectSetWriter,
+    // register IObjectSetWriter to resolve to the same instance.
+
     /// <summary>
     /// Registers ontology domains, builds the immutable OntologyGraph, and registers
     /// provider/dispatcher implementations in the service collection.
@@ -35,13 +51,6 @@ public static class OntologyServiceCollectionExtensions
 
         graphBuilder.AddWorkflowMetadata(options.WorkflowMetadata);
 
-        // DR-3 (Task 12): instantiate each registered IOntologySource for
-        // the graph-builder source-drain. Sources are also registered as
-        // transient in `services` via options.ServiceRegistrations so
-        // live-invalidation consumers (v2.6.0+) resolve fresh instances
-        // from the real container; the activator path below is the
-        // bootstrap drain used at compose time, before the real container
-        // is built.
         if (options.SourceFactories.Count > 0)
         {
             var sources = new IOntologySource[options.SourceFactories.Count];
@@ -56,10 +65,6 @@ public static class OntologyServiceCollectionExtensions
         var graph = graphBuilder.Build();
         services.AddSingleton(graph);
 
-        // Register IOntologyQuery as a factory so that IObjectSetProvider/IActionDispatcher/
-        // IEventStreamProvider and optional predicate evaluators — registered later via
-        // OntologyOptions service registrations — can be resolved at activation time.
-        // Methods that require an absent backing service throw a clear diagnostic.
         services.AddSingleton<IOntologyQuery>(sp =>
         {
             var graphInstance = sp.GetRequiredService<OntologyGraph>();
@@ -86,8 +91,6 @@ public static class OntologyServiceCollectionExtensions
 
         ApplyDispatcherDecorators(services, options);
 
-        // Auto-detect: if the registered IObjectSetProvider also implements IObjectSetWriter,
-        // register IObjectSetWriter to resolve to the same instance.
         var providerDescriptor = services.FirstOrDefault(d => d.ServiceType == typeof(IObjectSetProvider));
         if (providerDescriptor is not null && typeof(IObjectSetWriter).IsAssignableFrom(providerDescriptor.ImplementationType))
         {
@@ -100,6 +103,16 @@ public static class OntologyServiceCollectionExtensions
         return services;
     }
 
+    // Preserve the original lifetime so callers that registered the
+    // dispatcher as Scoped or Transient don't have it silently
+    // promoted to Singleton when decorators are wrapped around it.
+    //
+    // Unsupported descriptor shape — restore original registration.
+    //
+    // Honor the original IActionDispatcher lifetime when registering the
+    // decorated dispatcher — using AddSingleton unconditionally would
+    // resolve a Scoped inner from the root scope and create a captive
+    // dependency.
     private static void ApplyDispatcherDecorators(IServiceCollection services, OntologyOptions options)
     {
         var descriptor = services.LastOrDefault(d => d.ServiceType == typeof(IActionDispatcher));
@@ -113,9 +126,6 @@ public static class OntologyServiceCollectionExtensions
         Func<IServiceProvider, IActionDispatcher> innerFactory;
         if (descriptor.ImplementationType is { } implType)
         {
-            // Preserve the original lifetime so callers that registered the
-            // dispatcher as Scoped or Transient don't have it silently
-            // promoted to Singleton when decorators are wrapped around it.
             services.Add(new ServiceDescriptor(implType, implType, descriptor.Lifetime));
             innerFactory = sp => (IActionDispatcher)sp.GetRequiredService(implType);
         }
@@ -129,7 +139,6 @@ public static class OntologyServiceCollectionExtensions
         }
         else
         {
-            // Unsupported descriptor shape — restore original registration.
             services.Add(descriptor);
             return;
         }
@@ -139,10 +148,6 @@ public static class OntologyServiceCollectionExtensions
             .Select(d => d.Factory)
             .ToArray();
 
-        // Honor the original IActionDispatcher lifetime when registering the
-        // decorated dispatcher — using AddSingleton unconditionally would
-        // resolve a Scoped inner from the root scope and create a captive
-        // dependency.
         services.Add(new ServiceDescriptor(
             typeof(IActionDispatcher),
             sp =>

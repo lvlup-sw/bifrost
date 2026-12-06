@@ -54,6 +54,21 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
     /// </summary>
     public WorkflowInvocationLog Invocations { get; } = new();
 
+    // If host startup throws after the container is up, dispose the Postgres
+    // fixture so a failed Initialize does not leak a container for the run.
+    //
+    // In the lambda passed to UseWolverine:
+    // The generated failure-handler workflow: its FailureHandlerFailingStep
+    // handler carries the generated Configure(HandlerChain) that publishes
+    // the Trigger{Pascal}FailureHandlerCommand on terminal failure, and its
+    // NotifyFailure handler carries the generated worker handler for the
+    // ExecuteFailureHandler_..WorkerCommand (#140 Task 3.1).
+    //
+    // The success-path twin, registered on THIS host rather than behind a
+    // second Postgres container. A workflow only runs if some host fixture
+    // calls its generated Add{Pascal}Workflow(); without this line the
+    // order-fulfillment saga compiles but is never started by anything.
+
     /// <summary>
     /// Starts the shared Postgres container, then builds and starts the Wolverine
     /// host with Marten-backed saga storage and the generated failure-handler
@@ -78,17 +93,8 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
                         .IntegrateWithWolverine()
                         .ApplyAllDatabaseChangesOnStartup();
 
-                    // The generated failure-handler workflow: its FailureHandlerFailingStep
-                    // handler carries the generated Configure(HandlerChain) that publishes
-                    // the Trigger{Pascal}FailureHandlerCommand on terminal failure, and its
-                    // NotifyFailure handler carries the generated worker handler for the
-                    // ExecuteFailureHandler_..WorkerCommand (#140 Task 3.1).
                     opts.Services.AddFailureHandlerProofWorkflow();
 
-                    // The success-path twin, registered on THIS host rather than behind a
-                    // second Postgres container. A workflow only runs if some host fixture
-                    // calls its generated Add{Pascal}Workflow(); without this line the
-                    // order-fulfillment saga compiles but is never started by anything.
                     opts.Services.AddOrderFulfillmentWorkflow();
 
                     opts.Services.AddSingleton(this.Invocations);
@@ -98,8 +104,6 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
         }
         catch
         {
-            // If host startup throws after the container is up, dispose the Postgres
-            // fixture so a failed Initialize does not leak a container for the run.
             await this.postgres.DisposeAsync();
             throw;
         }

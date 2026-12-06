@@ -49,6 +49,10 @@ internal static class BindingExportAnalyzer
 
     private const string BindingMethodName = "BoundToWorkflow";
 
+    // A catalog is emitted whenever this assembly declares an action contract, and
+    // an assembly with a binding has one. Its absence therefore means the workflow
+    // generator is not installed here — not that there was nothing to export.
+
     /// <summary>Runs the export check over a whole compilation.</summary>
     /// <param name="context">The compilation analysis context.</param>
     internal static void Analyze(CompilationAnalysisContext context)
@@ -59,9 +63,6 @@ internal static class BindingExportAnalyzer
             return;
         }
 
-        // A catalog is emitted whenever this assembly declares an action contract, and
-        // an assembly with a binding has one. Its absence therefore means the workflow
-        // generator is not installed here — not that there was nothing to export.
         if (context.Compilation.Assembly
                 .GetTypeByMetadataName(ProofCatalogAttributeMetadataName) is not null)
         {
@@ -77,6 +78,8 @@ internal static class BindingExportAnalyzer
         }
     }
 
+    // The name is read for the message only. A binding whose name is not a
+    // constant is still a binding, and is still unexportable here.
     private static IEnumerable<(Location Location, string WorkflowName)> FindBindings(
         CompilationAnalysisContext context)
     {
@@ -97,8 +100,6 @@ internal static class BindingExportAnalyzer
                     continue;
                 }
 
-                // The name is read for the message only. A binding whose name is not a
-                // constant is still a binding, and is still unexportable here.
                 var argument = invocation.ArgumentList.Arguments.FirstOrDefault();
                 var name = argument?.Expression is LiteralExpressionSyntax literal
                     && literal.IsKind(SyntaxKind.StringLiteralExpression)

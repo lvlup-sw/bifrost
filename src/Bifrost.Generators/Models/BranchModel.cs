@@ -159,6 +159,8 @@ internal sealed record BranchModel(
     /// </summary>
     public bool IsInsideLoop => LoopPrefix is not null;
 
+    // Method discriminators use method names which are valid identifiers, not property paths
+
     /// <summary>
     /// Creates a new <see cref="BranchModel"/> with validation.
     /// </summary>
@@ -188,7 +190,6 @@ internal sealed record BranchModel(
         ThrowHelper.ThrowIfNullOrWhiteSpace(branchId, nameof(branchId));
         ThrowHelper.ThrowIfNullOrWhiteSpace(previousStepName, nameof(previousStepName));
 
-        // Method discriminators use method names which are valid identifiers, not property paths
         if (!isMethodDiscriminator)
         {
             IdentifierValidator.ValidatePropertyPath(discriminatorPropertyPath, nameof(discriminatorPropertyPath));

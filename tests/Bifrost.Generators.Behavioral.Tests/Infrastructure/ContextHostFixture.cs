@@ -63,6 +63,18 @@ public sealed class ContextHostFixture : IAsyncInitializer, IAsyncDisposable
     /// </summary>
     public ContextProbe Probe { get; } = new();
 
+    // In the lambda passed to UseWolverine:
+    // The generated context workflow: AddContextFlowWorkflow() registers
+    // the steps, worker handlers, AND the lowered EnrichStepContextAssembler
+    // (DR-6). The assembler's IObjectSetProvider dependency is the host's
+    // to supply — here the recording stub below.
+    //
+    // The recording object-set provider that backs the generated
+    // assembler's retrieval source, plus the shared probe both it and the
+    // context-aware step write their observations to.
+    //
+    // The shared invocation log injected into instrumented steps.
+
     /// <summary>
     /// Starts the shared Postgres container, then builds and starts the Wolverine
     /// host with Marten-backed saga storage, the generated context workflow, and
@@ -85,19 +97,11 @@ public sealed class ContextHostFixture : IAsyncInitializer, IAsyncDisposable
                     .IntegrateWithWolverine()
                     .ApplyAllDatabaseChangesOnStartup();
 
-                // The generated context workflow: AddContextFlowWorkflow() registers
-                // the steps, worker handlers, AND the lowered EnrichStepContextAssembler
-                // (DR-6). The assembler's IObjectSetProvider dependency is the host's
-                // to supply — here the recording stub below.
                 opts.Services.AddContextFlowWorkflow();
 
-                // The recording object-set provider that backs the generated
-                // assembler's retrieval source, plus the shared probe both it and the
-                // context-aware step write their observations to.
                 opts.Services.AddSingleton(this.Probe);
                 opts.Services.AddSingleton<IObjectSetProvider>(_ => new StubObjectSetProvider(this.Probe));
 
-                // The shared invocation log injected into instrumented steps.
                 opts.Services.AddSingleton(this.Invocations);
 
                 opts.Services.AddResourceSetupOnStartup();

@@ -43,6 +43,12 @@ public class CacheHitBenchmarks
     private string _storeInputHash = null!;
     private int _storeCounter;
 
+    // Setup for cache hit scenario
+    //
+    // Setup for cache miss scenario (no entry stored)
+    //
+    // Setup for cache store scenario
+
     /// <summary>
     /// Sets up the benchmark with pre-populated cache entries.
     /// </summary>
@@ -51,18 +57,15 @@ public class CacheHitBenchmarks
     {
         _ledger = new InMemoryStepExecutionLedger(TimeProvider.System, NullLogger<InMemoryStepExecutionLedger>.Instance);
 
-        // Setup for cache hit scenario
         _hitStepName = "CachedStep";
         _hitInputHash = "abc123def456";
         var cachedResult = new TestCacheResult { Id = 1, Value = "Cached Value" };
         _ledger.CacheResultAsync(_hitStepName, _hitInputHash, cachedResult, null, CancellationToken.None)
             .GetAwaiter().GetResult();
 
-        // Setup for cache miss scenario (no entry stored)
         _missStepName = "UncachedStep";
         _missInputHash = "xyz789missing";
 
-        // Setup for cache store scenario
         _resultToStore = new TestCacheResult { Id = 2, Value = "New Value" };
         _storeStepName = "StoreStep";
         _storeInputHash = "store000";
@@ -101,6 +104,8 @@ public class CacheHitBenchmarks
             CancellationToken.None);
     }
 
+    // Use unique key each iteration to avoid overwrite optimization
+
     /// <summary>
     /// Benchmarks the cost of storing a result in the cache.
     /// </summary>
@@ -111,7 +116,6 @@ public class CacheHitBenchmarks
     [Benchmark(Description = "CacheResult - Store")]
     public async Task CacheResultAsync_Store()
     {
-        // Use unique key each iteration to avoid overwrite optimization
         var uniqueHash = $"store{Interlocked.Increment(ref _storeCounter)}";
         await _ledger.CacheResultAsync(
             _storeStepName,

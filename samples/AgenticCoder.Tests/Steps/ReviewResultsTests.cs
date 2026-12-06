@@ -16,13 +16,18 @@ namespace AgenticCoder.Tests.Steps;
 [Property("Category", "Unit")]
 public class ReviewResultsTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ReviewResults passes through state when tests pass.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_TestsPassed_ReturnsState()
     {
-        // Arrange
         var step = new ReviewResults();
         var state = new CoderState
         {
@@ -32,13 +37,17 @@ public class ReviewResultsTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(ReviewResults), "Reviewing");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState).IsNotNull();
         await Assert.That(result.UpdatedState.LatestTestResults!.Passed).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ReviewResults passes through state when tests fail.
@@ -46,7 +55,6 @@ public class ReviewResultsTests
     [Test]
     public async Task ExecuteAsync_TestsFailed_ReturnsStateWithFailures()
     {
-        // Arrange
         var step = new ReviewResults();
         var state = new CoderState
         {
@@ -56,10 +64,8 @@ public class ReviewResultsTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(ReviewResults), "Reviewing");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.LatestTestResults!.Passed).IsFalse();
     }
 }

@@ -72,33 +72,37 @@ public sealed class ClassifyQuery : IWorkflowStep<RouterState>
         return Task.FromResult(StepResult<RouterState>.FromState(updatedState));
     }
 
+    // Check conversational first (most specific greeting patterns)
+    //
+    // Check factual (common question patterns)
+    //
+    // Check creative
+    //
+    // Check technical
+    //
+    // Default to factual for general knowledge questions
     private static QueryCategory ClassifyByKeywords(string query)
     {
-        // Check conversational first (most specific greeting patterns)
         if (ContainsAny(query, ConversationalKeywords))
         {
             return QueryCategory.Conversational;
         }
 
-        // Check factual (common question patterns)
         if (ContainsAny(query, FactualKeywords))
         {
             return QueryCategory.Factual;
         }
 
-        // Check creative
         if (ContainsAny(query, CreativeKeywords))
         {
             return QueryCategory.Creative;
         }
 
-        // Check technical
         if (ContainsAny(query, TechnicalKeywords))
         {
             return QueryCategory.Technical;
         }
 
-        // Default to factual for general knowledge questions
         return QueryCategory.Factual;
     }
 

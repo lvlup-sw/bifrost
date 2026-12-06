@@ -178,6 +178,8 @@ public class DiagnosticForkLoweringSourceTests
         }
         """;
 
+    // The old monomorphic ratification-only fields are gone — evidence is a map now.
+
     /// <summary>
     /// The fork decision command lowers with the occurrence shape: a saga-identity
     /// workflow id plus the anchor, trigger, and the per-trigger evidence MAP (field-name
@@ -196,10 +198,15 @@ public class DiagnosticForkLoweringSourceTests
         await Assert.That(commandsSource).Contains("string Trigger,");
         await Assert.That(commandsSource).Contains("System.Collections.Generic.IReadOnlyDictionary<string, string> Evidence);");
 
-        // The old monomorphic ratification-only fields are gone — evidence is a map now.
         await Assert.That(commandsSource).DoesNotContain("string ProvisionalStampEventId,");
         await Assert.That(commandsSource).DoesNotContain("IReadOnlyList<string> Taints);");
     }
+
+    // Single decision-site handler over the fork command.
+    //
+    // Anchor guard: bound to the saga's current phase, not to the command's anchor string.
+    //
+    // Per-edge fork tally (edge 0) + the blocked/human-escalation terminal.
 
     /// <summary>
     /// The anchor guard (<c>AnchorStepIds</c> lowering) admits the fork only while the saga's
@@ -214,18 +221,28 @@ public class DiagnosticForkLoweringSourceTests
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeploySaga.g.cs");
         var phaseSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeployPhase.g.cs");
 
-        // Single decision-site handler over the fork command.
         await Assert.That(sagaSource).Contains("ForkRatifyDeployCommand cmd,");
 
-        // Anchor guard: bound to the saga's current phase, not to the command's anchor string.
         await Assert.That(sagaSource).Contains("var currentPhase = Phase.ToString();");
         await Assert.That(sagaSource).Contains("if (cmd.Anchor == currentPhase && (currentPhase == \"RatifyStep\"))");
         await Assert.That(sagaSource).DoesNotContain("if (cmd.Anchor == \"RatifyStep\")");
 
-        // Per-edge fork tally (edge 0) + the blocked/human-escalation terminal.
         await Assert.That(sagaSource).Contains("public int DiagnosticForkCount_StampStep");
         await Assert.That(phaseSource).Contains("ForkBlocked,");
     }
+
+    // Trigger enum member names lower to their snake_case wire values in the switch.
+    //
+    // Per-trigger evidence switch: each arm selects exactly the trigger's declared fields.
+    //
+    // The resolver requires every declared value to be an event recorded in THIS stream,
+    // never a prior fork record, and mints the audit map from the verified ids.
+    //
+    // The old non-empty-string completeness helper is gone.
+    //
+    // The old hardcoded ratification-only guard is gone.
+    //
+    // A refused fork short-circuits without seeding compensation.
 
     /// <summary>
     /// The permitted-trigger + PER-TRIGGER durable-evidence guard (<c>PermittedTriggers</c> +
@@ -243,13 +260,11 @@ public class DiagnosticForkLoweringSourceTests
         var result = GeneratorTestHelper.RunGenerator(EventSourcedForkWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeploySaga.g.cs");
 
-        // Trigger enum member names lower to their snake_case wire values in the switch.
         await Assert.That(sagaSource).Contains("switch (cmd.Trigger)");
         await Assert.That(sagaSource).Contains("case \"ratification_failure\":");
         await Assert.That(sagaSource).Contains("edge0Trigger = \"ratification_failure\";");
         await Assert.That(sagaSource).Contains("case \"gate_contradiction\":");
 
-        // Per-trigger evidence switch: each arm selects exactly the trigger's declared fields.
         await Assert.That(sagaSource)
             .Contains("edge0Fields = new[] { \"provisionalStampEventId\", \"taints\" };");
         await Assert.That(sagaSource)
@@ -257,24 +272,24 @@ public class DiagnosticForkLoweringSourceTests
         await Assert.That(sagaSource)
             .Contains("await ResolveDurableForkEvidenceAsync(session, cmd.Evidence, edge0Fields, cancellationToken);");
 
-        // The resolver requires every declared value to be an event recorded in THIS stream,
-        // never a prior fork record, and mints the audit map from the verified ids.
         await Assert.That(sagaSource).Contains("ResolveDurableForkEvidenceAsync(");
         await Assert.That(sagaSource).Contains("session.Events.QueryAllRawEvents(),");
         await Assert.That(sagaSource).Contains("e => e.StreamId == streamId && global::System.Linq.Enumerable.Contains(claimed, e.Id))");
         await Assert.That(sagaSource).Contains("recordedEvent.Data is not RatifyDeployWorkflowForked");
         await Assert.That(sagaSource).Contains("minted[requiredFields[i]] = claimed[i].ToString(\"D\");");
 
-        // The old non-empty-string completeness helper is gone.
         await Assert.That(sagaSource).DoesNotContain("ForkEvidenceComplete(");
 
-        // The old hardcoded ratification-only guard is gone.
         await Assert.That(sagaSource).DoesNotContain("cmd.ProvisionalStampEventId");
         await Assert.That(sagaSource).DoesNotContain("cmd.Taints");
 
-        // A refused fork short-circuits without seeding compensation.
         await Assert.That(sagaSource).Contains("return messages;");
     }
+
+    // The gate_contradiction arm demands its declared gate ids ...
+    //
+    // ... and does NOT reuse the ratification trigger's fields: that field set is
+    // selected by exactly one arm (ratification_failure's own).
 
     /// <summary>
     /// The per-trigger evidence chokepoint for a NON-ratification trigger: the
@@ -290,18 +305,19 @@ public class DiagnosticForkLoweringSourceTests
         var result = GeneratorTestHelper.RunGenerator(EventSourcedForkWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeploySaga.g.cs");
 
-        // The gate_contradiction arm demands its declared gate ids ...
         await Assert.That(sagaSource).Contains("edge0Trigger = \"gate_contradiction\";");
         await Assert.That(sagaSource).Contains("edge0Fields = new[] { \"leftGateId\", \"rightGateId\" };");
 
-        // ... and does NOT reuse the ratification trigger's fields: that field set is
-        // selected by exactly one arm (ratification_failure's own).
         const string ratificationFields = "edge0Fields = new[] { \"provisionalStampEventId\", \"taints\" };";
         var firstRatificationArm = sagaSource.IndexOf(ratificationFields, StringComparison.Ordinal);
         await Assert.That(firstRatificationArm).IsGreaterThanOrEqualTo(0);
         await Assert.That(sagaSource.IndexOf(ratificationFields, firstRatificationArm + 1, StringComparison.Ordinal))
             .IsEqualTo(-1);
     }
+
+    // The bound is checked against the folded tally: the seed-keyed 2.11.0 counter
+    // MAX the 2.10.0 positional one, so an upgraded in-flight saga does not restart
+    // its allowance at zero. Only the seed-keyed property is written forward.
 
     /// <summary>
     /// The maxForks guard (<c>MaxForks</c> lowering): once the declared bound is reached,
@@ -315,9 +331,6 @@ public class DiagnosticForkLoweringSourceTests
         var result = GeneratorTestHelper.RunGenerator(EventSourcedForkWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeploySaga.g.cs");
 
-        // The bound is checked against the folded tally: the seed-keyed 2.11.0 counter
-        // MAX the 2.10.0 positional one, so an upgraded in-flight saga does not restart
-        // its allowance at zero. Only the seed-keyed property is written forward.
         await Assert.That(sagaSource).Contains(
             "var edge0Admitted = DiagnosticForkCount_StampStep > DiagnosticForkCount_0 "
             + "? DiagnosticForkCount_StampStep : DiagnosticForkCount_0;");
@@ -343,6 +356,12 @@ public class DiagnosticForkLoweringSourceTests
         await Assert.That(sagaSource).Contains("\"StampStep\"");
     }
 
+    // The audit event record mirrors ForkOccurrence: schema marker + trigger + the
+    // per-trigger evidence MAP (no hardcoded ratification fields).
+    //
+    // Appended at the decision site with the pinned schema-version marker, the verified
+    // trigger, and the evidence map minted from recorded event ids — never the caller's map.
+
     /// <summary>
     /// The <c>{Pascal}WorkflowForked</c> audit event (event-sourced) mirrors the contract
     /// fork-occurrence shape and is appended at the single decision site.
@@ -355,16 +374,12 @@ public class DiagnosticForkLoweringSourceTests
         var eventsSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeployEvents.g.cs");
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeploySaga.g.cs");
 
-        // The audit event record mirrors ForkOccurrence: schema marker + trigger + the
-        // per-trigger evidence MAP (no hardcoded ratification fields).
         await Assert.That(eventsSource).Contains("public sealed partial record RatifyDeployWorkflowForked(");
         await Assert.That(eventsSource).Contains("string SchemaVersion,");
         await Assert.That(eventsSource).Contains("string Trigger,");
         await Assert.That(eventsSource).Contains("System.Collections.Generic.IReadOnlyDictionary<string, string> Evidence,");
         await Assert.That(eventsSource).DoesNotContain("IReadOnlyList<string> Taints,");
 
-        // Appended at the decision site with the pinned schema-version marker, the verified
-        // trigger, and the evidence map minted from recorded event ids — never the caller's map.
         await Assert.That(sagaSource).Contains("session.Events.Append(");
         await Assert.That(sagaSource).Contains("new RatifyDeployWorkflowForked(");
         await Assert.That(sagaSource).Contains("\"fork.v1\"");
@@ -372,6 +387,14 @@ public class DiagnosticForkLoweringSourceTests
         await Assert.That(sagaSource).Contains("                    edge0Evidence,");
         await Assert.That(sagaSource).DoesNotContain("                    cmd.Evidence,");
     }
+
+    // The decision site and its anchor guard lower in document mode too ...
+    //
+    // ... but the occurrence is always refused: nothing is counted, blocked, or seeded.
+    //
+    // But the audit stream event record is event-sourced-only ...
+    //
+    // ... and the decision site appends no stream event in document mode.
 
     /// <summary>
     /// SagaDocument mode: the fork decision-site handler and its anchor guard still lower,
@@ -387,23 +410,26 @@ public class DiagnosticForkLoweringSourceTests
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeploySaga.g.cs");
         var eventsSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeployEvents.g.cs");
 
-        // The decision site and its anchor guard lower in document mode too ...
         await Assert.That(sagaSource).Contains("ForkRatifyDeployCommand cmd,");
         await Assert.That(sagaSource).Contains("if (cmd.Anchor == currentPhase && (currentPhase == \"RatifyStep\"))");
 
-        // ... but the occurrence is always refused: nothing is counted, blocked, or seeded.
         await Assert.That(sagaSource).Contains("evidence cannot be verified without an event-sourced workflow stream");
         await Assert.That(sagaSource).DoesNotContain("edge0Admitted");
         await Assert.That(sagaSource).DoesNotContain("Phase = RatifyDeployPhase.ForkBlocked;");
         await Assert.That(sagaSource).DoesNotContain("messages.Add(new TriggerRatifyDeployFailureHandlerCommand(");
 
-        // But the audit stream event record is event-sourced-only ...
         await Assert.That(eventsSource).DoesNotContain("WorkflowForked");
 
-        // ... and the decision site appends no stream event in document mode.
         await Assert.That(sagaSource).DoesNotContain("new RatifyDeployWorkflowForked(");
         await Assert.That(sagaSource).DoesNotContain("session.Events.Append");
     }
+
+    // Two independent seed-keyed counters are declared.
+    //
+    // Each edge's bound check folds its OWN pair (seed-keyed 2.11.0 counter MAX the
+    // 2.10.0 positional one for the SAME edge index) — never the other edge's.
+    //
+    // No shared workflow-scoped counter survives to be starved.
 
     /// <summary>
     /// L3 multi-edge maxForks: a workflow declaring TWO fork edges with DIFFERENT bounds
@@ -418,12 +444,9 @@ public class DiagnosticForkLoweringSourceTests
         var result = GeneratorTestHelper.RunGenerator(MultiEdgeForkWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeploySaga.g.cs");
 
-        // Two independent seed-keyed counters are declared.
         await Assert.That(sagaSource).Contains("public int DiagnosticForkCount_StampStep");
         await Assert.That(sagaSource).Contains("public int DiagnosticForkCount_CompleteStep");
 
-        // Each edge's bound check folds its OWN pair (seed-keyed 2.11.0 counter MAX the
-        // 2.10.0 positional one for the SAME edge index) — never the other edge's.
         await Assert.That(sagaSource).Contains(
             "var edge0Admitted = DiagnosticForkCount_StampStep > DiagnosticForkCount_0 "
             + "? DiagnosticForkCount_StampStep : DiagnosticForkCount_0;");
@@ -435,10 +458,14 @@ public class DiagnosticForkLoweringSourceTests
         await Assert.That(sagaSource).Contains("DiagnosticForkCount_StampStep = edge0Admitted + 1;");
         await Assert.That(sagaSource).Contains("DiagnosticForkCount_CompleteStep = edge1Admitted + 1;");
 
-        // No shared workflow-scoped counter survives to be starved.
         await Assert.That(sagaSource).DoesNotContain("if (DiagnosticForkCount >=");
         await Assert.That(sagaSource).DoesNotContain("DiagnosticForkCount++;");
     }
+
+    // The positional properties survive ONLY as the 2.10.0 read shim, and this fixture
+    // is the reordered one: edge 0 is now the CompleteStep seed. The tally the saga
+    // WRITES stays keyed by seed, so reordering does not move a live counter — the
+    // positional name is never assigned.
 
     /// <summary>
     /// Reordering <c>AllowDiagnosticFork</c> calls must not rename the seed-keyed
@@ -454,10 +481,6 @@ public class DiagnosticForkLoweringSourceTests
         await Assert.That(sagaSource).Contains("public int DiagnosticForkCount_StampStep");
         await Assert.That(sagaSource).Contains("public int DiagnosticForkCount_CompleteStep");
 
-        // The positional properties survive ONLY as the 2.10.0 read shim, and this fixture
-        // is the reordered one: edge 0 is now the CompleteStep seed. The tally the saga
-        // WRITES stays keyed by seed, so reordering does not move a live counter — the
-        // positional name is never assigned.
         await Assert.That(sagaSource).Contains("DiagnosticForkCount_CompleteStep = edge0Admitted + 1;");
         await Assert.That(sagaSource).Contains("DiagnosticForkCount_StampStep = edge1Admitted + 1;");
         await Assert.That(sagaSource).DoesNotContain("DiagnosticForkCount_0 =");
@@ -481,6 +504,13 @@ public class DiagnosticForkLoweringSourceTests
             .Because("a workflow rejected by AGWF038 must not emit a saga.");
     }
 
+    // The double-quote in the anchor/seed is escaped in the emitted literal.
+    //
+    // The unescaped forms (a raw interpolation) must NOT appear.
+    //
+    // The generated output is free of the lexer/parser errors an unescaped literal
+    // would produce (CS1010 newline-in-constant, CS1002/CS1003/CS1026 token errors).
+
     /// <summary>
     /// M5 codegen safety: an anchor moniker and compensation seed carrying a double-quote
     /// are emitted as SymbolDisplay-escaped C# literals, so the generated saga source stays
@@ -494,15 +524,11 @@ public class DiagnosticForkLoweringSourceTests
         var result = GeneratorTestHelper.RunGenerator(HostileLiteralForkWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "RatifyDeploySaga.g.cs");
 
-        // The double-quote in the anchor/seed is escaped in the emitted literal.
         await Assert.That(sagaSource).Contains("currentPhase == \"Rat\\\"ify\"");
         await Assert.That(sagaSource).Contains("\"Stamp-Step\"");
 
-        // The unescaped forms (a raw interpolation) must NOT appear.
         await Assert.That(sagaSource).DoesNotContain("currentPhase == \"Rat\"ify\"");
 
-        // The generated output is free of the lexer/parser errors an unescaped literal
-        // would produce (CS1010 newline-in-constant, CS1002/CS1003/CS1026 token errors).
         var diagnostics = GeneratorTestHelper.GetCompilationDiagnostics(HostileLiteralForkWorkflow);
         var syntaxErrors = diagnostics
             .Where(d => d.Severity == DiagnosticSeverity.Error)

@@ -61,6 +61,8 @@ public class DiagnosticForkExtractorTests
     // C. Full-fidelity parse
     // =============================================================================
 
+    // Triggers preserved in authored order.
+
     /// <summary>
     /// Verifies that a well-formed AllowDiagnosticFork chain yields a single model carrying
     /// the correct anchors, permitted triggers (with evidence schema), compensation seed, and
@@ -97,7 +99,6 @@ public class DiagnosticForkExtractorTests
 
         await Assert.That(model.PermittedTriggerCount).IsEqualTo(2);
 
-        // Triggers preserved in authored order.
         await Assert.That(model.PermittedTriggers[0].TriggerName).IsEqualTo("RatificationFailure");
         await Assert.That(model.PermittedTriggers[0].RequiredEvidenceFields)
             .IsEquivalentTo(new[] { "provisionalStampEventId" });

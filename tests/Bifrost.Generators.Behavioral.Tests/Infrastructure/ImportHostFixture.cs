@@ -42,6 +42,10 @@ public sealed class ImportHostFixture : IAsyncInitializer, IAsyncDisposable
     /// <summary>Gets the shared step-invocation log both workflows record into.</summary>
     public WorkflowInvocationLog Invocations { get; } = new();
 
+    // In the lambda passed to UseWolverine:
+    // The gate-bearing JSON import and its gate-free C# twin, lowered through the SAME
+    // saga emitters. Both share the invocation log below.
+
     /// <summary>
     /// Starts the Postgres container, then the Wolverine host with Marten-backed saga storage and
     /// both the imported and twin workflow registrations.
@@ -63,8 +67,6 @@ public sealed class ImportHostFixture : IAsyncInitializer, IAsyncDisposable
                     .IntegrateWithWolverine()
                     .ApplyAllDatabaseChangesOnStartup();
 
-                // The gate-bearing JSON import and its gate-free C# twin, lowered through the SAME
-                // saga emitters. Both share the invocation log below.
                 opts.Services.AddImportGateWorkflow();
                 opts.Services.AddImportTwinWorkflow();
 

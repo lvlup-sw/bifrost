@@ -11,6 +11,10 @@ namespace Strategos.Ontology.Retrieval;
 /// </summary>
 public static partial class RankFusion
 {
+    // Aggregate fused scores by DocumentId.
+    // A zero-weight list contributes nothing.
+    // Debug builds assert that each list contains unique document IDs.
+    // Break score ties by ascending ordinal document ID.
     /// <summary>
     /// Fuses multiple ranked lists into a single result list using weighted Reciprocal Rank
     /// Fusion (Cormack, Clarke, Buettcher SIGIR 2009; weighted form per the Elasticsearch /
@@ -83,7 +87,6 @@ public static partial class RankFusion
             return Array.Empty<FusedResult>();
         }
 
-        // Aggregate fused scores by DocumentId.
         var scores = new Dictionary<string, double>(StringComparer.Ordinal);
 
         for (int li = 0; li < rankedLists.Count; li++)
@@ -97,12 +100,10 @@ public static partial class RankFusion
             double weight = weights is null ? 1.0 : weights[li];
             if (weight == 0.0)
             {
-                // Zero-weight list contributes nothing per the design behavior table.
                 continue;
             }
 
 #if DEBUG
-            // Caller contract: no duplicate DocumentId within a single list.
             var seen = new HashSet<string>(StringComparer.Ordinal);
 #endif
             for (int ci = 0; ci < list.Count; ci++)
@@ -130,7 +131,6 @@ public static partial class RankFusion
             return Array.Empty<FusedResult>();
         }
 
-        // Sort by score desc, then DocumentId ordinal asc for stable tie-break.
         var ordered = scores
             .OrderByDescending(kv => kv.Value)
             .ThenBy(kv => kv.Key, StringComparer.Ordinal)

@@ -22,17 +22,18 @@ public sealed class TestOntologySource : IOntologySource
 
     public required ImmutableArray<OntologyDelta> Deltas { get; init; }
 
+    // Honor pre-cancelled tokens before the first await — otherwise
+    // a pre-cancelled call would complete normally (no deltas) instead
+    // of failing fast, which masks bad callers in tests.
+    //
+    // Yield once so the method body runs asynchronously even when the
+    // delta list is empty — keeps the contract consistent with the
+    // production source wiring.
     public async IAsyncEnumerable<OntologyDelta> LoadAsync(
         [EnumeratorCancellation] CancellationToken ct)
     {
-        // Honor pre-cancelled tokens before the first await — otherwise
-        // a pre-cancelled call would complete normally (no deltas) instead
-        // of failing fast, which masks bad callers in tests.
         ct.ThrowIfCancellationRequested();
 
-        // Yield once so the method body runs asynchronously even when the
-        // delta list is empty — keeps the contract consistent with the
-        // production source wiring.
         await Task.Yield();
 
         foreach (var delta in Deltas)

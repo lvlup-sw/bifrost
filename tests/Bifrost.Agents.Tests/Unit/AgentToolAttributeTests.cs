@@ -10,6 +10,7 @@ namespace Strategos.Agents.Tests.Unit;
 
 public sealed class AgentToolAttributeTests
 {
+    // Default (no override) leaves Name null; the init-only override round-trips.
     [Test]
     public async Task AgentToolAttribute_TargetsMethods_WithOptionalNameOverride()
     {
@@ -28,7 +29,6 @@ public sealed class AgentToolAttributeTests
         await Assert.That(nameProp).IsNotNull();
         await Assert.That(nameProp!.PropertyType).IsEqualTo(typeof(string));
 
-        // Default (no override) leaves Name null; the init-only override round-trips.
         var defaulted = new AgentToolAttribute();
         await Assert.That(defaulted.Name).IsNull();
 

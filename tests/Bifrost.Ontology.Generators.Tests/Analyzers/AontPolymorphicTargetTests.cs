@@ -25,11 +25,11 @@ namespace Strategos.Ontology.Generators.Tests.Analyzers;
 /// </remarks>
 public class AontPolymorphicTargetTests
 {
+    // INV-5: the id is stable and documented; this pins id/severity so a later
+    // edit can't silently renumber it or disturb the sibling AONT211 slot.
     [Test]
     public async Task Diagnostic_AONT212_IsRegistered()
     {
-        // INV-5: the id is stable and documented; this pins id/severity so a later
-        // edit can't silently renumber it or disturb the sibling AONT211 slot.
         await Assert.That(OntologyDiagnosticIds.PolymorphicTargetNoJunctionTable)
             .IsEqualTo("AONT212");
 
@@ -42,13 +42,13 @@ public class AontPolymorphicTargetTests
         await Assert.That(analyzer.SupportedDiagnostics.Any(d => d.Id == "AONT212")).IsTrue();
     }
 
+    // Account.HasMany<ISecurity>("Holdings") targets a registered interface
+    // that NO object descriptor implements. The polymorphic link can resolve
+    // to no descriptor, so no junction table is provisionable — AONT212 fires
+    // at the link declaration.
     [Test]
     public async Task Analyze_LinkToInterfaceWithNoImplementors_FiresAONT212()
     {
-        // Account.HasMany<ISecurity>("Holdings") targets a registered interface
-        // that NO object descriptor implements. The polymorphic link can resolve
-        // to no descriptor, so no junction table is provisionable — AONT212 fires
-        // at the link declaration.
         var source = @"
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;
@@ -76,12 +76,12 @@ public class TestDomain : DomainOntology
         await Assert.That(diagnostics.Length).IsEqualTo(1);
     }
 
+    // Same polymorphic link, but now Stock implements ISecurity — the fan-out
+    // resolves to one junction table (account_holdings_stock), so the link is
+    // conformant and AONT212 stays silent.
     [Test]
     public async Task Analyze_LinkToInterfaceWithImplementor_DoesNotFireAONT212()
     {
-        // Same polymorphic link, but now Stock implements ISecurity — the fan-out
-        // resolves to one junction table (account_holdings_stock), so the link is
-        // conformant and AONT212 stays silent.
         var source = @"
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;
@@ -115,14 +115,14 @@ public class TestDomain : DomainOntology
         await Assert.That(diagnostics.Length).IsEqualTo(0);
     }
 
+    // A valid interface-typed link target must NOT trip AONT003
+    // (LinkTargetNotRegistered) — that diagnostic is scoped to concrete Object
+    // targets. The interface IS registered and HAS an implementor, so the link
+    // is fully resolvable; neither the polymorphic guard nor the concrete
+    // guard should fire.
     [Test]
     public async Task Analyze_LinkToInterfaceWithImplementor_DoesNotFireAONT003()
     {
-        // A valid interface-typed link target must NOT trip AONT003
-        // (LinkTargetNotRegistered) — that diagnostic is scoped to concrete Object
-        // targets. The interface IS registered and HAS an implementor, so the link
-        // is fully resolvable; neither the polymorphic guard nor the concrete
-        // guard should fire.
         var source = @"
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;

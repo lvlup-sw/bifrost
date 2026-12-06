@@ -594,6 +594,9 @@ public sealed class SingleLoweringPathGuardTests
         }
     }
 
+    // After stripping only the fluent-definition-evaluation line + its comment, the two
+    // extensions are byte-identical — the DI registration itself is one lowering path.
+
     /// <summary>
     /// The imported workflow's DI extension registers the same step types + worker handlers as its
     /// C# twin's, differing ONLY by the fluent-definition-evaluation line the C# twin emits (a JSON
@@ -623,8 +626,6 @@ public sealed class SingleLoweringPathGuardTests
                 !l.Contains("_ = GuardLinearWorkflowDefinition.Definition;")
                 && !l.Contains("// Force evaluation of workflow definition to register loop conditions")));
 
-        // After stripping only the fluent-definition-evaluation line + its comment, the two
-        // extensions are byte-identical — the DI registration itself is one lowering path.
         await Assert.That(NormalizeBlankRuns(importedExt)).IsEqualTo(NormalizeBlankRuns(csharpExtStripped))
             .Because("the import's DI registration must be byte-identical to the C# twin's modulo the fluent-definition line.");
     }
@@ -750,6 +751,7 @@ public sealed class SingleLoweringPathGuardTests
             ?.GetText()
             .ToString() ?? string.Empty;
 
+    // Ignore assemblies that can't be loaded as references.
     private static List<MetadataReference> GetReferences()
     {
         var references = new List<MetadataReference>();
@@ -774,7 +776,6 @@ public sealed class SingleLoweringPathGuardTests
                 }
                 catch
                 {
-                    // Ignore assemblies that can't be loaded as references.
                 }
             }
         }

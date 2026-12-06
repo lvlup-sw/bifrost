@@ -8,6 +8,14 @@ namespace Strategos.Ontology.Chunking;
 /// </summary>
 public sealed class SentenceBoundaryChunker : ITextChunker
 {
+    // If total word count fits in a single chunk, return as-is
+    //
+    // Accumulate sentences until adding the next would exceed maxWords
+    //
+    // If we only got one sentence and it exceeds maxWords, fall back to word splitting
+    //
+    // Apply overlap: move sentenceIndex back to include trailing sentences
+
     /// <inheritdoc />
     public IReadOnlyList<TextChunk> Chunk(string text, ChunkOptions? options = null)
     {
@@ -28,7 +36,6 @@ public sealed class SentenceBoundaryChunker : ITextChunker
             return [];
         }
 
-        // If total word count fits in a single chunk, return as-is
         var totalWords = CountWords(text);
         if (totalWords <= maxWords)
         {
@@ -44,7 +51,6 @@ public sealed class SentenceBoundaryChunker : ITextChunker
             var currentWords = 0;
             var startSentenceIndex = sentenceIndex;
 
-            // Accumulate sentences until adding the next would exceed maxWords
             while (sentenceIndex < sentences.Count)
             {
                 var sentenceWordCount = CountWords(sentences[sentenceIndex].Content);
@@ -58,7 +64,6 @@ public sealed class SentenceBoundaryChunker : ITextChunker
                 sentenceIndex++;
             }
 
-            // If we only got one sentence and it exceeds maxWords, fall back to word splitting
             if (sentenceIndex == startSentenceIndex + 1 && currentWords > maxWords)
             {
                 var sentence = sentences[startSentenceIndex];
@@ -77,7 +82,6 @@ public sealed class SentenceBoundaryChunker : ITextChunker
                 chunkIndex++;
             }
 
-            // Apply overlap: move sentenceIndex back to include trailing sentences
             if (overlapWords > 0 && sentenceIndex < sentences.Count)
             {
                 var overlapWordCount = 0;
@@ -106,13 +110,17 @@ public sealed class SentenceBoundaryChunker : ITextChunker
         return chunks;
     }
 
+    // Skip leading whitespace
+    //
+    // Move past the sentence and any trailing whitespace
+    //
+    // If there's remaining text without a sentence terminator, include it
     internal static List<SentenceSpan> SplitSentences(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         var sentences = new List<SentenceSpan>();
         var start = 0;
 
-        // Skip leading whitespace
         while (start < text.Length && char.IsWhiteSpace(text[start]))
         {
             start++;
@@ -126,7 +134,6 @@ public sealed class SentenceBoundaryChunker : ITextChunker
                 var content = text[start..(i + 1)];
                 sentences.Add(new SentenceSpan(content, start));
 
-                // Move past the sentence and any trailing whitespace
                 start = i + 1;
                 while (start < text.Length && char.IsWhiteSpace(text[start]))
                 {
@@ -137,7 +144,6 @@ public sealed class SentenceBoundaryChunker : ITextChunker
             }
         }
 
-        // If there's remaining text without a sentence terminator, include it
         if (start < text.Length)
         {
             var content = text[start..];

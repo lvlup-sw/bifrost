@@ -28,6 +28,9 @@ public sealed class RelateActionGatingTests
     {
         public override string DomainName => "rel";
 
+        // In the lambda passed to Object:
+        // relate/unrelate are ACTIONS — dispatched through IActionDispatcher,
+        // so a precondition (account must be open) gates them.
         protected override void Define(IOntologyBuilder builder)
         {
             builder.Object<Holder>(obj => obj.Key(h => h.Id));
@@ -38,8 +41,6 @@ public sealed class RelateActionGatingTests
                 obj.Property(a => a.Status).Required();
                 obj.HasOne<Holder>("holder");
 
-                // relate/unrelate are ACTIONS — dispatched through IActionDispatcher,
-                // so a precondition (account must be open) gates them.
                 obj.Action("relate_holder")
                     .Description("Attach a holder to the account")
                     .Accepts<RelateRequest>()
@@ -59,10 +60,15 @@ public sealed class RelateActionGatingTests
         return builder.Build();
     }
 
+    // Arrange
+    //
+    // Act — relate, then unrelate, both as ACTIONS on a single object.
+    //
+    // Assert — BOTH went through the action dispatcher (the gate), never a direct
+    // writer call.
     [Test]
     public async Task ActionTool_RelateUnrelate_RemainsActionGated()
     {
-        // Arrange
         var graph = BuildGraph();
         var dispatcher = Substitute.For<IActionDispatcher>();
         var provider = Substitute.For<IObjectSetProvider>();
@@ -72,12 +78,9 @@ public sealed class RelateActionGatingTests
 
         var tool = new OntologyActionTool(graph, dispatcher, provider);
 
-        // Act — relate, then unrelate, both as ACTIONS on a single object.
         await tool.ExecuteAsync(Principal, "Account", "relate_holder", new RelateRequest("h1"), domain: "rel", objectId: "a1");
         await tool.ExecuteAsync(Principal, "Account", "unrelate_holder", new RelateRequest("h1"), domain: "rel", objectId: "a1");
 
-        // Assert — BOTH went through the action dispatcher (the gate), never a direct
-        // writer call.
         await dispatcher.Received(1).DispatchAsync(
             Arg.Is<ActionContext>(c => c.ActionName == "relate_holder" && c.ObjectId == "a1"),
             Arg.Any<object>(),
@@ -88,11 +91,15 @@ public sealed class RelateActionGatingTests
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange — the dispatcher (the gate) denies the relate because the account is
+    // not open. The action tool surfaces the denial; nothing is written.
+    //
+    // Act
+    //
+    // Assert — the relate was denied at the gate.
     [Test]
     public async Task ActionTool_RelateDenied_WhenDispatcherReturnsConstraintFailure()
     {
-        // Arrange — the dispatcher (the gate) denies the relate because the account is
-        // not open. The action tool surfaces the denial; nothing is written.
         var graph = BuildGraph();
         var dispatcher = Substitute.For<IActionDispatcher>();
         var provider = Substitute.For<IObjectSetProvider>();
@@ -102,22 +109,20 @@ public sealed class RelateActionGatingTests
 
         var tool = new OntologyActionTool(graph, dispatcher, provider);
 
-        // Act
         var result = await tool.ExecuteAsync(
             Principal, "Account", "relate_holder", new RelateRequest("h1"), domain: "rel", objectId: "a1");
 
-        // Assert — the relate was denied at the gate.
         await Assert.That(result.Results).HasCount().EqualTo(1);
         await Assert.That(result.Results[0].IsSuccess).IsFalse();
         await Assert.That(result.Results[0].Error).Contains("precondition");
     }
 
+    // Structural guard: the read/traverse MCP tools materialize NOTHING — their
+    // constructors take only read surfaces (IObjectSetProvider), never the
+    // IObjectSetWriter write surface. Writes must flow through OntologyActionTool.
     [Test]
     public async Task ReadAndTraversalTools_DoNotDependOnObjectSetWriter()
     {
-        // Structural guard: the read/traverse MCP tools materialize NOTHING — their
-        // constructors take only read surfaces (IObjectSetProvider), never the
-        // IObjectSetWriter write surface. Writes must flow through OntologyActionTool.
         var readToolTypes = new[]
         {
             typeof(OntologyTraverseTool),

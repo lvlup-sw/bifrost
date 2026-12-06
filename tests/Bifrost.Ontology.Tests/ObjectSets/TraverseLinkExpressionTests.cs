@@ -27,32 +27,36 @@ public class TraverseLinkExpressionTests
         return Task.CompletedTask;
     }
 
+    // Arrange
+    //
+    // Act — the new two-arg overload threads an explicit target descriptor name
+    //
+    // Assert
     [Test]
     public async Task TraverseLink_WithDescriptorNameOverride_CarriesTargetDescriptorName()
     {
-        // Arrange
         var set = new ObjectSet<Source>(new ActionSubject("trading", "positions"), _provider, _dispatcher, _eventProvider);
 
-        // Act — the new two-arg overload threads an explicit target descriptor name
         var traversed = set.TraverseLink<Linked>("Orders", "trading_orders");
 
-        // Assert
         await Assert.That(traversed.Expression).IsTypeOf<TraverseLinkExpression>();
         var traverseExpr = (TraverseLinkExpression)traversed.Expression;
         await Assert.That(traverseExpr.LinkName).IsEqualTo("Orders");
         await Assert.That(traverseExpr.TargetDescriptorName).IsEqualTo("trading_orders");
     }
 
+    // Arrange
+    //
+    // Act — the existing single-arg overload supplies no override
+    //
+    // Assert
     [Test]
     public async Task TraverseLink_WithoutOverride_TargetDescriptorNameIsNull()
     {
-        // Arrange
         var set = new ObjectSet<Source>(new ActionSubject("trading", "positions"), _provider, _dispatcher, _eventProvider);
 
-        // Act — the existing single-arg overload supplies no override
         var traversed = set.TraverseLink<Linked>("Orders");
 
-        // Assert
         await Assert.That(traversed.Expression).IsTypeOf<TraverseLinkExpression>();
         var traverseExpr = (TraverseLinkExpression)traversed.Expression;
         await Assert.That(traverseExpr.LinkName).IsEqualTo("Orders");

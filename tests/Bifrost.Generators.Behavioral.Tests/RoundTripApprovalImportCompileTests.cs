@@ -40,6 +40,13 @@ namespace Strategos.Generators.Behavioral.Tests;
 [Property("Category", "GeneratedCompile")]
 public sealed class RoundTripApprovalImportCompileTests
 {
+    // Referencing these generated types by NAME is a compile-time proof they were emitted and
+    // compiled: the saga, its start command, and the resume command named by the DERIVED approval
+    // point (RtApprovalReviewer), not the GUID approvalPointId.
+    //
+    // Constructing the resume command exercises BOTH the derived command name AND that the generated
+    // saga's ApprovalDecision discriminant (Strategos.Models.ApprovalDecision) resolves and compiles.
+
     /// <summary>
     /// The generated context-free approval saga + its start/resume commands compiled, and the resume
     /// command uses the DERIVED approval-point name carrying an <see cref="ApprovalDecision"/> — proving
@@ -49,14 +56,9 @@ public sealed class RoundTripApprovalImportCompileTests
     [Test]
     public async Task ContextFreeApprovalImport_GeneratedSaga_CompilesAndUsesDerivedName()
     {
-        // Referencing these generated types by NAME is a compile-time proof they were emitted and
-        // compiled: the saga, its start command, and the resume command named by the DERIVED approval
-        // point (RtApprovalReviewer), not the GUID approvalPointId.
         var sagaType = typeof(RoundtripApprovalImportSaga);
         var startCommandType = typeof(StartRoundtripApprovalImportCommand);
 
-        // Constructing the resume command exercises BOTH the derived command name AND that the generated
-        // saga's ApprovalDecision discriminant (Strategos.Models.ApprovalDecision) resolves and compiles.
         var resume = new ResumeRtApprovalReviewerApprovalCommand(Guid.NewGuid(), ApprovalDecision.Approved, null, null, "approval-request");
 
         await Assert.That(sagaType).IsNotNull();

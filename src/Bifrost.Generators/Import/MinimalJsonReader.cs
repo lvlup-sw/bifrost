@@ -159,6 +159,13 @@ internal sealed class JsonValue
     /// <returns>The boolean value or <see langword="null"/>.</returns>
     public bool? AsBoolOrNull() => this.Kind == JsonKind.Boolean ? this._boolean : (bool?)null;
 
+    // An integer lexeme outside int range fails CLOSED (returns null) rather than silently
+    // wrapping via unchecked truncation (e.g. 4000000000 -> -294967296), which would corrupt a
+    // maxAttempts / maxIterations / maxForks slot into a nonsensical value.
+    //
+    // Tolerate a fractional/exponential lexeme in an integer slot (e.g. "5.0"), but still fail
+    // closed when the value is outside int range instead of wrapping.
+
     /// <summary>Gets the value as an <see cref="int"/>, or <see langword="null"/> when this node is not a number.</summary>
     /// <returns>The integer value or <see langword="null"/>.</returns>
     public int? AsIntOrNull()
@@ -173,16 +180,11 @@ internal sealed class JsonValue
             return i;
         }
 
-        // An integer lexeme outside int range fails CLOSED (returns null) rather than silently
-        // wrapping via unchecked truncation (e.g. 4000000000 -> -294967296), which would corrupt a
-        // maxAttempts / maxIterations / maxForks slot into a nonsensical value.
         if (long.TryParse(this._text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l))
         {
             return l >= int.MinValue && l <= int.MaxValue ? (int)l : (int?)null;
         }
 
-        // Tolerate a fractional/exponential lexeme in an integer slot (e.g. "5.0"), but still fail
-        // closed when the value is outside int range instead of wrapping.
         if (double.TryParse(this._text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
         {
             return d >= int.MinValue && d <= int.MaxValue ? (int)d : (int?)null;
@@ -249,11 +251,11 @@ internal static class MinimalJsonReader
         return value;
     }
 
+    // Depth guard (never a generator crash): each nested object/array recurses through this
+    // method once, so bounding the depth here bounds the recursion — turning a would-be
+    // StackOverflowException (uncatchable) into a catchable JsonParseException.
     private static JsonValue ParseValue(ref Cursor cursor, int depth)
     {
-        // Depth guard (never a generator crash): each nested object/array recurses through this
-        // method once, so bounding the depth here bounds the recursion — turning a would-be
-        // StackOverflowException (uncatchable) into a catchable JsonParseException.
         if (depth > MaxDepth)
         {
             throw cursor.Error($"maximum nesting depth of {MaxDepth} exceeded");
@@ -289,9 +291,12 @@ internal static class MinimalJsonReader
         }
     }
 
+    // consume '{'
+    //
+    // last-writer-wins on duplicate keys
     private static JsonValue ParseObject(ref Cursor cursor, int depth)
     {
-        cursor.Advance(); // consume '{'
+        cursor.Advance();
         var members = new Dictionary<string, JsonValue>(StringComparer.Ordinal);
         cursor.SkipWhitespace();
         if (cursor.TryConsume('}'))
@@ -315,7 +320,7 @@ internal static class MinimalJsonReader
             }
 
             cursor.SkipWhitespace();
-            members[name] = ParseValue(ref cursor, depth + 1); // last-writer-wins on duplicate keys
+            members[name] = ParseValue(ref cursor, depth + 1);
             cursor.SkipWhitespace();
 
             if (cursor.TryConsume(','))
@@ -334,9 +339,10 @@ internal static class MinimalJsonReader
         return JsonValue.NewObject(members);
     }
 
+    // consume '['
     private static JsonValue ParseArray(ref Cursor cursor, int depth)
     {
-        cursor.Advance(); // consume '['
+        cursor.Advance();
         var items = new List<JsonValue>();
         cursor.SkipWhitespace();
         if (cursor.TryConsume(']'))
@@ -432,9 +438,10 @@ internal static class MinimalJsonReader
         return any;
     }
 
+    // consume opening quote
     private static string ParseString(ref Cursor cursor)
     {
-        cursor.Advance(); // consume opening quote
+        cursor.Advance();
         var sb = new StringBuilder();
         while (true)
         {

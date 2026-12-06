@@ -21,13 +21,14 @@ public class ForkExtractorTests
     // A. Guard Clause Tests
     // =============================================================================
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Extract throws ArgumentNullException when context is null.
     /// </summary>
     [Test]
     public void Extract_NullContext_ThrowsArgumentNullException()
     {
-        // Act & Assert
         var exception = Assert.Throws<ArgumentNullException>(() =>
             ForkExtractor.Extract(null!));
     }
@@ -36,13 +37,18 @@ public class ForkExtractorTests
     // B. Fork Extraction Tests - No Fork Cases
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract returns empty list when no Fork calls exist.
     /// </summary>
     [Test]
     public async Task Extract_NoForkCalls_ReturnsEmptyList()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -55,10 +61,8 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).IsEmpty();
     }
 
@@ -66,13 +70,18 @@ public class ForkExtractorTests
     // C. Fork Extraction Tests - Basic Fork
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract extracts fork ID from a Fork call.
     /// </summary>
     [Test]
     public async Task Extract_WithFork_ExtractsForkId()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -88,13 +97,17 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "OrderWorkflow");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(1);
         await Assert.That(result[0].ForkId).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract extracts correct path count.
@@ -102,7 +115,6 @@ public class ForkExtractorTests
     [Test]
     public async Task Extract_WithFork_ExtractsPathCount()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -119,10 +131,8 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "OrderWorkflow");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].PathCount).IsEqualTo(3);
     }
 
@@ -130,13 +140,18 @@ public class ForkExtractorTests
     // D. Path Step Extraction Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract extracts step names from path.
     /// </summary>
     [Test]
     public async Task Extract_PathWithSteps_ExtractsStepNames()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -152,12 +167,16 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "OrderWorkflow");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].Paths[0].StepNames.Count).IsEqualTo(2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract extracts path index correctly.
@@ -165,7 +184,6 @@ public class ForkExtractorTests
     [Test]
     public async Task Extract_MultiplePaths_ExtractsPathIndices()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -181,10 +199,8 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "OrderWorkflow");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].Paths[0].PathIndex).IsEqualTo(0);
         await Assert.That(result[0].Paths[1].PathIndex).IsEqualTo(1);
     }
@@ -193,13 +209,18 @@ public class ForkExtractorTests
     // E. Failure Handler Extraction Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract detects failure handler on path.
     /// </summary>
     [Test]
     public async Task Extract_PathWithFailureHandler_SetsHasFailureHandler()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -215,13 +236,17 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "OrderWorkflow");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].Paths[0].HasFailureHandler).IsTrue();
         await Assert.That(result[0].Paths[1].HasFailureHandler).IsFalse();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract detects terminal failure handler with Complete().
@@ -229,7 +254,6 @@ public class ForkExtractorTests
     [Test]
     public async Task Extract_TerminalFailureHandler_SetsIsTerminalOnFailure()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -245,10 +269,8 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "OrderWorkflow");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].Paths[0].IsTerminalOnFailure).IsTrue();
         await Assert.That(result[0].Paths[1].IsTerminalOnFailure).IsFalse();
     }
@@ -257,13 +279,18 @@ public class ForkExtractorTests
     // F. Join Step Extraction Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract extracts join step name.
     /// </summary>
     [Test]
     public async Task Extract_WithJoin_SetsJoinStepName()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -279,10 +306,8 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "OrderWorkflow");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].JoinStepName).IsEqualTo("SynthesizeResults");
     }
 
@@ -290,13 +315,18 @@ public class ForkExtractorTests
     // G. Previous Step Extraction Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract extracts previous step name.
     /// </summary>
     [Test]
     public async Task Extract_WithFork_ExtractsPreviousStepName()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -313,10 +343,8 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "OrderWorkflow");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].PreviousStepName).IsEqualTo("Validate");
     }
 
@@ -324,13 +352,18 @@ public class ForkExtractorTests
     // H. Model Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that HasAnyFailureHandler returns true when any path has handler.
     /// </summary>
     [Test]
     public async Task Extract_AnyPathWithHandler_HasAnyFailureHandlerIsTrue()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -346,10 +379,8 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "OrderWorkflow");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].HasAnyFailureHandler).IsTrue();
     }
 
@@ -357,13 +388,18 @@ public class ForkExtractorTests
     // I. Loop Context Tests - Fork Inside RepeatUntil
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Fork inside a loop applies loop prefix to path step names.
     /// </summary>
     [Test]
     public async Task Extract_ForkInsideLoop_AppliesLoopPrefixToPathSteps()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -384,14 +420,18 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "PortfolioManager");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(1);
         await Assert.That(result[0].Paths[0].StepNames[0]).IsEqualTo("TargetLoop_AnalyzeNews");
         await Assert.That(result[0].Paths[1].StepNames[0]).IsEqualTo("TargetLoop_AnalyzeTechnical");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Fork inside a loop applies loop prefix to join step.
@@ -399,7 +439,6 @@ public class ForkExtractorTests
     [Test]
     public async Task Extract_ForkInsideLoop_AppliesLoopPrefixToJoinStep()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -420,12 +459,16 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "PortfolioManager");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].JoinStepName).IsEqualTo("TargetLoop_AggregateVotes");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Fork inside a loop applies loop prefix to previous step.
@@ -433,7 +476,6 @@ public class ForkExtractorTests
     [Test]
     public async Task Extract_ForkInsideLoop_AppliesLoopPrefixToPreviousStep()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -454,12 +496,16 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "PortfolioManager");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].PreviousStepName).IsEqualTo("TargetLoop_SelectTarget");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Fork outside a loop does not apply any prefix.
@@ -467,7 +513,6 @@ public class ForkExtractorTests
     [Test]
     public async Task Extract_ForkOutsideLoop_NoLoopPrefix()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -484,15 +529,19 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "PortfolioManager");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].Paths[0].StepNames[0]).IsEqualTo("AnalyzeNews");
         await Assert.That(result[0].Paths[1].StepNames[0]).IsEqualTo("AnalyzeTechnical");
         await Assert.That(result[0].JoinStepName).IsEqualTo("AggregateVotes");
         await Assert.That(result[0].PreviousStepName).IsEqualTo("SelectTarget");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Fork inside nested loops applies combined prefix.
@@ -500,7 +549,6 @@ public class ForkExtractorTests
     [Test]
     public async Task Extract_ForkInsideNestedLoops_AppliesCombinedPrefix()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -526,15 +574,19 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "PortfolioManager");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(1);
         await Assert.That(result[0].Paths[0].StepNames[0]).IsEqualTo("OuterLoop_InnerLoop_AnalyzeNews");
         await Assert.That(result[0].Paths[1].StepNames[0]).IsEqualTo("OuterLoop_InnerLoop_AnalyzeTechnical");
         await Assert.That(result[0].JoinStepName).IsEqualTo("OuterLoop_InnerLoop_AggregateVotes");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Fork applies loop prefix to multi-step paths correctly.
@@ -542,7 +594,6 @@ public class ForkExtractorTests
     [Test]
     public async Task Extract_ForkInsideLoopWithMultiStepPath_AppliesPrefixToAllSteps()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -563,10 +614,8 @@ public class ForkExtractorTests
             }";
         var context = CreateContext(code, "PortfolioManager");
 
-        // Act
         var result = ForkExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].Paths[0].StepNames.Count).IsEqualTo(2);
         await Assert.That(result[0].Paths[0].StepNames[0]).IsEqualTo("TargetLoop_AnalyzeNews");
         await Assert.That(result[0].Paths[0].StepNames[1]).IsEqualTo("TargetLoop_ValidateNews");

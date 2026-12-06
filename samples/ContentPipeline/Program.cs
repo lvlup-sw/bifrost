@@ -19,6 +19,10 @@ using Strategos.Services;
 using Strategos.Services.Compilation;
 using Strategos.Steps;
 
+// Create initial state
+//
+// Create services
+
 // Step 1: Generate Draft
 // Step 2: AI Review Content
 // Step 3: Await Human Approval
@@ -47,7 +51,6 @@ Console.WriteLine($"Workflow: {definition.ServiceKey}");
 Console.WriteLine($"Steps: {nameof(GenerateDraft)} -> {nameof(AiReviewContent)} -> {nameof(AwaitHumanApproval)} -> {nameof(PublishContent)}");
 Console.WriteLine();
 
-// Create initial state
 var workflowId = Guid.NewGuid();
 var initialState = new ContentState
 {
@@ -59,7 +62,6 @@ Console.WriteLine($"Starting workflow: {workflowId}");
 Console.WriteLine($"Content title: {initialState.Title}");
 Console.WriteLine();
 
-// Create services
 var timeProvider = TimeProvider.System;
 var llmService = new MockLlmService();
 var reject = args.Contains("--reject", StringComparer.Ordinal);

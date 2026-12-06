@@ -36,6 +36,9 @@ public sealed class AgwfCatalogEmitterTests
         "AGWF051", "AGWF052",
     ];
 
+    // GroundTruthCodes is already in ascending order; assert the emitted
+    // sequence matches it positionally (entries ordered by ID).
+
     /// <summary>
     /// Regenerates from committed schemas and asserts the emitted catalog JSON
     /// has a <c>catalog_version</c> manifest field and exactly one entry per
@@ -72,8 +75,6 @@ public sealed class AgwfCatalogEmitterTests
             ids.Add(entry.GetProperty("id").GetString()!);
         }
 
-        // GroundTruthCodes is already in ascending order; assert the emitted
-        // sequence matches it positionally (entries ordered by ID).
         await Assert.That(string.Join(",", ids))
             .IsEqualTo(string.Join(",", GroundTruthCodes))
             .Because("entries must be ordered by ID (ascending).");

@@ -79,14 +79,14 @@ public class OntologyGraphBuilderSourcesTests
 
     // ----- Task 17: source-error propagation -----
 
+    // DR-10 failure mode 1: source raises during LoadAsync ⇒
+    // OntologyGraphBuilder.Build() propagates the exception as an
+    // OntologyCompositionException whose message contains the
+    // offending source's SourceId so logs/incident reports attribute
+    // the failure to the right ingester.
     [Test]
     public async Task Build_SourceThrowsDuringLoadAsync_ExceptionMessageContainsSourceId()
     {
-        // DR-10 failure mode 1: source raises during LoadAsync ⇒
-        // OntologyGraphBuilder.Build() propagates the exception as an
-        // OntologyCompositionException whose message contains the
-        // offending source's SourceId so logs/incident reports attribute
-        // the failure to the right ingester.
         var throwingSource = new ThrowingSource("flaky-typescript");
 
         var graphBuilder = new OntologyGraphBuilder()
@@ -106,11 +106,13 @@ public class OntologyGraphBuilderSourcesTests
         await Assert.That(caught!.Message).Contains("flaky-typescript");
     }
 
+    // Variant: the source yields one delta and then raises; the wrap
+    // still catches the post-yield exception and surfaces SourceId.
+    //
+    // Inner exception preserves the original failure for diagnostics.
     [Test]
     public async Task Build_SourceThrowsAfterFirstDelta_ExceptionContainsSourceId()
     {
-        // Variant: the source yields one delta and then raises; the wrap
-        // still catches the post-yield exception and surfaces SourceId.
         var source = new PartialDrainThrowingSource("partial-typescript", Timestamp);
 
         var graphBuilder = new OntologyGraphBuilder()
@@ -128,7 +130,6 @@ public class OntologyGraphBuilderSourcesTests
 
         await Assert.That(caught).IsNotNull();
         await Assert.That(caught!.Message).Contains("partial-typescript");
-        // Inner exception preserves the original failure for diagnostics.
         await Assert.That(caught.InnerException).IsNotNull();
     }
 
@@ -136,12 +137,13 @@ public class OntologyGraphBuilderSourcesTests
     {
         public string SourceId { get; } = sourceId;
 
+        // Unreachable code detected
         public async IAsyncEnumerable<OntologyDelta> LoadAsync(
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
         {
             await Task.Yield();
             throw new InvalidOperationException("synthetic source failure");
-#pragma warning disable CS0162 // Unreachable code detected
+#pragma warning disable CS0162
             yield break;
 #pragma warning restore CS0162
         }

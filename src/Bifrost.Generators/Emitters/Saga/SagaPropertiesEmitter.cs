@@ -28,6 +28,65 @@ namespace Strategos.Generators.Emitters.Saga;
 /// </remarks>
 internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
 {
+    // WorkflowId with both attributes.
+    // The Marten document-identity attribute is JasperFx.IdentityAttribute,
+    // surfaced via `using Marten.Schema;`. It is written fully qualified as
+    // [JasperFx.Identity]: consumers that also reference
+    // Strategos.Identity.Abstractions bring the Strategos.Identity namespace
+    // into scope, and an unqualified [Identity] would bind to that namespace
+    // instead of the attribute (CS0616).
+    //
+    // No Version property is emitted. Revisioning comes from the
+    // `JasperFx.IRevisioned` interface on the saga class declaration
+    // (SagaEmitter.EmitClassDeclaration) over the inherited `Saga.Version`
+    // (int), which Marten's default VersionedPolicy maps to numeric
+    // revisions with no [Version] attribute needed.
+    //
+    // The previous `[Version] public new long Version` shadow satisfied
+    // Marten's document mapping but NOT Wolverine's interface test in
+    // MartenPersistenceFrameProvider.DetermineUpdateFrame, so
+    // `UpdateRevision` was never emitted and concurrent saga transitions
+    // were last-write-wins.
+    //
+    // Phase property
+    //
+    // IPhaseAwareSaga.CurrentPhaseName — the ONLY identity-related emit per DR-6
+    //
+    // State property (if state type is specified)
+    //
+    // Loop iteration count properties
+    //
+    // Approval state tracking properties (if approvals are defined)
+    //
+    // Fork path status and state properties (if forks are defined)
+    //
+    // Sanitize ForkId for valid C# identifier
+    //
+    // Path status property
+    //
+    // Path state property (nullable to store path result)
+    //
+    // Diagnostic-fork tally (DR-9 / #156.3): a PER-EDGE counter of admitted diagnostic
+    // forks, keyed by the sanitized compensation-seed moniker (the same '-' → '_'
+    // sanitizer used for Fork_{id}_Path{n}State). Each edge's maxForks guard enforces
+    // its declared bound against its OWN counter (the loop MaxIterations forced-exit
+    // precedent), so a high-bound edge cannot starve a low-bound edge out of a shared
+    // pool. Two edges that sanitize to the same key are rejected (duplicate-seed diagnostic) rather
+    // than sharing a counter.
+    //
+    // 2.10.0 emitted positional DiagnosticForkCount_{i}. 2.11.0 keys the same tally by
+    // seed. Marten stores the saga as a document and drops JSON members the regenerated
+    // type no longer declares, so a rename ALONE would reset an in-flight saga's tally
+    // to 0 and admit another MaxForks forks past a bound the workflow had already
+    // reached. The legacy positional property is therefore emitted alongside as a
+    // migration shim, and the guard folds it forward (max of the two).
+    //
+    // Failure tracking properties (if failure handlers OR compensation are
+    // defined). Compensation (DR-3) reuses the same failure-context fields,
+    // populated by the saga's Trigger{Pascal}FailureHandlerCommand handler.
+    //
+    // StartedAt timestamp
+
     /// <inheritdoc />
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="sb"/> or <paramref name="model"/> is null.
@@ -39,13 +98,6 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
 
         var phaseEnumName = model.PhaseEnumName;
 
-        // WorkflowId with both attributes.
-        // The Marten document-identity attribute is JasperFx.IdentityAttribute,
-        // surfaced via `using Marten.Schema;`. It is written fully qualified as
-        // [JasperFx.Identity]: consumers that also reference
-        // Strategos.Identity.Abstractions bring the Strategos.Identity namespace
-        // into scope, and an unqualified [Identity] would bind to that namespace
-        // instead of the attribute (CS0616).
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Gets or sets the workflow identifier.");
         sb.AppendLine("    /// </summary>");
@@ -54,33 +106,18 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
         sb.AppendLine("    public Guid WorkflowId { get; set; }");
         sb.AppendLine();
 
-        // No Version property is emitted. Revisioning comes from the
-        // `JasperFx.IRevisioned` interface on the saga class declaration
-        // (SagaEmitter.EmitClassDeclaration) over the inherited `Saga.Version`
-        // (int), which Marten's default VersionedPolicy maps to numeric
-        // revisions with no [Version] attribute needed.
-        //
-        // The previous `[Version] public new long Version` shadow satisfied
-        // Marten's document mapping but NOT Wolverine's interface test in
-        // MartenPersistenceFrameProvider.DetermineUpdateFrame, so
-        // `UpdateRevision` was never emitted and concurrent saga transitions
-        // were last-write-wins.
-
-        // Phase property
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Gets or sets the current workflow phase.");
         sb.AppendLine("    /// </summary>");
         sb.AppendLine($"    public {phaseEnumName} Phase {{ get; set; }} = {phaseEnumName}.NotStarted;");
         sb.AppendLine();
 
-        // IPhaseAwareSaga.CurrentPhaseName — the ONLY identity-related emit per DR-6
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Gets the current saga phase as a stable string identifier (Phase.ToString()).");
         sb.AppendLine("    /// </summary>");
         sb.AppendLine("    public string CurrentPhaseName => Phase.ToString();");
         sb.AppendLine();
 
-        // State property (if state type is specified)
         if (!string.IsNullOrEmpty(model.StateTypeName))
         {
             sb.AppendLine("    /// <summary>");
@@ -90,7 +127,6 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
             sb.AppendLine();
         }
 
-        // Loop iteration count properties
         if (model.HasLoops)
         {
             foreach (var loop in model.Loops!)
@@ -103,7 +139,6 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
             }
         }
 
-        // Approval state tracking properties (if approvals are defined)
         if (model.HasApprovalPoints)
         {
             sb.AppendLine("    /// <summary>");
@@ -119,12 +154,10 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
             sb.AppendLine();
         }
 
-        // Fork path status and state properties (if forks are defined)
         if (model.HasForks)
         {
             foreach (var fork in model.Forks!)
             {
-                // Sanitize ForkId for valid C# identifier
                 var sanitizedId = fork.ForkId.Replace("-", "_");
 
                 if (fork.HasConfidenceGate)
@@ -143,7 +176,6 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
 
                 foreach (var path in fork.Paths)
                 {
-                    // Path status property
                     sb.AppendLine("    /// <summary>");
                     sb.AppendLine($"    /// Gets or sets the status for path {path.PathIndex} of fork {fork.ForkId}.");
                     sb.AppendLine("    /// </summary>");
@@ -160,7 +192,6 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
                         sb.AppendLine();
                     }
 
-                    // Path state property (nullable to store path result)
                     if (!string.IsNullOrEmpty(model.StateTypeName))
                     {
                         sb.AppendLine("    /// <summary>");
@@ -182,20 +213,6 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
             }
         }
 
-        // Diagnostic-fork tally (DR-9 / #156.3): a PER-EDGE counter of admitted diagnostic
-        // forks, keyed by the sanitized compensation-seed moniker (the same '-' → '_'
-        // sanitizer used for Fork_{id}_Path{n}State). Each edge's maxForks guard enforces
-        // its declared bound against its OWN counter (the loop MaxIterations forced-exit
-        // precedent), so a high-bound edge cannot starve a low-bound edge out of a shared
-        // pool. Two edges that sanitize to the same key are rejected (duplicate-seed diagnostic) rather
-        // than sharing a counter.
-        //
-        // 2.10.0 emitted positional DiagnosticForkCount_{i}. 2.11.0 keys the same tally by
-        // seed. Marten stores the saga as a document and drops JSON members the regenerated
-        // type no longer declares, so a rename ALONE would reset an in-flight saga's tally
-        // to 0 and admit another MaxForks forks past a bound the workflow had already
-        // reached. The legacy positional property is therefore emitted alongside as a
-        // migration shim, and the guard folds it forward (max of the two).
         if (model.HasDiagnosticForks)
         {
             var forks = model.DiagnosticForks!;
@@ -224,9 +241,6 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
             }
         }
 
-        // Failure tracking properties (if failure handlers OR compensation are
-        // defined). Compensation (DR-3) reuses the same failure-context fields,
-        // populated by the saga's Trigger{Pascal}FailureHandlerCommand handler.
         if (model.HasFailureHandlers || model.HasCompensation)
         {
             sb.AppendLine("    /// <summary>");
@@ -342,7 +356,6 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
             sb.AppendLine();
         }
 
-        // StartedAt timestamp
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Gets or sets the timestamp when the workflow started.");
         sb.AppendLine("    /// </summary>");

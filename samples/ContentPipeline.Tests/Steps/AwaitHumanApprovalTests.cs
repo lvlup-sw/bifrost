@@ -22,18 +22,26 @@ public class AwaitHumanApprovalTests
     private readonly IApprovalService _mockApprovalService = Substitute.For<IApprovalService>();
     private readonly TimeProvider _mockTimeProvider = Substitute.For<TimeProvider>();
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AwaitHumanApproval implements IWorkflowStep interface.
     /// </summary>
     [Test]
     public async Task AwaitHumanApproval_ImplementsIWorkflowStep()
     {
-        // Arrange & Act
         var step = new AwaitHumanApproval(_mockApprovalService, _mockTimeProvider);
 
-        // Assert
         await Assert.That(step).IsAssignableTo<IWorkflowStep<ContentState>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync calls approval service.
@@ -41,7 +49,6 @@ public class AwaitHumanApprovalTests
     [Test]
     public async Task ExecuteAsync_CallsApprovalService()
     {
-        // Arrange
         var step = new AwaitHumanApproval(_mockApprovalService, _mockTimeProvider);
         var workflowId = Guid.NewGuid();
         var state = new ContentState
@@ -63,12 +70,16 @@ public class AwaitHumanApprovalTests
             .Returns(decision);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await _mockApprovalService.Received(1).GetApprovalAsync(workflowId, Arg.Any<CancellationToken>());
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync updates state with approval decision.
@@ -76,7 +87,6 @@ public class AwaitHumanApprovalTests
     [Test]
     public async Task ExecuteAsync_Approved_UpdatesStateWithDecision()
     {
-        // Arrange
         var step = new AwaitHumanApproval(_mockApprovalService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var state = new ContentState
@@ -96,15 +106,19 @@ public class AwaitHumanApprovalTests
             .Returns(decision);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.HumanDecision).IsNotNull();
         await Assert.That(result.UpdatedState.HumanDecision!.Approved).IsTrue();
         await Assert.That(result.UpdatedState.HumanDecision!.ReviewerId).IsEqualTo("editor-123");
         await Assert.That(result.UpdatedState.HumanDecision!.Feedback).IsEqualTo("Looks great!");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync adds audit entry for approval.
@@ -112,7 +126,6 @@ public class AwaitHumanApprovalTests
     [Test]
     public async Task ExecuteAsync_Approved_AddsAuditEntry()
     {
-        // Arrange
         var step = new AwaitHumanApproval(_mockApprovalService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var state = new ContentState
@@ -132,14 +145,18 @@ public class AwaitHumanApprovalTests
             .Returns(decision);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(1);
         await Assert.That(result.UpdatedState.AuditEntries[0].Action).IsEqualTo("Human Approval Received");
         await Assert.That(result.UpdatedState.AuditEntries[0].Actor).IsEqualTo("editor-1");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync handles rejection.
@@ -147,7 +164,6 @@ public class AwaitHumanApprovalTests
     [Test]
     public async Task ExecuteAsync_Rejected_SetsDecisionApprovedFalse()
     {
-        // Arrange
         var step = new AwaitHumanApproval(_mockApprovalService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var state = new ContentState
@@ -167,10 +183,8 @@ public class AwaitHumanApprovalTests
             .Returns(decision);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.HumanDecision!.Approved).IsFalse();
         await Assert.That(result.UpdatedState.HumanDecision!.Feedback).IsEqualTo("Needs more work");
     }

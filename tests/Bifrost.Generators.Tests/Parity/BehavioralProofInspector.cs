@@ -106,6 +106,9 @@ internal static class BehavioralProofInspector
         return Inspect(File.ReadAllText(proofFilePath), methodName);
     }
 
+    // Commented-out code and doc comments are trivia, so they never produce a method
+    // declaration here — which is exactly the distinction the substring check missed.
+
     /// <summary>
     /// Inspects proof source text for a running test method with the supplied name.
     /// </summary>
@@ -119,8 +122,6 @@ internal static class BehavioralProofInspector
 
         var root = CSharpSyntaxTree.ParseText(proofSource).GetRoot();
 
-        // Commented-out code and doc comments are trivia, so they never produce a method
-        // declaration here — which is exactly the distinction the substring check missed.
         var declarations = root
             .DescendantNodes()
             .OfType<MethodDeclarationSyntax>()
@@ -172,6 +173,8 @@ internal static class BehavioralProofInspector
     private static bool HasTestAttribute(MethodDeclarationSyntax method) =>
         EnumerateAttributeNames(method.AttributeLists).Any(TestAttributeNames.Contains);
 
+    // A suppressed declaring type suppresses every test it contains.
+
     /// <summary>
     /// Finds the suppression attribute that keeps the method out of a default run, either
     /// on the method itself or on any declaring type that encloses it.
@@ -187,7 +190,6 @@ internal static class BehavioralProofInspector
             return onMethod;
         }
 
-        // A suppressed declaring type suppresses every test it contains.
         foreach (var type in method.Ancestors().OfType<TypeDeclarationSyntax>())
         {
             var onType = EnumerateAttributeNames(type.AttributeLists)

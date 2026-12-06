@@ -21,20 +21,26 @@ public class SagaPropertiesEmitterTests
     // A. Guard Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Emit throws for null StringBuilder.
     /// </summary>
     [Test]
     public async Task Emit_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var model = CreateMinimalModel();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(null!, model))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Emit throws for null model.
@@ -42,11 +48,9 @@ public class SagaPropertiesEmitterTests
     [Test]
     public async Task Emit_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(sb, null!))
             .Throws<ArgumentNullException>();
     }
@@ -55,24 +59,33 @@ public class SagaPropertiesEmitterTests
     // B. WorkflowId Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates WorkflowId property.
     /// </summary>
     [Test]
     public async Task Emit_ValidModel_GeneratesWorkflowIdProperty()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public Guid WorkflowId { get; set; }");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WorkflowId has SagaIdentity attribute.
@@ -80,18 +93,24 @@ public class SagaPropertiesEmitterTests
     [Test]
     public async Task Emit_ValidModel_WorkflowIdHasSagaIdentityAttribute()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("[SagaIdentity]");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    // Fully qualified [JasperFx.Identity] (the Marten document-identity
+    // attribute) to avoid a CS0616 collision with the Strategos.Identity
+    // namespace in consumers that reference Strategos.Identity.Abstractions.
 
     /// <summary>
     /// Verifies that WorkflowId has Identity attribute.
@@ -99,25 +118,25 @@ public class SagaPropertiesEmitterTests
     [Test]
     public async Task Emit_ValidModel_WorkflowIdHasIdentityAttribute()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
-        // Fully qualified [JasperFx.Identity] (the Marten document-identity
-        // attribute) to avoid a CS0616 collision with the Strategos.Identity
-        // namespace in consumers that reference Strategos.Identity.Abstractions.
         await Assert.That(result).Contains("[JasperFx.Identity]");
     }
 
     // =============================================================================
     // C. Revisioning (no Version property) Tests
     // =============================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that no Version property is emitted at all: revisioning is carried
@@ -133,16 +152,13 @@ public class SagaPropertiesEmitterTests
     [Test]
     public async Task Emit_ValidModel_EmitsNoVersionShadowProperty()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).DoesNotContain("new long Version");
         await Assert.That(result).DoesNotContain("[Version]");
     }
@@ -151,24 +167,33 @@ public class SagaPropertiesEmitterTests
     // D. Phase Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates Phase property with correct enum type.
     /// </summary>
     [Test]
     public async Task Emit_ValidModel_GeneratesPhaseProperty()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public TestWorkflowPhase Phase { get; set; }");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Phase property has NotStarted default.
@@ -176,16 +201,13 @@ public class SagaPropertiesEmitterTests
     [Test]
     public async Task Emit_ValidModel_PhaseHasNotStartedDefault()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("TestWorkflowPhase.NotStarted");
     }
 
@@ -193,24 +215,33 @@ public class SagaPropertiesEmitterTests
     // E. State Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates State property when StateTypeName is specified.
     /// </summary>
     [Test]
     public async Task Emit_WithStateType_GeneratesStateProperty()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel(stateTypeName: "OrderState");
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public OrderState State { get; set; }");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit does NOT generate State property when no StateTypeName.
@@ -218,16 +249,13 @@ public class SagaPropertiesEmitterTests
     [Test]
     public async Task Emit_WithoutStateType_DoesNotGenerateStateProperty()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel(stateTypeName: null);
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).DoesNotContain("State { get; set; }");
     }
 
@@ -235,13 +263,18 @@ public class SagaPropertiesEmitterTests
     // F. Loop Iteration Count Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates iteration count property for loops.
     /// </summary>
     [Test]
     public async Task Emit_WithLoops_GeneratesIterationCountProperty()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var loop = LoopModel.Create(
@@ -255,13 +288,17 @@ public class SagaPropertiesEmitterTests
             ]);
         var model = CreateMinimalModel(loops: [loop]);
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public int RefinementIterationCount { get; set; }");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit does NOT generate iteration count when no loops.
@@ -269,18 +306,23 @@ public class SagaPropertiesEmitterTests
     [Test]
     public async Task Emit_WithoutLoops_DoesNotGenerateIterationCountProperty()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel(loops: null);
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).DoesNotContain("IterationCount");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should use hierarchical property name (OuterInnerIterationCount)
+    //
+    // Should NOT use just the inner loop name (InnerIterationCount)
 
     /// <summary>
     /// Verifies that nested loops use hierarchical iteration property names.
@@ -290,7 +332,6 @@ public class SagaPropertiesEmitterTests
     [Test]
     public async Task Emit_NestedLoop_UsesHierarchicalIterationPropertyName()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var nestedLoop = LoopModel.Create(
@@ -301,13 +342,10 @@ public class SagaPropertiesEmitterTests
             parentLoopName: "Outer");
         var model = CreateMinimalModel(loops: [nestedLoop]);
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert - Should use hierarchical property name (OuterInnerIterationCount)
         await Assert.That(result).Contains("public int OuterInnerIterationCount { get; set; }");
-        // Should NOT use just the inner loop name (InnerIterationCount)
         await Assert.That(result).DoesNotContain("public int InnerIterationCount { get; set; }");
     }
 
@@ -315,22 +353,25 @@ public class SagaPropertiesEmitterTests
     // G. StartedAt Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates StartedAt property.
     /// </summary>
     [Test]
     public async Task Emit_ValidModel_GeneratesStartedAtProperty()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public DateTimeOffset StartedAt { get; set; }");
     }
 
@@ -338,22 +379,25 @@ public class SagaPropertiesEmitterTests
     // H. XML Documentation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates XML documentation for properties.
     /// </summary>
     [Test]
     public async Task Emit_ValidModel_GeneratesXmlDocumentation()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("/// <summary>");
         await Assert.That(result).Contains("/// </summary>");
     }
@@ -362,16 +406,18 @@ public class SagaPropertiesEmitterTests
     // I. Interface Implementation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that SagaPropertiesEmitter implements ISagaComponentEmitter.
     /// </summary>
     [Test]
     public async Task Class_ImplementsISagaComponentEmitter()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
 
-        // Assert
         ISagaComponentEmitter componentEmitter = emitter;
         await Assert.That(componentEmitter).IsNotNull();
     }
@@ -380,13 +426,18 @@ public class SagaPropertiesEmitterTests
     // J. Approval State Tracking Properties Tests (Phase 2)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates PendingApprovalRequestId property when approvals exist.
     /// </summary>
     [Test]
     public async Task Emit_WithApprovalPoints_GeneratesPendingApprovalRequestIdProperty()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var approval = ApprovalModel.Create(
@@ -395,13 +446,17 @@ public class SagaPropertiesEmitterTests
             precedingStepName: "ValidateStep");
         var model = CreateMinimalModel(approvalPoints: [approval]);
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public string? PendingApprovalRequestId { get; set; }");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit generates ApprovalInstructions property when approvals exist.
@@ -409,7 +464,6 @@ public class SagaPropertiesEmitterTests
     [Test]
     public async Task Emit_WithApprovalPoints_GeneratesApprovalInstructionsProperty()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var approval = ApprovalModel.Create(
@@ -418,13 +472,17 @@ public class SagaPropertiesEmitterTests
             precedingStepName: "ValidateStep");
         var model = CreateMinimalModel(approvalPoints: [approval]);
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public string? ApprovalInstructions { get; set; }");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that approval properties are NOT generated when no approvals exist.
@@ -432,16 +490,13 @@ public class SagaPropertiesEmitterTests
     [Test]
     public async Task Emit_WithoutApprovalPoints_DoesNotGenerateApprovalProperties()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel(approvalPoints: null);
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).DoesNotContain("PendingApprovalRequestId");
         await Assert.That(result).DoesNotContain("ApprovalInstructions");
     }

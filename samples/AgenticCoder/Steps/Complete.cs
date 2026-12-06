@@ -15,6 +15,8 @@ namespace AgenticCoder.Steps;
 /// </summary>
 public sealed class Complete : IWorkflowStep<CoderState>
 {
+    // Terminal step - workflow is complete
+
     /// <inheritdoc/>
     public Task<StepResult<CoderState>> ExecuteAsync(
         CoderState state,
@@ -23,7 +25,6 @@ public sealed class Complete : IWorkflowStep<CoderState>
     {
         ArgumentNullException.ThrowIfNull(state, nameof(state));
 
-        // Terminal step - workflow is complete
         return Task.FromResult(StepResult<CoderState>.FromState(state));
     }
 }

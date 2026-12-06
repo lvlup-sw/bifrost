@@ -16,9 +16,10 @@ public sealed class NoOpOntologyAuditSink : IOntologyAuditSink
     /// <summary>The shared no-op instance used as the composer's default sink.</summary>
     public static NoOpOntologyAuditSink Instance { get; } = new();
 
+    // Intentionally no-op: the default sink audits nothing.
+
     /// <inheritdoc />
     public void RecordAbstention(OntologyAbstainedRecord record)
     {
-        // Intentionally no-op: the default sink audits nothing.
     }
 }

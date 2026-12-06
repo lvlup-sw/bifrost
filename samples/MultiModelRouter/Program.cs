@@ -18,6 +18,14 @@ using Strategos.Selection;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
+// Create services with fixed seed for reproducibility
+//
+// Subscribe to belief updates for visualization
+//
+// Print final statistics
+//
+// Subtract prior
+
 // Sample queries representing different categories
 // The next query uses the beliefs recorded for this answer.
 Console.WriteLine("==============================================");
@@ -26,11 +34,9 @@ Console.WriteLine("  Thompson Sampling for Model Selection");
 Console.WriteLine("==============================================");
 Console.WriteLine();
 
-// Create services with fixed seed for reproducibility
 var agentSelector = new MockAgentSelector(priorAlpha: 2, priorBeta: 2, seed: 42);
 var modelProvider = new MockModelProvider(seed: 42);
 
-// Subscribe to belief updates for visualization
 agentSelector.BeliefUpdated += (agentId, category, success, alpha, beta) =>
 {
     var rate = (double)alpha / (alpha + beta) * 100;
@@ -120,7 +126,6 @@ finally
     await host.StopAsync();
 }
 
-// Print final statistics
 Console.WriteLine("==============================================");
 Console.WriteLine("  Final Statistics");
 Console.WriteLine("==============================================");
@@ -148,7 +153,7 @@ foreach (var model in models)
         if (beliefs.TryGetValue(key, out var belief))
         {
             var rate = (double)belief.Alpha / (belief.Alpha + belief.Beta) * 100;
-            var observations = belief.Alpha + belief.Beta - 4; // Subtract prior
+            var observations = belief.Alpha + belief.Beta - 4;
             Console.WriteLine($"    {category}: {rate:F1}% ({observations} observations)");
         }
     }

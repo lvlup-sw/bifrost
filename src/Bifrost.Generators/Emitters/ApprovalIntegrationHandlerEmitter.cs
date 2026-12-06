@@ -26,6 +26,10 @@ namespace Strategos.Generators.Emitters;
 /// </remarks>
 internal sealed class ApprovalIntegrationHandlerEmitter
 {
+    // Only emit if there are approval points
+    //
+    // Emit handler for each approval point
+
     /// <summary>
     /// Emits the approval integration handler for the workflow.
     /// </summary>
@@ -39,7 +43,6 @@ internal sealed class ApprovalIntegrationHandlerEmitter
         ThrowHelper.ThrowIfNull(sb, nameof(sb));
         ThrowHelper.ThrowIfNull(model, nameof(model));
 
-        // Only emit if there are approval points
         if (!model.HasApprovalPoints)
         {
             return;
@@ -49,7 +52,6 @@ internal sealed class ApprovalIntegrationHandlerEmitter
         EmitClassHeader(sb, model);
         EmitConstructor(sb, model);
 
-        // Emit handler for each approval point
         foreach (var approval in model.ApprovalPoints!)
         {
             sb.AppendLine();

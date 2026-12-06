@@ -33,14 +33,16 @@ public class BitemporalProjectionTests
             ],
         };
 
+    // The reified-association object table is extended with the XTDB quartet:
+    // valid-time (user-asserted tstzrange endpoints) + system-time (infra-
+    // derived transaction-time endpoints). system_to is NULLABLE — an open
+    // (currently-asserted) row has system_to IS NULL; a retracted row has it
+    // closed. valid_from/system_from are NOT NULL.
+    //
+    // INV-2: raw DDL only.
     [Test]
     public async Task AssociationDdl_CarriesBitemporalQuartetColumns()
     {
-        // The reified-association object table is extended with the XTDB quartet:
-        // valid-time (user-asserted tstzrange endpoints) + system-time (infra-
-        // derived transaction-time endpoints). system_to is NULLABLE — an open
-        // (currently-asserted) row has system_to IS NULL; a retracted row has it
-        // closed. valid_from/system_from are NOT NULL.
         var ddl = SqlGenerator.BuildAssociationObjectTableDdl("public", EmploymentAssociation());
 
         await Assert.That(ddl).Contains("valid_from timestamptz NOT NULL");
@@ -48,42 +50,45 @@ public class BitemporalProjectionTests
         await Assert.That(ddl).Contains("system_from timestamptz NOT NULL");
         await Assert.That(ddl).Contains("system_to timestamptz");
 
-        // INV-2: raw DDL only.
         await Assert.That(ddl).DoesNotContain("Marten");
         await Assert.That(ddl).DoesNotContain("Wolverine");
     }
 
+    // The as-of-transaction-time projection reconstructs the relationship set
+    // as it was KNOWN at @asOfTx: a row is visible iff its system interval
+    // [system_from, system_to) contains @asOfTx — i.e. it was asserted at or
+    // before @asOfTx and not yet retracted as of @asOfTx (system_to IS NULL,
+    // or system_to strictly after @asOfTx). Transaction-time is the infra-
+    // derived axis, so the historical view is a pure read over the projection.
+    //
+    // Reads the association object table.
+    //
+    // The system interval is half-open [system_from, system_to): asserted at
+    // or before @asOfTx ...
+    //
+    // ... and still open (NULL) or closed strictly after @asOfTx.
+    //
+    // The transaction-time anchor binds via @asOfTx, never interpolated.
     [Test]
     public async Task AsOfTransactionTime_ReconstructsHistoricalRelationshipSet()
     {
-        // The as-of-transaction-time projection reconstructs the relationship set
-        // as it was KNOWN at @asOfTx: a row is visible iff its system interval
-        // [system_from, system_to) contains @asOfTx — i.e. it was asserted at or
-        // before @asOfTx and not yet retracted as of @asOfTx (system_to IS NULL,
-        // or system_to strictly after @asOfTx). Transaction-time is the infra-
-        // derived axis, so the historical view is a pure read over the projection.
         var sql = SqlGenerator.BuildAsOfTransactionTimeSql("public", "employment");
 
-        // Reads the association object table.
         await Assert.That(sql).Contains("FROM \"public\".\"employment\"");
 
-        // The system interval is half-open [system_from, system_to): asserted at
-        // or before @asOfTx ...
         await Assert.That(sql).Contains("system_from <= @asOfTx");
-        // ... and still open (NULL) or closed strictly after @asOfTx.
         await Assert.That(sql).Contains("system_to IS NULL OR system_to > @asOfTx");
 
-        // The transaction-time anchor binds via @asOfTx, never interpolated.
         await Assert.That(sql).DoesNotContain("now()");
     }
 
+    // The sealed temporal-row record is the in-memory projection of one
+    // association assertion: the two endpoint ids, the user-asserted valid
+    // interval, and the infra-derived system interval (system_to null while
+    // the assertion is open). It is the typed shape the projection replays to.
     [Test]
     public async Task TemporalAssociationRow_CarriesQuartetAndEndpoints()
     {
-        // The sealed temporal-row record is the in-memory projection of one
-        // association assertion: the two endpoint ids, the user-asserted valid
-        // interval, and the infra-derived system interval (system_to null while
-        // the assertion is open). It is the typed shape the projection replays to.
         var assertedAt = DateTimeOffset.Parse("2026-01-01T00:00:00Z");
         var row = new TemporalAssociationRow
         {

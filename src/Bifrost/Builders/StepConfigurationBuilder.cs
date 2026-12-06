@@ -65,12 +65,13 @@ internal sealed class StepConfigurationBuilder<TState> : IStepConfiguration<TSta
         return this;
     }
 
+    // Build the handler path using BranchBuilder
+
     /// <inheritdoc/>
     public IStepConfiguration<TState> OnLowConfidence(Action<IBranchBuilder<TState>> handler)
     {
         ArgumentNullException.ThrowIfNull(handler, nameof(handler));
 
-        // Build the handler path using BranchBuilder
         var branchBuilder = new BranchBuilder<TState>();
         handler(branchBuilder);
 

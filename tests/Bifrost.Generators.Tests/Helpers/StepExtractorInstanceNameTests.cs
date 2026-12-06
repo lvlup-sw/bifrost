@@ -23,13 +23,18 @@ public class StepExtractorInstanceNameTests
     // A. Instance Name Extraction Tests
     // =============================================================================
 
+    // Arrange - Workflow with instance name
+    //
+    // Act
+    //
+    // Assert - ProcessStep should have InstanceName "CustomProcessing"
+
     /// <summary>
     /// Verifies that ExtractRawStepInfos extracts instance name from Then call.
     /// </summary>
     [Test]
     public async Task ExtractRawStepInfos_WithInstanceName_ExtractsName()
     {
-        // Arrange - Workflow with instance name
         const string source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -78,14 +83,18 @@ public class StepExtractorInstanceNameTests
 
         var context = CreateContext(source);
 
-        // Act
         var rawSteps = StepExtractor.ExtractRawStepInfos(context);
 
-        // Assert - ProcessStep should have InstanceName "CustomProcessing"
         var processStep = rawSteps.FirstOrDefault(s => s.StepName == "ProcessStep");
         await Assert.That(processStep).IsNotNull();
         await Assert.That(processStep!.InstanceName).IsEqualTo("CustomProcessing");
     }
+
+    // Arrange - Workflow without instance names
+    //
+    // Act
+    //
+    // Assert - All steps should have null InstanceName
 
     /// <summary>
     /// Verifies that ExtractRawStepInfos returns null InstanceName when not specified.
@@ -93,7 +102,6 @@ public class StepExtractorInstanceNameTests
     [Test]
     public async Task ExtractRawStepInfos_WithoutInstanceName_InstanceNameIsNull()
     {
-        // Arrange - Workflow without instance names
         const string source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -142,10 +150,8 @@ public class StepExtractorInstanceNameTests
 
         var context = CreateContext(source);
 
-        // Act
         var rawSteps = StepExtractor.ExtractRawStepInfos(context);
 
-        // Assert - All steps should have null InstanceName
         await Assert.That(rawSteps.All(s => s.InstanceName == null)).IsTrue();
     }
 
@@ -153,18 +159,24 @@ public class StepExtractorInstanceNameTests
     // B. EffectiveName Computation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that StepInfo.EffectiveName returns InstanceName when present.
     /// </summary>
     [Test]
     public async Task StepInfo_EffectiveName_UsesInstanceNameWhenPresent()
     {
-        // Arrange
         var stepWithInstance = new StepInfo("ValidateStep", "PreValidation", null, StepContext.Linear);
 
-        // Act & Assert
         await Assert.That(stepWithInstance.EffectiveName).IsEqualTo("PreValidation");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that StepInfo.EffectiveName returns StepName when InstanceName is null.
@@ -172,10 +184,8 @@ public class StepExtractorInstanceNameTests
     [Test]
     public async Task StepInfo_EffectiveName_UsesStepNameWhenNoInstanceName()
     {
-        // Arrange
         var stepWithoutInstance = new StepInfo("ValidateStep", null, null, StepContext.Linear);
 
-        // Act & Assert
         await Assert.That(stepWithoutInstance.EffectiveName).IsEqualTo("ValidateStep");
     }
 
@@ -183,13 +193,18 @@ public class StepExtractorInstanceNameTests
     // C. Fork Path Instance Name Tests
     // =============================================================================
 
+    // Arrange - Workflow with instance names in fork paths
+    //
+    // Act
+    //
+    // Assert - Should have two AnalyzeStep entries with different instance names
+
     /// <summary>
     /// Verifies that instance names are extracted from fork path steps.
     /// </summary>
     [Test]
     public async Task ExtractRawStepInfos_ForkPathWithInstanceNames_ExtractsNames()
     {
-        // Arrange - Workflow with instance names in fork paths
         const string source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -248,10 +263,8 @@ public class StepExtractorInstanceNameTests
 
         var context = CreateContext(source);
 
-        // Act
         var rawSteps = StepExtractor.ExtractRawStepInfos(context);
 
-        // Assert - Should have two AnalyzeStep entries with different instance names
         var analyzeSteps = rawSteps.Where(s => s.StepName == "AnalyzeStep").ToList();
         await Assert.That(analyzeSteps.Count).IsEqualTo(2);
 
@@ -260,13 +273,18 @@ public class StepExtractorInstanceNameTests
         await Assert.That(instanceNames).Contains("TechnicalAnalysis");
     }
 
+    // Arrange - Same as above
+    //
+    // Act
+    //
+    // Assert - EffectiveNames should be unique
+
     /// <summary>
     /// Verifies that EffectiveName differs for steps with different instance names.
     /// </summary>
     [Test]
     public async Task ExtractRawStepInfos_ForkPathWithInstanceNames_EffectiveNamesDiffer()
     {
-        // Arrange - Same as above
         const string source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -325,10 +343,8 @@ public class StepExtractorInstanceNameTests
 
         var context = CreateContext(source);
 
-        // Act
         var rawSteps = StepExtractor.ExtractRawStepInfos(context);
 
-        // Assert - EffectiveNames should be unique
         var analyzeSteps = rawSteps.Where(s => s.StepName == "AnalyzeStep").ToList();
         var effectiveNames = analyzeSteps.Select(s => s.EffectiveName).Distinct().ToList();
         await Assert.That(effectiveNames.Count).IsEqualTo(2);
@@ -355,11 +371,17 @@ public class StepExtractorInstanceNameTests
         return FluentDslParseContext.Create(root, semanticModel, null, CancellationToken.None);
     }
 
+    // Add core runtime references
+    //
+    // Add loaded assemblies (filtering out dynamic ones)
+    //
+    // Ignore assemblies that can't be loaded as references
+    //
+    // Add the Workflow library reference
     private static List<MetadataReference> GetMetadataReferences()
     {
         var references = new List<MetadataReference>();
 
-        // Add core runtime references
         var runtimePath = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
 
         var coreAssemblies = new[]
@@ -378,7 +400,6 @@ public class StepExtractorInstanceNameTests
             }
         }
 
-        // Add loaded assemblies (filtering out dynamic ones)
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
             if (!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
@@ -389,12 +410,10 @@ public class StepExtractorInstanceNameTests
                 }
                 catch
                 {
-                    // Ignore assemblies that can't be loaded as references
                 }
             }
         }
 
-        // Add the Workflow library reference
         var workflowAssembly = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(workflowAssembly.Location))
         {

@@ -96,6 +96,13 @@ public sealed class ImportedWorkflowBindingProofTests
         await Assert.That(diagnostic.GetMessage()).Contains("cannot set");
     }
 
+    // The document under test is the antecedent with the consequent violated —
+    // the same shape the analyzer rejects above.
+    //
+    // Pinned limitation: NJsonSchema 11.6.1 ignores if/then, so it accepts the
+    // document the schema forbids. When this stops being true, move the rule into
+    // the equivalence gate.
+
     /// <summary>
     /// The wire contract states the same rule the analyzer enforces above: since
     /// 0.12.0 <c>CompensationConfiguration</c> carries
@@ -140,8 +147,6 @@ public sealed class ImportedWorkflowBindingProofTests
         await Assert.That(consequent.ValueKind).IsEqualTo(JsonValueKind.True)
             .Because("the wire rule's consequent is the value AGWF044 requires.");
 
-        // The document under test is the antecedent with the consequent violated —
-        // the same shape the analyzer rejects above.
         using var document = JsonDocument.Parse(ImportedTypedCompensationWorkflowJson);
         var compensation = document.RootElement
             .GetProperty("steps")[0]
@@ -151,9 +156,6 @@ public sealed class ImportedWorkflowBindingProofTests
         await Assert.That(compensation.GetProperty("requiredOnFailure").ValueKind)
             .IsEqualTo(JsonValueKind.False);
 
-        // Pinned limitation: NJsonSchema 11.6.1 ignores if/then, so it accepts the
-        // document the schema forbids. When this stops being true, move the rule into
-        // the equivalence gate.
         var schema = await NJsonSchema.JsonSchema.FromFileAsync(
             Strategos.Generators.Tests.Import.ContractsSchemaPaths.BundledWorkflowSchema);
         await Assert.That(schema.Validate(ImportedTypedCompensationWorkflowJson)).IsEmpty()

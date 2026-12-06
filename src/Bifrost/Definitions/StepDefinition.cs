@@ -192,6 +192,8 @@ public sealed record StepDefinition
         return this with { IsLoopBodyStep = true, ParentLoopId = loopId };
     }
 
+    // Strip common suffixes
+
     /// <summary>
     /// Derives the step name from the type name by stripping common suffixes.
     /// </summary>
@@ -201,7 +203,6 @@ public sealed record StepDefinition
     {
         var typeName = stepType.Name;
 
-        // Strip common suffixes
         if (typeName.EndsWith("Step", StringComparison.Ordinal))
         {
             return typeName[..^4];

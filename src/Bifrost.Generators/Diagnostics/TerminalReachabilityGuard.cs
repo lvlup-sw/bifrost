@@ -38,6 +38,14 @@ namespace Strategos.Generators.Diagnostics;
 /// </remarks>
 internal static class TerminalReachabilityGuard
 {
+    // Reported at most once per (step, successor): the declared terminal's own check and the
+    // per-step scan agree on the same pair whenever the terminal chains into a construct.
+    //
+    // A declared terminal with ANY successor is unreachable termination, whether or not the
+    // successor belongs to a construct the classification knows about. That is the condition
+    // that survives a lowering block nobody classified — the scan below cannot see one,
+    // because it recognises a bad successor only by the constructs it is owned by.
+
     /// <summary>
     /// Reports <c>UnreachableTermination</c> for each main-flow step whose successor, resolved
     /// under the supplied classification, is not a step the main flow may chain into.
@@ -78,14 +86,8 @@ internal static class TerminalReachabilityGuard
         var chainedBy = new HashSet<string>(offMainFlowStepNames, StringComparer.Ordinal);
         var constructOwned = CollectConstructOwnedStepNames(model);
 
-        // Reported at most once per (step, successor): the declared terminal's own check and the
-        // per-step scan agree on the same pair whenever the terminal chains into a construct.
         var reported = new HashSet<string>(StringComparer.Ordinal);
 
-        // A declared terminal with ANY successor is unreachable termination, whether or not the
-        // successor belongs to a construct the classification knows about. That is the condition
-        // that survives a lowering block nobody classified — the scan below cannot see one,
-        // because it recognises a bad successor only by the constructs it is owned by.
         if (declaredTerminalStepName is not null)
         {
             var terminalIndex = IndexOf(model.StepNames, declaredTerminalStepName);

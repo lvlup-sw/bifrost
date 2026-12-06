@@ -18,19 +18,25 @@ public class ExtensionsIntegrationTests
     // A. Extensions File Generation Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the generator produces an Extensions file for linear workflows.
     /// </summary>
     [Test]
     public async Task Generator_LinearWorkflow_GeneratesExtensionsFile()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var extensionsSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderExtensions.g.cs");
 
-        // Assert
         await Assert.That(extensionsSource).IsNotNull().And.IsNotEmpty();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the extensions class is generated with correct name.
@@ -38,13 +44,15 @@ public class ExtensionsIntegrationTests
     [Test]
     public async Task Generator_Extensions_HasCorrectClassName()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var extensionsSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderExtensions.g.cs");
 
-        // Assert
         await Assert.That(extensionsSource).Contains("ProcessOrderWorkflowExtensions");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the Add extension method is generated.
@@ -52,13 +60,15 @@ public class ExtensionsIntegrationTests
     [Test]
     public async Task Generator_Extensions_HasAddMethod()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var extensionsSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderExtensions.g.cs");
 
-        // Assert
         await Assert.That(extensionsSource).Contains("AddProcessOrderWorkflow");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that step types are registered.
@@ -66,15 +76,17 @@ public class ExtensionsIntegrationTests
     [Test]
     public async Task Generator_Extensions_RegistersStepTypes()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var extensionsSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderExtensions.g.cs");
 
-        // Assert
         await Assert.That(extensionsSource).Contains("services.AddTransient<ValidateOrder>();");
         await Assert.That(extensionsSource).Contains("services.AddTransient<ProcessPayment>();");
         await Assert.That(extensionsSource).Contains("services.AddTransient<SendConfirmation>();");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that worker handlers are registered.
@@ -82,15 +94,17 @@ public class ExtensionsIntegrationTests
     [Test]
     public async Task Generator_Extensions_RegistersHandlers()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var extensionsSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderExtensions.g.cs");
 
-        // Assert
         await Assert.That(extensionsSource).Contains("services.AddTransient<ValidateOrderHandler>();");
         await Assert.That(extensionsSource).Contains("services.AddTransient<ProcessPaymentHandler>();");
         await Assert.That(extensionsSource).Contains("services.AddTransient<SendConfirmationHandler>();");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that extensions use IServiceCollection.
@@ -98,11 +112,9 @@ public class ExtensionsIntegrationTests
     [Test]
     public async Task Generator_Extensions_UsesIServiceCollection()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var extensionsSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderExtensions.g.cs");
 
-        // Assert
         await Assert.That(extensionsSource).Contains("IServiceCollection services");
     }
 }

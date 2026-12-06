@@ -13,11 +13,11 @@ namespace Strategos.Ontology.Tests.Retrieval;
 /// </summary>
 public sealed class FusionMethodTests
 {
+    // Numeric stability matters because the values can be persisted in
+    // configuration / logs / _meta projections; design §6.1 pins them.
     [Test]
     public async Task FusionMethod_HasReciprocalAndDistributionBased_NumericValuesStable()
     {
-        // Numeric stability matters because the values can be persisted in
-        // configuration / logs / _meta projections; design §6.1 pins them.
         await Assert.That((int)FusionMethod.Reciprocal).IsEqualTo(0);
         await Assert.That((int)FusionMethod.DistributionBased).IsEqualTo(1);
     }

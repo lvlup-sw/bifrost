@@ -118,6 +118,18 @@ internal sealed class OntologyActionCatalog
         return new OntologyActionCatalog(actions, lattices);
     }
 
+    // A constructor merely appearing in source is not an ontology-catalog
+    // declaration. Only descriptors rooted through DomainOntology.Define ->
+    // ObjectTypeFromDescriptor can represent executable graph actions. Keep
+    // an unrooted workflow binding visible as an invalid declaration so it
+    // fails closed, but never let an unrelated descriptor satisfy a leaf.
+    //
+    // A workflow binding is a semantic declaration even when authoring has been factored
+    // through a helper. The closed parser above deliberately accepts only Action(...) chains
+    // nested directly inside Define -> Object's configure lambda. Inventory the whole
+    // compilation after that parse and reject every remaining BoundToWorkflow call. Without
+    // this backstop, Define(builder) => Register(builder) and
+    // Object(..., obj => ConfigureActions(obj)) silently disappear from the action catalog.
     internal static OntologyActionCatalog Build(
         Compilation compilation,
         CancellationToken cancellationToken)
@@ -297,11 +309,6 @@ internal sealed class OntologyActionCatalog
                     continue;
                 }
 
-                // A constructor merely appearing in source is not an ontology-catalog
-                // declaration. Only descriptors rooted through DomainOntology.Define ->
-                // ObjectTypeFromDescriptor can represent executable graph actions. Keep
-                // an unrooted workflow binding visible as an invalid declaration so it
-                // fails closed, but never let an unrelated descriptor satisfy a leaf.
                 parsedDirectActions.Add(creation);
                 if (parsed.HasWorkflowBinding)
                 {
@@ -336,12 +343,6 @@ internal sealed class OntologyActionCatalog
             }
         }
 
-        // A workflow binding is a semantic declaration even when authoring has been factored
-        // through a helper. The closed parser above deliberately accepts only Action(...) chains
-        // nested directly inside Define -> Object's configure lambda. Inventory the whole
-        // compilation after that parse and reject every remaining BoundToWorkflow call. Without
-        // this backstop, Define(builder) => Register(builder) and
-        // Object(..., obj => ConfigureActions(obj)) silently disappear from the action catalog.
         foreach (var tree in compilation.SyntaxTrees.OrderBy(item => item.FilePath, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -993,6 +994,8 @@ internal sealed class OntologyActionCatalog
         return false;
     }
 
+    // A dynamic binding kind might evaluate to Workflow. Treat it as a binding so
+    // the closed proof cannot silently assume the descriptor is unbound.
     private static bool TryParseDescriptorWithWorkflowBinding(
         WithExpressionSyntax withExpression,
         SemanticModel semanticModel,
@@ -1032,8 +1035,6 @@ internal sealed class OntologyActionCatalog
                 }
                 else
                 {
-                    // A dynamic binding kind might evaluate to Workflow. Treat it as a binding so
-                    // the closed proof cannot silently assume the descriptor is unbound.
                     bindingTypeMayBeWorkflow = true;
                     failureReason ??= "the ActionDescriptor with-expression binding type is dynamic";
                 }

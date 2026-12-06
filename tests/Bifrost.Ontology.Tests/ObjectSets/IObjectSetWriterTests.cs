@@ -67,31 +67,39 @@ public class StubObjectSetWriter : IObjectSetWriter
 
 public class IObjectSetWriterTests
 {
+    // Arrange
+    //
+    // Act & Assert — no exception thrown
     [Test]
     public async Task StoreAsync_ImplementationCanBeCalled()
     {
-        // Arrange
         var writer = new StubObjectSetWriter();
 
-        // Act & Assert — no exception thrown
         await writer.StoreAsync("test item");
 
         await Assert.That(writer.StoredItems).HasCount().EqualTo(1);
         await Assert.That(writer.StoredItems[0]).IsEqualTo("test item");
     }
 
+    // Arrange
+    //
+    // Act & Assert — no exception thrown
     [Test]
     public async Task StoreBatchAsync_ImplementationCanBeCalled()
     {
-        // Arrange
         var writer = new StubObjectSetWriter();
         var items = new List<string> { "item1", "item2", "item3" };
 
-        // Act & Assert — no exception thrown
         await writer.StoreBatchAsync(items);
 
         await Assert.That(writer.StoredItems).HasCount().EqualTo(3);
     }
+
+    // Arrange
+    //
+    // Act — locate each of the four required overloads by signature
+    //
+    // Assert — all four overloads exist
 
     /// <summary>
     /// Verifies <see cref="IObjectSetWriter"/> exposes both the default and the
@@ -104,11 +112,9 @@ public class IObjectSetWriterTests
     [Test]
     public async Task IObjectSetWriter_HasExplicitNameOverloads_ForStoreAsyncAndStoreBatchAsync()
     {
-        // Arrange
         var interfaceType = typeof(IObjectSetWriter);
         var methods = interfaceType.GetMethods(BindingFlags.Public | BindingFlags.Instance);
 
-        // Act — locate each of the four required overloads by signature
         var defaultStoreAsync = methods.SingleOrDefault(m =>
             m.Name == nameof(IObjectSetWriter.StoreAsync)
             && m.IsGenericMethodDefinition
@@ -129,7 +135,6 @@ public class IObjectSetWriterTests
             && m.IsGenericMethodDefinition
             && HasParameterShape(m, expectDescriptorName: true, batched: true));
 
-        // Assert — all four overloads exist
         await Assert.That(defaultStoreAsync)
             .IsNotNull()
             .Because("IObjectSetWriter must keep the default StoreAsync<T>(T, CancellationToken) overload");
@@ -144,6 +149,14 @@ public class IObjectSetWriterTests
             .Because("IObjectSetWriter must expose StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T>, CancellationToken) for explicit descriptor dispatch");
     }
 
+    // Arrange
+    //
+    // Act — write under an explicit descriptor partition that does NOT match typeof(Foo).Name
+    //
+    // Assert — query under "my_partition" finds the item
+    //
+    // Assert — query under a different descriptor name returns nothing
+
     /// <summary>
     /// Verifies the explicit-name <c>StoreAsync</c> overload routes the item into the
     /// supplied descriptor partition. A subsequent query under that descriptor name
@@ -153,25 +166,29 @@ public class IObjectSetWriterTests
     [Test]
     public async Task InMemoryWriter_StoreAsync_ExplicitName_UsesSuppliedName()
     {
-        // Arrange
         var provider = new InMemoryObjectSetProvider();
         IObjectSetWriter writer = provider;
         var item = new Foo("alpha");
 
-        // Act — write under an explicit descriptor partition that does NOT match typeof(Foo).Name
         await writer.StoreAsync<Foo>("my_partition", item);
 
-        // Assert — query under "my_partition" finds the item
         var hit = await provider.ExecuteAsync<Foo>(
             new RootExpression(typeof(Foo), "my_partition"));
         await Assert.That(hit.Items).HasCount().EqualTo(1);
         await Assert.That(hit.Items[0].Name).IsEqualTo("alpha");
 
-        // Assert — query under a different descriptor name returns nothing
         var miss = await provider.ExecuteAsync<Foo>(
             new RootExpression(typeof(Foo), "other_partition"));
         await Assert.That(miss.Items).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — both items found under "my_partition"
+    //
+    // Assert — nothing leaked into "other"
 
     /// <summary>
     /// Verifies the explicit-name <c>StoreBatchAsync</c> overload routes every item in
@@ -180,24 +197,28 @@ public class IObjectSetWriterTests
     [Test]
     public async Task InMemoryWriter_StoreBatchAsync_ExplicitName_PartitionsByName()
     {
-        // Arrange
         var provider = new InMemoryObjectSetProvider();
         IObjectSetWriter writer = provider;
         var items = new List<Foo> { new("one"), new("two") };
 
-        // Act
         await writer.StoreBatchAsync<Foo>("my_partition", items);
 
-        // Assert — both items found under "my_partition"
         var hit = await provider.ExecuteAsync<Foo>(
             new RootExpression(typeof(Foo), "my_partition"));
         await Assert.That(hit.Items).HasCount().EqualTo(2);
 
-        // Assert — nothing leaked into "other"
         var miss = await provider.ExecuteAsync<Foo>(
             new RootExpression(typeof(Foo), "other"));
         await Assert.That(miss.Items).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act — default overload (no descriptor name) should land under typeof(Foo).Name
+    //
+    // Assert — default partition (typeof(Foo).Name == "Foo") sees only the default-stored item
+    //
+    // Assert — "other_partition" still sees only the explicitly-seeded item
 
     /// <summary>
     /// Regression / interaction test confirming the default <c>StoreAsync&lt;T&gt;(T, ct)</c>
@@ -209,7 +230,6 @@ public class IObjectSetWriterTests
     [Test]
     public async Task InMemoryWriter_StoreAsync_DefaultOverload_UsesTypeofTName_AfterExplicitSeedIntoDifferentPartition()
     {
-        // Arrange
         var provider = new InMemoryObjectSetProvider();
         IObjectSetWriter writer = provider;
         var seeded = new Foo("seeded");
@@ -217,21 +237,22 @@ public class IObjectSetWriterTests
 
         var defaultStored = new Foo("default");
 
-        // Act — default overload (no descriptor name) should land under typeof(Foo).Name
         await writer.StoreAsync(defaultStored);
 
-        // Assert — default partition (typeof(Foo).Name == "Foo") sees only the default-stored item
         var defaultHit = await provider.ExecuteAsync<Foo>(
             new RootExpression(typeof(Foo), nameof(Foo)));
         await Assert.That(defaultHit.Items).HasCount().EqualTo(1);
         await Assert.That(defaultHit.Items[0].Name).IsEqualTo("default");
 
-        // Assert — "other_partition" still sees only the explicitly-seeded item
         var otherHit = await provider.ExecuteAsync<Foo>(
             new RootExpression(typeof(Foo), "other_partition"));
         await Assert.That(otherHit.Items).HasCount().EqualTo(1);
         await Assert.That(otherHit.Items[0].Name).IsEqualTo("seeded");
     }
+
+    // The item/items parameter is expressed in terms of the method's generic parameter T.
+    //
+    // Final parameter must be an optional CancellationToken.
 
     /// <summary>
     /// Returns true when <paramref name="method"/> matches one of the four expected
@@ -258,7 +279,6 @@ public class IObjectSetWriterTests
             index++;
         }
 
-        // The item/items parameter is expressed in terms of the method's generic parameter T.
         var genericArgs = method.GetGenericArguments();
         if (genericArgs.Length != 1)
         {
@@ -287,7 +307,6 @@ public class IObjectSetWriterTests
 
         index++;
 
-        // Final parameter must be an optional CancellationToken.
         var ctParam = parameters[index];
         if (ctParam.ParameterType != typeof(CancellationToken) || !ctParam.IsOptional)
         {

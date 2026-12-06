@@ -366,6 +366,13 @@ public class CompensationLoweringTests
         }
         """;
 
+    // Arrange & Act
+    //
+    // Assert — the compensated step's handler carries a Configure chain that,
+    // after the retry policy, publishes the trigger command on terminal failure.
+    //
+    // The retry policy is still lowered (the prefix of the same chain).
+
     /// <summary>
     /// A step with <c>.Compensate&lt;T&gt;()</c> lowers, onto the compensated
     /// step's worker <c>Configure(HandlerChain)</c>, an error chain that PUBLISHES
@@ -378,21 +385,25 @@ public class CompensationLoweringTests
     [Test]
     public async Task Emit_StepWithCompensate_ConfigureChainPublishesTriggerFailureHandlerCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithStepCompensation);
         var handlersSource = GeneratorTestHelper.GetGeneratedSource(result, "Handlers.g.cs");
 
-        // Assert — the compensated step's handler carries a Configure chain that,
-        // after the retry policy, publishes the trigger command on terminal failure.
         await Assert.That(handlersSource).Contains("public static void Configure(HandlerChain");
         await Assert.That(handlersSource).Contains(".Then");
         await Assert.That(handlersSource).Contains("CompensatingAction<ExecuteProcessPaymentWorkerCommand>");
         await Assert.That(handlersSource).Contains("TriggerProcessOrderFailureHandlerCommand");
         await Assert.That(handlersSource).Contains("InvokeResult.Stop");
 
-        // The retry policy is still lowered (the prefix of the same chain).
         await Assert.That(handlersSource).Contains("RetryTimes(2)");
     }
+
+    // Arrange & Act
+    //
+    // The saga handles the trigger command and dispatches the rollback worker.
+    //
+    // A worker handler exists for the compensation step type so it actually runs.
+    //
+    // The rollback's completion routes the saga to its terminal Failed phase.
 
     /// <summary>
     /// The compensation step is REACHABLE: the saga's trigger handler dispatches
@@ -404,22 +415,32 @@ public class CompensationLoweringTests
     [Test]
     public async Task Emit_StepWithCompensate_CompensationStepIsReachableAndRoutesToFailed()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithStepCompensation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
         var handlersSource = GeneratorTestHelper.GetGeneratedSource(result, "Handlers.g.cs");
 
-        // The saga handles the trigger command and dispatches the rollback worker.
         await Assert.That(sagaSource).Contains("TriggerProcessOrderFailureHandlerCommand cmd");
         await Assert.That(sagaSource).Contains("new ExecuteRollbackPaymentWorkerCommand(WorkflowId");
 
-        // A worker handler exists for the compensation step type so it actually runs.
         await Assert.That(handlersSource).Contains("class RollbackPaymentHandler");
 
-        // The rollback's completion routes the saga to its terminal Failed phase.
         await Assert.That(sagaSource).Contains("RollbackPaymentCompleted evt");
         await Assert.That(sagaSource).Contains("Phase = ProcessOrderPhase.Failed");
     }
+
+    // Arrange & Act
+    //
+    // Isolate the trigger handler region so the fallback assertion is scoped to
+    // this method and not satisfied by an unrelated completed handler.
+    //
+    // Sanity: this is genuinely the multi-compensation routing form (a branch
+    // per compensated step routing on FailedStepName).
+    //
+    // The terminal fallback: when no FailedStepName branch matches, the handler
+    // must transition to Failed and mark the saga completed (no infinite wait).
+    //
+    // The fallback must come AFTER the routing branches (it is the else/last
+    // resort), not before them.
 
     /// <summary>
     /// F2 (CodeRabbit / epic #135): in multi-compensation routing the saga trigger
@@ -435,32 +456,27 @@ public class CompensationLoweringTests
     [Test]
     public async Task Emit_MultiCompensationRouting_HasTerminalFallbackForUnmatchedFailedStep()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithTwoCompensations);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Isolate the trigger handler region so the fallback assertion is scoped to
-        // this method and not satisfied by an unrelated completed handler.
         var triggerHandler = ExtractTriggerHandlerRegion(sagaSource);
 
-        // Sanity: this is genuinely the multi-compensation routing form (a branch
-        // per compensated step routing on FailedStepName).
         await Assert.That(triggerHandler).Contains("cmd.FailedStepName ==");
         await Assert.That(triggerHandler).Contains("ExecuteReleaseInventoryWorkerCommand");
         await Assert.That(triggerHandler).Contains("ExecuteRollbackPaymentWorkerCommand");
 
-        // The terminal fallback: when no FailedStepName branch matches, the handler
-        // must transition to Failed and mark the saga completed (no infinite wait).
         await Assert.That(triggerHandler).Contains("Phase = ProcessOrderPhase.Failed");
         await Assert.That(triggerHandler).Contains("MarkCompleted()");
 
-        // The fallback must come AFTER the routing branches (it is the else/last
-        // resort), not before them.
         var lastRouteIndex = triggerHandler.LastIndexOf("cmd.FailedStepName ==", StringComparison.Ordinal);
         var markCompletedIndex = triggerHandler.IndexOf("MarkCompleted()", StringComparison.Ordinal);
         await Assert.That(lastRouteIndex).IsGreaterThanOrEqualTo(0);
         await Assert.That(markCompletedIndex).IsGreaterThan(lastRouteIndex);
     }
+
+    // Arrange & Act
+    //
+    // Assert — no CompensatingAction publish, no trigger command, no rollback worker.
 
     /// <summary>
     /// A workflow with no compensation on any step lowers no compensation
@@ -470,15 +486,22 @@ public class CompensationLoweringTests
     [Test]
     public async Task Emit_StepWithoutCompensate_GeneratesNoCompensationArtifacts()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithoutCompensation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
         var handlersSource = GeneratorTestHelper.GetGeneratedSource(result, "Handlers.g.cs");
 
-        // Assert — no CompensatingAction publish, no trigger command, no rollback worker.
         await Assert.That(handlersSource).DoesNotContain("CompensatingAction");
         await Assert.That(sagaSource).DoesNotContain("FailureHandlerCommand");
     }
+
+    // Arrange & Act
+    //
+    // Assert — exactly one `Handle(RollbackStepCompleted evt, ...)` overload.
+    // Both the main-flow completed handler and the (now-suppressed) compensation
+    // completed handler emit a `Handle(` overload taking `RollbackStepCompleted`;
+    // counting that multiline parameter pattern is the duplicate proxy. (The
+    // separate `NotFound(RollbackStepCompleted evt, ...)` method is a different
+    // method name and is excluded by anchoring on `Handle(`.)
 
     /// <summary>
     /// When a step TYPE is used both as a normal main-flow step AND as another
@@ -491,19 +514,18 @@ public class CompensationLoweringTests
     [Test]
     public async Task Emit_CompensationStepAlsoInMainFlow_EmitsSingleCompletedHandler()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithCompensationStepAlsoInMainFlow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert — exactly one `Handle(RollbackStepCompleted evt, ...)` overload.
-        // Both the main-flow completed handler and the (now-suppressed) compensation
-        // completed handler emit a `Handle(` overload taking `RollbackStepCompleted`;
-        // counting that multiline parameter pattern is the duplicate proxy. (The
-        // separate `NotFound(RollbackStepCompleted evt, ...)` method is a different
-        // method name and is excluded by anchoring on `Handle(`.)
         var occurrences = CountOccurrences(sagaSource, "Handle(\n        RollbackStepCompleted evt,");
         await Assert.That(occurrences).IsEqualTo(1);
     }
+
+    // Arrange & Act — compile the source PLUS the generator output together.
+    //
+    // Assert — no CS0111 (duplicate member) anywhere in the generated saga.
+    // Other diagnostics (missing Wolverine/Marten runtime types) are expected
+    // in the bare test compilation and are not asserted on.
 
     /// <summary>
     /// The generated saga for a workflow that reuses a step type as a compensation
@@ -514,13 +536,9 @@ public class CompensationLoweringTests
     [Test]
     public async Task Emit_CompensationStepAlsoInMainFlow_GeneratedSagaHasNoCs0111()
     {
-        // Arrange & Act — compile the source PLUS the generator output together.
         var diagnostics = GeneratorTestHelper.GetCompilationDiagnostics(
             WorkflowWithCompensationStepAlsoInMainFlow);
 
-        // Assert — no CS0111 (duplicate member) anywhere in the generated saga.
-        // Other diagnostics (missing Wolverine/Marten runtime types) are expected
-        // in the bare test compilation and are not asserted on.
         var cs0111 = diagnostics
             .Where(d => string.Equals(d.Id, "CS0111", StringComparison.Ordinal))
             .Select(d => d.GetMessage())
@@ -528,6 +546,10 @@ public class CompensationLoweringTests
 
         await Assert.That(cs0111).IsEmpty();
     }
+
+    // Arrange & Act
+    //
+    // Assert — exactly one Handle(Trigger…) site (its command parameter line).
 
     /// <summary>
     /// #140 Task 3.2 — when a workflow declares BOTH a step-level
@@ -541,16 +563,24 @@ public class CompensationLoweringTests
     [Test]
     public async Task Emit_CompensateAndOnFailure_HasExactlyOneTriggerHandleSite()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithCompensateAndOnFailure);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert — exactly one Handle(Trigger…) site (its command parameter line).
         var triggerHandleSites = CountOccurrences(
             sagaSource,
             "TriggerProcessOrderFailureHandlerCommand cmd,");
         await Assert.That(triggerHandleSites).IsEqualTo(1);
     }
+
+    // Arrange & Act
+    //
+    // The single trigger handler dispatches the compensation rollback first.
+    //
+    // The rollback's completed handler chains into the OnFailure chain (returns
+    // its first step's start command) instead of MarkCompleted().
+    //
+    // The terminal OnFailure completed handler — not the compensation one — ends
+    // the saga in the Failed phase.
 
     /// <summary>
     /// #140 Task 3.2 — the merged single trigger handler dispatches the compensation
@@ -563,26 +593,24 @@ public class CompensationLoweringTests
     [Test]
     public async Task Emit_CompensateAndOnFailure_CompensationRunsFirstThenChainsToOnFailure()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithCompensateAndOnFailure);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // The single trigger handler dispatches the compensation rollback first.
         var triggerHandler = ExtractTriggerHandlerRegion(sagaSource);
         await Assert.That(triggerHandler).Contains("Phase = ProcessOrderPhase.Compensating");
         await Assert.That(triggerHandler).Contains("new ExecuteRollbackPaymentWorkerCommand(WorkflowId");
 
-        // The rollback's completed handler chains into the OnFailure chain (returns
-        // its first step's start command) instead of MarkCompleted().
         await Assert.That(sagaSource).Contains("RollbackPaymentCompleted evt");
         await Assert.That(sagaSource)
             .Contains("return RecordStepStart(new StartFailureHandler_ProcessOrder_FailureHandler0_NotifyFailureCommand(WorkflowId))");
 
-        // The terminal OnFailure completed handler — not the compensation one — ends
-        // the saga in the Failed phase.
         await Assert.That(sagaSource).Contains("FailureHandler_ProcessOrder_FailureHandler0_NotifyFailureCompleted");
         await Assert.That(sagaSource).Contains("Phase = ProcessOrderPhase.Failed");
     }
+
+    // Arrange & Act
+    //
+    // Assert — no CS0111 (duplicate member) anywhere in the generated output.
 
     /// <summary>
     /// #140 Task 3.2 — the compile fixture (source PLUS generator output) has NO
@@ -595,11 +623,9 @@ public class CompensationLoweringTests
     [Test]
     public async Task Emit_CompensateAndOnFailure_GeneratedSagaHasNoCs0111()
     {
-        // Arrange & Act
         var diagnostics = GeneratorTestHelper.GetCompilationDiagnostics(
             WorkflowWithCompensateAndOnFailure);
 
-        // Assert — no CS0111 (duplicate member) anywhere in the generated output.
         var cs0111 = diagnostics
             .Where(d => string.Equals(d.Id, "CS0111", StringComparison.Ordinal))
             .Select(d => d.GetMessage())

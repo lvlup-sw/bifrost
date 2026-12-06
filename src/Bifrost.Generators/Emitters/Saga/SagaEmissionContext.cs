@@ -197,6 +197,8 @@ internal sealed class SagaEmissionContext
         return new SagaEmissionContext(model);
     }
 
+    // Group loops by their last body step, then order by nesting depth (innermost first)
+    // Nesting depth is determined by the number of underscores in the full prefix
     private static IReadOnlyDictionary<string, IReadOnlyList<LoopModel>> BuildLoopsByLastStep(WorkflowModel model)
     {
         if (!model.HasLoops)
@@ -204,8 +206,6 @@ internal sealed class SagaEmissionContext
             return new Dictionary<string, IReadOnlyList<LoopModel>>();
         }
 
-        // Group loops by their last body step, then order by nesting depth (innermost first)
-        // Nesting depth is determined by the number of underscores in the full prefix
         return model.Loops!
             .GroupBy(l => l.LastBodyStepName)
             .ToDictionary(
@@ -215,6 +215,8 @@ internal sealed class SagaEmissionContext
                     .ToList());
     }
 
+    // Filter out branches that follow other branches (PreviousStepName is empty)
+    // These are part of a chain and will be triggered via RejoinStepName routing
     private static IReadOnlyDictionary<string, BranchModel> BuildBranchesByPreviousStep(WorkflowModel model)
     {
         if (!model.HasBranches)
@@ -222,8 +224,6 @@ internal sealed class SagaEmissionContext
             return new Dictionary<string, BranchModel>();
         }
 
-        // Filter out branches that follow other branches (PreviousStepName is empty)
-        // These are part of a chain and will be triggered via RejoinStepName routing
         return model.Branches!
             .Where(b => !string.IsNullOrEmpty(b.PreviousStepName))
             .ToDictionary(b => b.PreviousStepName, b => b);
@@ -303,6 +303,7 @@ internal sealed class SagaEmissionContext
         return $"{loopPrefix}_{effectiveName}";
     }
 
+    // Use PhaseName as key to handle duplicate step types in different contexts (main flow vs loop body)
     private static IReadOnlyDictionary<string, StepModel> BuildStepsByName(WorkflowModel model)
     {
         if (model.Steps is null || model.Steps.Count == 0)
@@ -310,7 +311,6 @@ internal sealed class SagaEmissionContext
             return new Dictionary<string, StepModel>();
         }
 
-        // Use PhaseName as key to handle duplicate step types in different contexts (main flow vs loop body)
         return model.Steps.ToDictionary(s => s.PhaseName, s => s);
     }
 
@@ -373,6 +373,9 @@ internal sealed class SagaEmissionContext
         return model.Forks!.ToDictionary(f => f.JoinStepName, f => f);
     }
 
+    // Add all fork path steps
+    //
+    // Add join step (also needs full prefixed name for worker command/event)
     private static IReadOnlyCollection<string> BuildForkPathSteps(WorkflowModel model)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
@@ -384,7 +387,6 @@ internal sealed class SagaEmissionContext
 
         foreach (var fork in model.Forks!)
         {
-            // Add all fork path steps
             foreach (var path in fork.Paths)
             {
                 foreach (var stepName in path.StepNames)
@@ -393,7 +395,6 @@ internal sealed class SagaEmissionContext
                 }
             }
 
-            // Add join step (also needs full prefixed name for worker command/event)
             if (!string.IsNullOrEmpty(fork.JoinStepName))
             {
                 result.Add(fork.JoinStepName);

@@ -16,19 +16,25 @@ namespace ContentPipeline.Tests;
 [Property("Category", "Unit")]
 public class ContentWorkflowTests
 {
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create returns a valid workflow definition.
     /// </summary>
     [Test]
     public async Task Create_ReturnsValidDefinition()
     {
-        // Act
         var workflow = ContentWorkflow.Create();
 
-        // Assert
         await Assert.That(workflow).IsNotNull();
         await Assert.That(workflow).IsTypeOf<WorkflowDefinition<ContentState>>();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the workflow has the expected name.
@@ -36,12 +42,14 @@ public class ContentWorkflowTests
     [Test]
     public async Task Create_SetsWorkflowName()
     {
-        // Act
         var workflow = ContentWorkflow.Create();
 
-        // Assert
         await Assert.That(workflow.Name).IsEqualTo("content-pipeline");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the workflow starts with GenerateDraft step.
@@ -49,13 +57,15 @@ public class ContentWorkflowTests
     [Test]
     public async Task Create_StartsWithGenerateDraft()
     {
-        // Act
         var workflow = ContentWorkflow.Create();
 
-        // Assert
         await Assert.That(workflow.EntryStep).IsNotNull();
         await Assert.That(workflow.EntryStep!.StepType).IsEqualTo(typeof(GenerateDraft));
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the workflow ends with PublishContent step.
@@ -63,13 +73,15 @@ public class ContentWorkflowTests
     [Test]
     public async Task Create_EndsWithPublishContent()
     {
-        // Act
         var workflow = ContentWorkflow.Create();
 
-        // Assert
         await Assert.That(workflow.TerminalStep).IsNotNull();
         await Assert.That(workflow.TerminalStep!.StepType).IsEqualTo(typeof(PublishContent));
     }
+
+    // Act
+    //
+    // Assert - 4 steps: GenerateDraft, AiReviewContent, AwaitHumanApproval, PublishContent
 
     /// <summary>
     /// Verifies that the workflow includes all expected steps.
@@ -77,10 +89,8 @@ public class ContentWorkflowTests
     [Test]
     public async Task Create_IncludesAllSteps()
     {
-        // Act
         var workflow = ContentWorkflow.Create();
 
-        // Assert - 4 steps: GenerateDraft, AiReviewContent, AwaitHumanApproval, PublishContent
         await Assert.That(workflow.Steps).HasCount().EqualTo(4);
 
         var stepTypes = workflow.Steps.Select(s => s.StepType).ToList();
@@ -90,16 +100,18 @@ public class ContentWorkflowTests
         await Assert.That(stepTypes).Contains(typeof(PublishContent));
     }
 
+    // Act
+    //
+    // Assert - 3 transitions: GenerateDraft->AiReviewContent, AiReviewContent->AwaitHumanApproval, AwaitHumanApproval->PublishContent
+
     /// <summary>
     /// Verifies that the workflow has correct transition count.
     /// </summary>
     [Test]
     public async Task Create_HasCorrectTransitionCount()
     {
-        // Act
         var workflow = ContentWorkflow.Create();
 
-        // Assert - 3 transitions: GenerateDraft->AiReviewContent, AiReviewContent->AwaitHumanApproval, AwaitHumanApproval->PublishContent
         await Assert.That(workflow.Transitions).HasCount().EqualTo(3);
     }
 }

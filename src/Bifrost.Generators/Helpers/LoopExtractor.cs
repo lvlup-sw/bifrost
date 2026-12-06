@@ -20,6 +20,18 @@ namespace Strategos.Generators.Helpers;
 /// </summary>
 internal static class LoopExtractor
 {
+    // Walk the invocation chain and collect loop models
+    //
+    // First pass: collect all steps with their order
+    //
+    // DR-5 (IR half): index the fully configured step models by phase name so each loop's
+    // body can be carried as configured StepModel records (with per-step confidence /
+    // OnLowConfidence and other resilience), not just bare names. ExtractStepModels already
+    // threads the loop-body configure lambda through TryGetStepModel, so a loop-body step's
+    // Confidence is populated here; attaching those models to the loop keeps the first/last
+    // body-step-name projections byte-identical while making the config reachable from the
+    // LoopModel IR.
+
     /// <summary>
     /// Extracts loop models from the workflow DSL for saga handler generation.
     /// </summary>
@@ -35,11 +47,9 @@ internal static class LoopExtractor
             return [];
         }
 
-        // Walk the invocation chain and collect loop models
         var loops = new List<LoopModel>();
         var allSteps = new List<(string PhaseName, ImmutableArray<int> LoopPath, int Order)>();
 
-        // First pass: collect all steps with their order
         var stepInfos = StepExtractor.ExtractStepInfos(context);
         for (var i = 0; i < stepInfos.Count; i++)
         {
@@ -49,13 +59,6 @@ internal static class LoopExtractor
                 i));
         }
 
-        // DR-5 (IR half): index the fully configured step models by phase name so each loop's
-        // body can be carried as configured StepModel records (with per-step confidence /
-        // OnLowConfidence and other resilience), not just bare names. ExtractStepModels already
-        // threads the loop-body configure lambda through TryGetStepModel, so a loop-body step's
-        // Confidence is populated here; attaching those models to the loop keeps the first/last
-        // body-step-name projections byte-identical while making the config reachable from the
-        // LoopModel IR.
         var stepModelsByPhase = new Dictionary<string, StepModel>(StringComparer.Ordinal);
         foreach (var stepModel in StepExtractor.ExtractStepModels(context))
         {
@@ -76,6 +79,11 @@ internal static class LoopExtractor
         return loops;
     }
 
+    // Check if this is a RepeatUntil call
+    //
+    // Parse nested loops within this loop's body
+    //
+    // Walk to the receiver (previous call in the chain)
     private static void WalkInvocationChainForLoopModels(
         InvocationExpressionSyntax invocation,
         List<LoopModel> loops,
@@ -89,7 +97,6 @@ internal static class LoopExtractor
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Check if this is a RepeatUntil call
         if (TryParseRepeatUntilForLoopModel(
             invocation,
             semanticModel,
@@ -105,7 +112,6 @@ internal static class LoopExtractor
         {
             loops.Insert(0, loopModel);
 
-            // Parse nested loops within this loop's body
             var bodyArg = invocation.ArgumentList.Arguments[2];
             var bodyLambda = bodyArg.Expression switch
             {
@@ -129,7 +135,6 @@ internal static class LoopExtractor
             }
         }
 
-        // Walk to the receiver (previous call in the chain)
         if (invocation.Expression is MemberAccessExpressionSyntax memberAccess)
         {
             if (SyntaxHelper.StripTransparent(memberAccess.Expression) is InvocationExpressionSyntax previousInvocation)
@@ -148,6 +153,9 @@ internal static class LoopExtractor
         }
     }
 
+    // Reverse to process in source order
+    //
+    // Recursively process nested loop bodies
     private static void ParseLoopBodyForLoopModels(
         LambdaExpressionSyntax bodyLambda,
         List<LoopModel> loops,
@@ -159,7 +167,6 @@ internal static class LoopExtractor
         IReadOnlyDictionary<string, StepModel> stepModelsByPhase,
         CancellationToken cancellationToken)
     {
-        // Reverse to process in source order
         var allInvocations = bodyLambda
             .DescendantNodes()
             .OfType<InvocationExpressionSyntax>()
@@ -200,7 +207,6 @@ internal static class LoopExtractor
                 {
                     loops.Add(nestedLoopModel);
 
-                    // Recursively process nested loop bodies
                     var nestedBodyArg = inv.ArgumentList.Arguments[2];
                     var nestedBodyLambda = nestedBodyArg.Expression switch
                     {
@@ -227,6 +233,28 @@ internal static class LoopExtractor
         }
     }
 
+    // Extract loop name from argument index 1
+    //
+    // Compute effective prefix
+    //
+    // A chained InvocationExpression starts at the beginning of its receiver, so sibling
+    // fluent calls can share SpanStart. The argument-list start belongs to this call alone.
+    //
+    // Extract max iterations from argument index 3 (if present), default to 10
+    //
+    // Find loop body steps that are direct children of this loop
+    //
+    // Carry the loop body as configured StepModel records (DR-5 IR half). Each direct body
+    // phase name is resolved to its fully configured StepModel (populated by ExtractStepModels,
+    // which threads the loop-body configure lambda through TryGetStepModel), so per-step
+    // confidence / OnLowConfidence reaches the LoopModel IR. FirstBodyStepName/LastBodyStepName
+    // are computed projections over these, so the emitted output is byte-identical.
+    //
+    // Find continuation step (first step after the loop body that is not a child of this loop)
+    //
+    // Build condition ID
+    //
+    // Check if a Branch immediately follows this RepeatUntil
     private static bool TryParseRepeatUntilForLoopModel(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -255,25 +283,19 @@ internal static class LoopExtractor
             return false;
         }
 
-        // Extract loop name from argument index 1
         if (!TryExtractLoopName(arguments[1], out var loopName))
         {
             return false;
         }
 
-        // Compute effective prefix
         var computedPrefix = parentLoopPrefix is null
             ? loopName
             : $"{parentLoopPrefix}_{loopName}";
         effectivePrefix = computedPrefix;
-        // A chained InvocationExpression starts at the beginning of its receiver, so sibling
-        // fluent calls can share SpanStart. The argument-list start belongs to this call alone.
         effectiveLoopPath = parentLoopPath.Add(invocation.ArgumentList.SpanStart);
 
-        // Extract max iterations from argument index 3 (if present), default to 10
         var maxIterations = ExtractMaxIterations(arguments, semanticModel);
 
-        // Find loop body steps that are direct children of this loop
         var bodySteps = FindDirectBodySteps(effectiveLoopPath, allSteps);
 
         if (bodySteps.Count == 0)
@@ -281,23 +303,15 @@ internal static class LoopExtractor
             return false;
         }
 
-        // Carry the loop body as configured StepModel records (DR-5 IR half). Each direct body
-        // phase name is resolved to its fully configured StepModel (populated by ExtractStepModels,
-        // which threads the loop-body configure lambda through TryGetStepModel), so per-step
-        // confidence / OnLowConfidence reaches the LoopModel IR. FirstBodyStepName/LastBodyStepName
-        // are computed projections over these, so the emitted output is byte-identical.
         var bodyStepModels = BuildBodyStepModels(bodySteps, stepModelsByPhase);
 
-        // Find continuation step (first step after the loop body that is not a child of this loop)
         var continuationStepName = FindContinuationStepName(
             effectiveLoopPath,
             bodySteps,
             allSteps);
 
-        // Build condition ID
         var conditionId = $"{workflowName}-{loopName}";
 
-        // Check if a Branch immediately follows this RepeatUntil
         var branchOnExit = ExtractBranchOnExit(invocation, semanticModel, workflowName, cancellationToken);
 
         loopModel = new LoopModel(
@@ -358,6 +372,8 @@ internal static class LoopExtractor
         return false;
     }
 
+    // Try to resolve constant references via semantic model
+
     /// <summary>
     /// Extracts the max iterations value from a RepeatUntil's fourth argument (index 3).
     /// Returns the default of 10 if not specified or not parseable.
@@ -382,7 +398,6 @@ internal static class LoopExtractor
         }
         else
         {
-            // Try to resolve constant references via semantic model
             var constantValue = semanticModel.GetConstantValue(maxIterArg.Expression);
             if (constantValue.HasValue && constantValue.Value is int intValue)
             {
@@ -449,6 +464,12 @@ internal static class LoopExtractor
         return true;
     }
 
+    // Walk up the AST to find if this RepeatUntil is used as the receiver of a Branch call
+    //
+    // Found a call that chains off this RepeatUntil
+    //
+    // Found the Branch - extract the full model
+
     /// <summary>
     /// Extracts the full BranchModel for a Branch that immediately follows the RepeatUntil.
     /// </summary>
@@ -463,7 +484,6 @@ internal static class LoopExtractor
         string workflowName,
         CancellationToken cancellationToken)
     {
-        // Walk up the AST to find if this RepeatUntil is used as the receiver of a Branch call
         var parent = repeatUntilInvocation.Parent;
         while (parent is not null)
         {
@@ -472,12 +492,10 @@ internal static class LoopExtractor
             if (parent is MemberAccessExpressionSyntax memberAccess &&
                 memberAccess.Expression == repeatUntilInvocation)
             {
-                // Found a call that chains off this RepeatUntil
                 if (memberAccess.Parent is InvocationExpressionSyntax nextInvocation)
                 {
                     if (SyntaxHelper.IsMethodCall(nextInvocation, "Branch"))
                     {
-                        // Found the Branch - extract the full model
                         return ExtractFullBranchModel(nextInvocation, semanticModel, workflowName, cancellationToken);
                     }
                 }
@@ -488,6 +506,16 @@ internal static class LoopExtractor
 
         return null;
     }
+
+    // Extract discriminator info
+    //
+    // Build branch ID
+    //
+    // Parse branch cases from remaining arguments
+    //
+    // Find rejoin step (step after this branch in the chain)
+    //
+    // Not needed for loop exit branches
 
     /// <summary>
     /// Extracts the full BranchModel from a Branch invocation.
@@ -504,18 +532,15 @@ internal static class LoopExtractor
             return null;
         }
 
-        // Extract discriminator info
         var discriminatorArg = arguments[0];
         if (!TryExtractDiscriminatorInfo(discriminatorArg, semanticModel, out var propertyPath, out var typeName, out var isEnum, out var isMethod))
         {
             return null;
         }
 
-        // Build branch ID
         var branchIndex = FindBranchIndexInWorkflow(branchInvocation);
         var branchId = $"{workflowName}-Branch{branchIndex}-{propertyPath}";
 
-        // Parse branch cases from remaining arguments
         var cases = new List<BranchCaseModel>();
         for (var i = 1; i < arguments.Count; i++)
         {
@@ -527,12 +552,11 @@ internal static class LoopExtractor
             }
         }
 
-        // Find rejoin step (step after this branch in the chain)
         var rejoinStepName = FindRejoinStepName(branchInvocation, semanticModel);
 
         return new BranchModel(
             BranchId: branchId,
-            PreviousStepName: string.Empty, // Not needed for loop exit branches
+            PreviousStepName: string.Empty,
             DiscriminatorPropertyPath: propertyPath,
             DiscriminatorTypeName: typeName,
             IsEnumDiscriminator: isEnum,
@@ -543,6 +567,10 @@ internal static class LoopExtractor
             HasUnresolvedCases = cases.Count != arguments.Count - 1,
         };
     }
+
+    // Try to extract lambda: state => state.Property
+    //
+    // Try to extract method reference: DetermineOutcome (IdentifierNameSyntax)
 
     /// <summary>
     /// Extracts discriminator information from a Branch's first argument.
@@ -560,7 +588,6 @@ internal static class LoopExtractor
         isEnum = false;
         isMethod = false;
 
-        // Try to extract lambda: state => state.Property
         var lambda = discriminatorArg.Expression switch
         {
             SimpleLambdaExpressionSyntax simple => simple,
@@ -573,7 +600,6 @@ internal static class LoopExtractor
             return TryExtractLambdaDiscriminator(lambda, semanticModel, out propertyPath, out typeName, out isEnum);
         }
 
-        // Try to extract method reference: DetermineOutcome (IdentifierNameSyntax)
         if (discriminatorArg.Expression is IdentifierNameSyntax identifier)
         {
             return TryExtractMethodReferenceDiscriminator(identifier, semanticModel, out propertyPath, out typeName, out isEnum, out isMethod);
@@ -662,6 +688,12 @@ internal static class LoopExtractor
         return !string.IsNullOrEmpty(propertyPath);
     }
 
+    // Extract the case value and path builder argument from When() or Otherwise()
+    //
+    // Extract path builder lambda
+    //
+    // Extract steps from the path builder
+
     /// <summary>
     /// Parses a branch case argument into a BranchCaseModel.
     /// </summary>
@@ -679,13 +711,11 @@ internal static class LoopExtractor
             return false;
         }
 
-        // Extract the case value and path builder argument from When() or Otherwise()
         if (!TryExtractCaseArguments(caseInvocation, out var caseValueLiteral, out var pathBuilderArg))
         {
             return false;
         }
 
-        // Extract path builder lambda
         var pathLambda = pathBuilderArg.Expression switch
         {
             SimpleLambdaExpressionSyntax simple => simple,
@@ -698,7 +728,6 @@ internal static class LoopExtractor
             return false;
         }
 
-        // Extract steps from the path builder
         var stepNames = new List<string>();
         var isTerminal = false;
         ParseBranchPathBody(pathLambda, semanticModel, stepNames, ref isTerminal, cancellationToken);
@@ -718,6 +747,8 @@ internal static class LoopExtractor
 
         return true;
     }
+
+    // isWhen
 
     /// <summary>
     /// Extracts the case value literal and path builder argument from a When() or Otherwise() invocation.
@@ -752,7 +783,6 @@ internal static class LoopExtractor
             return true;
         }
 
-        // isWhen
         if (caseArgs.Count < 2)
         {
             return false;
@@ -763,6 +793,16 @@ internal static class LoopExtractor
         return true;
     }
 
+    // Enum value: ClaimType.Auto
+    //
+    // String literal: "pdf"
+    //
+    // Boolean: true/false
+    //
+    // Numeric: 1, 2, etc.
+    //
+    // Default fallback
+
     /// <summary>
     /// Extracts the case value literal from a When() argument.
     /// </summary>
@@ -772,19 +812,20 @@ internal static class LoopExtractor
 
         return expression switch
         {
-            // Enum value: ClaimType.Auto
             MemberAccessExpressionSyntax memberAccess => memberAccess.ToString(),
-            // String literal: "pdf"
             LiteralExpressionSyntax literal when literal.Kind() == SyntaxKind.StringLiteralExpression => literal.Token.ValueText,
-            // Boolean: true/false
             LiteralExpressionSyntax literal when literal.Kind() == SyntaxKind.TrueLiteralExpression => "true",
             LiteralExpressionSyntax literal when literal.Kind() == SyntaxKind.FalseLiteralExpression => "false",
-            // Numeric: 1, 2, etc.
             LiteralExpressionSyntax literal when literal.Kind() == SyntaxKind.NumericLiteralExpression => literal.Token.ValueText,
-            // Default fallback
             _ => expression.ToString()
         };
     }
+
+    // Find all nested lambdas (approval handlers, etc.) to exclude their contents
+    //
+    // Find all invocations in the path body, reversed for correct order
+    //
+    // Skip invocations that are inside nested lambdas (approval handlers, etc.)
 
     /// <summary>
     /// Parses the branch path body to extract step names and terminal flag.
@@ -801,14 +842,12 @@ internal static class LoopExtractor
         ref bool isTerminal,
         CancellationToken cancellationToken)
     {
-        // Find all nested lambdas (approval handlers, etc.) to exclude their contents
         var nestedLambdas = pathLambda
             .DescendantNodes()
             .OfType<LambdaExpressionSyntax>()
             .Where(l => l != pathLambda)
             .ToList();
 
-        // Find all invocations in the path body, reversed for correct order
         var allInvocations = pathLambda
             .DescendantNodes()
             .OfType<InvocationExpressionSyntax>()
@@ -819,7 +858,6 @@ internal static class LoopExtractor
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Skip invocations that are inside nested lambdas (approval handlers, etc.)
             var isInNestedLambda = nestedLambdas.Any(lambda => lambda.Span.Contains(inv.Span));
             if (isInNestedLambda)
             {
@@ -840,6 +878,10 @@ internal static class LoopExtractor
         }
     }
 
+    // Look for calls that use this branch as their receiver
+    //
+    // Found a call that chains off this branch
+
     /// <summary>
     /// Finds the rejoin step name after a Branch.
     /// </summary>
@@ -847,14 +889,12 @@ internal static class LoopExtractor
         InvocationExpressionSyntax branchInvocation,
         SemanticModel semanticModel)
     {
-        // Look for calls that use this branch as their receiver
         var parent = branchInvocation.Parent;
         while (parent is not null)
         {
             if (parent is MemberAccessExpressionSyntax memberAccess &&
                 memberAccess.Expression == branchInvocation)
             {
-                // Found a call that chains off this branch
                 if (memberAccess.Parent is InvocationExpressionSyntax nextInvocation)
                 {
                     if (StepExtractor.TryGetStepName(nextInvocation, semanticModel, out var stepName))
@@ -870,15 +910,17 @@ internal static class LoopExtractor
         return null;
     }
 
+    // Find the root syntax (usually the class declaration)
+    //
+    // Find all Branch calls in order
+
     /// <summary>
     /// Finds the index of this branch invocation among all branches in the workflow.
     /// </summary>
     private static int FindBranchIndexInWorkflow(InvocationExpressionSyntax branchInvocation)
     {
-        // Find the root syntax (usually the class declaration)
         var root = branchInvocation.Ancestors().LastOrDefault() ?? branchInvocation;
 
-        // Find all Branch calls in order
         var allBranches = root
             .DescendantNodes()
             .OfType<InvocationExpressionSyntax>()

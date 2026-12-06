@@ -48,6 +48,8 @@ public class InverseLinkMissingTargetOntology : DomainOntology
 {
     public override string DomainName => "org";
 
+    // In the lambda passed to Object:
+    // No link named "Department" -- inverse target is missing
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<InvDepartment>(obj =>
@@ -61,7 +63,6 @@ public class InverseLinkMissingTargetOntology : DomainOntology
         {
             obj.Key(e => e.Id);
             obj.Property(e => e.Name).Required();
-            // No link named "Department" -- inverse target is missing
         });
     }
 }
@@ -72,6 +73,8 @@ public class InverseLinkAsymmetricOntology : DomainOntology
 {
     public override string DomainName => "org";
 
+    // In the lambda passed to Object:
+    // Has the link but declares an inverse pointing to wrong link
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<InvDepartment>(obj =>
@@ -85,7 +88,6 @@ public class InverseLinkAsymmetricOntology : DomainOntology
         {
             obj.Key(e => e.Id);
             obj.Property(e => e.Name).Required();
-            // Has the link but declares an inverse pointing to wrong link
             obj.HasOne<InvDepartment>("Department").Inverse("WrongLinkName");
         });
     }

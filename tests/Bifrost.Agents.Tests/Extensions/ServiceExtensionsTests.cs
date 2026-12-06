@@ -53,23 +53,32 @@ public class ServiceExtensionsTests
             => Task.CompletedTask;
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AddConversationThreadManager registers the manager as scoped.
     /// </summary>
     [Test]
     public async Task AddConversationThreadManager_RegistersAsScoped()
     {
-        // Arrange
         var services = new ServiceCollection();
 
-        // Act
         services.AddConversationThreadManager<TestConversationThreadManager>();
 
-        // Assert
         var descriptor = services.FirstOrDefault(d => d.ServiceType == typeof(IConversationThreadManager));
         await Assert.That(descriptor).IsNotNull();
         await Assert.That(descriptor!.Lifetime).IsEqualTo(ServiceLifetime.Scoped);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AddConversationThreadManager returns the service collection for chaining.
@@ -77,15 +86,16 @@ public class ServiceExtensionsTests
     [Test]
     public async Task AddConversationThreadManager_ReturnsSameServiceCollection()
     {
-        // Arrange
         var services = new ServiceCollection();
 
-        // Act
         var result = services.AddConversationThreadManager<TestConversationThreadManager>();
 
-        // Assert
         await Assert.That(result).IsSameReferenceAs(services);
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that AddConversationThreadManager throws on null services.
@@ -93,13 +103,17 @@ public class ServiceExtensionsTests
     [Test]
     public async Task AddConversationThreadManager_NullServices_ThrowsArgumentNullException()
     {
-        // Arrange
         IServiceCollection? services = null;
 
-        // Act & Assert
         await Assert.That(() => services!.AddConversationThreadManager<TestConversationThreadManager>())
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AddStreamingCallback registers the callback as scoped.
@@ -107,17 +121,20 @@ public class ServiceExtensionsTests
     [Test]
     public async Task AddStreamingCallback_RegistersAsScoped()
     {
-        // Arrange
         var services = new ServiceCollection();
 
-        // Act
         services.AddStreamingCallback<TestStreamingCallback>();
 
-        // Assert
         var descriptor = services.FirstOrDefault(d => d.ServiceType == typeof(IStreamingCallback));
         await Assert.That(descriptor).IsNotNull();
         await Assert.That(descriptor!.Lifetime).IsEqualTo(ServiceLifetime.Scoped);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AddStreamingCallback returns the service collection for chaining.
@@ -125,15 +142,16 @@ public class ServiceExtensionsTests
     [Test]
     public async Task AddStreamingCallback_ReturnsSameServiceCollection()
     {
-        // Arrange
         var services = new ServiceCollection();
 
-        // Act
         var result = services.AddStreamingCallback<TestStreamingCallback>();
 
-        // Assert
         await Assert.That(result).IsSameReferenceAs(services);
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that AddStreamingCallback throws on null services.
@@ -141,13 +159,17 @@ public class ServiceExtensionsTests
     [Test]
     public async Task AddStreamingCallback_NullServices_ThrowsArgumentNullException()
     {
-        // Arrange
         IServiceCollection? services = null;
 
-        // Act & Assert
         await Assert.That(() => services!.AddStreamingCallback<TestStreamingCallback>())
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that registered IConversationThreadManager can be resolved.
@@ -155,19 +177,22 @@ public class ServiceExtensionsTests
     [Test]
     public async Task AddConversationThreadManager_CanResolveService()
     {
-        // Arrange
         var services = new ServiceCollection();
         services.AddConversationThreadManager<TestConversationThreadManager>();
         using var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
 
-        // Act
         var manager = scope.ServiceProvider.GetService<IConversationThreadManager>();
 
-        // Assert
         await Assert.That(manager).IsNotNull();
         await Assert.That(manager).IsTypeOf<TestConversationThreadManager>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that registered IStreamingCallback can be resolved.
@@ -175,19 +200,22 @@ public class ServiceExtensionsTests
     [Test]
     public async Task AddStreamingCallback_CanResolveService()
     {
-        // Arrange
         var services = new ServiceCollection();
         services.AddStreamingCallback<TestStreamingCallback>();
         using var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
 
-        // Act
         var callback = scope.ServiceProvider.GetService<IStreamingCallback>();
 
-        // Assert
         await Assert.That(callback).IsNotNull();
         await Assert.That(callback).IsTypeOf<TestStreamingCallback>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - verify registrations exist rather than exact count (which is brittle)
 
     /// <summary>
     /// Verifies that both extensions can be chained together.
@@ -195,15 +223,12 @@ public class ServiceExtensionsTests
     [Test]
     public async Task Extensions_CanBeChained()
     {
-        // Arrange
         var services = new ServiceCollection();
 
-        // Act
         services
             .AddConversationThreadManager<TestConversationThreadManager>()
             .AddStreamingCallback<TestStreamingCallback>();
 
-        // Assert - verify registrations exist rather than exact count (which is brittle)
         var threadManagerDescriptor = services.FirstOrDefault(d =>
             d.ServiceType == typeof(IConversationThreadManager) &&
             d.ImplementationType == typeof(TestConversationThreadManager));

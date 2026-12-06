@@ -7,6 +7,9 @@ namespace Strategos.Ontology.Npgsql.Internal;
 /// </summary>
 internal static class TypeMapper
 {
+    // Insert underscore before an uppercase letter that is preceded by a lowercase letter,
+    // or that starts a new word after an acronym (e.g., "HTTPClient" -> "http_client").
+
     /// <summary>
     /// Converts a PascalCase type name to snake_case.
     /// Examples: "DocumentChunk" -> "document_chunk", "HTTPClient" -> "http_client".
@@ -26,8 +29,6 @@ internal static class TypeMapper
             {
                 if (i > 0)
                 {
-                    // Insert underscore before an uppercase letter that is preceded by a lowercase letter,
-                    // or that starts a new word after an acronym (e.g., "HTTPClient" -> "http_client").
                     var prevIsLower = char.IsLower(typeName[i - 1]);
                     var nextIsLower = i + 1 < typeName.Length && char.IsLower(typeName[i + 1]);
                     if (prevIsLower || (char.IsUpper(typeName[i - 1]) && nextIsLower))

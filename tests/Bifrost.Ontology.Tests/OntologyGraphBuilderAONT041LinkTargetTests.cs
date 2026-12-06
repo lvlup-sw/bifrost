@@ -117,6 +117,9 @@ public class OntologyGraphBuilderAONT041LinkTargetTests
         await Assert.That(graph.ObjectTypes.Any(ot => ot.Name == "TradeOrder")).IsTrue();
     }
 
+    // Both registered names should appear in the diagnostic so operators can locate
+    // the conflicting registrations.
+
     // DR-8 Task 31: ClrType-keyed multi-registration still fires after the retarget.
     // TradeOrder is registered under two distinct names in the same domain; Portfolio has
     // HasMany<TradeOrder>("Orders") which writes TargetTypeName="TradeOrder" — the polyglot
@@ -133,11 +136,16 @@ public class OntologyGraphBuilderAONT041LinkTargetTests
             .WithExceptionType(typeof(OntologyCompositionException));
 
         await Assert.That(exception!.Message).Contains("AONT041");
-        // Both registered names should appear in the diagnostic so operators can locate
-        // the conflicting registrations.
         await Assert.That(exception.Message).Contains("orders");
         await Assert.That(exception.Message).Contains("open_orders");
     }
+
+    // Holder is an ingested-only descriptor that declares a link to "User" by name.
+    // Carrying the link directly on the descriptor (rather than via AddLink delta)
+    // lets the AONT041 source-side scan reach it without additional fixture wiring.
+    //
+    // The diagnostic must surface both same-SymbolKey registrations and the link
+    // that introduced the participation.
 
     // DR-8 Task 31: SymbolKey-keyed multi-registration in a link participant trips AONT041.
     // Two ingested descriptors share the same SymbolKey but register under different names
@@ -173,9 +181,6 @@ public class OntologyGraphBuilderAONT041LinkTargetTests
             SourceId = "marten-typescript-b",
         };
 
-        // Holder is an ingested-only descriptor that declares a link to "User" by name.
-        // Carrying the link directly on the descriptor (rather than via AddLink delta)
-        // lets the AONT041 source-side scan reach it without additional fixture wiring.
         var holderDescriptor = new ObjectTypeDescriptor
         {
             Name = "Holder",
@@ -223,8 +228,6 @@ public class OntologyGraphBuilderAONT041LinkTargetTests
             .WithExceptionType(typeof(OntologyCompositionException));
 
         await Assert.That(exception!.Message).Contains("AONT041");
-        // The diagnostic must surface both same-SymbolKey registrations and the link
-        // that introduced the participation.
         await Assert.That(exception.Message).Contains("User");
         await Assert.That(exception.Message).Contains("Account");
     }

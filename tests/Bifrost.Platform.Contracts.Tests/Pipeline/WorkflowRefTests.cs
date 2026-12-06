@@ -19,6 +19,8 @@ namespace Strategos.Contracts.Tests.Pipeline;
 [Property("Category", "Pipeline")]
 public sealed class WorkflowRefTests
 {
+    // Round-trips polymorphically on the kind == "catalog" discriminator.
+
     /// <summary>
     /// Asserts the <c>catalog</c> variant is a sealed record carrying
     /// <c>WorkflowId</c> and <c>CatalogVersion</c>, discriminated on
@@ -50,7 +52,6 @@ public sealed class WorkflowRefTests
         await Assert.That(catalogVersion!.PropertyType).IsEqualTo(typeof(string));
         await Assert.That(IntentEnvelopeTests.IsInitOnly(catalogVersion)).IsTrue();
 
-        // Round-trips polymorphically on the kind == "catalog" discriminator.
         var instance = Activator.CreateInstance(catalog)!;
         catalog.GetProperty("WorkflowId")!.SetValue(instance, "merge-gate");
         catalog.GetProperty("CatalogVersion")!.SetValue(instance, "1.4.0");

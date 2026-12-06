@@ -37,6 +37,10 @@ public class ProgressLedgerBenchmarks
     [Params(10, 100, 1000)]
     public int EntryCount { get; set; }
 
+    // Pre-populate ledger with entries
+    //
+    // Create a single entry for append benchmarks
+
     /// <summary>
     /// Sets up the benchmark by creating a pre-populated ledger.
     /// </summary>
@@ -45,14 +49,12 @@ public class ProgressLedgerBenchmarks
     {
         _ledger = ProgressLedger.Create("task-ledger-benchmark");
 
-        // Pre-populate ledger with entries
         for (var i = 0; i < EntryCount; i++)
         {
             var entry = CreateTestEntry($"task-{i % 10}", $"executor-{i % 3}", i);
             _ledger = (ProgressLedger)_ledger.WithEntry(entry);
         }
 
-        // Create a single entry for append benchmarks
         _singleEntry = CreateTestEntry("task-benchmark", "executor-benchmark", EntryCount);
     }
 

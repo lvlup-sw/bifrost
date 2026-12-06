@@ -58,6 +58,13 @@ public class CyclicDerivationDomainOntology : DomainOntology
 
 public class OntologyGraphBuilderDerivationTests
 {
+    // UnrealizedPnL directly depends on Quantity, AverageCost, CurrentPrice
+    //
+    // Transitive also includes those same sources (they are leaf nodes)
+    //
+    // PortfolioWeight directly depends on UnrealizedPnL
+    //
+    // Transitively depends on UnrealizedPnL + Quantity + AverageCost + CurrentPrice
     [Test]
     public async Task TransitiveDerivation_ComputedCorrectly()
     {
@@ -69,14 +76,10 @@ public class OntologyGraphBuilderDerivationTests
         var pnl = position.Properties.First(p => p.Name == "UnrealizedPnL");
         var weight = position.Properties.First(p => p.Name == "PortfolioWeight");
 
-        // UnrealizedPnL directly depends on Quantity, AverageCost, CurrentPrice
         await Assert.That(pnl.DerivedFrom.Count).IsEqualTo(3);
-        // Transitive also includes those same sources (they are leaf nodes)
         await Assert.That(pnl.TransitiveDerivedFrom.Count).IsEqualTo(3);
 
-        // PortfolioWeight directly depends on UnrealizedPnL
         await Assert.That(weight.DerivedFrom.Count).IsEqualTo(1);
-        // Transitively depends on UnrealizedPnL + Quantity + AverageCost + CurrentPrice
         await Assert.That(weight.TransitiveDerivedFrom.Count).IsEqualTo(4);
     }
 

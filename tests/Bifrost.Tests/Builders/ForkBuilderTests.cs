@@ -18,16 +18,18 @@ public class ForkBuilderTests
     // A. Fork Validation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Fork throws before StartWith is called.
     /// </summary>
     [Test]
     public async Task Fork_BeforeStartWith_ThrowsInvalidOperationException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow");
 
-        // Act & Assert
         await Assert.That(() =>
             builder.Fork(
                 path => path.Then<TestStep1>(),
@@ -35,21 +37,27 @@ public class ForkBuilderTests
             .Throws<InvalidOperationException>();
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Fork throws for zero paths.
     /// </summary>
     [Test]
     public async Task Fork_WithZeroPaths_ThrowsArgumentException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>();
 
-        // Act & Assert
         await Assert.That(() =>
             builder.Fork())
             .Throws<ArgumentException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Fork throws for single path.
@@ -57,15 +65,19 @@ public class ForkBuilderTests
     [Test]
     public async Task Fork_WithSinglePath_ThrowsArgumentException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>();
 
-        // Act & Assert
         await Assert.That(() =>
             builder.Fork(path => path.Then<TestStep2>()))
             .Throws<ArgumentException>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Fork with two paths returns IForkJoinBuilder.
@@ -73,16 +85,13 @@ public class ForkBuilderTests
     [Test]
     public async Task Fork_WithTwoPaths_ReturnsIForkJoinBuilder()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>();
 
-        // Act
         var forkJoinBuilder = builder.Fork(
             path => path.Then<TestStep2>(),
             path => path.Then<TestStep3>());
 
-        // Assert
         await Assert.That(forkJoinBuilder).IsNotNull();
         await Assert.That(forkJoinBuilder).IsTypeOf<IForkJoinBuilder<TestWorkflowState>>();
     }
@@ -91,31 +100,41 @@ public class ForkBuilderTests
     // B. ForkPath Builder Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - the workflow should have all steps
+    //
+    // In the lambda passed to Fork:
+    // Two steps added
+
     /// <summary>
     /// Verifies that Then adds steps to the fork path.
     /// </summary>
     [Test]
     public async Task ForkPath_Then_AddsStepToPath()
     {
-        // Arrange
         var stepCount = 0;
 
-        // Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>()
             .Fork(
                 path =>
                 {
                     path.Then<TestStep2>().Then<TestStep3>();
-                    stepCount = 2; // Two steps added
+                    stepCount = 2;
                 },
                 path => path.Then<TestStep4>())
             .Join<TestJoinStep>()
             .Finally<TestFinalStep>();
 
-        // Assert - the workflow should have all steps
         await Assert.That(workflow.Steps.Count).IsGreaterThanOrEqualTo(5);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that OnFailure sets the failure handler on the path.
@@ -123,7 +142,6 @@ public class ForkBuilderTests
     [Test]
     public async Task ForkPath_OnFailure_SetsFailureHandler()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>()
             .Fork(
@@ -134,11 +152,14 @@ public class ForkBuilderTests
             .Join<TestJoinStep>()
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(workflow.ForkPoints.Count).IsEqualTo(1);
         var forkPoint = workflow.ForkPoints[0];
         await Assert.That(forkPoint.Paths[0].FailureHandler).IsNotNull();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that OnFailure with Complete marks the handler as terminal.
@@ -146,7 +167,6 @@ public class ForkBuilderTests
     [Test]
     public async Task ForkPath_OnFailure_Complete_MarksTerminal()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>()
             .Fork(
@@ -159,7 +179,6 @@ public class ForkBuilderTests
             .Join<TestJoinStep>()
             .Finally<TestFinalStep>();
 
-        // Assert
         var forkPoint = workflow.ForkPoints[0];
         await Assert.That(forkPoint.Paths[0].FailureHandler!.IsTerminal).IsTrue();
     }
@@ -168,26 +187,33 @@ public class ForkBuilderTests
     // C. Join Builder Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Join returns the workflow builder for chaining.
     /// </summary>
     [Test]
     public async Task Join_AfterFork_ReturnsWorkflowBuilder()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>()
             .Fork(
                 path => path.Then<TestStep2>(),
                 path => path.Then<TestStep3>());
 
-        // Act
         var workflowBuilder = builder.Join<TestJoinStep>();
 
-        // Assert
         await Assert.That(workflowBuilder).IsNotNull();
         await Assert.That(workflowBuilder).IsTypeOf<IWorkflowBuilder<TestWorkflowState>>();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Join sets the join step ID on the fork point.
@@ -195,7 +221,6 @@ public class ForkBuilderTests
     [Test]
     public async Task Join_SetsJoinStepId()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>()
             .Fork(
@@ -204,7 +229,6 @@ public class ForkBuilderTests
             .Join<TestJoinStep>()
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(workflow.ForkPoints.Count).IsEqualTo(1);
         await Assert.That(workflow.ForkPoints[0].JoinStepId).IsNotNull();
     }
@@ -213,13 +237,16 @@ public class ForkBuilderTests
     // D. WorkflowDefinition Integration Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that workflow definition contains the fork point definition.
     /// </summary>
     [Test]
     public async Task WorkflowDefinition_ForkPoints_ContainsForkDefinition()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>()
             .Fork(
@@ -228,11 +255,14 @@ public class ForkBuilderTests
             .Join<TestJoinStep>()
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(workflow.ForkPoints).IsNotNull();
         await Assert.That(workflow.ForkPoints.Count).IsEqualTo(1);
         await Assert.That(workflow.ForkPoints[0].Paths.Count).IsEqualTo(2);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that fork paths preserve their step order.
@@ -240,7 +270,6 @@ public class ForkBuilderTests
     [Test]
     public async Task Fork_MultiplePaths_PreservesStepOrder()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>()
             .Fork(
@@ -249,11 +278,14 @@ public class ForkBuilderTests
             .Join<TestJoinStep>()
             .Finally<TestFinalStep>();
 
-        // Assert
         var forkPoint = workflow.ForkPoints[0];
         await Assert.That(forkPoint.Paths[0].Steps.Count).IsEqualTo(2);
         await Assert.That(forkPoint.Paths[1].Steps.Count).IsEqualTo(2);
     }
+
+    // Arrange & Act
+    //
+    // Assert - Check that all steps are present
 
     /// <summary>
     /// Verifies that workflow can chain steps after Join.
@@ -261,7 +293,6 @@ public class ForkBuilderTests
     [Test]
     public async Task Fork_Join_Then_ChainsAfterJoin()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>()
             .Fork(
@@ -271,7 +302,6 @@ public class ForkBuilderTests
             .Then<TestStep4>()
             .Finally<TestFinalStep>();
 
-        // Assert - Check that all steps are present
         await Assert.That(workflow.Steps.Count).IsGreaterThanOrEqualTo(6);
     }
 

@@ -56,6 +56,9 @@ public class OntologyValidateToolTests
             null);
     }
 
+    // OntologyValidateTool calls the domain-qualified overload — stub
+    // both paths so test doubles return the same constraint reports
+    // regardless of which overload the production code chooses.
     private static IOntologyQuery MakeQuery(
         IReadOnlyList<ActionConstraintReport>? constraintReports = null,
         IReadOnlyList<PatternViolation>? patternViolations = null,
@@ -65,9 +68,6 @@ public class OntologyValidateToolTests
         query
             .GetActionConstraintReport(Arg.Any<string>(), Arg.Any<ActionFacts?>())
             .Returns(constraintReports ?? Array.Empty<ActionConstraintReport>());
-        // OntologyValidateTool calls the domain-qualified overload — stub
-        // both paths so test doubles return the same constraint reports
-        // regardless of which overload the production code chooses.
         query
             .GetActionConstraintReport(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ActionFacts?>())
             .Returns(constraintReports ?? Array.Empty<ActionConstraintReport>());
@@ -80,11 +80,11 @@ public class OntologyValidateToolTests
         return query;
     }
 
+    // Stub the default fixture action ("Ship") as known-with-no-failures
+    // so OntologyValidateTool doesn't add an unknown-action hard violation.
     [Test]
     public async Task Validate_NoViolations_ReturnsPassedTrue()
     {
-        // Stub the default fixture action ("Ship") as known-with-no-failures
-        // so OntologyValidateTool doesn't add an unknown-action hard violation.
         var query = MakeQuery(constraintReports: new[] { KnownActionReport() });
         var tool = new OntologyValidateTool(query);
 
@@ -233,14 +233,16 @@ public class OntologyValidateToolTests
             .Throws<ArgumentNullException>();
     }
 
+    // Regression: when ProposedAction.ActionName is misspelled or not
+    // registered on the subject type, the tool must surface a hard
+    // violation instead of silently skipping (which previously let an
+    // invalid intent produce Passed=true).
+    //
+    // empty reports → action is "unknown"
     [Test]
     public async Task Validate_UnknownAction_SurfacesAsHardViolation()
     {
-        // Regression: when ProposedAction.ActionName is misspelled or not
-        // registered on the subject type, the tool must surface a hard
-        // violation instead of silently skipping (which previously let an
-        // invalid intent produce Passed=true).
-        var query = MakeQuery(); // empty reports → action is "unknown"
+        var query = MakeQuery();
         var tool = new OntologyValidateTool(query);
 
         var verdict = tool.Validate(Intent(actions: new List<ProposedAction>
@@ -256,12 +258,29 @@ public class OntologyValidateToolTests
             .Contains("not registered");
     }
 
+    // Regression: ProposedAction.Arguments must flow into the per-action
+    // constraint evaluation so preconditions that reference action
+    // arguments (e.g. "quantity > 0") are evaluated correctly.
+    //
+    // OntologyValidateTool now calls the domain-qualified overload first;
+    // capture from there too so this regression test works whichever
+    // overload OntologyValidateTool decides to invoke.
+    //
+    // Floating-point values are outside the lossless predicate language.
+    // Since action arguments take precedence, the unsupported argument
+    // makes the previously known region unknown instead of retaining it.
+    //
+    // Explicit null remains distinct from missing information.
+    //
+    // Action arguments win on key collisions.
+    //
+    // In the lambda passed to Returns:
+    // Return a non-empty report keyed to the action name so the
+    // tool doesn't surface an unknown-action hard violation that
+    // would interfere with the merge assertion.
     [Test]
     public async Task Validate_MergesActionArgumentsIntoConstraintLookup()
     {
-        // Regression: ProposedAction.Arguments must flow into the per-action
-        // constraint evaluation so preconditions that reference action
-        // arguments (e.g. "quantity > 0") are evaluated correctly.
         ActionFacts? captured = null;
         var query = Substitute.For<IOntologyQuery>();
         query
@@ -271,17 +290,11 @@ public class OntologyValidateToolTests
                 captured = call.ArgAt<ActionFacts?>(1);
                 return Array.Empty<ActionConstraintReport>();
             });
-        // OntologyValidateTool now calls the domain-qualified overload first;
-        // capture from there too so this regression test works whichever
-        // overload OntologyValidateTool decides to invoke.
         query
             .GetActionConstraintReport(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ActionFacts?>())
             .Returns(call =>
             {
                 captured = call.ArgAt<ActionFacts?>(2);
-                // Return a non-empty report keyed to the action name so the
-                // tool doesn't surface an unknown-action hard violation that
-                // would interfere with the merge assertion.
                 var precond = new ActionPrecondition(
                     ActionPredicate.True,
                     "always-satisfied",
@@ -334,16 +347,11 @@ public class OntologyValidateToolTests
         await Assert.That(captured.Properties["quantity"])
             .IsEqualTo(PredicateLiteral.Integer(5));
 
-        // Floating-point values are outside the lossless predicate language.
-        // Since action arguments take precedence, the unsupported argument
-        // makes the previously known region unknown instead of retaining it.
         await Assert.That(captured.Properties.ContainsKey("region")).IsFalse();
 
-        // Explicit null remains distinct from missing information.
         await Assert.That(captured.Properties["explicitNull"])
             .IsEqualTo(PredicateLiteral.Null);
 
-        // Action arguments win on key collisions.
         await Assert.That(captured.Properties["status"])
             .IsEqualTo(PredicateLiteral.String("OverriddenByArg"));
     }

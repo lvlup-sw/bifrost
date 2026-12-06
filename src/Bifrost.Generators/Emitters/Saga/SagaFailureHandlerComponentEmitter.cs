@@ -27,6 +27,22 @@ namespace Strategos.Generators.Emitters.Saga;
 /// </remarks>
 internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
 {
+    // Get the first handler to determine the first recovery chain to trigger.
+    //
+    // Emit the trigger handler — UNLESS the workflow also declares compensation
+    // (#140 Task 3.2). When both are present, a single merged Handle(Trigger…)
+    // lives in SagaCompensationComponentEmitter (it dispatches the rollback
+    // FIRST, then chains into this OnFailure chain). Emitting our own trigger
+    // handler too would be a duplicate-method (CS0111) collision — exactly the
+    // collision the old mutual-exclusion no-op avoided, now resolved by a single
+    // ordered trigger site instead of skipping compensation.
+    //
+    // Emit handlers for each failure handler step
+    //
+    // Start handler
+    //
+    // Completed handler
+
     /// <inheritdoc />
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="sb"/> or <paramref name="model"/> is null.
@@ -41,23 +57,14 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
             return;
         }
 
-        // Get the first handler to determine the first recovery chain to trigger.
         var firstHandler = model.FailureHandlers!.First();
 
-        // Emit the trigger handler — UNLESS the workflow also declares compensation
-        // (#140 Task 3.2). When both are present, a single merged Handle(Trigger…)
-        // lives in SagaCompensationComponentEmitter (it dispatches the rollback
-        // FIRST, then chains into this OnFailure chain). Emitting our own trigger
-        // handler too would be a duplicate-method (CS0111) collision — exactly the
-        // collision the old mutual-exclusion no-op avoided, now resolved by a single
-        // ordered trigger site instead of skipping compensation.
         if (!model.HasCompensation)
         {
             sb.AppendLine();
             EmitTriggerHandler(sb, model, firstHandler);
         }
 
-        // Emit handlers for each failure handler step
         foreach (var handler in model.FailureHandlers!)
         {
             var sanitizedId = handler.HandlerId.Replace("-", "_");
@@ -69,17 +76,20 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
                 var isLastStep = i == stepNames.Count - 1;
                 var nextStepName = isLastStep ? null : stepNames[i + 1];
 
-                // Start handler
                 sb.AppendLine();
                 EmitStartHandler(sb, model, handler, stepName, sanitizedId);
 
-                // Completed handler
                 sb.AppendLine();
                 EmitCompletedHandler(sb, model, handler, stepName, sanitizedId, isLastStep, nextStepName);
             }
         }
     }
 
+    // #138 G-5: append the StepFailed audit STREAM event when event-sourced.
+    // The trigger handler is the single ordered site where terminal failure is
+    // recorded for the OnFailure (no-compensation) path, so it is where the
+    // named StepFailed event belongs. It needs an IDocumentSession to append,
+    // mirroring the completed handlers' EventSourced session parameter.
     private static void EmitTriggerHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -97,11 +107,6 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
         StateApplicationHelper.EmitSessionParameterDoc(sb, model);
         sb.AppendLine($"    /// <returns>The command to start the first failure handler step.</returns>");
 
-        // #138 G-5: append the StepFailed audit STREAM event when event-sourced.
-        // The trigger handler is the single ordered site where terminal failure is
-        // recorded for the OnFailure (no-compensation) path, so it is where the
-        // named StepFailed event belongs. It needs an IDocumentSession to append,
-        // mirroring the completed handlers' EventSourced session parameter.
         if (model.IsEventSourced)
         {
             sb.AppendLine($"    public {startCommandName}? Handle(");
@@ -201,6 +206,11 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
         sb.AppendLine("    }");
     }
 
+    // Final step of a terminal handler - mark as Failed and complete
+    //
+    // Final step of a non-terminal handler - just update state
+    //
+    // Chain to next step
     private static void EmitCompletedHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -222,7 +232,6 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
 
         if (isLastStep && handler.IsTerminal)
         {
-            // Final step of a terminal handler - mark as Failed and complete
             sb.AppendLine("    public void Handle(");
             EmitFailureHandlerParams(sb, model, completedEventName);
             sb.AppendLine("    {");
@@ -237,7 +246,6 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
         }
         else if (isLastStep)
         {
-            // Final step of a non-terminal handler - just update state
             sb.AppendLine("    public void Handle(");
             EmitFailureHandlerParams(sb, model, completedEventName);
             sb.AppendLine("    {");
@@ -250,7 +258,6 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
         }
         else
         {
-            // Chain to next step
             var nextStartCommandName = $"StartFailureHandler_{sanitizedId}_{nextStepName}Command";
             sb.AppendLine($"    /// <returns>The command to start the next failure handler step.</returns>");
             sb.AppendLine($"    public {nextStartCommandName}? Handle(");

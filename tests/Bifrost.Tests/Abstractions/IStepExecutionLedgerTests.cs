@@ -27,13 +27,18 @@ public class IStepExecutionLedgerTests
     // A. TryGetCachedResultAsync Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that TryGetCachedResultAsync returns null when result is not cached.
     /// </summary>
     [Test]
     public async Task TryGetCachedResultAsync_WhenNotCached_ReturnsNull()
     {
-        // Arrange
         var ledger = Substitute.For<IStepExecutionLedger>();
         var stepName = "ProcessClaim";
         var inputHash = "abc123hash";
@@ -41,12 +46,16 @@ public class IStepExecutionLedgerTests
         ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, Arg.Any<CancellationToken>())
             .Returns((TestStepResult?)null);
 
-        // Act
         var result = await ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that TryGetCachedResultAsync returns cached result when available.
@@ -54,7 +63,6 @@ public class IStepExecutionLedgerTests
     [Test]
     public async Task TryGetCachedResultAsync_WhenCached_ReturnsCachedResult()
     {
-        // Arrange
         var ledger = Substitute.For<IStepExecutionLedger>();
         var stepName = "ProcessClaim";
         var inputHash = "abc123hash";
@@ -63,13 +71,17 @@ public class IStepExecutionLedgerTests
         ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, Arg.Any<CancellationToken>())
             .Returns(expectedResult);
 
-        // Act
         var result = await ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result!.Output).IsEqualTo("cached-output");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that TryGetCachedResultAsync supports cancellation token.
@@ -81,7 +93,6 @@ public class IStepExecutionLedgerTests
     [Test]
     public async Task TryGetCachedResultAsync_AcceptsCancellationToken()
     {
-        // Arrange
         var ledger = Substitute.For<IStepExecutionLedger>();
         var stepName = "ProcessClaim";
         var inputHash = "abc123hash";
@@ -91,10 +102,8 @@ public class IStepExecutionLedgerTests
         ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, cts.Token)
             .Returns(expectedResult);
 
-        // Act
         var result = await ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, cts.Token);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         _ = ledger.Received(1).TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, cts.Token);
     }
@@ -103,13 +112,16 @@ public class IStepExecutionLedgerTests
     // B. CacheResultAsync Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert - should complete without exception
+
     /// <summary>
     /// Verifies that CacheResultAsync completes successfully with valid input.
     /// </summary>
     [Test]
     public async Task CacheResultAsync_WithValidInput_CompletesSuccessfully()
     {
-        // Arrange
         var ledger = Substitute.For<IStepExecutionLedger>();
         var stepName = "ProcessClaim";
         var inputHash = "abc123hash";
@@ -119,10 +131,13 @@ public class IStepExecutionLedgerTests
         ledger.CacheResultAsync(stepName, inputHash, result, ttl, Arg.Any<CancellationToken>())
             .Returns(Task.CompletedTask);
 
-        // Act & Assert - should complete without exception
         await ledger.CacheResultAsync(stepName, inputHash, result, ttl, CancellationToken.None);
         _ = ledger.Received(1).CacheResultAsync(stepName, inputHash, result, ttl, Arg.Any<CancellationToken>());
     }
+
+    // Arrange
+    //
+    // Act & Assert - should complete without exception
 
     /// <summary>
     /// Verifies that CacheResultAsync accepts null TTL for default expiration.
@@ -136,7 +151,6 @@ public class IStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_WithNullTtl_UsesDefaultExpiration()
     {
-        // Arrange
         var ledger = Substitute.For<IStepExecutionLedger>();
         var stepName = "ProcessClaim";
         var inputHash = "abc123hash";
@@ -145,10 +159,15 @@ public class IStepExecutionLedgerTests
         ledger.CacheResultAsync(stepName, inputHash, result, null, Arg.Any<CancellationToken>())
             .Returns(Task.CompletedTask);
 
-        // Act & Assert - should complete without exception
         await ledger.CacheResultAsync(stepName, inputHash, result, null, CancellationToken.None);
         _ = ledger.Received(1).CacheResultAsync(stepName, inputHash, result, null, Arg.Any<CancellationToken>());
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that CacheResultAsync supports cancellation token.
@@ -160,7 +179,6 @@ public class IStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_AcceptsCancellationToken()
     {
-        // Arrange
         var ledger = Substitute.For<IStepExecutionLedger>();
         var stepName = "ProcessClaim";
         var inputHash = "abc123hash";
@@ -171,10 +189,8 @@ public class IStepExecutionLedgerTests
         ledger.CacheResultAsync(stepName, inputHash, result, ttl, cts.Token)
             .Returns(Task.CompletedTask);
 
-        // Act
         await ledger.CacheResultAsync(stepName, inputHash, result, ttl, cts.Token);
 
-        // Assert
         _ = ledger.Received(1).CacheResultAsync(stepName, inputHash, result, ttl, cts.Token);
     }
 
@@ -182,13 +198,18 @@ public class IStepExecutionLedgerTests
     // C. ComputeInputHash Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ComputeInputHash returns consistent hash for same input.
     /// </summary>
     [Test]
     public async Task ComputeInputHash_WithSameInput_ReturnsSameHash()
     {
-        // Arrange
         var ledger = Substitute.For<IStepExecutionLedger>();
         var input = new TestStepInput { ClaimId = "CLM-001", Amount = 1500.00m };
         var expectedHash = "sha256-abc123def456";
@@ -196,15 +217,19 @@ public class IStepExecutionLedgerTests
         ledger.ComputeInputHash(Arg.Is<TestStepInput>(i => i.ClaimId == "CLM-001" && i.Amount == 1500.00m))
             .Returns(expectedHash);
 
-        // Act
         var result1 = ledger.ComputeInputHash(input);
         var result2 = ledger.ComputeInputHash(input);
 
-        // Assert
         await Assert.That(result1).IsEqualTo(expectedHash);
         await Assert.That(result2).IsEqualTo(expectedHash);
         await Assert.That(result1).IsEqualTo(result2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ComputeInputHash returns different hashes for different inputs.
@@ -216,7 +241,6 @@ public class IStepExecutionLedgerTests
     [Test]
     public async Task ComputeInputHash_WithDifferentInputs_ReturnsDifferentHashes()
     {
-        // Arrange
         var ledger = Substitute.For<IStepExecutionLedger>();
         var input1 = new TestStepInput { ClaimId = "CLM-001", Amount = 1500.00m };
         var input2 = new TestStepInput { ClaimId = "CLM-002", Amount = 2500.00m };
@@ -228,15 +252,19 @@ public class IStepExecutionLedgerTests
         ledger.ComputeInputHash(Arg.Is<TestStepInput>(i => i.ClaimId == "CLM-002"))
             .Returns(hash2);
 
-        // Act
         var result1 = ledger.ComputeInputHash(input1);
         var result2 = ledger.ComputeInputHash(input2);
 
-        // Assert
         await Assert.That(result1).IsEqualTo(hash1);
         await Assert.That(result2).IsEqualTo(hash2);
         await Assert.That(result1).IsNotEqualTo(result2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ComputeInputHash accepts generic type parameter.
@@ -248,7 +276,6 @@ public class IStepExecutionLedgerTests
     [Test]
     public async Task ComputeInputHash_AcceptsGenericTypeParameter()
     {
-        // Arrange
         var ledger = Substitute.For<IStepExecutionLedger>();
         var stringInput = "simple string input";
         var expectedHash = "sha256-string123";
@@ -256,10 +283,8 @@ public class IStepExecutionLedgerTests
         ledger.ComputeInputHash(stringInput)
             .Returns(expectedHash);
 
-        // Act
         var result = ledger.ComputeInputHash(stringInput);
 
-        // Assert
         await Assert.That(result).IsEqualTo(expectedHash);
         _ = ledger.Received(1).ComputeInputHash(stringInput);
     }

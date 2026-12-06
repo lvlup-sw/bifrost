@@ -44,6 +44,10 @@ public sealed class AgentStructuredOutputException : AgentException
         RawPayload = Truncate(rawPayload);
     }
 
+    // Truncate on a UTF-8 byte budget rather than a char count, so multi-byte
+    // payloads cannot exceed the documented 4 KB ceiling. Back the cut point up
+    // past any continuation byte (0b10xxxxxx) so a multi-byte sequence is never
+    // split into a replacement character.
     private static string? Truncate(string? payload)
     {
         if (payload is null)
@@ -56,10 +60,6 @@ public sealed class AgentStructuredOutputException : AgentException
             return payload;
         }
 
-        // Truncate on a UTF-8 byte budget rather than a char count, so multi-byte
-        // payloads cannot exceed the documented 4 KB ceiling. Back the cut point up
-        // past any continuation byte (0b10xxxxxx) so a multi-byte sequence is never
-        // split into a replacement character.
         var bytes = Encoding.UTF8.GetBytes(payload);
         var end = MaxPayloadBytes;
         while (end > 0 && (bytes[end] & 0xC0) == 0x80)

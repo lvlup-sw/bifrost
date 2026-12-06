@@ -4,21 +4,26 @@ namespace Strategos.Ontology.MCP.Tests;
 
 public class OntologyExploreToolMetaTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — wire-format prefixed version
     [Test]
     public async Task Explore_ResultCarriesMetaWithGraphVersion()
     {
-        // Arrange
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var tool = new OntologyExploreTool(graph);
 
-        // Act
         var result = tool.Explore("domains");
 
-        // Assert — wire-format prefixed version
         await Assert.That(result.Meta).IsNotNull();
         await Assert.That(result.Meta.OntologyVersion).IsEqualTo("sha256:" + graph.Version);
     }
 
+    // unknown-scope fallback
+    //
+    // Traversal branch (traverseFrom + domain set)
     [Test]
     public async Task Explore_AllScopes_CarryMeta()
     {
@@ -35,7 +40,7 @@ public class OntologyExploreToolMetaTests
             "interfaces",
             "workflowChains",
             "vectorProperties",
-            "this-scope-does-not-exist", // unknown-scope fallback
+            "this-scope-does-not-exist",
         ];
 
         foreach (var scope in scopes)
@@ -45,16 +50,15 @@ public class OntologyExploreToolMetaTests
             await Assert.That(result.Meta.OntologyVersion).IsEqualTo(expected);
         }
 
-        // Traversal branch (traverseFrom + domain set)
         var traversal = tool.Explore("links", domain: "trading", traverseFrom: "TestPosition", maxDepth: 1);
         await Assert.That(traversal.Meta.OntologyVersion).IsEqualTo(expected);
     }
 
+    // Wire-format proof: the JSON property name is "_meta", not "Meta".
+    // MCP clients dispatch on _meta, so this is load-bearing.
     [Test]
     public async Task ExploreResult_Json_KeysMetaAsUnderscoreMeta()
     {
-        // Wire-format proof: the JSON property name is "_meta", not "Meta".
-        // MCP clients dispatch on _meta, so this is load-bearing.
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var tool = new OntologyExploreTool(graph);
         var result = tool.Explore("domains");

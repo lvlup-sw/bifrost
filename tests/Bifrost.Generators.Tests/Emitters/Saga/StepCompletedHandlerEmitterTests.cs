@@ -21,21 +21,27 @@ public class StepCompletedHandlerEmitterTests
     // A. Guard Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that EmitHandler throws for null StringBuilder.
     /// </summary>
     [Test]
     public async Task EmitHandler_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitHandler(null!, model, "ValidateStep", context))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitHandler throws for null model.
@@ -43,15 +49,17 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitHandler(sb, null!, "ValidateStep", context))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitHandler throws for null stepName.
@@ -59,16 +67,18 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_NullStepName_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitHandler(sb, model, null!, context))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitHandler throws for null context.
@@ -76,12 +86,10 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_NullContext_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitHandler(sb, model, "ValidateStep", null!))
             .Throws<ArgumentNullException>();
     }
@@ -90,26 +98,35 @@ public class StepCompletedHandlerEmitterTests
     // B. Non-Final Step Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Now uses IEnumerable<object> with yield return pattern and ILogger injection
+
     /// <summary>
     /// Verifies that EmitHandler generates handler returning next step command.
     /// </summary>
     [Test]
     public async Task EmitHandler_NonFinalStep_GeneratesReturnType()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Now uses IEnumerable<object> with yield return pattern and ILogger injection
         await Assert.That(result).Contains("public IEnumerable<object> Handle(");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Signature now has ILogger method injection
 
     /// <summary>
     /// Verifies that EmitHandler generates handler accepting completed event.
@@ -117,20 +134,23 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_NonFinalStep_AcceptsCompletedEvent()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Signature now has ILogger method injection
         await Assert.That(result).Contains("ValidateStepCompleted evt,");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitHandler generates guard clause.
@@ -138,19 +158,22 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_NonFinalStep_GeneratesGuardClause()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("ArgumentNullException.ThrowIfNull(evt, nameof(evt))");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitHandler applies reducer when state type exists.
@@ -158,19 +181,22 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithStateType_AppliesReducer()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("State = TestStateReducer.Reduce(State, evt.UpdatedState)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Now uses yield return pattern
 
     /// <summary>
     /// Verifies that EmitHandler returns next step command.
@@ -178,17 +204,14 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_NonFinalStep_ReturnsNextCommand()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Now uses yield return pattern
         await Assert.That(result).Contains("yield return RecordStepStart(new StartProcessStepCommand(WorkflowId))");
     }
 
@@ -196,25 +219,34 @@ public class StepCompletedHandlerEmitterTests
     // C. Final Step Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitHandler generates void handler for final step.
     /// </summary>
     [Test]
     public async Task EmitHandler_FinalStep_GeneratesVoidHandler()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: true, nextStepName: null);
 
-        // Act
         emitter.EmitHandler(sb, model, "FinalStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public void Handle(");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitHandler sets completed phase for final step.
@@ -222,19 +254,22 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_FinalStep_SetsCompletedPhase()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: true, nextStepName: null);
 
-        // Act
         emitter.EmitHandler(sb, model, "FinalStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("Phase = TestWorkflowPhase.Completed");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitHandler calls MarkCompleted for final step.
@@ -242,17 +277,14 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_FinalStep_CallsMarkCompleted()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: true, nextStepName: null);
 
-        // Act
         emitter.EmitHandler(sb, model, "FinalStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("MarkCompleted();");
     }
 
@@ -285,13 +317,18 @@ public class StepCompletedHandlerEmitterTests
     // D. No State Type Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitHandler does NOT apply reducer when no state type.
     /// </summary>
     [Test]
     public async Task EmitHandler_NoStateType_DoesNotApplyReducer()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = new WorkflowModel(
@@ -303,11 +340,9 @@ public class StepCompletedHandlerEmitterTests
             Loops: null);
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).DoesNotContain("Reducer.Reduce");
     }
 
@@ -315,27 +350,36 @@ public class StepCompletedHandlerEmitterTests
     // E. XML Documentation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitHandler generates XML documentation.
     /// </summary>
     [Test]
     public async Task EmitHandler_ValidInput_GeneratesXmlDocumentation()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("/// <summary>");
         await Assert.That(result).Contains("/// </summary>");
         await Assert.That(result).Contains("/// <param name=\"evt\">");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitHandler generates returns documentation for non-final step.
@@ -343,23 +387,26 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_NonFinalStep_GeneratesReturnsDoc()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("/// <returns>");
     }
 
     // =============================================================================
     // E. Approval Step Tests
     // =============================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Now uses IEnumerable<object> with ILogger method injection
 
     /// <summary>
     /// Verifies that EmitHandler generates IEnumerable return type for steps with approval.
@@ -370,21 +417,24 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_StepWithApproval_GeneratesEnumerableReturn()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = ApprovalModel.Create("PostValidation", "LegalReviewer", "ValidateStep");
         var context = CreateContextWithApproval(approval, "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Now uses IEnumerable<object> with ILogger method injection
         await Assert.That(result).Contains("public IEnumerable<object> Handle(");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitHandler generates approval phase transition.
@@ -392,20 +442,23 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_StepWithApproval_SetsApprovalPhase()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = ApprovalModel.Create("PostValidation", "LegalReviewer", "ValidateStep");
         var context = CreateContextWithApproval(approval, "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("Phase = TestWorkflowPhase.AwaitApproval_PostValidation;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - reducer type is derived from StateTypeName ("TestState" → "TestStateReducer")
 
     /// <summary>
     /// Verifies that EmitHandler applies reducer for steps with approval.
@@ -413,20 +466,23 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_StepWithApproval_AppliesReducer()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = ApprovalModel.Create("PostValidation", "LegalReviewer", "ValidateStep");
         var context = CreateContextWithApproval(approval, "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - reducer type is derived from StateTypeName ("TestState" → "TestStateReducer")
         await Assert.That(result).Contains("State = TestStateReducer.Reduce(State, evt.UpdatedState);");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitHandler does NOT return next step command for steps with approval.
@@ -434,18 +490,15 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_StepWithApproval_DoesNotReturnNextStepCommand()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = ApprovalModel.Create("PostValidation", "LegalReviewer", "ValidateStep");
         var context = CreateContextWithApproval(approval, "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).DoesNotContain("return new StartProcessStepCommand");
     }
 
@@ -453,26 +506,35 @@ public class StepCompletedHandlerEmitterTests
     // F. Phase 2 - Approval Request Event Emission Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitHandler emits RequestApprovalEvent for steps with approval.
     /// </summary>
     [Test]
     public async Task EmitHandler_StepWithApproval_EmitsRequestApprovalEvent()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = ApprovalModel.Create("PostValidation", "LegalReviewer", "ValidateStep");
         var context = CreateContextWithApproval(approval, "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("RequestPostValidationApprovalEvent");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Now uses yield return pattern
 
     /// <summary>
     /// Verifies that EmitHandler yields RequestApprovalEvent for steps with approval.
@@ -480,20 +542,23 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_StepWithApproval_YieldsRequestApprovalEvent()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = ApprovalModel.Create("PostValidation", "LegalReviewer", "ValidateStep");
         var context = CreateContextWithApproval(approval, "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Now uses yield return pattern
         await Assert.That(result).Contains("yield return new RequestPostValidationApprovalEvent");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Now uses IEnumerable<object> with ILogger method injection
 
     /// <summary>
     /// Verifies that EmitHandler returns IEnumerable for steps with approval (to support cascading and logging).
@@ -501,18 +566,15 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_StepWithApproval_ReturnsEnumerableType()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = ApprovalModel.Create("PostValidation", "LegalReviewer", "ValidateStep");
         var context = CreateContextWithApproval(approval, "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Now uses IEnumerable<object> with ILogger method injection
         await Assert.That(result).Contains("public IEnumerable<object> Handle(");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
     }
@@ -520,6 +582,12 @@ public class StepCompletedHandlerEmitterTests
     // =============================================================================
     // G. Phase-Aware Routing Tests (Failure Handling)
     // =============================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Uses IEnumerable<object> with ILogger method injection
 
     /// <summary>
     /// Verifies that EmitHandler generates IEnumerable return type when failure handlers exist.
@@ -531,20 +599,23 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithFailureHandlers_GeneratesEnumerableReturnType()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithFailureHandlers();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Uses IEnumerable<object> with ILogger method injection
         await Assert.That(result).Contains("public IEnumerable<object> Handle(");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Must check Phase for failure routing
 
     /// <summary>
     /// Verifies that EmitHandler generates phase check when failure handlers exist.
@@ -556,19 +627,23 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithFailureHandlers_GeneratesPhaseCheck()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithFailureHandlers();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Must check Phase for failure routing
         await Assert.That(result).Contains("Phase == TestWorkflowPhase.Failed");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - enters the unified trigger so failure context is audited before
+    // the trigger handler starts the dedicated recovery role.
 
     /// <summary>
     /// Verifies that EmitHandler routes through the unified trigger when phase is Failed.
@@ -576,23 +651,25 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithFailureHandlers_RoutesThroughFailureTrigger()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithFailureHandlers();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - enters the unified trigger so failure context is audited before
-        // the trigger handler starts the dedicated recovery role.
         await Assert.That(result).Contains(
             "yield return new TriggerTestWorkflowFailureHandlerCommand(");
         await Assert.That(result).Contains("\"ValidateStep\"");
         await Assert.That(result).Contains("\"StateTransitionFailure\"");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Now uses yield return pattern
 
     /// <summary>
     /// Verifies that EmitHandler still routes to next step when phase is not Failed.
@@ -600,19 +677,22 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithFailureHandlers_RoutesToNextStepWhenNotFailed()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithFailureHandlers();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Now uses yield return pattern
         await Assert.That(result).Contains("yield return RecordStepStart(new StartProcessStepCommand(WorkflowId))");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Must have proper if structure
 
     /// <summary>
     /// Verifies that EmitHandler generates complete conditional structure.
@@ -625,19 +705,24 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithFailureHandlers_GeneratesConditionalStructure()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithFailureHandlers();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Must have proper if structure
         await Assert.That(result).Contains("if (Phase == TestWorkflowPhase.Failed)");
     }
+
+    // Arrange
+    //
+    // No failure handlers
+    //
+    // Act
+    //
+    // Assert - Should NOT have phase check
 
     /// <summary>
     /// Verifies that EmitHandler without failure handlers retains original behavior.
@@ -648,19 +733,24 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithoutFailureHandlers_DoesNotGeneratePhaseCheck()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
-        var model = CreateMinimalModel(); // No failure handlers
+        var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Should NOT have phase check
         await Assert.That(result).DoesNotContain("Phase == TestWorkflowPhase.Failed");
     }
+
+    // Arrange
+    //
+    // No failure handlers
+    //
+    // Act
+    //
+    // Assert - Now uses IEnumerable<object> with ILogger method injection
 
     /// <summary>
     /// Verifies that EmitHandler without failure handlers returns IEnumerable.
@@ -668,20 +758,25 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithoutFailureHandlers_ReturnsEnumerableType()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
-        var model = CreateMinimalModel(); // No failure handlers
+        var model = CreateMinimalModel();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Now uses IEnumerable<object> with ILogger method injection
         await Assert.That(result).Contains("public IEnumerable<object> Handle(");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
     }
+
+    // Arrange
+    //
+    // Use state type without "WorkflowState" suffix - these have Phase property
+    //
+    // Act
+    //
+    // Assert - Must synchronize Phase from State after reducer
 
     /// <summary>
     /// Verifies that EmitHandler synchronizes saga Phase from State.Phase after reducer
@@ -696,20 +791,24 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithFailureHandlers_SynchronizesPhasaFromState()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
-        // Use state type without "WorkflowState" suffix - these have Phase property
         var model = CreateModelWithFailureHandlers();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Must synchronize Phase from State after reducer
         await Assert.That(result).Contains("Phase = State.Phase;");
     }
+
+    // Arrange
+    //
+    // Use state type WITH "WorkflowState" suffix - these don't have Phase property
+    //
+    // Act
+    //
+    // Assert - Should NOT have phase sync for WorkflowState types
 
     /// <summary>
     /// Verifies that EmitHandler does NOT synchronize Phase for WorkflowState types
@@ -718,20 +817,22 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithWorkflowStateSuffix_DoesNotSyncPhase()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
-        // Use state type WITH "WorkflowState" suffix - these don't have Phase property
         var model = CreateModelWithFailureHandlersAndWorkflowState();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Should NOT have phase sync for WorkflowState types
         await Assert.That(result).DoesNotContain("Phase = State.Phase;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Phase sync must come before phase check
 
     /// <summary>
     /// Verifies that Phase synchronization occurs BEFORE the phase check.
@@ -743,17 +844,14 @@ public class StepCompletedHandlerEmitterTests
     [Test]
     public async Task EmitHandler_WithFailureHandlers_PhaseSyncOccursBeforePhaseCheck()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithFailureHandlers();
         var context = CreateContext(isLastStep: false, nextStepName: "ProcessStep");
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateStep", context);
         var result = sb.ToString();
 
-        // Assert - Phase sync must come before phase check
         var phaseSyncIndex = result.IndexOf("Phase = State.Phase;", StringComparison.Ordinal);
         var phaseCheckIndex = result.IndexOf("Phase == TestWorkflowPhase.Failed", StringComparison.Ordinal);
 
@@ -839,6 +937,9 @@ public class StepCompletedHandlerEmitterTests
             Loops: null);
     }
 
+    // This model represents a state type that carries a Phase property, so
+    // the saga syncs Phase = State.Phase (the route-1 OnFailure path). The
+    // emitter only emits that sync when StateHasPhaseProperty is true (#140).
     private static WorkflowModel CreateModelWithFailureHandlers()
     {
         var failureHandler = FailureHandlerModel.Create(
@@ -856,9 +957,6 @@ public class StepCompletedHandlerEmitterTests
             Loops: null,
             FailureHandlers: [failureHandler])
         {
-            // This model represents a state type that carries a Phase property, so
-            // the saga syncs Phase = State.Phase (the route-1 OnFailure path). The
-            // emitter only emits that sync when StateHasPhaseProperty is true (#140).
             StateHasPhaseProperty = true,
         };
     }
@@ -887,6 +985,7 @@ public class StepCompletedHandlerEmitterTests
         };
     }
 
+    // Ends in "WorkflowState" - no Phase property
     private static WorkflowModel CreateModelWithFailureHandlersAndWorkflowState()
     {
         var failureHandler = FailureHandlerModel.Create(
@@ -900,7 +999,7 @@ public class StepCompletedHandlerEmitterTests
             PascalName: "TestWorkflow",
             Namespace: "TestNamespace",
             StepNames: ["ValidateStep", "ProcessStep", "CompleteStep", "FailedStep"],
-            StateTypeName: "TestWorkflowState", // Ends in "WorkflowState" - no Phase property
+            StateTypeName: "TestWorkflowState",
             Loops: null,
             FailureHandlers: [failureHandler]);
     }

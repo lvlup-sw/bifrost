@@ -10,11 +10,11 @@ namespace Strategos.Ontology.MCP.Tests;
 /// </summary>
 public sealed class AssemblyDependencyTests
 {
+    // typeof a core type forces the assembly to load; GetReferencedAssemblies
+    // reports the SDK only if a ModelContextProtocol type leaked into core.
     [Test]
     public async Task CoreMcpAssembly_HasNoModelContextProtocolDependency()
     {
-        // typeof a core type forces the assembly to load; GetReferencedAssemblies
-        // reports the SDK only if a ModelContextProtocol type leaked into core.
         var coreAssembly = typeof(OntologyToolDiscovery).Assembly;
 
         var referenced = coreAssembly.GetReferencedAssemblies();

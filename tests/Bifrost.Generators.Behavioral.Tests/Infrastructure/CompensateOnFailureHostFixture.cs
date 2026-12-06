@@ -52,6 +52,13 @@ public sealed class CompensateOnFailureHostFixture : IAsyncInitializer, IAsyncDi
     /// </summary>
     public WorkflowInvocationLog Invocations { get; } = new();
 
+    // In the lambda passed to UseWolverine:
+    // The generated interop workflow declares BOTH a step-level
+    // .Compensate<CofRollbackStep>() AND a workflow-level OnFailure chain.
+    // Its single merged Handle(Trigger...) dispatches the compensation
+    // rollback first; the rollback's completed handler then chains into
+    // the OnFailure chain (#140 Task 3.2).
+
     /// <summary>
     /// Starts the shared Postgres container, then builds and starts the Wolverine
     /// host with Marten-backed saga storage and the generated interop workflow
@@ -74,11 +81,6 @@ public sealed class CompensateOnFailureHostFixture : IAsyncInitializer, IAsyncDi
                     .IntegrateWithWolverine()
                     .ApplyAllDatabaseChangesOnStartup();
 
-                // The generated interop workflow declares BOTH a step-level
-                // .Compensate<CofRollbackStep>() AND a workflow-level OnFailure chain.
-                // Its single merged Handle(Trigger...) dispatches the compensation
-                // rollback first; the rollback's completed handler then chains into
-                // the OnFailure chain (#140 Task 3.2).
                 opts.Services.AddCompensateOnFailureProofWorkflow();
 
                 opts.Services.AddSingleton(this.Invocations);

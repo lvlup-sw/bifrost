@@ -82,6 +82,9 @@ public sealed class RankFusionDistributionBasedTests
         return results;
     }
 
+    // Same length.
+    //
+    // Per-doc score within tolerance + identical ordering + rank.
     [Test]
     public async Task DistributionBased_AgainstQdrantOracle_AllQueriesMatch_Within1eMinus9()
     {
@@ -101,11 +104,9 @@ public sealed class RankFusionDistributionBasedTests
                 weights: query.Weights,
                 topK: query.TopK);
 
-            // Same length.
             await Assert.That(actual.Count)
                 .IsEqualTo(query.ExpectedFused.Count);
 
-            // Per-doc score within tolerance + identical ordering + rank.
             for (int i = 0; i < actual.Count; i++)
             {
                 var e = query.ExpectedFused[i];
@@ -165,6 +166,9 @@ public sealed class RankFusionDistributionBasedTests
         }
     }
 
+    // Mean = 0, sigma = sqrt(2/3) ≈ 0.8165, low = -2.449, high = +2.449,
+    // so all scores lie in [low, high] and normalize linearly.
+    // Highest score "A" should be greater than B, then C.
     [Test]
     public async Task DistributionBased_MixedPositiveAndNegativeScores_NormalizesCorrectly()
     {
@@ -178,9 +182,6 @@ public sealed class RankFusionDistributionBasedTests
             },
         };
         var actual = RankFusion.DistributionBased(lists, weights: null, topK: 10);
-        // Mean = 0, sigma = sqrt(2/3) ≈ 0.8165, low = -2.449, high = +2.449,
-        // so all scores lie in [low, high] and normalize linearly.
-        // Highest score "A" should be greater than B, then C.
         await Assert.That(actual.Count).IsEqualTo(3);
         await Assert.That(actual[0].DocumentId).IsEqualTo("A");
         await Assert.That(actual[1].DocumentId).IsEqualTo("B");
@@ -189,17 +190,21 @@ public sealed class RankFusionDistributionBasedTests
         await Assert.That(actual[1].FusedScore).IsGreaterThan(actual[2].FusedScore);
     }
 
+    // Same data as the oracle's q4-outlier-heavy. The earlier version of
+    // this test compared DBSF to a hand-rolled min-max baseline, claiming
+    // DBSF "clamps the outlier" — that was true of the prior in-house
+    // implementation but is NOT true of qdrant's DBSF (no clamping).
+    // After the 2026-05-16 reconciliation (issue #79) this test instead
+    // asserts the deterministic ordering and the documented top-doc
+    // score, both sourced from the q4 oracle entry. The full per-doc
+    // parity check lives in DistributionBased_AgainstQdrantOracle_*.
+    //
+    // outlier — no clamping
+    //
+    // d-A from oracle q4-outlier-heavy (qdrant 1.12.1 output).
     [Test]
     public async Task DistributionBased_OutlierPath_MatchesOracleFixture()
     {
-        // Same data as the oracle's q4-outlier-heavy. The earlier version of
-        // this test compared DBSF to a hand-rolled min-max baseline, claiming
-        // DBSF "clamps the outlier" — that was true of the prior in-house
-        // implementation but is NOT true of qdrant's DBSF (no clamping).
-        // After the 2026-05-16 reconciliation (issue #79) this test instead
-        // asserts the deterministic ordering and the documented top-doc
-        // score, both sourced from the q4 oracle entry. The full per-doc
-        // parity check lives in DistributionBased_AgainstQdrantOracle_*.
         var lists = new IReadOnlyList<ScoredCandidate>[]
         {
             new[]
@@ -211,7 +216,7 @@ public sealed class RankFusionDistributionBasedTests
             },
             new[]
             {
-                new ScoredCandidate("d-A", 100.0), // outlier — no clamping
+                new ScoredCandidate("d-A", 100.0),
                 new ScoredCandidate("d-B", 2.0),
                 new ScoredCandidate("d-C", 1.5),
                 new ScoredCandidate("d-D", 1.0),
@@ -226,7 +231,6 @@ public sealed class RankFusionDistributionBasedTests
         await Assert.That(dbsf[2].DocumentId).IsEqualTo("d-C");
         await Assert.That(dbsf[3].DocumentId).IsEqualTo("d-D");
 
-        // d-A from oracle q4-outlier-heavy (qdrant 1.12.1 output).
         const double ExpectedTopScore = 1.4436405786799975;
         await Assert.That(Math.Abs(dbsf[0].FusedScore - ExpectedTopScore))
             .IsLessThanOrEqualTo(EdgeTolerance);

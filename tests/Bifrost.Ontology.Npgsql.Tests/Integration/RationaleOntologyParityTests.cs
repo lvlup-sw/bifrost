@@ -47,24 +47,50 @@ public class RationaleOntologyParityTests
     //     junction/association shapes for the corpus's operations.
     // -----------------------------------------------------------------------
 
+    // INV-8 guard: the corpus is CLR-free, so every Npgsql hop/endpoint below
+    // can ONLY resolve via the graph (SymbolKey reverse index), never typeof.
+    //
+    // --- Edge-view TRAVERSE: Decision --supersedesEdge--> Supersedes ---
+    // The link target is named ONLY by the Supersedes association's SymbolKey,
+    // so the Npgsql resolver routes the hop to the "Supersedes" partition via
+    // the SAME reverse index the in-memory evaluator walks (DR-10).
+    //
+    // INV-2: raw Npgsql — no event-store machinery leaks into the SQL.
+    //
+    // --- Far-node TRAVERSE: Decision --supersededDecision--> Decision ---
+    // A SEPARATE SymbolKey-only link whose target is the Decision NODE; the
+    // Npgsql resolver routes it to the "Decision" partition via the same index.
+    //
+    // --- Edge-view TRAVERSE: Constraint --motivatesEdge--> Motivates ---
+    // A DIFFERENT association partition (Motivates), proving the reverse index
+    // routes each link to its own SymbolKey-named edge, not the first match.
+    //
+    // --- Edge-view TRAVERSE: Decision --conflictsWithEdge--> ConflictsWith ---
+    //
+    // --- Attributed RELATE: the reified associations lower to association-
+    //     OBJECT tables with role-disambiguated endpoint FK columns. Drive the
+    //     SAME ResolveAssociationRelate the production attributed RelateAsync
+    //     walks, for each attributed relate row in the corpus. ---
+    //
+    // Supersedes: Decision (From) -> Decision (To), a self-association.
+    //
+    // Self-association: distinct role columns so each surrogate id routes home.
+    //
+    // Motivates: Constraint (From) -> Decision (To), heterogeneous endpoints.
+    //
+    // ConflictsWith: Decision (From) -> Decision (To), self-association.
     [Test]
     public async Task RationaleOntology_NpgsqlGeneratesExpectedRelateTraverseSql_ForCorpus()
     {
         var fixture = RationaleOntologyFixture.Build();
         var graph = fixture.Graph;
 
-        // INV-8 guard: the corpus is CLR-free, so every Npgsql hop/endpoint below
-        // can ONLY resolve via the graph (SymbolKey reverse index), never typeof.
         foreach (var descriptor in graph.ObjectTypes)
         {
             await Assert.That(descriptor.ClrType).IsNull();
             await Assert.That(descriptor.SymbolKey).IsNotNull();
         }
 
-        // --- Edge-view TRAVERSE: Decision --supersedesEdge--> Supersedes ---
-        // The link target is named ONLY by the Supersedes association's SymbolKey,
-        // so the Npgsql resolver routes the hop to the "Supersedes" partition via
-        // the SAME reverse index the in-memory evaluator walks (DR-10).
         var supersedesHop = PgVectorObjectSetProvider.ResolveTraversalHop(
             graph,
             sourceDescriptorName: RationaleOntologyFixture.Decision,
@@ -90,13 +116,9 @@ public class RationaleOntologyParityTests
         await Assert.That(supersedesSql)
             .Contains("JOIN \"public\".\"supersedes\" t ON t.id = j.target_id");
         await Assert.That(supersedesSql).Contains("s.data->>'Id' = @srcId");
-        // INV-2: raw Npgsql — no event-store machinery leaks into the SQL.
         await Assert.That(supersedesSql).DoesNotContain("Marten");
         await Assert.That(supersedesSql).DoesNotContain("Wolverine");
 
-        // --- Far-node TRAVERSE: Decision --supersededDecision--> Decision ---
-        // A SEPARATE SymbolKey-only link whose target is the Decision NODE; the
-        // Npgsql resolver routes it to the "Decision" partition via the same index.
         var farNodeHop = PgVectorObjectSetProvider.ResolveTraversalHop(
             graph,
             sourceDescriptorName: RationaleOntologyFixture.Decision,
@@ -108,9 +130,6 @@ public class RationaleOntologyParityTests
         await Assert.That(farNodeHop.TargetTable).IsEqualTo("decision");
         await Assert.That(farNodeHop.JunctionTable).IsEqualTo("decision_superseded_decision");
 
-        // --- Edge-view TRAVERSE: Constraint --motivatesEdge--> Motivates ---
-        // A DIFFERENT association partition (Motivates), proving the reverse index
-        // routes each link to its own SymbolKey-named edge, not the first match.
         var motivatesHop = PgVectorObjectSetProvider.ResolveTraversalHop(
             graph,
             sourceDescriptorName: RationaleOntologyFixture.Constraint,
@@ -123,7 +142,6 @@ public class RationaleOntologyParityTests
         await Assert.That(motivatesHop.TargetTable).IsEqualTo("motivates");
         await Assert.That(motivatesHop.JunctionTable).IsEqualTo("constraint_motivates_edge");
 
-        // --- Edge-view TRAVERSE: Decision --conflictsWithEdge--> ConflictsWith ---
         var conflictHop = PgVectorObjectSetProvider.ResolveTraversalHop(
             graph,
             sourceDescriptorName: RationaleOntologyFixture.Decision,
@@ -135,12 +153,6 @@ public class RationaleOntologyParityTests
         await Assert.That(conflictHop.TargetTable).IsEqualTo("conflicts_with");
         await Assert.That(conflictHop.JunctionTable).IsEqualTo("decision_conflicts_with_edge");
 
-        // --- Attributed RELATE: the reified associations lower to association-
-        //     OBJECT tables with role-disambiguated endpoint FK columns. Drive the
-        //     SAME ResolveAssociationRelate the production attributed RelateAsync
-        //     walks, for each attributed relate row in the corpus. ---
-
-        // Supersedes: Decision (From) -> Decision (To), a self-association.
         var supersedesPlan = PgVectorObjectSetProvider.ResolveAssociationRelate(
             graph,
             associationDescriptor: RationaleOntologyFixture.Supersedes,
@@ -148,7 +160,6 @@ public class RationaleOntologyParityTests
             tgtDescriptor: RationaleOntologyFixture.Decision);
 
         await Assert.That(supersedesPlan.AssociationTable).IsEqualTo("supersedes");
-        // Self-association: distinct role columns so each surrogate id routes home.
         await Assert.That(supersedesPlan.SourceColumn).IsEqualTo("from_id");
         await Assert.That(supersedesPlan.TargetColumn).IsEqualTo("to_id");
         await Assert.That(supersedesPlan.SourceTable).IsEqualTo("decision");
@@ -169,7 +180,6 @@ public class RationaleOntologyParityTests
         await Assert.That(supersedesInsert).Contains("s.data->>'Id' = @srcId");
         await Assert.That(supersedesInsert).Contains("t.data->>'Id' = @tgtId");
 
-        // Motivates: Constraint (From) -> Decision (To), heterogeneous endpoints.
         var motivatesPlan = PgVectorObjectSetProvider.ResolveAssociationRelate(
             graph,
             associationDescriptor: RationaleOntologyFixture.Motivates,
@@ -182,7 +192,6 @@ public class RationaleOntologyParityTests
         await Assert.That(motivatesPlan.SourceColumn).IsEqualTo("from_id");
         await Assert.That(motivatesPlan.TargetColumn).IsEqualTo("to_id");
 
-        // ConflictsWith: Decision (From) -> Decision (To), self-association.
         var conflictPlan = PgVectorObjectSetProvider.ResolveAssociationRelate(
             graph,
             associationDescriptor: RationaleOntologyFixture.ConflictsWith,
@@ -201,21 +210,28 @@ public class RationaleOntologyParityTests
     //     identical results vs. the in-memory replay.
     // -----------------------------------------------------------------------
 
+    // The skip attribute guarantees this only runs with a connection string;
+    // assert it defensively so a misconfigured CI lane fails loud, not silent.
+    //
+    // The corpus's traversals, keyed for cross-backend comparison. Each
+    // carries the provider-agnostic expression (for the in-memory oracle) plus
+    // the source/link coordinates the Npgsql read-back resolves against.
+    //
+    // --- Provider-agnostic ORACLE: the in-memory replay of the corpus. ---
+    //
+    // --- The Npgsql replay of the SAME corpus + relate rows. ---
+    //
+    // --- Parity: identical observable results across providers. ---
     [Test]
     [SkipIfNoPostgres]
     public async Task RationaleOntology_SameCorpus_InMemoryAndNpgsql_ProduceIdenticalResults()
     {
         var connectionString = Environment.GetEnvironmentVariable(SkipIfNoPostgresAttribute.ConnectionEnvVar);
 
-        // The skip attribute guarantees this only runs with a connection string;
-        // assert it defensively so a misconfigured CI lane fails loud, not silent.
         await Assert.That(connectionString).IsNotNull();
 
         var fixture = RationaleOntologyFixture.Build();
 
-        // The corpus's traversals, keyed for cross-backend comparison. Each
-        // carries the provider-agnostic expression (for the in-memory oracle) plus
-        // the source/link coordinates the Npgsql read-back resolves against.
         var traversals = new Dictionary<string, RationaleTraversal>(StringComparer.Ordinal)
         {
             ["supersedesEdge"] = new(
@@ -240,18 +256,15 @@ public class RationaleOntologyParityTests
                 RationaleOntologyFixture.LinkConflictsWithEdge),
         };
 
-        // --- Provider-agnostic ORACLE: the in-memory replay of the corpus. ---
         var inMemory = new InMemoryRationaleEvaluator(fixture);
         var oracle = Project(inMemory, traversals);
 
-        // --- The Npgsql replay of the SAME corpus + relate rows. ---
         await using var harness = await NpgsqlRationaleHarness.CreateAsync(connectionString!, fixture.Graph);
         await harness.SeedAsync(fixture.InstancesByDescriptor);
         await harness.ReplayRelationsAsync(fixture.Relations);
 
         var actual = Project(harness.Evaluator, traversals);
 
-        // --- Parity: identical observable results across providers. ---
         foreach (var (key, expected) in oracle)
         {
             await Assert.That(actual[key]).IsEquivalentTo(expected);

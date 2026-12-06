@@ -36,12 +36,12 @@ public class JunctionDmlRoutingTests
     // WRITE path — relate routes to the per-(link, target-descriptor) table.
     // -----------------------------------------------------------------------
 
+    // A monomorphic link (Author is the link's lone concrete target) keeps the
+    // pre-DR-11 junction name — relate writes the SAME physical table the
+    // DR-7..DR-10 lockstep tests assert.
     [Test]
     public async Task ResolveRelateJunction_MonomorphicLink_UsesSingleSourceLinkTable()
     {
-        // A monomorphic link (Author is the link's lone concrete target) keeps the
-        // pre-DR-11 junction name — relate writes the SAME physical table the
-        // DR-7..DR-10 lockstep tests assert.
         var graph = BuildPolymorphicGraph();
 
         var junction = PgVectorObjectSetProvider.ResolveRelateJunction(
@@ -51,13 +51,16 @@ public class JunctionDmlRoutingTests
         await Assert.That(SqlGenerator.JunctionTableNameFor(junction)).IsEqualTo("account_written_by");
     }
 
+    // A polymorphic link (Holdings -> ISecurity, implemented by Stock and Bond)
+    // routes a relate to Stock into account_holdings_stock and a relate to Bond
+    // into account_holdings_bond — distinct per-descriptor tables, each named
+    // by the resolved target descriptor.
+    //
+    // The relate INSERT targets that per-descriptor table with an honest FK to
+    // the resolved target's own object table.
     [Test]
     public async Task ResolveRelateJunction_PolymorphicLink_RoutesEachTargetToOwnTable()
     {
-        // A polymorphic link (Holdings -> ISecurity, implemented by Stock and Bond)
-        // routes a relate to Stock into account_holdings_stock and a relate to Bond
-        // into account_holdings_bond — distinct per-descriptor tables, each named
-        // by the resolved target descriptor.
         var graph = BuildPolymorphicGraph();
 
         var toStock = PgVectorObjectSetProvider.ResolveRelateJunction(
@@ -75,8 +78,6 @@ public class JunctionDmlRoutingTests
         await Assert.That(bondName).IsEqualTo("account_holdings_bond");
         await Assert.That(stockName).IsNotEqualTo(bondName);
 
-        // The relate INSERT targets that per-descriptor table with an honest FK to
-        // the resolved target's own object table.
         var sql = SqlGenerator.BuildRelateInsertSql(
             "public", stockName, "account", "Id", "stock", "Id");
         await Assert.That(sql).Contains("INSERT INTO \"public\".\"account_holdings_stock\" (source_id, target_id)");
@@ -87,12 +88,14 @@ public class JunctionDmlRoutingTests
     // READ path — traversal resolves per-descriptor table(s).
     // -----------------------------------------------------------------------
 
+    // A polymorphic hop with NO override resolves a hop PER target descriptor —
+    // Stock and Bond — each anchored at its own per-descriptor junction +
+    // target table. The graph-driven fan-out needs no expression change.
+    //
+    // Each hop's target table is its OWN resolved descriptor's table.
     [Test]
     public async Task ResolveTraversalHops_PolymorphicLink_NoOverride_FansOutAcrossPerDescriptorTables()
     {
-        // A polymorphic hop with NO override resolves a hop PER target descriptor —
-        // Stock and Bond — each anchored at its own per-descriptor junction +
-        // target table. The graph-driven fan-out needs no expression change.
         var graph = BuildPolymorphicGraph();
 
         var hops = PgVectorObjectSetProvider.ResolveTraversalHops(
@@ -104,18 +107,17 @@ public class JunctionDmlRoutingTests
         await Assert.That(tables).Contains("account_holdings_bond");
         await Assert.That(tables).Contains("account_holdings_stock");
 
-        // Each hop's target table is its OWN resolved descriptor's table.
         var stockHop = hops.Single(h => h.TargetDescriptorName == Stock);
         await Assert.That(stockHop.TargetTable).IsEqualTo("stock");
         await Assert.That(stockHop.JunctionTable).IsEqualTo("account_holdings_stock");
     }
 
+    // The fanned-out hops lower to a UNION ALL over each per-descriptor
+    // vertex-junction-vertex join, so a single instance-anchored traversal
+    // reads back the related targets from EVERY per-descriptor table.
     [Test]
     public async Task BuildPolymorphicTraversalSql_FansOutAcrossPerDescriptorTables_AsUnion()
     {
-        // The fanned-out hops lower to a UNION ALL over each per-descriptor
-        // vertex-junction-vertex join, so a single instance-anchored traversal
-        // reads back the related targets from EVERY per-descriptor table.
         var graph = BuildPolymorphicGraph();
 
         var hops = PgVectorObjectSetProvider.ResolveTraversalHops(
@@ -131,11 +133,11 @@ public class JunctionDmlRoutingTests
         await Assert.That(sql).Contains("s.data->>'Id' = @srcId");
     }
 
+    // A monomorphic hop fans out to exactly ONE hop, named by (source, link) —
+    // identical to the pre-DR-11 single-hop lowering (DR-7..DR-10 lockstep).
     [Test]
     public async Task ResolveTraversalHops_MonomorphicLink_SingleHopUnchangedName()
     {
-        // A monomorphic hop fans out to exactly ONE hop, named by (source, link) —
-        // identical to the pre-DR-11 single-hop lowering (DR-7..DR-10 lockstep).
         var graph = BuildPolymorphicGraph();
 
         var hops = PgVectorObjectSetProvider.ResolveTraversalHops(
@@ -150,28 +152,29 @@ public class JunctionDmlRoutingTests
     // ResolveLinkTargetDescriptors — the shared graph-driven fan-out resolver.
     // -----------------------------------------------------------------------
 
+    // The Holdings link targets ISecurity, implemented by Stock and Bond — the
+    // resolver returns both implementor descriptor names, ordinal-ordered for a
+    // stable fan-out.
+    //
+    // Order-SENSITIVE: the resolver contracts an ordinal-stable fan-out, so the
+    // sequence must be exactly [Bond, Stock]. IsEquivalentTo would permit a
+    // reordering regression to pass; assert the ordered sequence instead.
     [Test]
     public async Task ResolveLinkTargetDescriptors_InterfaceLink_ReturnsImplementorsOrdinal()
     {
-        // The Holdings link targets ISecurity, implemented by Stock and Bond — the
-        // resolver returns both implementor descriptor names, ordinal-ordered for a
-        // stable fan-out.
         var graph = BuildPolymorphicGraph();
         var link = graph.ObjectTypes.Single(o => o.Name == Account).Links.Single(l => l.Name == PolyLink);
 
         var targets = PgVectorObjectSetProvider.ResolveLinkTargetDescriptors(graph, link);
 
-        // Order-SENSITIVE: the resolver contracts an ordinal-stable fan-out, so the
-        // sequence must be exactly [Bond, Stock]. IsEquivalentTo would permit a
-        // reordering regression to pass; assert the ordered sequence instead.
         await Assert.That(targets).IsEquivalentTo(new[] { Bond, Stock }, CollectionOrdering.Matching);
     }
 
+    // A monomorphic link (WrittenBy -> Author, a concrete object target)
+    // resolves to exactly its one graph-resolved target descriptor.
     [Test]
     public async Task ResolveLinkTargetDescriptors_ConcreteLink_ReturnsSingleResolvedDescriptor()
     {
-        // A monomorphic link (WrittenBy -> Author, a concrete object target)
-        // resolves to exactly its one graph-resolved target descriptor.
         var graph = BuildPolymorphicGraph();
         var link = graph.ObjectTypes.Single(o => o.Name == Account).Links.Single(l => l.Name == MonoLink);
 
@@ -180,12 +183,12 @@ public class JunctionDmlRoutingTests
         await Assert.That(targets).IsEquivalentTo(new[] { Author });
     }
 
+    // An interface link with zero implementors has no provisionable junction
+    // table — the resolver refuses (mirrors the compile-time AONT212 guard)
+    // rather than emitting a dead query.
     [Test]
     public async Task ResolveLinkTargetDescriptors_InterfaceWithNoImplementor_Throws()
     {
-        // An interface link with zero implementors has no provisionable junction
-        // table — the resolver refuses (mirrors the compile-time AONT212 guard)
-        // rather than emitting a dead query.
         var graph = BuildEmptyInterfaceGraph();
         var link = graph.ObjectTypes.Single(o => o.Name == Account).Links.Single(l => l.Name == PolyLink);
 

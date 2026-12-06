@@ -48,6 +48,8 @@ public class NoInitialStateDomainOntology : DomainOntology
 {
     public override string DomainName => "no-initial-test";
 
+    // In the lambda passed to Object > lambda 4:
+    // No .Initial()
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<LifecycleTestPosition>(obj =>
@@ -57,7 +59,7 @@ public class NoInitialStateDomainOntology : DomainOntology
 
             obj.Lifecycle(p => p.Status, (Action<ILifecycleBuilder<TestPositionStatus>>)(lifecycle =>
             {
-                lifecycle.State(TestPositionStatus.Pending); // No .Initial()
+                lifecycle.State(TestPositionStatus.Pending);
                 lifecycle.State(TestPositionStatus.Active);
                 lifecycle.State(TestPositionStatus.Closed).Terminal();
             }));
@@ -69,6 +71,8 @@ public class TwoInitialStatesDomainOntology : DomainOntology
 {
     public override string DomainName => "two-initial-test";
 
+    // In the lambda passed to Object > lambda 4:
+    // Second initial
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<LifecycleTestPosition>(obj =>
@@ -79,7 +83,7 @@ public class TwoInitialStatesDomainOntology : DomainOntology
             obj.Lifecycle(p => p.Status, (Action<ILifecycleBuilder<TestPositionStatus>>)(lifecycle =>
             {
                 lifecycle.State(TestPositionStatus.Pending).Initial();
-                lifecycle.State(TestPositionStatus.Active).Initial(); // Second initial
+                lifecycle.State(TestPositionStatus.Active).Initial();
                 lifecycle.State(TestPositionStatus.Closed).Terminal();
             }));
         });
@@ -90,6 +94,8 @@ public class NoTerminalStateDomainOntology : DomainOntology
 {
     public override string DomainName => "no-terminal-test";
 
+    // In the lambda passed to Object > lambda 4:
+    // No .Terminal()
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<LifecycleTestPosition>(obj =>
@@ -101,7 +107,7 @@ public class NoTerminalStateDomainOntology : DomainOntology
             {
                 lifecycle.State(TestPositionStatus.Pending).Initial();
                 lifecycle.State(TestPositionStatus.Active);
-                lifecycle.State(TestPositionStatus.Closed); // No .Terminal()
+                lifecycle.State(TestPositionStatus.Closed);
             }));
         });
     }
@@ -111,6 +117,8 @@ public class BadTransitionStateDomainOntology : DomainOntology
 {
     public override string DomainName => "bad-transition-test";
 
+    // In the lambda passed to Object > lambda 4:
+    // Transition references Active, which is not declared
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<LifecycleTestPosition>(obj =>
@@ -122,7 +130,6 @@ public class BadTransitionStateDomainOntology : DomainOntology
             {
                 lifecycle.State(TestPositionStatus.Pending).Initial();
                 lifecycle.State(TestPositionStatus.Closed).Terminal();
-                // Transition references Active, which is not declared
                 lifecycle.Transition(TestPositionStatus.Pending, TestPositionStatus.Active)
                     .TriggeredByAction("Activate");
             }));

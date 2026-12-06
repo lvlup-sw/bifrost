@@ -21,13 +21,14 @@ public class BranchExtractorTests
     // A. Guard Clause Tests
     // =============================================================================
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Extract throws ArgumentNullException when context is null.
     /// </summary>
     [Test]
     public void Extract_NullContext_ThrowsArgumentNullException()
     {
-        // Act & Assert
         var exception = Assert.Throws<ArgumentNullException>(() =>
             BranchExtractor.Extract(null!));
     }
@@ -36,13 +37,18 @@ public class BranchExtractorTests
     // B. Branch Extraction Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract returns empty list when no Branch calls exist.
     /// </summary>
     [Test]
     public async Task Extract_NoBranchCalls_ReturnsEmptyList()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -55,12 +61,16 @@ public class BranchExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = BranchExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract extracts branch discriminator property path.
@@ -68,7 +78,6 @@ public class BranchExtractorTests
     [Test]
     public async Task Extract_WithBranch_ExtractsPropertyPath()
     {
-        // Arrange
         const string code = @"
             public enum ClaimType { Auto, Home }
             public class State { public ClaimType Type { get; set; } }
@@ -86,13 +95,17 @@ public class BranchExtractorTests
             }";
         var context = CreateContext(code, "ClaimWorkflow");
 
-        // Act
         var result = BranchExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(1);
         await Assert.That(result[0].DiscriminatorPropertyPath).IsEqualTo("Type");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract generates correct branch ID.
@@ -100,7 +113,6 @@ public class BranchExtractorTests
     [Test]
     public async Task Extract_WithBranch_GeneratesBranchId()
     {
-        // Arrange
         const string code = @"
             public enum ClaimType { Auto, Home }
             public class State { public ClaimType Type { get; set; } }
@@ -117,12 +129,16 @@ public class BranchExtractorTests
             }";
         var context = CreateContext(code, "ClaimWorkflow");
 
-        // Act
         var result = BranchExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].BranchId).IsEqualTo("ClaimWorkflow-Branch0-Type");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract extracts multiple cases.
@@ -130,7 +146,6 @@ public class BranchExtractorTests
     [Test]
     public async Task Extract_MultipleCases_ExtractsAllCases()
     {
-        // Arrange
         const string code = @"
             public enum ClaimType { Auto, Home, Life }
             public class State { public ClaimType Type { get; set; } }
@@ -149,10 +164,8 @@ public class BranchExtractorTests
             }";
         var context = CreateContext(code, "ClaimWorkflow");
 
-        // Act
         var result = BranchExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].Cases.Count).IsEqualTo(3);
     }
 
@@ -160,13 +173,18 @@ public class BranchExtractorTests
     // C. Consecutive Branch Tests
     // =============================================================================
 
+    // Arrange - Simple case: one branch after a Then step
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that a single branch after a step has PreviousStepName set.
     /// </summary>
     [Test]
     public async Task Extract_SingleBranchAfterStep_HasPreviousStepName()
     {
-        // Arrange - Simple case: one branch after a Then step
         const string code = @"
             public class State { public bool Cond { get; set; } }
             public class Workflow
@@ -183,13 +201,21 @@ public class BranchExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = BranchExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(1);
         await Assert.That(result[0].PreviousStepName).IsEqualTo("ValidateStep");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // First branch has previous step
+    //
+    // Second branch is consecutive
 
     /// <summary>
     /// Verifies that consecutive branches have empty PreviousStepName for the second one.
@@ -197,7 +223,6 @@ public class BranchExtractorTests
     [Test]
     public async Task Extract_ConsecutiveBranches_SecondBranchHasEmptyPreviousStepName()
     {
-        // Arrange
         const string code = @"
             public class State
             {
@@ -221,14 +246,18 @@ public class BranchExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = BranchExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(2);
-        await Assert.That(result[0].PreviousStepName).IsEqualTo("ValidateStep"); // First branch has previous step
-        await Assert.That(result[1].PreviousStepName).IsEqualTo(string.Empty); // Second branch is consecutive
+        await Assert.That(result[0].PreviousStepName).IsEqualTo("ValidateStep");
+        await Assert.That(result[1].PreviousStepName).IsEqualTo(string.Empty);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that consecutive branches are linked via NextConsecutiveBranch.
@@ -236,7 +265,6 @@ public class BranchExtractorTests
     [Test]
     public async Task Extract_ConsecutiveBranches_HeadBranchLinksToNextConsecutiveBranch()
     {
-        // Arrange
         const string code = @"
             public class State
             {
@@ -260,14 +288,24 @@ public class BranchExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = BranchExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(2);
         await Assert.That(result[0].HasNextConsecutiveBranch).IsTrue();
         await Assert.That(result[0].NextConsecutiveBranch!.DiscriminatorPropertyPath).IsEqualTo("Cond2");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // First branch (head) links to second
+    //
+    // Second in chain links to third
+    //
+    // Third (tail) has no next
 
     /// <summary>
     /// Verifies that three consecutive branches are linked correctly.
@@ -275,7 +313,6 @@ public class BranchExtractorTests
     [Test]
     public async Task Extract_ThreeConsecutiveBranches_LinksChainCorrectly()
     {
-        // Arrange
         const string code = @"
             public class State
             {
@@ -303,21 +340,16 @@ public class BranchExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = BranchExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(3);
 
-        // First branch (head) links to second
         await Assert.That(result[0].HasNextConsecutiveBranch).IsTrue();
         await Assert.That(result[0].NextConsecutiveBranch!.DiscriminatorPropertyPath).IsEqualTo("Cond2");
 
-        // Second in chain links to third
         await Assert.That(result[0].NextConsecutiveBranch!.HasNextConsecutiveBranch).IsTrue();
         await Assert.That(result[0].NextConsecutiveBranch!.NextConsecutiveBranch!.DiscriminatorPropertyPath).IsEqualTo("Cond3");
 
-        // Third (tail) has no next
         await Assert.That(result[0].NextConsecutiveBranch!.NextConsecutiveBranch!.HasNextConsecutiveBranch).IsFalse();
     }
 

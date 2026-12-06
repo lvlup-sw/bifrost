@@ -106,14 +106,14 @@ public class TestDomain : DomainOntology
         await Assert.That(diagnostics.Length).IsEqualTo(0);
     }
 
+    // Regression: a `clrType:` named argument satisfies the identity
+    // invariant regardless of the expression form (typeof, variable,
+    // factory call). Previously the matcher only recognised
+    // `typeof(...)` positional/named — a `clrType: someVariable`
+    // pattern false-fired AONT037.
     [Test]
     public async Task Analyze_DescriptorOverloadWithClrTypeNamedArg_DoesNotFireAONT037()
     {
-        // Regression: a `clrType:` named argument satisfies the identity
-        // invariant regardless of the expression form (typeof, variable,
-        // factory call). Previously the matcher only recognised
-        // `typeof(...)` positional/named — a `clrType: someVariable`
-        // pattern false-fired AONT037.
         var source = @"
 using System;
 using Strategos.Ontology;
@@ -137,12 +137,12 @@ public class TestDomain : DomainOntology
         await Assert.That(diagnostics.Length).IsEqualTo(0);
     }
 
+    // Regression: AONT037 must only fire on IOntologyBuilder
+    // receivers. A `.ObjectType(...)` call on any other type is not
+    // a builder registration and must not false-fire.
     [Test]
     public async Task Analyze_ObjectTypeOnNonBuilderReceiver_DoesNotFireAONT037()
     {
-        // Regression: AONT037 must only fire on IOntologyBuilder
-        // receivers. A `.ObjectType(...)` call on any other type is not
-        // a builder registration and must not false-fire.
         var source = @"
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;

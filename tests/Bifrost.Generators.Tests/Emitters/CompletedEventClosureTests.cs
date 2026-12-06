@@ -149,6 +149,9 @@ public sealed class CompletedEventClosureTests
     // A. Structural scan
     // =============================================================================
 
+    // Indeterminate is not pass: an empty scan means the directory moved, not that
+    // every emitter is clean.
+
     /// <summary>
     /// Every emitter source file that spells a completed stem cites a sanctioned naming
     /// source in code, or is allowlisted with a reason; every allowlist entry is still needed.
@@ -164,8 +167,6 @@ public sealed class CompletedEventClosureTests
             .OrderBy(f => f.RelativePath, StringComparer.Ordinal)
             .ToList();
 
-        // Indeterminate is not pass: an empty scan means the directory moved, not that
-        // every emitter is clean.
         await Assert.That(files.Count).IsGreaterThan(0)
             .Because($"no emitter sources found under '{emittersDir}'");
 
@@ -218,6 +219,8 @@ public sealed class CompletedEventClosureTests
     // B. Behavioural closure
     // =============================================================================
 
+    // A regex that stops matching would make REFERENCED ⊆ ∅ hold vacuously.
+
     /// <summary>
     /// For every fixture model, every completed-event identifier any consumer emitter
     /// references is one the producer emitters declare.
@@ -232,7 +235,6 @@ public sealed class CompletedEventClosureTests
             var model = factory();
             var emitted = CollectEmitted(model);
 
-            // A regex that stops matching would make REFERENCED ⊆ ∅ hold vacuously.
             if (emitted.Count == 0)
             {
                 failures.Add($"{fixtureName}: no completed events recognised in producer output (indeterminate)");
@@ -350,6 +352,7 @@ public sealed class CompletedEventClosureTests
         return emitted;
     }
 
+    // An emitter that throws is indeterminate for this cell, never a pass.
     private static List<string> Closure(
         string fixtureName,
         string emitterName,
@@ -364,7 +367,6 @@ public sealed class CompletedEventClosureTests
         }
         catch (Exception ex)
         {
-            // An emitter that throws is indeterminate for this cell, never a pass.
             return [$"{fixtureName}/{emitterName}: threw {ex.GetType().Name}: {ex.Message}"];
         }
 
@@ -440,6 +442,9 @@ public sealed class CompletedEventClosureTests
         };
     }
 
+    // The solution file sits at the repository root. Every path below names its
+    // tree ("src" or "tests") explicitly, so moving a project fails on a missing
+    // directory instead of resolving somewhere plausible and scanning nothing.
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -447,9 +452,6 @@ public sealed class CompletedEventClosureTests
         {
             if (File.Exists(Path.Combine(dir.FullName, "bifrost.slnx")))
             {
-                // The solution file sits at the repository root. Every path below names its
-                // tree ("src" or "tests") explicitly, so moving a project fails on a missing
-                // directory instead of resolving somewhere plausible and scanning nothing.
                 return dir.FullName;
             }
 

@@ -4,13 +4,14 @@ namespace Strategos.Ontology.Tests.Descriptors;
 
 public class DescriptorSourceTests
 {
+    // Arrange & Act
+    //
+    // Assert
     [Test]
     public async Task DescriptorSource_DefaultValue_IsHandAuthored()
     {
-        // Arrange & Act
         var value = default(DescriptorSource);
 
-        // Assert
         await Assert.That(value).IsEqualTo(DescriptorSource.HandAuthored);
     }
 

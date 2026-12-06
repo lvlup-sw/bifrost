@@ -16,6 +16,18 @@ namespace Strategos.Generators.Helpers;
 /// </summary>
 internal static class ValidationParser
 {
+    // Check if this is a ValidateState call
+    //
+    // First argument: predicate lambda
+    //
+    // Normalize the lambda parameter to the canonical name "state" so the
+    // downstream emitter's "state." -> "State." rewrite works regardless of
+    // the parameter name the author chose (e.g. s, st, x). Without this, a
+    // predicate like `s => s.IsAuthorized` would be emitted verbatim and fail
+    // to compile ("s" is not in scope in the generated saga handler).
+    //
+    // Second argument: error message
+
     /// <summary>
     /// Extracts validation info from a ValidateState() invocation.
     /// </summary>
@@ -30,7 +42,6 @@ internal static class ValidationParser
     {
         ThrowHelper.ThrowIfNull(invocation, nameof(invocation));
 
-        // Check if this is a ValidateState call
         if (!SyntaxHelper.IsMethodCall(invocation, "ValidateState"))
         {
             return (null, null);
@@ -45,19 +56,12 @@ internal static class ValidationParser
         string? predicate = null;
         string? errorMessage = null;
 
-        // First argument: predicate lambda
         var predicateArg = arguments[0];
         if (predicateArg.Expression is LambdaExpressionSyntax lambdaExpression)
         {
-            // Normalize the lambda parameter to the canonical name "state" so the
-            // downstream emitter's "state." -> "State." rewrite works regardless of
-            // the parameter name the author chose (e.g. s, st, x). Without this, a
-            // predicate like `s => s.IsAuthorized` would be emitted verbatim and fail
-            // to compile ("s" is not in scope in the generated saga handler).
             predicate = NormalizePredicateParameter(lambdaExpression);
         }
 
-        // Second argument: error message
         var errorArg = arguments[1];
         if (errorArg.Expression is LiteralExpressionSyntax literalExpression
             && literalExpression.Kind() == SyntaxKind.StringLiteralExpression)
@@ -67,6 +71,10 @@ internal static class ValidationParser
 
         return (predicate, errorMessage);
     }
+
+    // Rewrite only standalone references to the parameter (IdentifierName nodes whose
+    // text equals the parameter name), NOT the member-name side of a member access —
+    // so `ctx.ctx` rewrites the receiver only, yielding `state.ctx`.
 
     /// <summary>
     /// Returns the lambda body text with the lambda's parameter identifier rewritten to
@@ -100,9 +108,6 @@ internal static class ValidationParser
             return body.ToString();
         }
 
-        // Rewrite only standalone references to the parameter (IdentifierName nodes whose
-        // text equals the parameter name), NOT the member-name side of a member access —
-        // so `ctx.ctx` rewrites the receiver only, yielding `state.ctx`.
         var parameterReferences = body.DescendantNodes()
             .OfType<IdentifierNameSyntax>()
             .Where(id => id.Identifier.ValueText == parameterName && !IsMemberName(id));

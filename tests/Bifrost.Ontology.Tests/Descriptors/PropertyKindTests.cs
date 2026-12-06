@@ -115,11 +115,11 @@ public class PropertyKindTests
         await Assert.That(totalValueProp.Kind).IsEqualTo(PropertyKind.Computed);
     }
 
+    // Collections are not directly matched as references at the property level;
+    // they are modeled via Links. So a generic collection type stays Scalar.
     [Test]
     public async Task PropertyKind_CollectionOfObjectType_InferredAsScalar()
     {
-        // Collections are not directly matched as references at the property level;
-        // they are modeled via Links. So a generic collection type stays Scalar.
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain<PropKindOntology>();
 

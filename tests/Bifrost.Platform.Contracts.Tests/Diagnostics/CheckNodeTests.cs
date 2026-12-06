@@ -22,6 +22,13 @@ public class CheckNodeTests
     private static readonly string[] ExpectedKinds =
         ["grep", "structural", "heuristic", "all-of", "any-of", "not", "scope"];
 
+    // Map each arm's kind const to its emitted document.
+    //
+    // Leaf arms carry declarative match fields.
+    //
+    // Combinator arms recurse: all-of / any-of carry a `children` array of
+    // CheckNode; not / scope carry a single child CheckNode.
+
     /// <summary>
     /// Asserts <c>CheckNode</c> emits an <c>oneOf</c> union over the seven kind
     /// arms, that the leaf arms carry their declarative match fields, and that
@@ -45,7 +52,6 @@ public class CheckNodeTests
         await Assert.That(armNames.Count).IsEqualTo(7)
             .Because("there must be exactly seven CheckNode arms (3 leaves + 4 combinators).");
 
-        // Map each arm's kind const to its emitted document.
         var armsByKind = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal);
         foreach (var armName in armNames)
         {
@@ -64,7 +70,6 @@ public class CheckNodeTests
                 .Because($"the {kind} CheckNode arm must be present.");
         }
 
-        // Leaf arms carry declarative match fields.
         var grepProps = armsByKind["grep"].GetProperty("properties");
         await Assert.That(grepProps.TryGetProperty("pattern", out _)).IsTrue()
             .Because("the grep leaf must carry a `pattern`.");
@@ -75,8 +80,6 @@ public class CheckNodeTests
         await Assert.That(heuristicProps.TryGetProperty("threshold", out _)).IsTrue()
             .Because("the heuristic leaf must carry a `threshold`.");
 
-        // Combinator arms recurse: all-of / any-of carry a `children` array of
-        // CheckNode; not / scope carry a single child CheckNode.
         await AssertRefsCheckNodeArray(armsByKind["all-of"], "all-of");
         await AssertRefsCheckNodeArray(armsByKind["any-of"], "any-of");
         await AssertRefsCheckNodeChild(armsByKind["not"], "not");

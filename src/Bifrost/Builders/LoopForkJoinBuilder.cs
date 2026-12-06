@@ -49,12 +49,13 @@ internal sealed class LoopForkJoinBuilder<TState> : ILoopForkJoinBuilder<TState>
         return CompleteJoin(configuration.ApplyTo(StepDefinition.Create(typeof(TJoinStep))));
     }
 
+    // Complete the fork point with the join step ID
+    //
+    // Register the fork point and join step with the loop builder
     private ILoopBuilder<TState> CompleteJoin(StepDefinition joinStep)
     {
-        // Complete the fork point with the join step ID
         var completedForkPoint = _pendingForkPoint with { JoinStepId = joinStep.StepId };
 
-        // Register the fork point and join step with the loop builder
         _loopBuilder.CompleteForkJoin(completedForkPoint, joinStep);
 
         return _loopBuilder;

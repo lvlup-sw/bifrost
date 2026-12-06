@@ -29,10 +29,11 @@ internal sealed class LifecycleBuilder<TEnum> : ILifecycleBuilder<TEnum>
     public ILifecycleTransitionBuilder Transition(TEnum from, TEnum to, string trigger) =>
         Transition(from, to).TriggeredByAction(trigger);
 
+    // Set by ObjectTypeBuilder
     public LifecycleDescriptor Build() =>
         new()
         {
-            PropertyName = string.Empty, // Set by ObjectTypeBuilder
+            PropertyName = string.Empty,
             StateEnumTypeName = typeof(TEnum).Name,
             States = _stateBuilders.ConvertAll(b => b.Build()).AsReadOnly(),
             Transitions = _transitionBuilders.ConvertAll(b => b.Build()).AsReadOnly(),

@@ -78,6 +78,8 @@ public class OntologyGraphTraversalTests
         await Assert.That(results[0].Depth).IsEqualTo(1);
     }
 
+    // Depth 1: TestAccount -> TestPosition (via "Positions")
+    // Depth 2: TestPosition -> TestOrder (via "Orders")
     [Test]
     public async Task OntologyGraph_TraverseLinks_Depth2_ReturnsTransitiveLinks()
     {
@@ -87,8 +89,6 @@ public class OntologyGraphTraversalTests
 
         var results = graph.TraverseLinks("trading", "TestAccount", maxDepth: 2);
 
-        // Depth 1: TestAccount -> TestPosition (via "Positions")
-        // Depth 2: TestPosition -> TestOrder (via "Orders")
         await Assert.That(results.Count).IsGreaterThanOrEqualTo(2);
 
         var depth1 = results.Where(r => r.Depth == 1).ToList();
@@ -100,6 +100,7 @@ public class OntologyGraphTraversalTests
         await Assert.That(depth2[0].ObjectType.Name).IsEqualTo("TestOrder");
     }
 
+    // Should only include depth 1 (TestPosition), not depth 2 (TestOrder)
     [Test]
     public async Task OntologyGraph_TraverseLinks_MaxDepth_Respected()
     {
@@ -109,11 +110,14 @@ public class OntologyGraphTraversalTests
 
         var results = graph.TraverseLinks("trading", "TestAccount", maxDepth: 1);
 
-        // Should only include depth 1 (TestPosition), not depth 2 (TestOrder)
         await Assert.That(results).HasCount().EqualTo(1);
         await Assert.That(results[0].ObjectType.Name).IsEqualTo("TestPosition");
     }
 
+    // TestPosition -> TestOrder -> TestPosition (circular)
+    // Should not loop infinitely
+    //
+    // Should visit TestOrder at depth 1, then TestPosition at depth 2 (already visited, so stop)
     [Test]
     public async Task OntologyGraph_TraverseLinks_CircularLinks_DoesNotLoop()
     {
@@ -121,19 +125,16 @@ public class OntologyGraphTraversalTests
         graphBuilder.AddDomain<TestCircularOntology>();
         var graph = graphBuilder.Build();
 
-        // TestPosition -> TestOrder -> TestPosition (circular)
-        // Should not loop infinitely
         var results = graph.TraverseLinks("circular", "TestPosition", maxDepth: 10);
 
-        // Should visit TestOrder at depth 1, then TestPosition at depth 2 (already visited, so stop)
         await Assert.That(results.Count).IsGreaterThanOrEqualTo(1);
         await Assert.That(results.Count).IsLessThanOrEqualTo(2);
     }
 
+    // Build a graph with workflow chains manually via internal constructor
     [Test]
     public async Task OntologyGraph_FindWorkflowChains_ExistingWorkflow_ReturnsChains()
     {
-        // Build a graph with workflow chains manually via internal constructor
         var positionType = new ObjectTypeDescriptor("Position", typeof(TestPosition), "trading");
         var orderType = new ObjectTypeDescriptor("Order", typeof(TestOrder), "trading");
 

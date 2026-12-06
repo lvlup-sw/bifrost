@@ -27,10 +27,10 @@ public class PgVectorWriteTests
         await Assert.That(sql).Contains("(id, data, embedding)");
     }
 
+    // The batch SQL is the same per-item INSERT, executed as batch commands
     [Test]
     public async Task StoreBatchAsync_GeneratesCorrectBatchSql()
     {
-        // The batch SQL is the same per-item INSERT, executed as batch commands
         var sql = SqlGenerator.BuildInsertSql("public", "test_document", hasEmbedding: false);
 
         await Assert.That(sql).Contains("INSERT INTO \"public\".\"test_document\"");
@@ -53,13 +53,13 @@ public class PgVectorWriteTests
         await Assert.That(sql).Contains("\"my_schema\".\"document\"");
     }
 
+    // Post-E5 the write-path default-overload resolver delegates to
+    // graph lookup and falls back to typeof(T).Name → snake_case when
+    // no graph is in scope. Assert the fallback path produces the
+    // expected table name for a searchable type.
     [Test]
     public async Task TypeMapper_ForISearchableType_ProducesTableName()
     {
-        // Post-E5 the write-path default-overload resolver delegates to
-        // graph lookup and falls back to typeof(T).Name → snake_case when
-        // no graph is in scope. Assert the fallback path produces the
-        // expected table name for a searchable type.
         var tableName = PgVectorObjectSetProvider
             .ResolveTableNameForDefaultOverload<SearchableDocument>(graph: null);
 

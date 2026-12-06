@@ -49,6 +49,16 @@ public sealed class RetryBehaviorTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase: it only gets past the flaky step
+    // (and on to the terminal finish step + MarkCompleted) if the retry
+    // policy carried the step through its two transient failures.
+    //
+    // The flaky step ran exactly three times: the initial attempt plus the
+    // two retries lowered from .WithRetry(2). This is the retry proof.
+    //
+    // The deterministic prepare and finish steps each ran exactly once (the
+    // saga, not the retry policy, drives them).
+
     /// <summary>
     /// Starts the generated retry-proof workflow saga whose middle step declares
     /// <c>.WithRetry(2)</c> and throws on its first two invocations. Asserts the
@@ -67,17 +77,10 @@ public sealed class RetryBehaviorTests
 
         var completed = await this.host.RunWorkflowAsync<RetryProofSaga>(workflowId, startCommand);
 
-        // The saga reached its terminal phase: it only gets past the flaky step
-        // (and on to the terminal finish step + MarkCompleted) if the retry
-        // policy carried the step through its two transient failures.
         await Assert.That(completed).IsTrue();
 
-        // The flaky step ran exactly three times: the initial attempt plus the
-        // two retries lowered from .WithRetry(2). This is the retry proof.
         await Assert.That(this.host.Invocations.CountFor(nameof(RetryFlakyStep))).IsEqualTo(3);
 
-        // The deterministic prepare and finish steps each ran exactly once (the
-        // saga, not the retry policy, drives them).
         await Assert.That(this.host.Invocations.CountFor(nameof(RetryPrepareStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(RetryFinishStep))).IsEqualTo(1);
     }

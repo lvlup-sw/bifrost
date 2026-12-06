@@ -50,6 +50,9 @@ public sealed class OntologyGraph
     /// </summary>
     public IReadOnlyDictionary<Type, IReadOnlyList<string>> ObjectTypeNamesByType { get; }
 
+    // Defensive snapshot: copy the outer dictionary and wrap each inner list as a
+    // ReadOnlyCollection so external callers cannot downcast and mutate the graph's
+    // reverse index after construction.
     internal OntologyGraph(
         IReadOnlyList<DomainDescriptor> domains,
         IReadOnlyList<ObjectTypeDescriptor> objectTypes,
@@ -65,9 +68,6 @@ public sealed class OntologyGraph
         Interfaces = interfaces.ToImmutableArray();
         CrossDomainLinks = crossDomainLinks.ToImmutableArray();
         WorkflowChains = workflowChains.ToImmutableArray();
-        // Defensive snapshot: copy the outer dictionary and wrap each inner list as a
-        // ReadOnlyCollection so external callers cannot downcast and mutate the graph's
-        // reverse index after construction.
         ObjectTypeNamesByType = objectTypeNamesByType is null
             ? new ReadOnlyDictionary<Type, IReadOnlyList<string>>(new Dictionary<Type, IReadOnlyList<string>>())
             : new ReadOnlyDictionary<Type, IReadOnlyList<string>>(
@@ -184,15 +184,16 @@ public sealed class OntologyGraph
         return new AuthorityLattice(domain.AuthorityAxes, domain.Authorities);
     }
 
+    // First try the preferred domain
+    //
+    // Fall back to searching all domains
     private ObjectTypeDescriptor? FindObjectTypeByName(string preferredDomain, string typeName)
     {
-        // First try the preferred domain
         if (_objectTypeLookup.TryGetValue((preferredDomain, typeName), out var result))
         {
             return result;
         }
 
-        // Fall back to searching all domains
         foreach (var objectType in ObjectTypes)
         {
             if (objectType.Name == typeName)

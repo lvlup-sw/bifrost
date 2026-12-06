@@ -28,6 +28,12 @@ public sealed class StubObjectSetProvider(ContextProbe probe) : IObjectSetProvid
 
     private readonly ContextProbe probe = probe;
 
+    // Capture the lowered expression so the test can assert the step's
+    // declared TopK / MinRelevance / query reached the provider.
+    //
+    // Return one canned item. T is the collection marker type (ProductCatalog);
+    // a parameterless instance suffices for the assembler's item.ToString() map.
+
     /// <inheritdoc />
     public Task<ScoredObjectSetResult<T>> ExecuteSimilarityAsync<T>(
         SimilarityExpression expression,
@@ -36,12 +42,8 @@ public sealed class StubObjectSetProvider(ContextProbe probe) : IObjectSetProvid
     {
         ArgumentNullException.ThrowIfNull(expression, nameof(expression));
 
-        // Capture the lowered expression so the test can assert the step's
-        // declared TopK / MinRelevance / query reached the provider.
         this.probe.RecordSimilarity(expression);
 
-        // Return one canned item. T is the collection marker type (ProductCatalog);
-        // a parameterless instance suffices for the assembler's item.ToString() map.
         var item = Activator.CreateInstance<T>();
         var result = new ScoredObjectSetResult<T>(
             items: [item],

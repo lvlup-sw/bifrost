@@ -84,6 +84,8 @@ public sealed class ContainerRuntimeDiagnosticTests
             .Because("the resolved DOCKER_HOST must be quoted so the reader can check which endpoint was used");
     }
 
+    // The podman socket IS present: the override is what broke the run, not its absence.
+
     /// <summary>
     /// A <c>DOCKER_HOST</c> that is SET but names a socket that is not on disk must be
     /// reported as unresolved, not as resolved. This is the most confusing case in practice —
@@ -98,7 +100,6 @@ public sealed class ContainerRuntimeDiagnosticTests
         const string MissingSocket = "/run/user/4242/nonexistent/does-not-exist.sock";
         const string PodmanSocket = "/run/user/4242/podman/podman.sock";
 
-        // The podman socket IS present: the override is what broke the run, not its absence.
         var message = PostgresFixture.DescribeContainerRuntimeFailure(
             new InvalidOperationException("Docker is either not running or misconfigured"),
             dockerHost: "unix://" + MissingSocket,
@@ -120,6 +121,8 @@ public sealed class ContainerRuntimeDiagnosticTests
                 + "suppressed discovery — otherwise the environment looks correct");
     }
 
+    // The podman socket is healthy and present. The override is what is broken.
+
     /// <summary>
     /// An explicit <c>DOCKER_HOST=unix://</c> — scheme present, socket path empty — names no
     /// endpoint at all, and it suppresses the fixture's own podman discovery. The diagnostic
@@ -139,7 +142,6 @@ public sealed class ContainerRuntimeDiagnosticTests
             new InvalidOperationException("Docker is either not running or misconfigured"),
             dockerHost: "unix://",
             podmanSocketPath: "/run/user/4242/podman/podman.sock",
-            // The podman socket is healthy and present. The override is what is broken.
             socketExists: path => path == "/run/user/4242/podman/podman.sock");
 
         await Assert.That(message)

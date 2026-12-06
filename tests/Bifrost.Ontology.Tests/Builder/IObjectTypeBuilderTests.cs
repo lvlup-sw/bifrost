@@ -12,6 +12,7 @@ public record TestTradeExecutionResult(bool Success);
 
 public class IObjectTypeBuilderTests
 {
+    // Interface method exists and is callable
     [Test]
     public async Task IObjectTypeBuilder_Key_AcceptsExpression()
     {
@@ -19,7 +20,7 @@ public class IObjectTypeBuilderTests
 
         substitute.Key(Arg.Any<Expression<Func<TestPosition, object>>>());
 
-        await Assert.That(true).IsTrue(); // Interface method exists and is callable
+        await Assert.That(true).IsTrue();
     }
 
     [Test]
@@ -98,35 +99,39 @@ public class IObjectTypeBuilderTests
         await Assert.That(true).IsTrue();
     }
 
+    // Arrange — build a real ontology with a described link
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task HasMany_WithDescription_SetsDescriptorDescription()
     {
-        // Arrange — build a real ontology with a described link
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new HasManyDescriptionTestOntology());
         var graph = graphBuilder.Build();
 
-        // Act
         var positionType = graph.ObjectTypes.First(t => t.Name == nameof(TestPosition));
         var ordersLink = positionType.Links.First(l => l.Name == "Orders");
 
-        // Assert
         await Assert.That(ordersLink.Description).IsEqualTo("Orders placed against this position");
     }
 
+    // Arrange — build a real ontology with a described HasOne link
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task HasOne_WithDescription_SetsDescriptorDescription()
     {
-        // Arrange — build a real ontology with a described HasOne link
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new HasOneDescriptionTestOntology());
         var graph = graphBuilder.Build();
 
-        // Act
         var orderType = graph.ObjectTypes.First(t => t.Name == nameof(TestTradeOrder));
         var strategyLink = orderType.Links.First(l => l.Name == "Strategy");
 
-        // Assert
         await Assert.That(strategyLink.Description).IsEqualTo("The strategy that generated this order");
     }
 }

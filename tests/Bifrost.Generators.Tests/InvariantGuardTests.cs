@@ -21,6 +21,14 @@ public class InvariantGuardTests
 {
     private static Assembly GeneratorsAssembly => typeof(WorkflowIncrementalGenerator).Assembly;
 
+    // Resilience IR models (Models/ResilienceModels.cs) — sealed records.
+    //
+    // Multi-step / rejoining OnLowConfidence handler chain IR (G-4 / #139) — sealed record.
+    //
+    // New saga resilience-component emitters — sealed classes.
+    //
+    // New resilience parse helpers — sealed (static) classes.
+
     /// <summary>
     /// INV-6 (sealed-by-default), DR-10 step-resilience surface: the resilience
     /// IR models, the saga resilience-component emitters, and the resilience
@@ -43,21 +51,17 @@ public class InvariantGuardTests
     {
         var names = new[]
         {
-            // Resilience IR models (Models/ResilienceModels.cs) — sealed records.
             "Strategos.Generators.Models.RetryModel",
             "Strategos.Generators.Models.TimeoutModel",
             "Strategos.Generators.Models.CompensationModel",
             "Strategos.Generators.Models.ConfidenceModel",
             "Strategos.Generators.Models.WorkflowActionReferenceModel",
 
-            // Multi-step / rejoining OnLowConfidence handler chain IR (G-4 / #139) — sealed record.
             "Strategos.Generators.Models.LowConfidenceHandlerChainModel",
 
-            // New saga resilience-component emitters — sealed classes.
             "Strategos.Generators.Emitters.Saga.SagaTimeoutComponentEmitter",
             "Strategos.Generators.Emitters.Saga.SagaCompensationComponentEmitter",
 
-            // New resilience parse helpers — sealed (static) classes.
             "Strategos.Generators.Helpers.ResilienceParser",
             "Strategos.Generators.Helpers.FailureHandlerExtractor",
         };
@@ -80,6 +84,9 @@ public class InvariantGuardTests
 
         await Assert.That(offenders).IsEmpty();
     }
+
+    // An init-only setter carries the IsExternalInit modreq on its
+    // return parameter; a plain mutable setter does not.
 
     /// <summary>
     /// INV-6 (immutable IR half), DR-10: the resilience IR models must expose no
@@ -122,8 +129,6 @@ public class InvariantGuardTests
                     continue;
                 }
 
-                // An init-only setter carries the IsExternalInit modreq on its
-                // return parameter; a plain mutable setter does not.
                 var isInitOnly = setter.ReturnParameter
                     .GetRequiredCustomModifiers()
                     .Any(m => m.FullName == "System.Runtime.CompilerServices.IsExternalInit");
@@ -286,6 +291,13 @@ public class InvariantGuardTests
         }
         """;
 
+    // StepFailed: sealed init-only record carrying the failed step + exception type/message.
+    //
+    // LowConfidenceRouted: sealed init-only record carrying the step + score + threshold.
+    //
+    // Both implement the workflow's event marker interface (so the saga's
+    // ApplyEvent(IProgressEvent) and the Marten stream recognize them).
+
     /// <summary>
     /// INV-6 (sealed-by-default) + init-only, #138 audit-event taxonomy (OQ#1): the
     /// generated <c>StepFailed</c> and <c>LowConfidenceRouted</c> audit STREAM events
@@ -301,19 +313,15 @@ public class InvariantGuardTests
         var result = GeneratorTestHelper.RunGenerator(EventSourcedAuditWorkflow);
         var eventsSource = GeneratorTestHelper.GetGeneratedSource(result, "AuditEventsEvents.g.cs");
 
-        // StepFailed: sealed init-only record carrying the failed step + exception type/message.
         await Assert.That(eventsSource).Contains("public sealed partial record AuditEventsStepFailed(");
         await Assert.That(eventsSource).Contains("string FailedStepName,");
         await Assert.That(eventsSource).Contains("string? ExceptionType,");
 
-        // LowConfidenceRouted: sealed init-only record carrying the step + score + threshold.
         await Assert.That(eventsSource).Contains("public sealed partial record AuditEventsLowConfidenceRouted(");
         await Assert.That(eventsSource).Contains("string StepName,");
         await Assert.That(eventsSource).Contains("double Confidence,");
         await Assert.That(eventsSource).Contains("double Threshold,");
 
-        // Both implement the workflow's event marker interface (so the saga's
-        // ApplyEvent(IProgressEvent) and the Marten stream recognize them).
         await Assert.That(eventsSource).Contains(") : IAuditEventsEvent;");
     }
 
@@ -401,6 +409,10 @@ public class InvariantGuardTests
         }
         """;
 
+    // No confidence gate leaked into the fork saga handlers.
+    //
+    // And the audit stream event record was not emitted (document mode, no confidence).
+
     /// <summary>
     /// DR-4 / #145 gap A byte-unchanged guard: the fork-path confidence lowering only adds
     /// code inside a confidence-gate branch (emitted solely when a fork path's last step
@@ -417,13 +429,15 @@ public class InvariantGuardTests
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "Saga.g.cs");
         var eventsSource = GeneratorTestHelper.GetGeneratedSource(result, "PlainForkEvents.g.cs");
 
-        // No confidence gate leaked into the fork saga handlers.
         await Assert.That(sagaSource).DoesNotContain("confidenceScore");
         await Assert.That(sagaSource).DoesNotContain("LowConfidenceRouted");
 
-        // And the audit stream event record was not emitted (document mode, no confidence).
         await Assert.That(eventsSource).DoesNotContain("LowConfidenceRouted");
     }
+
+    // No fork decision command, decision handler, count property, or blocked phase.
+    //
+    // No WorkflowForked audit event (record or append) in either mode.
 
     /// <summary>
     /// DR-9 byte-unchanged guard (#151): the diagnostic-fork lowering only adds artifacts
@@ -445,13 +459,11 @@ public class InvariantGuardTests
         var eventsSource = GeneratorTestHelper.GetGeneratedSource(result, "AuditEventsEvents.g.cs");
         var phaseSource = GeneratorTestHelper.GetGeneratedSource(result, "AuditEventsPhase.g.cs");
 
-        // No fork decision command, decision handler, count property, or blocked phase.
         await Assert.That(commandsSource).DoesNotContain("ForkAuditEventsCommand");
         await Assert.That(sagaSource).DoesNotContain("ForkAuditEventsCommand");
         await Assert.That(sagaSource).DoesNotContain("DiagnosticForkCount");
         await Assert.That(phaseSource).DoesNotContain("ForkBlocked");
 
-        // No WorkflowForked audit event (record or append) in either mode.
         await Assert.That(eventsSource).DoesNotContain("WorkflowForked");
         await Assert.That(sagaSource).DoesNotContain("WorkflowForked");
     }

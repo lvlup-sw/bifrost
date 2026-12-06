@@ -65,11 +65,11 @@ public class IOntologyBuilderApplyDeltaTests
     private static OntologyDelta.AddObjectType AddDelta(ObjectTypeDescriptor d) =>
         new(d) { SourceId = SourceId, Timestamp = Timestamp };
 
+    // Same-provenance Update replaces at the existing index — no
+    // duplicate entry created and no cross-provenance merge invoked.
     [Test]
     public async Task ApplyDelta_UpdateObjectType_SameProvenance_OverwritesExisting()
     {
-        // Same-provenance Update replaces at the existing index — no
-        // duplicate entry created and no cross-provenance merge invoked.
         IOntologyBuilder builder = new OntologyBuilder("Trading");
 
         var original = new ObjectTypeDescriptor("Position", typeof(string), "Trading")
@@ -98,15 +98,15 @@ public class IOntologyBuilderApplyDeltaTests
         await Assert.That(built[0].SymbolKey).IsEqualTo("scip ./pos.ts#PositionV2");
     }
 
+    // Cross-provenance Update follows the DR-6 lateral lattice: an
+    // ingested Update against a hand-authored existing descriptor
+    // folds through MergeTwo rather than silently overwriting hand
+    // intent. After merge: record-level Source = HandAuthored (hand
+    // wins on composition), but ingested-authoritative identity
+    // fields (SymbolKey) win per the lattice rule.
     [Test]
     public async Task ApplyDelta_UpdateObjectType_CrossProvenance_FoldsThroughMergeTwo()
     {
-        // Cross-provenance Update follows the DR-6 lateral lattice: an
-        // ingested Update against a hand-authored existing descriptor
-        // folds through MergeTwo rather than silently overwriting hand
-        // intent. After merge: record-level Source = HandAuthored (hand
-        // wins on composition), but ingested-authoritative identity
-        // fields (SymbolKey) win per the lattice rule.
         IOntologyBuilder builder = new OntologyBuilder("Trading");
 
         var existing = new ObjectTypeDescriptor("Position", typeof(string), "Trading")
@@ -183,6 +183,7 @@ public class IOntologyBuilderApplyDeltaTests
             .IsEqualTo(DescriptorSource.Ingested);
     }
 
+    // Identity preserved: other fields including Source carry through
     [Test]
     public async Task ApplyDelta_RenameProperty_PreservesIdentity()
     {
@@ -207,7 +208,6 @@ public class IOntologyBuilderApplyDeltaTests
         var built = ((OntologyBuilder)builder).ObjectTypes[0];
         await Assert.That(built.Properties.Count).IsEqualTo(1);
         await Assert.That(built.Properties[0].Name).IsEqualTo("Symbol");
-        // Identity preserved: other fields including Source carry through
         await Assert.That(built.Properties[0].Source).IsEqualTo(DescriptorSource.Ingested);
         await Assert.That(built.Properties[0].PropertyType).IsEqualTo(typeof(string));
     }

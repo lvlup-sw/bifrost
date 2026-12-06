@@ -19,11 +19,12 @@ namespace Strategos.Identity.Abstractions.Tests.Build;
 [Property("Category", "Build")]
 public class ProjectStructureTests
 {
+    // In get accessor:
+    // Walk up from the test assembly until we find the src/ directory.
     private static string RepoRoot
     {
         get
         {
-            // Walk up from the test assembly until we find the src/ directory.
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "src")))
             {

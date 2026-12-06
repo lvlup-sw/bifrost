@@ -43,6 +43,20 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     }
 
+    // DR-1/DR-2: when a streaming observer is configured, drive the streaming chat
+    // path. Streaming is purely an observability layer — it funnels into the SAME
+    // terminal checks (FinalizeAsync) as the buffered path and does NOT change the
+    // step's typed return shape.
+    //
+    // Cancellation is not a domain failure (DR-10) — propagate unwrapped.
+    //
+    // MEAI's typed extension throws ArgumentNullException when the underlying
+    // chat client returns a null ChatResponse. That's the DR-10 boundary we
+    // own: re-classify as AGAG006 with no partial state mutation.
+    //
+    // Defensive: should not happen via MEAI typed extension (it throws ANE),
+    // but if a direct caller produces null we surface the same DR-10 contract.
+
     /// <inheritdoc/>
     public async Task<StepResult<TState>> ExecuteAsync(
         TState state,
@@ -54,10 +68,6 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
 
         var messages = BuildMessages(state);
 
-        // DR-1/DR-2: when a streaming observer is configured, drive the streaming chat
-        // path. Streaming is purely an observability layer — it funnels into the SAME
-        // terminal checks (FinalizeAsync) as the buffered path and does NOT change the
-        // step's typed return shape.
         if (_configuration.StreamingHandler is not null)
         {
             var streamedResponse = await DriveStreamingAsync(
@@ -78,28 +88,42 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         }
         catch (OperationCanceledException)
         {
-            // Cancellation is not a domain failure (DR-10) — propagate unwrapped.
             throw;
         }
         catch (ArgumentNullException)
         {
-            // MEAI's typed extension throws ArgumentNullException when the underlying
-            // chat client returns a null ChatResponse. That's the DR-10 boundary we
-            // own: re-classify as AGAG006 with no partial state mutation.
             throw new AgentChatResponseException(
                 "Chat client returned a null response.");
         }
 
         if (response is null)
         {
-            // Defensive: should not happen via MEAI typed extension (it throws ANE),
-            // but if a direct caller produces null we surface the same DR-10 contract.
             throw new AgentChatResponseException(
                 "Chat client returned a null response.");
         }
 
         return await FinalizeAsync(response, state, cancellationToken);
     }
+
+    // DR-8: detect the FunctionInvokingChatClient iteration cap. MEAI 10.5 does not
+    // throw when it reaches MaximumIterationsPerRequest — it logs
+    // "Reached maximum iteration count of {N}. Stopping function invocation loop."
+    // and returns the latest inner response as-is. That response retains
+    // FinishReason == ToolCalls (the model still wanted to call tools when the
+    // middleware bailed). We surface that condition as AGAG005 with the captured
+    // PartialTrace. This check MUST precede the AGAG006 empty-payload check,
+    // because the capped response will also have an empty Text / no TryGetResult.
+    //
+    // Snapshot the messages into an immutable IReadOnlyList. We do NOT alias
+    // response.Messages directly — callers must observe a stable trace even
+    // if the response is later mutated by another consumer.
+    //
+    // DR-10: empty payload (no Result, no Text) — distinct from a malformed
+    // structured-output failure (AGAG002). State is untouched (apply-result
+    // never runs); the caller's TState instance remains reference-equal.
+    //
+    // DR-3 / DR-10 no-silent-fallback: throw with AGAG002 and the raw payload.
+    // The exception ctor handles ≤4 KB truncation; apply-result hook is NOT invoked.
 
     /// <summary>
     /// Terminal contract block shared by the buffered and streaming paths (DR-1). Runs the
@@ -111,20 +135,9 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         TState state,
         CancellationToken cancellationToken)
     {
-        // DR-8: detect the FunctionInvokingChatClient iteration cap. MEAI 10.5 does not
-        // throw when it reaches MaximumIterationsPerRequest — it logs
-        // "Reached maximum iteration count of {N}. Stopping function invocation loop."
-        // and returns the latest inner response as-is. That response retains
-        // FinishReason == ToolCalls (the model still wanted to call tools when the
-        // middleware bailed). We surface that condition as AGAG005 with the captured
-        // PartialTrace. This check MUST precede the AGAG006 empty-payload check,
-        // because the capped response will also have an empty Text / no TryGetResult.
         if (response.FinishReason == ChatFinishReason.ToolCalls)
         {
             var maxIterations = _configuration.MaxToolIterations ?? DefaultMaxToolIterations;
-            // Snapshot the messages into an immutable IReadOnlyList. We do NOT alias
-            // response.Messages directly — callers must observe a stable trace even
-            // if the response is later mutated by another consumer.
             var partialTrace = response.Messages.ToArray();
             throw new AgentToolLoopException(maxIterations, partialTrace);
         }
@@ -132,22 +145,29 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         var hasResult = response.TryGetResult(out var typedResult) && typedResult is not null;
         if (!hasResult && string.IsNullOrEmpty(response.Text))
         {
-            // DR-10: empty payload (no Result, no Text) — distinct from a malformed
-            // structured-output failure (AGAG002). State is untouched (apply-result
-            // never runs); the caller's TState instance remains reference-equal.
             throw new AgentChatResponseException(
                 "Chat client returned an empty response (no text and no structured result).");
         }
 
         if (!hasResult)
         {
-            // DR-3 / DR-10 no-silent-fallback: throw with AGAG002 and the raw payload.
-            // The exception ctor handles ≤4 KB truncation; apply-result hook is NOT invoked.
             throw new AgentStructuredOutputException(response.Text);
         }
 
         return await _configuration.ApplyResult(state, typedResult!, cancellationToken);
     }
+
+    // Enumerate the streaming response. OperationCanceledException is NOT a domain failure
+    // (DR-11) and must propagate unwrapped; a handler fault is wrapped as AGAG009 (DR-4).
+    //
+    // MoveNext faults (e.g. cancellation, transport errors) surface here; we do
+    // NOT wrap them as streaming-handler failures.
+    //
+    // Cancellation flowing through the handler is still cancellation — unwrapped.
+    //
+    // Materialize the accumulated updates into a typed response, mirroring the buffered
+    // GetResponseAsync<TResult> path (which wraps a ChatResponse via the AIJsonUtilities
+    // default serializer options).
 
     /// <summary>
     /// Drives the streaming chat path (DR-1/DR-3/DR-4). Each update with non-empty text is
@@ -170,8 +190,6 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
     {
         var updates = new List<ChatResponseUpdate>();
 
-        // Enumerate the streaming response. OperationCanceledException is NOT a domain failure
-        // (DR-11) and must propagate unwrapped; a handler fault is wrapped as AGAG009 (DR-4).
         var enumerator = _chatClient
             .GetStreamingResponseAsync(messages, _configuration.ChatOptions, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
@@ -179,8 +197,6 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         {
             while (true)
             {
-                // MoveNext faults (e.g. cancellation, transport errors) surface here; we do
-                // NOT wrap them as streaming-handler failures.
                 if (!await enumerator.MoveNextAsync())
                 {
                     break;
@@ -198,7 +214,6 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                     }
                     catch (OperationCanceledException)
                     {
-                        // Cancellation flowing through the handler is still cancellation — unwrapped.
                         throw;
                     }
                     catch (Exception ex)
@@ -214,9 +229,6 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             await enumerator.DisposeAsync();
         }
 
-        // Materialize the accumulated updates into a typed response, mirroring the buffered
-        // GetResponseAsync<TResult> path (which wraps a ChatResponse via the AIJsonUtilities
-        // default serializer options).
         var aggregate = updates.ToChatResponse();
         var fullText = aggregate.Text;
 

@@ -27,13 +27,18 @@ public class IArtifactStoreTests
     // A. StoreAsync Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StoreAsync returns a valid URI for stored artifact.
     /// </summary>
     [Test]
     public async Task StoreAsync_WithValidArtifact_ReturnsUri()
     {
-        // Arrange
         var store = Substitute.For<IArtifactStore>();
         var artifact = new TestArtifact { Data = "test-data" };
         var expectedUri = new Uri("artifact://store/12345");
@@ -41,13 +46,17 @@ public class IArtifactStoreTests
         store.StoreAsync(artifact, "test-category", Arg.Any<CancellationToken>())
             .Returns(new ValueTask<Uri>(expectedUri));
 
-        // Act
         var result = await store.StoreAsync(artifact, "test-category", CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsEqualTo(expectedUri);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the StoreAsync method signature accepts generic type parameter.
@@ -59,7 +68,6 @@ public class IArtifactStoreTests
     [Test]
     public async Task StoreAsync_AcceptsGenericTypeParameter()
     {
-        // Arrange
         var store = Substitute.For<IArtifactStore>();
         var stringArtifact = "simple string artifact";
         var expectedUri = new Uri("artifact://store/string-123");
@@ -67,12 +75,16 @@ public class IArtifactStoreTests
         store.StoreAsync(stringArtifact, "string-category", Arg.Any<CancellationToken>())
             .Returns(new ValueTask<Uri>(expectedUri));
 
-        // Act
         var result = await store.StoreAsync(stringArtifact, "string-category", CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsEqualTo(expectedUri);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the StoreAsync method supports cancellation token.
@@ -84,7 +96,6 @@ public class IArtifactStoreTests
     [Test]
     public async Task StoreAsync_AcceptsCancellationToken()
     {
-        // Arrange
         var store = Substitute.For<IArtifactStore>();
         var artifact = new TestArtifact { Data = "test-data" };
         var expectedUri = new Uri("artifact://store/12345");
@@ -93,10 +104,8 @@ public class IArtifactStoreTests
         store.StoreAsync(artifact, "test-category", cts.Token)
             .Returns(new ValueTask<Uri>(expectedUri));
 
-        // Act
         var result = await store.StoreAsync(artifact, "test-category", cts.Token);
 
-        // Assert
         await Assert.That(result).IsEqualTo(expectedUri);
         _ = store.Received(1).StoreAsync(artifact, "test-category", cts.Token);
     }
@@ -105,13 +114,18 @@ public class IArtifactStoreTests
     // B. RetrieveAsync Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that RetrieveAsync returns the stored artifact.
     /// </summary>
     [Test]
     public async Task RetrieveAsync_WithValidUri_ReturnsArtifact()
     {
-        // Arrange
         var store = Substitute.For<IArtifactStore>();
         var expectedArtifact = new TestArtifact { Data = "retrieved-data" };
         var reference = new Uri("artifact://store/12345");
@@ -119,13 +133,17 @@ public class IArtifactStoreTests
         store.RetrieveAsync<TestArtifact>(reference, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<TestArtifact>(expectedArtifact));
 
-        // Act
         var result = await store.RetrieveAsync<TestArtifact>(reference, CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result.Data).IsEqualTo("retrieved-data");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RetrieveAsync supports generic type retrieval.
@@ -137,7 +155,6 @@ public class IArtifactStoreTests
     [Test]
     public async Task RetrieveAsync_AcceptsGenericTypeParameter()
     {
-        // Arrange
         var store = Substitute.For<IArtifactStore>();
         var expectedArtifact = "simple string artifact";
         var reference = new Uri("artifact://store/string-123");
@@ -145,12 +162,16 @@ public class IArtifactStoreTests
         store.RetrieveAsync<string>(reference, Arg.Any<CancellationToken>())
             .Returns(new ValueTask<string>(expectedArtifact));
 
-        // Act
         var result = await store.RetrieveAsync<string>(reference, CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsEqualTo(expectedArtifact);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RetrieveAsync supports cancellation token.
@@ -163,7 +184,6 @@ public class IArtifactStoreTests
     [Test]
     public async Task RetrieveAsync_AcceptsCancellationToken()
     {
-        // Arrange
         var store = Substitute.For<IArtifactStore>();
         var expectedArtifact = new TestArtifact { Data = "retrieved-data" };
         var reference = new Uri("artifact://store/12345");
@@ -172,10 +192,8 @@ public class IArtifactStoreTests
         store.RetrieveAsync<TestArtifact>(reference, cts.Token)
             .Returns(new ValueTask<TestArtifact>(expectedArtifact));
 
-        // Act
         var result = await store.RetrieveAsync<TestArtifact>(reference, cts.Token);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         _ = store.Received(1).RetrieveAsync<TestArtifact>(reference, cts.Token);
     }
@@ -184,23 +202,29 @@ public class IArtifactStoreTests
     // C. DeleteAsync Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert - should complete without exception
+
     /// <summary>
     /// Verifies that DeleteAsync completes successfully with valid URI.
     /// </summary>
     [Test]
     public async Task DeleteAsync_WithValidUri_CompletesSuccessfully()
     {
-        // Arrange
         var store = Substitute.For<IArtifactStore>();
         var reference = new Uri("artifact://store/12345");
 
         store.DeleteAsync(reference, Arg.Any<CancellationToken>())
             .Returns(ValueTask.CompletedTask);
 
-        // Act & Assert - should complete without exception
         await store.DeleteAsync(reference, CancellationToken.None);
         _ = store.Received(1).DeleteAsync(reference, Arg.Any<CancellationToken>());
     }
+
+    // Arrange
+    //
+    // Act & Assert - should complete without exception (idempotent)
 
     /// <summary>
     /// Verifies that DeleteAsync is idempotent - deleting non-existent artifact succeeds.
@@ -213,17 +237,21 @@ public class IArtifactStoreTests
     [Test]
     public async Task DeleteAsync_WithNonExistentUri_CompletesSuccessfully()
     {
-        // Arrange
         var store = Substitute.For<IArtifactStore>();
         var reference = new Uri("artifact://store/non-existent");
 
         store.DeleteAsync(reference, Arg.Any<CancellationToken>())
             .Returns(ValueTask.CompletedTask);
 
-        // Act & Assert - should complete without exception (idempotent)
         await store.DeleteAsync(reference, CancellationToken.None);
         _ = store.Received(1).DeleteAsync(reference, Arg.Any<CancellationToken>());
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that DeleteAsync supports cancellation token.
@@ -235,7 +263,6 @@ public class IArtifactStoreTests
     [Test]
     public async Task DeleteAsync_AcceptsCancellationToken()
     {
-        // Arrange
         var store = Substitute.For<IArtifactStore>();
         var reference = new Uri("artifact://store/12345");
         using var cts = new CancellationTokenSource();
@@ -243,10 +270,8 @@ public class IArtifactStoreTests
         store.DeleteAsync(reference, cts.Token)
             .Returns(ValueTask.CompletedTask);
 
-        // Act
         await store.DeleteAsync(reference, cts.Token);
 
-        // Assert
         _ = store.Received(1).DeleteAsync(reference, cts.Token);
     }
 

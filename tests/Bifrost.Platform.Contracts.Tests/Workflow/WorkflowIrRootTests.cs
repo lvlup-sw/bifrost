@@ -21,6 +21,10 @@ namespace Strategos.Contracts.Tests.Workflow;
 [NotInParallel("tsp-compile")]
 public class WorkflowIrRootTests
 {
+    // schemaVersion is the literal "1.0" (emitted as { type: string, const: "1.0" }).
+    //
+    // The ordered step collection is present.
+
     /// <summary>
     /// Asserts the IR root pins <c>schemaVersion</c> to the literal <c>"1.0"</c>
     /// and carries the workflow name + ordered step collection.
@@ -35,7 +39,6 @@ public class WorkflowIrRootTests
 
         await Assert.That(root.TryGetProperty("properties", out var props)).IsTrue();
 
-        // schemaVersion is the literal "1.0" (emitted as { type: string, const: "1.0" }).
         var schemaVersion = props.GetProperty("schemaVersion");
         await Assert.That(schemaVersion.GetProperty("const").GetString()).IsEqualTo("1.0")
             .Because("the IR root must pin schemaVersion to the literal \"1.0\".");
@@ -51,7 +54,6 @@ public class WorkflowIrRootTests
         await Assert.That(name.GetProperty("pattern").GetString()).IsEqualTo("\\S")
             .Because("the workflow identity must contain at least one non-whitespace character.");
 
-        // The ordered step collection is present.
         await Assert.That(props.TryGetProperty("steps", out var steps)).IsTrue();
         await Assert.That(steps.GetProperty("type").GetString()).IsEqualTo("array");
     }

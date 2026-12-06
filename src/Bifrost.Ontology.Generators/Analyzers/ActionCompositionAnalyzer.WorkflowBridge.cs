@@ -560,6 +560,9 @@ internal static partial class ActionCompositionAnalyzer
         return containingType.Arity is 0 or 1;
     }
 
+    // BoundWorkflow is semantically a binding declaration even when the discriminator is
+    // inconsistent. Retain it in the inventory so the generator fails closed, but never
+    // certify a workflow contract the runtime will not dispatch as a workflow.
     private static string? TryParseDescriptorWorkflowBinding(
         ExpressionSyntax expression,
         SemanticModel semanticModel,
@@ -613,9 +616,6 @@ internal static partial class ActionCompositionAnalyzer
                 : null;
         }
 
-        // BoundWorkflow is semantically a binding declaration even when the discriminator is
-        // inconsistent. Retain it in the inventory so the generator fails closed, but never
-        // certify a workflow contract the runtime will not dispatch as a workflow.
         hasWorkflowBinding = true;
         if (!bindingTypeIsWorkflow)
         {

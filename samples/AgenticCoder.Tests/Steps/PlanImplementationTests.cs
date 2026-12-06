@@ -18,13 +18,18 @@ namespace AgenticCoder.Tests.Steps;
 [Property("Category", "Unit")]
 public class PlanImplementationTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that PlanImplementation creates a plan.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_CreatesImplementationPlan()
     {
-        // Arrange
         var planner = Substitute.For<IPlanner>();
         var analyzer = Substitute.For<ITaskAnalyzer>();
 
@@ -42,13 +47,17 @@ public class PlanImplementationTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(PlanImplementation), "Planning");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.Plan).IsNotNull();
         await Assert.That(result.UpdatedState.Plan).Contains("Implementation Plan");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that PlanImplementation updates state with plan.
@@ -56,7 +65,6 @@ public class PlanImplementationTests
     [Test]
     public async Task ExecuteAsync_UpdatesStateWithPlan()
     {
-        // Arrange
         var expectedPlan = "Test Plan Content";
         var planner = Substitute.For<IPlanner>();
         var analyzer = Substitute.For<ITaskAnalyzer>();
@@ -75,10 +83,8 @@ public class PlanImplementationTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(PlanImplementation), "Planning");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.Plan).IsEqualTo(expectedPlan);
     }
 }

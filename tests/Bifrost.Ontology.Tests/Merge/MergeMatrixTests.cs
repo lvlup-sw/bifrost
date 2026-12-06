@@ -56,20 +56,20 @@ public class MergeMatrixTests
     {
         public override string DomainName => MergeMatrixTests.DomainName;
 
+        // intentionally empty — domain registered, no hand types
         protected override void Define(IOntologyBuilder builder)
         {
-            // intentionally empty — domain registered, no hand types
         }
     }
 
     private static OntologyDelta.AddObjectType IngestedAdd(ObjectTypeDescriptor d) =>
         new(d) { SourceId = IngestSourceId, Timestamp = Timestamp };
 
+    // No ingestion source — the composed graph carries only the
+    // hand-authored descriptor with HandAuthored provenance.
     [Test]
     public async Task Merge_HandOnly_GraphMatchesHand()
     {
-        // No ingestion source — the composed graph carries only the
-        // hand-authored descriptor with HandAuthored provenance.
         var graphBuilder = new OntologyGraphBuilder()
             .AddDomain<TradingOntology>();
 
@@ -81,12 +81,12 @@ public class MergeMatrixTests
         await Assert.That(position.Properties.Any(p => p.Name == "Symbol")).IsTrue();
     }
 
+    // Source-only descriptor in a domain with no DomainOntology subclass.
+    // The OntologyGraphBuilder.Build() source-only branch wraps the
+    // ingested type into a synthetic DomainDescriptor.
     [Test]
     public async Task Merge_IngestedOnly_GraphMatchesIngested()
     {
-        // Source-only descriptor in a domain with no DomainOntology subclass.
-        // The OntologyGraphBuilder.Build() source-only branch wraps the
-        // ingested type into a synthetic DomainDescriptor.
         var ingested = new ObjectTypeDescriptor
         {
             Name = "IngestedOnly",
@@ -115,14 +115,21 @@ public class MergeMatrixTests
         await Assert.That(resolved.ClrType).IsNull();
     }
 
+    // Same descriptor name + domain via two paths: hand declares a
+    // "Symbol" property typed string; ingestion contributes a parallel
+    // "Symbol" property with a different (ingested-only) provenance.
+    // Hand wins per DR-6 — the resulting property carries
+    // Source = HandAuthored.
+    //
+    // Same name as the hand-authored property; conflict-loser side.
+    //
+    // Record-level provenance resolves to hand after merge.
+    //
+    // Symbol still present and tagged hand-authored — the ingested
+    // conflicting entry was dropped.
     [Test]
     public async Task Merge_HandOverridesIngestedProperty_HandWins()
     {
-        // Same descriptor name + domain via two paths: hand declares a
-        // "Symbol" property typed string; ingestion contributes a parallel
-        // "Symbol" property with a different (ingested-only) provenance.
-        // Hand wins per DR-6 — the resulting property carries
-        // Source = HandAuthored.
         var ingestedShadow = new ObjectTypeDescriptor
         {
             Name = "HandPosition",
@@ -133,7 +140,6 @@ public class MergeMatrixTests
             SourceId = IngestSourceId,
             Properties = new List<PropertyDescriptor>
             {
-                // Same name as the hand-authored property; conflict-loser side.
                 new("Symbol", typeof(string)) { Source = DescriptorSource.Ingested },
             },
         };
@@ -150,24 +156,21 @@ public class MergeMatrixTests
             .Build();
 
         var position = graph.ObjectTypes.Single(ot => ot.Name == "HandPosition");
-        // Record-level provenance resolves to hand after merge.
         await Assert.That(position.Source).IsEqualTo(DescriptorSource.HandAuthored);
-        // Symbol still present and tagged hand-authored — the ingested
-        // conflicting entry was dropped.
         var symbol = position.Properties.Single(p => p.Name == "Symbol");
         await Assert.That(symbol.Source).IsEqualTo(DescriptorSource.HandAuthored);
     }
 
+    // Hand-only descriptor for HandPosition; ingestion contributes a
+    // *new* link not declared by hand. The link must surface in the
+    // composed graph tagged with Source = Ingested.
+    // The ingested mirror declares the hand-known "Symbol" property so
+    // DR-7 AONT201 (hand-declared property missing from ingested) does
+    // not fire — this fixture is exercising link-merge, not the
+    // property-completeness diagnostic.
     [Test]
     public async Task Merge_IngestedAddsLink_LinkAppearsWithIngestedProvenance()
     {
-        // Hand-only descriptor for HandPosition; ingestion contributes a
-        // *new* link not declared by hand. The link must surface in the
-        // composed graph tagged with Source = Ingested.
-        // The ingested mirror declares the hand-known "Symbol" property so
-        // DR-7 AONT201 (hand-declared property missing from ingested) does
-        // not fire — this fixture is exercising link-merge, not the
-        // property-completeness diagnostic.
         var ingestedShadow = new ObjectTypeDescriptor
         {
             Name = "HandPosition",
@@ -220,15 +223,15 @@ public class MergeMatrixTests
     // different value for the same identity field, then reading back the
     // merged value off the graph.
 
+    // ClrType: hand carries it; ingestion does not. Hand wins on the
+    // happy path (and since ingestion can't carry CLR identity, the
+    // outcome is "hand's CLR type survives").
+    // The ingested mirror declares the hand-known "Symbol" property so
+    // DR-7 AONT201 does not fire — this fixture is exercising identity
+    // field merge, not the property-completeness diagnostic.
     [Test]
     public async Task Merge_IdentityFields_FollowLatticeRule_ClrType()
     {
-        // ClrType: hand carries it; ingestion does not. Hand wins on the
-        // happy path (and since ingestion can't carry CLR identity, the
-        // outcome is "hand's CLR type survives").
-        // The ingested mirror declares the hand-known "Symbol" property so
-        // DR-7 AONT201 does not fire — this fixture is exercising identity
-        // field merge, not the property-completeness diagnostic.
         var ingestedShadow = new ObjectTypeDescriptor
         {
             Name = "HandPosition",
@@ -259,13 +262,13 @@ public class MergeMatrixTests
         await Assert.That(position.ClrType).IsEqualTo(typeof(HandPosition));
     }
 
+    // SymbolKey: ingestion is SCIP-authoritative — ingested wins.
+    // The ingested mirror declares the hand-known "Symbol" property so
+    // DR-7 AONT201 does not fire — this fixture is exercising identity
+    // field merge, not the property-completeness diagnostic.
     [Test]
     public async Task Merge_IdentityFields_FollowLatticeRule_SymbolKey()
     {
-        // SymbolKey: ingestion is SCIP-authoritative — ingested wins.
-        // The ingested mirror declares the hand-known "Symbol" property so
-        // DR-7 AONT201 does not fire — this fixture is exercising identity
-        // field merge, not the property-completeness diagnostic.
         var ingestedShadow = new ObjectTypeDescriptor
         {
             Name = "HandPosition",
@@ -296,13 +299,13 @@ public class MergeMatrixTests
             .IsEqualTo("scip-typescript ./pos.ts#HandPosition");
     }
 
+    // SymbolFqn: ingested wins.
+    // The ingested mirror declares the hand-known "Symbol" property so
+    // DR-7 AONT201 does not fire — this fixture is exercising identity
+    // field merge, not the property-completeness diagnostic.
     [Test]
     public async Task Merge_IdentityFields_FollowLatticeRule_SymbolFqn()
     {
-        // SymbolFqn: ingested wins.
-        // The ingested mirror declares the hand-known "Symbol" property so
-        // DR-7 AONT201 does not fire — this fixture is exercising identity
-        // field merge, not the property-completeness diagnostic.
         var ingestedShadow = new ObjectTypeDescriptor
         {
             Name = "HandPosition",
@@ -333,15 +336,15 @@ public class MergeMatrixTests
         await Assert.That(position.SymbolFqn).IsEqualTo("mod.HandPosition");
     }
 
+    // LanguageId: hand wins, even when ingestion declares a different
+    // language. (The hand path's CLR origin pins the descriptor's
+    // primary language identity.)
+    // The ingested mirror declares the hand-known "Symbol" property so
+    // DR-7 AONT201 does not fire — this fixture is exercising identity
+    // field merge, not the property-completeness diagnostic.
     [Test]
     public async Task Merge_IdentityFields_FollowLatticeRule_LanguageId()
     {
-        // LanguageId: hand wins, even when ingestion declares a different
-        // language. (The hand path's CLR origin pins the descriptor's
-        // primary language identity.)
-        // The ingested mirror declares the hand-known "Symbol" property so
-        // DR-7 AONT201 does not fire — this fixture is exercising identity
-        // field merge, not the property-completeness diagnostic.
         var ingestedShadow = new ObjectTypeDescriptor
         {
             Name = "HandPosition",

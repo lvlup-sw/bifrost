@@ -22,21 +22,30 @@ public class EventsEmitterUnitTests
     // A. Event Interface Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the emitter generates a workflow-specific event interface.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_GeneratesEventInterface()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public partial interface IProcessOrderEvent");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the event interface extends IProgressEvent.
@@ -44,13 +53,10 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_EventInterface_ExtendsIProgressEvent()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("IProcessOrderEvent : IProgressEvent");
     }
 
@@ -58,21 +64,31 @@ public class EventsEmitterUnitTests
     // B. Workflow Started Event Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the emitter generates a Started event for the workflow.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_GeneratesStartedEvent()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public sealed partial record ProcessOrderStarted");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Check the Started event specifically doesn't have SagaIdentity
+    // The Started event record should NOT have [property: SagaIdentity]
 
     /// <summary>
     /// Verifies that the Started event does NOT have SagaIdentity attribute.
@@ -81,18 +97,20 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_StartedEvent_NoSagaIdentityAttribute()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert - Check the Started event specifically doesn't have SagaIdentity
-        // The Started event record should NOT have [property: SagaIdentity]
         var startedIndex = source.IndexOf("ProcessOrderStarted", StringComparison.Ordinal);
         var startedSection = startedIndex >= 0 ? source.Substring(startedIndex, Math.Min(200, source.Length - startedIndex)) : "";
         await Assert.That(startedSection).DoesNotContain("[property: SagaIdentity]");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the Started event has required parameters.
@@ -100,17 +118,20 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_StartedEvent_HasRequiredParameters()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Guid WorkflowId");
         await Assert.That(source).Contains("OrderState InitialState");
         await Assert.That(source).Contains("DateTimeOffset Timestamp");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the Started event implements the workflow event interface.
@@ -118,13 +139,10 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_StartedEvent_ImplementsWorkflowInterface()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ProcessOrderStarted(");
         await Assert.That(source).Contains(") : IProcessOrderEvent");
     }
@@ -133,23 +151,32 @@ public class EventsEmitterUnitTests
     // C. Step Completed Event Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the emitter generates Completed events for each step.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_GeneratesStepCompletedEvents()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public sealed partial record ValidateOrderCompleted");
         await Assert.That(source).Contains("public sealed partial record ProcessPaymentCompleted");
         await Assert.That(source).Contains("public sealed partial record SendConfirmationCompleted");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Step completed events should have [property: SagaIdentity]
 
     /// <summary>
     /// Verifies that Step Completed events have [property: SagaIdentity] on WorkflowId.
@@ -158,15 +185,18 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_StepCompletedEvent_HasSagaIdentityAttribute()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert - Step completed events should have [property: SagaIdentity]
         await Assert.That(source).Contains("[property: SagaIdentity] Guid WorkflowId");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Step Completed events have UpdatedState parameter with full state.
@@ -174,15 +204,18 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_StepCompletedEvent_HasUpdatedStateParameter()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("OrderState UpdatedState");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Step Completed events have Confidence parameter.
@@ -190,15 +223,18 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_StepCompletedEvent_HasConfidenceParameter()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("double? Confidence");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Step Completed events have StepExecutionId parameter.
@@ -206,15 +242,18 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_StepCompletedEvent_HasStepExecutionIdParameter()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Guid StepExecutionId");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that loop-prefixed step names generate properly named Completed events.
@@ -222,7 +261,6 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_LoopWorkflow_GeneratesPrefixedEvents()
     {
-        // Arrange
         var model = new WorkflowModel(
             WorkflowName: "iterative-refinement",
             PascalName: "IterativeRefinement",
@@ -230,13 +268,17 @@ public class EventsEmitterUnitTests
             StepNames: ["ValidateInput", "Refinement_CritiqueStep", "Refinement_RefineStep", "PublishResult"],
             StateTypeName: "RefinementState");
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Refinement_CritiqueStepCompleted");
         await Assert.That(source).Contains("Refinement_RefineStepCompleted");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Step Completed events implement the workflow event interface.
@@ -244,13 +286,10 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_StepCompletedEvent_ImplementsWorkflowInterface()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ValidateOrderCompleted(");
         await Assert.That(source).Contains(") : IProcessOrderEvent;");
     }
@@ -259,21 +298,30 @@ public class EventsEmitterUnitTests
     // D. Header and Attributes Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the auto-generated header is included.
     /// </summary>
     [Test]
     public async Task Emit_WithValidModel_IncludesAutoGeneratedHeader()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("// <auto-generated/>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that nullable enable directive is included.
@@ -281,15 +329,18 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_IncludesNullableEnable()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("#nullable enable");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the emitter uses the correct namespace.
@@ -297,15 +348,18 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_Events_UsesCorrectNamespace()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("namespace TestNamespace;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Strategos.Agents.Abstractions namespace is imported for IProgressEvent.
@@ -313,13 +367,10 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_Events_ImportsProgressEventNamespace()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("using Strategos.Agents.Abstractions;");
     }
 
@@ -327,13 +378,14 @@ public class EventsEmitterUnitTests
     // D. Guard Clause Tests
     // =============================================================================
 
+    // Arrange & Act & Assert
+
     /// <summary>
     /// Verifies that null model throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Emit_WithNullModel_ThrowsArgumentNullException()
     {
-        // Arrange & Act & Assert
         await Assert.That(() => EventsEmitter.Emit(null!))
             .Throws<ArgumentNullException>();
     }
@@ -342,13 +394,18 @@ public class EventsEmitterUnitTests
     // E. ValidationFailed Event Tests (Milestone 9 - Guard Logic Injection)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ValidationFailed event is generated when workflow has validation guards.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithValidation_GeneratesValidationFailedEvent()
     {
-        // Arrange
         var steps = new List<StepModel>
         {
             new("ValidateOrder", "TestNamespace.ValidateOrder"),
@@ -363,12 +420,16 @@ public class EventsEmitterUnitTests
             StateTypeName: "OrderState",
             Steps: steps);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public sealed partial record ProcessOrderValidationFailed");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ValidationFailed event is NOT generated when workflow has no validation.
@@ -376,7 +437,6 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithoutValidation_DoesNotGenerateValidationFailedEvent()
     {
-        // Arrange
         var steps = new List<StepModel>
         {
             new("ValidateOrder", "TestNamespace.ValidateOrder"),
@@ -391,12 +451,16 @@ public class EventsEmitterUnitTests
             StateTypeName: "OrderState",
             Steps: steps);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).DoesNotContain("ValidationFailed");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - ValidationFailed event should have WorkflowId, StepName, ErrorMessage, Timestamp
 
     /// <summary>
     /// Verifies that ValidationFailed event has correct parameters.
@@ -404,7 +468,6 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_ValidationFailedEvent_HasCorrectParameters()
     {
-        // Arrange
         var steps = new List<StepModel>
         {
             new("ValidateOrder", "TestNamespace.ValidateOrder"),
@@ -419,14 +482,18 @@ public class EventsEmitterUnitTests
             StateTypeName: "OrderState",
             Steps: steps);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert - ValidationFailed event should have WorkflowId, StepName, ErrorMessage, Timestamp
         await Assert.That(source).Contains("[property: SagaIdentity] Guid WorkflowId");
         await Assert.That(source).Contains("string StepName");
         await Assert.That(source).Contains("string ErrorMessage");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ValidationFailed event implements the workflow event interface.
@@ -434,7 +501,6 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_ValidationFailedEvent_ImplementsWorkflowInterface()
     {
-        // Arrange
         var steps = new List<StepModel>
         {
             new("ProcessPayment", "TestNamespace.ProcessPayment", ValidationPredicate: "state.Total > 0", ValidationErrorMessage: "Total must be positive"),
@@ -448,10 +514,8 @@ public class EventsEmitterUnitTests
             StateTypeName: "OrderState",
             Steps: steps);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ProcessOrderValidationFailed(");
         await Assert.That(source).Contains(") : IProcessOrderEvent;");
     }
@@ -460,13 +524,18 @@ public class EventsEmitterUnitTests
     // F. Approval Step Completed Event Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Completed event is generated for approval rejection steps.
     /// </summary>
     [Test]
     public async Task Emit_WithRejectionSteps_GeneratesCompletedEvent()
     {
-        // Arrange
         var rejectionSteps = new List<StepModel>
         {
             StepModel.Create("TerminateStep", "TestNamespace.Steps.TerminateStep"),
@@ -478,12 +547,16 @@ public class EventsEmitterUnitTests
             rejectionSteps: rejectionSteps);
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("TerminateStepCompleted");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Completed event is generated for approval escalation steps.
@@ -491,7 +564,6 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_WithEscalationSteps_GeneratesCompletedEvent()
     {
-        // Arrange
         var escalationSteps = new List<StepModel>
         {
             StepModel.Create("AutoFailStep", "TestNamespace.Steps.AutoFailStep"),
@@ -503,10 +575,8 @@ public class EventsEmitterUnitTests
             escalationSteps: escalationSteps);
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("AutoFailStepCompleted");
     }
 
@@ -514,13 +584,18 @@ public class EventsEmitterUnitTests
     // G. WorkflowFailed Event Tests (Task E2 - Failure Event Enhancement)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WorkflowFailed event is generated when workflow has failure handlers.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithFailureHandlers_GeneratesWorkflowFailedEvent()
     {
-        // Arrange
         var handler = FailureHandlerModel.Create(
             handlerId: "default-failure",
             scope: FailureHandlerScope.Workflow,
@@ -534,12 +609,16 @@ public class EventsEmitterUnitTests
             StateTypeName: "OrderState",
             FailureHandlers: [handler]);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public sealed partial record ProcessOrderFailed");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WorkflowFailed event has FailedStepName property.
@@ -547,7 +626,6 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowFailedEvent_HasFailedStepNameProperty()
     {
-        // Arrange
         var handler = FailureHandlerModel.Create(
             handlerId: "default-failure",
             scope: FailureHandlerScope.Workflow,
@@ -561,12 +639,16 @@ public class EventsEmitterUnitTests
             StateTypeName: "OrderState",
             FailureHandlers: [handler]);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("string FailedStepName");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WorkflowFailed event has ExceptionType property.
@@ -574,7 +656,6 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowFailedEvent_HasExceptionTypeProperty()
     {
-        // Arrange
         var handler = FailureHandlerModel.Create(
             handlerId: "default-failure",
             scope: FailureHandlerScope.Workflow,
@@ -588,12 +669,16 @@ public class EventsEmitterUnitTests
             StateTypeName: "OrderState",
             FailureHandlers: [handler]);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("string? ExceptionType");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WorkflowFailed event has ExceptionMessage property.
@@ -601,7 +686,6 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowFailedEvent_HasExceptionMessageProperty()
     {
-        // Arrange
         var handler = FailureHandlerModel.Create(
             handlerId: "default-failure",
             scope: FailureHandlerScope.Workflow,
@@ -615,12 +699,16 @@ public class EventsEmitterUnitTests
             StateTypeName: "OrderState",
             FailureHandlers: [handler]);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("string? ExceptionMessage");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WorkflowFailed event has StackTrace property.
@@ -628,7 +716,6 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowFailedEvent_HasStackTraceProperty()
     {
-        // Arrange
         var handler = FailureHandlerModel.Create(
             handlerId: "default-failure",
             scope: FailureHandlerScope.Workflow,
@@ -642,12 +729,16 @@ public class EventsEmitterUnitTests
             StateTypeName: "OrderState",
             FailureHandlers: [handler]);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("string? StackTrace");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Check that the Failed event section contains Timestamp
 
     /// <summary>
     /// Verifies that WorkflowFailed event has Timestamp property.
@@ -655,7 +746,6 @@ public class EventsEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowFailedEvent_HasTimestampProperty()
     {
-        // Arrange
         var handler = FailureHandlerModel.Create(
             handlerId: "default-failure",
             scope: FailureHandlerScope.Workflow,
@@ -669,10 +759,8 @@ public class EventsEmitterUnitTests
             StateTypeName: "OrderState",
             FailureHandlers: [handler]);
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert - Check that the Failed event section contains Timestamp
         var failedEventIndex = source.IndexOf("ProcessOrderFailed", StringComparison.Ordinal);
         if (failedEventIndex > 0)
         {
@@ -685,13 +773,18 @@ public class EventsEmitterUnitTests
         }
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WorkflowFailed event is NOT generated when workflow has no failure handlers.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithoutFailureHandlers_DoesNotGenerateWorkflowFailedEvent()
     {
-        // Arrange
         var model = new WorkflowModel(
             WorkflowName: "process-order",
             PascalName: "ProcessOrder",
@@ -699,10 +792,8 @@ public class EventsEmitterUnitTests
             StepNames: ["ValidateOrder", "ProcessPayment"],
             StateTypeName: "OrderState");
 
-        // Act
         var source = EventsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).DoesNotContain("ProcessOrderFailed");
     }
 

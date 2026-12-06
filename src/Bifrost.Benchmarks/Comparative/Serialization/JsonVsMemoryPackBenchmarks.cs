@@ -39,6 +39,8 @@ public class JsonVsMemoryPackBenchmarks
     [Params(10, 100, 1000)]
     public int EntryCount { get; set; }
 
+    // Pre-serialize for deserialization benchmarks
+
     /// <summary>
     /// Sets up test data before each benchmark iteration.
     /// </summary>
@@ -67,7 +69,6 @@ public class JsonVsMemoryPackBenchmarks
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         };
 
-        // Pre-serialize for deserialization benchmarks
         _jsonBytes = JsonSerializer.SerializeToUtf8Bytes(_entries, _jsonOptions);
         _memoryPackBytes = MemoryPackSerializer.Serialize(_entries);
     }

@@ -128,6 +128,10 @@ public sealed class LoopDetectionOptions : IValidatableObject
         RecoveryThreshold = 0.7
     };
 
+    // Validate weights sum to 1.0 (within tolerance)
+    //
+    // Validate individual weights are non-negative
+
     /// <inheritdoc/>
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
@@ -173,7 +177,6 @@ public sealed class LoopDetectionOptions : IValidatableObject
                 [nameof(RecoveryThreshold)]);
         }
 
-        // Validate weights sum to 1.0 (within tolerance)
         var weightSum = RepetitionScoreWeight + SemanticScoreWeight + TimeScoreWeight + FrustrationScoreWeight;
         if (Math.Abs(weightSum - 1.0) > 0.001)
         {
@@ -182,7 +185,6 @@ public sealed class LoopDetectionOptions : IValidatableObject
                 [nameof(RepetitionScoreWeight), nameof(SemanticScoreWeight), nameof(TimeScoreWeight), nameof(FrustrationScoreWeight)]);
         }
 
-        // Validate individual weights are non-negative
         if (RepetitionScoreWeight < 0 || SemanticScoreWeight < 0 || TimeScoreWeight < 0 || FrustrationScoreWeight < 0)
         {
             yield return new ValidationResult(

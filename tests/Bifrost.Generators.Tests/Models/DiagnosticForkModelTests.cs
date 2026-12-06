@@ -21,13 +21,16 @@ public class DiagnosticForkModelTests
     // A. DiagnosticForkModel factory tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create with valid params returns a fully populated model.
     /// </summary>
     [Test]
     public async Task Create_WithValidParams_ReturnsModel()
     {
-        // Act
         var model = DiagnosticForkModel.Create(
             anchorStepMonikers: ["RatifyDeployment", "SecondAnchor"],
             permittedTriggers:
@@ -38,7 +41,6 @@ public class DiagnosticForkModelTests
             compensationSeedMoniker: "RollbackProvisionalStamp",
             maxForks: 3);
 
-        // Assert
         await Assert.That(model.AnchorStepMonikers).IsEquivalentTo(new[] { "RatifyDeployment", "SecondAnchor" });
         await Assert.That(model.AnchorCount).IsEqualTo(2);
         await Assert.That(model.PermittedTriggerCount).IsEqualTo(2);
@@ -163,6 +165,9 @@ public class DiagnosticForkModelTests
             .IsEqualTo("StampStep");
     }
 
+    // Digits and underscores are valid identifier PART characters and survive; the
+    // token is only ever a suffix of DiagnosticForkCount_, so a leading digit is fine.
+
     /// <summary>
     /// The seed is authored DSL text, so it may carry ANY character. Every character C#
     /// rejects in an identifier is canonicalised, not just '-': the emitter writes
@@ -180,8 +185,6 @@ public class DiagnosticForkModelTests
         await Assert.That(DiagnosticForkModel.SanitizeCompensationSeedMoniker("Rat\"ify"))
             .IsEqualTo("Rat_ify");
 
-        // Digits and underscores are valid identifier PART characters and survive; the
-        // token is only ever a suffix of DiagnosticForkCount_, so a leading digit is fine.
         await Assert.That(DiagnosticForkModel.SanitizeCompensationSeedMoniker("2nd_seed"))
             .IsEqualTo("2nd_seed");
     }
@@ -251,6 +254,12 @@ public class DiagnosticForkModelTests
             .Throws<ArgumentOutOfRangeException>();
     }
 
+    // Arrange
+    //
+    // Act — mutate the caller's lists after construction
+    //
+    // Assert — the model is unaffected
+
     /// <summary>
     /// Verifies that Create copies the input collections so later mutation of the caller's
     /// list does not leak into the immutable IR.
@@ -258,17 +267,14 @@ public class DiagnosticForkModelTests
     [Test]
     public async Task Create_CopiesInputCollections()
     {
-        // Arrange
         var anchors = new List<string> { "Anchor" };
         var triggers = new List<PermittedForkTriggerModel> { Trigger("RatificationFailure", "e") };
 
         var model = DiagnosticForkModel.Create(anchors, triggers, "Seed", 2);
 
-        // Act — mutate the caller's lists after construction
         anchors.Add("Sneaky");
         triggers.Add(Trigger("GateContradiction", "g"));
 
-        // Assert — the model is unaffected
         await Assert.That(model.AnchorCount).IsEqualTo(1);
         await Assert.That(model.PermittedTriggerCount).IsEqualTo(1);
     }
@@ -277,18 +283,20 @@ public class DiagnosticForkModelTests
     // B. PermittedForkTriggerModel factory tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create with valid params returns a populated trigger model.
     /// </summary>
     [Test]
     public async Task TriggerCreate_WithValidParams_ReturnsModel()
     {
-        // Act
         var trigger = PermittedForkTriggerModel.Create(
             "GateContradiction",
             ["leftGateId", "rightGateId"]);
 
-        // Assert
         await Assert.That(trigger.TriggerName).IsEqualTo("GateContradiction");
         await Assert.That(trigger.RequiredEvidenceFields).IsEquivalentTo(new[] { "leftGateId", "rightGateId" });
     }

@@ -14,25 +14,32 @@ namespace MultiModelRouter.Tests.State;
 [Property("Category", "Unit")]
 public class UserFeedbackTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that UserFeedback record is properly constructed.
     /// </summary>
     [Test]
     public async Task UserFeedback_CanBeConstructed()
     {
-        // Arrange
         var rating = 5;
         var comment = "Great response!";
         var recordedAt = DateTimeOffset.UtcNow;
 
-        // Act
         var feedback = new UserFeedback(rating, comment, recordedAt);
 
-        // Assert
         await Assert.That(feedback.Rating).IsEqualTo(rating);
         await Assert.That(feedback.Comment).IsEqualTo(comment);
         await Assert.That(feedback.RecordedAt).IsEqualTo(recordedAt);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that UserFeedback can have null comment.
@@ -40,10 +47,8 @@ public class UserFeedbackTests
     [Test]
     public async Task UserFeedback_CommentCanBeNull()
     {
-        // Arrange & Act
         var feedback = new UserFeedback(3, null, DateTimeOffset.UtcNow);
 
-        // Assert
         await Assert.That(feedback.Comment).IsNull();
         await Assert.That(feedback.Rating).IsEqualTo(3);
     }

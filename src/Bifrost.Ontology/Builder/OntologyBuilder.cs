@@ -28,6 +28,10 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
     // last-write-wins on the merged side, this snapshot follows that).
     private readonly Dictionary<(string DomainName, string Name), ObjectTypeDescriptor> _ingestedOriginals = new();
 
+    // Defensive wrapper: callers must not be able to cast back to
+    // Dictionary<,> and mutate the snapshot. A fresh ReadOnlyDictionary
+    // each access is cheap (graph-freeze reads it once per build).
+
     /// <summary>
     /// DR-7 graph-freeze: pre-merge ingested originals keyed by
     /// (DomainName, Name). Surfaces to <see cref="OntologyGraphBuilder"/>
@@ -35,9 +39,6 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
     /// provenance after MergeTwo's per-name union.
     /// </summary>
     internal IReadOnlyDictionary<(string DomainName, string Name), ObjectTypeDescriptor> IngestedOriginals
-        // Defensive wrapper: callers must not be able to cast back to
-        // Dictionary<,> and mutate the snapshot. A fresh ReadOnlyDictionary
-        // each access is cheap (graph-freeze reads it once per build).
         => new ReadOnlyDictionary<(string DomainName, string Name), ObjectTypeDescriptor>(_ingestedOriginals);
 
     public IReadOnlyList<ObjectTypeDescriptor> ObjectTypes => _objectTypes.AsReadOnly();
@@ -89,6 +90,9 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         _interfaces.Add(builder.Build());
     }
 
+    // Register the association descriptor through the same _objectTypes path
+    // every other object type uses, so downstream composition (AONT040 dup
+    // names, the graph lookup, DR-1 id projection) treats it uniformly.
     public void Association<TRel>(string name, Action<IAssociationBuilder<TRel>> configure)
         where TRel : class
     {
@@ -98,9 +102,6 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         var builder = new AssociationBuilder<TRel>(domainName, name);
         configure(builder);
 
-        // Register the association descriptor through the same _objectTypes path
-        // every other object type uses, so downstream composition (AONT040 dup
-        // names, the graph lookup, DR-1 id projection) treats it uniformly.
         _objectTypes.Add(builder.Build());
     }
 
@@ -110,6 +111,10 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         _crossDomainLinkBuilders.Add(builder);
         return builder;
     }
+
+    // DR-7 (Tasks 23-30): snapshot the pre-merge ingested original so
+    // graph-freeze diagnostics can compare hand vs ingested property
+    // sets after MergeTwo collapses provenance into a single list.
 
     /// <summary>
     /// DR-5 (Task 9): registers a fully-specified descriptor without the
@@ -131,9 +136,6 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         ArgumentNullException.ThrowIfNull(descriptor);
         EnsureIdentityInvariant(descriptor);
 
-        // DR-7 (Tasks 23-30): snapshot the pre-merge ingested original so
-        // graph-freeze diagnostics can compare hand vs ingested property
-        // sets after MergeTwo collapses provenance into a single list.
         SyncIngestedOriginal(descriptor);
 
         var existingIdx = FindObjectTypeIndex(descriptor.DomainName, descriptor.Name);
@@ -298,6 +300,31 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         throw new OntologyCompositionException(ImmutableArray.Create(diagnostic));
     }
 
+    // Treat as add if not present — keeps the surface forgiving
+    // for sources that emit Update without a prior Add (e.g. a
+    // restart that lost partial state). Idempotent.
+    //
+    // No prior descriptor means no cross-provenance fold could
+    // have happened: SyncIngestedOriginal applies its normal rule
+    // (ingested → store, hand → clear).
+    //
+    // DR-6 lateral lattice: an Update arriving from one provenance
+    // against an existing descriptor of the opposite provenance is
+    // folded through MergeTwo so neither origin silently overwrites
+    // the other. Same-provenance Updates replace at the existing
+    // index (no duplicate created, unlike the Add path which lets
+    // AONT040 surface duplicates downstream).
+    //
+    // DR-7: sync the ingested-original snapshot AFTER the merge
+    // decision. When an incoming hand-authored Update folds against
+    // an existing ingested baseline, MergeTwo keeps the ingested
+    // contributions — so the snapshot must be preserved (not cleared
+    // as a vanilla hand Update would do). The order matters:
+    //   - incoming ingested → always refresh snapshot from incoming.
+    //   - incoming hand, existing ingested → preserve existing
+    //     snapshot so AONT201–AONT208 can still diff hand vs ingested.
+    //   - incoming hand, existing hand → no ingested side; clear any
+    //     stale snapshot defensively.
     private void ApplyUpdateObjectType(OntologyDelta.UpdateObjectType delta)
     {
         var d = delta.Descriptor;
@@ -306,38 +333,16 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         var idx = FindObjectTypeIndex(d.DomainName, d.Name);
         if (idx < 0)
         {
-            // Treat as add if not present — keeps the surface forgiving
-            // for sources that emit Update without a prior Add (e.g. a
-            // restart that lost partial state). Idempotent.
             _objectTypes.Add(d);
-            // No prior descriptor means no cross-provenance fold could
-            // have happened: SyncIngestedOriginal applies its normal rule
-            // (ingested → store, hand → clear).
             SyncIngestedOriginal(d);
             return;
         }
 
-        // DR-6 lateral lattice: an Update arriving from one provenance
-        // against an existing descriptor of the opposite provenance is
-        // folded through MergeTwo so neither origin silently overwrites
-        // the other. Same-provenance Updates replace at the existing
-        // index (no duplicate created, unlike the Add path which lets
-        // AONT040 surface duplicates downstream).
         var existing = _objectTypes[idx];
         _objectTypes[idx] = TryCrossProvenanceMerge(existing, d, out var merged)
             ? merged
             : d;
 
-        // DR-7: sync the ingested-original snapshot AFTER the merge
-        // decision. When an incoming hand-authored Update folds against
-        // an existing ingested baseline, MergeTwo keeps the ingested
-        // contributions — so the snapshot must be preserved (not cleared
-        // as a vanilla hand Update would do). The order matters:
-        //   - incoming ingested → always refresh snapshot from incoming.
-        //   - incoming hand, existing ingested → preserve existing
-        //     snapshot so AONT201–AONT208 can still diff hand vs ingested.
-        //   - incoming hand, existing hand → no ingested side; clear any
-        //     stale snapshot defensively.
         var key = (d.DomainName, d.Name);
         if (d.Source == DescriptorSource.Ingested)
         {
@@ -353,6 +358,9 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         }
     }
 
+    // DR-7: drop any ingested-original snapshot for this
+    // (DomainName, Name) so a subsequent Add for the same key
+    // doesn't compare against a stale pre-merge snapshot.
     private void ApplyRemoveObjectType(OntologyDelta.RemoveObjectType delta)
     {
         var idx = FindObjectTypeIndex(delta.DomainName, delta.TypeName);
@@ -361,9 +369,6 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
             _objectTypes.RemoveAt(idx);
         }
 
-        // DR-7: drop any ingested-original snapshot for this
-        // (DomainName, Name) so a subsequent Add for the same key
-        // doesn't compare against a stale pre-merge snapshot.
         _ingestedOriginals.Remove((delta.DomainName, delta.TypeName));
     }
 
@@ -388,6 +393,9 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         }
     }
 
+    // DR-7: mirror the same property mutation into the ingested
+    // snapshot so DR-7 diagnostics don't read stale pre-delta
+    // properties. No-op if there's no ingested baseline for this key.
     private void ApplyAddProperty(OntologyDelta.AddProperty delta)
     {
         var idx = FindObjectTypeIndex(delta.DomainName, delta.TypeName);
@@ -401,9 +409,6 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         updated.Add(delta.Descriptor);
         _objectTypes[idx] = current with { Properties = updated.AsReadOnly() };
 
-        // DR-7: mirror the same property mutation into the ingested
-        // snapshot so DR-7 diagnostics don't read stale pre-delta
-        // properties. No-op if there's no ingested baseline for this key.
         MutateIngestedOriginalProperties(
             (delta.DomainName, delta.TypeName),
             props => props.Add(delta.Descriptor));

@@ -317,6 +317,10 @@ public class OntologyQueryServicePreconditionTests
         await Assert.That(actions.Count).IsEqualTo(3);
     }
 
+    // All actions should be returned since:
+    // - OpenPosition has no preconditions
+    // - ExecuteTrade has PropertyPredicate (Status==Active) + LinkExists (Orders=true)
+    // - ClosePosition has PropertyPredicate (Quantity > 0) -> we provide Quantity=100
     [Test]
     public async Task GetValidActions_WithKnownProperties_FiltersActions()
     {
@@ -331,10 +335,6 @@ public class OntologyQueryServicePreconditionTests
 
         var actions = query.GetValidActions("QueryPosition", knownProps);
 
-        // All actions should be returned since:
-        // - OpenPosition has no preconditions
-        // - ExecuteTrade has PropertyPredicate (Status==Active) + LinkExists (Orders=true)
-        // - ClosePosition has PropertyPredicate (Quantity > 0) -> we provide Quantity=100
         await Assert.That(actions.Count).IsEqualTo(3);
     }
 
@@ -348,6 +348,8 @@ public class OntologyQueryServicePreconditionTests
         await Assert.That(actions.Count).IsEqualTo(0);
     }
 
+    // ExecuteTrade requires Status == Active, but we have Status == Closed
+    // So ExecuteTrade should be filtered out
     [Test]
     public async Task GetValidActions_PropertyPredicateUnsat_FiltersAction()
     {
@@ -359,12 +361,11 @@ public class OntologyQueryServicePreconditionTests
 
         var actions = query.GetValidActions("QueryPosition", knownProps);
 
-        // ExecuteTrade requires Status == Active, but we have Status == Closed
-        // So ExecuteTrade should be filtered out
         var names = actions.Select(a => a.Name).ToList();
         await Assert.That(names).DoesNotContain("ExecuteTrade");
     }
 
+    // ExecuteTrade requires Status == Active (satisfied) and link Orders (satisfied)
     [Test]
     public async Task GetValidActions_PropertyPredicateSat_IncludesAction()
     {
@@ -379,11 +380,11 @@ public class OntologyQueryServicePreconditionTests
 
         var actions = query.GetValidActions("QueryPosition", knownProps);
 
-        // ExecuteTrade requires Status == Active (satisfied) and link Orders (satisfied)
         var names = actions.Select(a => a.Name).ToList();
         await Assert.That(names).Contains("ExecuteTrade");
     }
 
+    // ExecuteTrade requires link "Orders" to exist, and absence is explicit.
     [Test]
     public async Task GetValidActions_LinkExplicitlyAbsent_FiltersAction()
     {
@@ -397,11 +398,11 @@ public class OntologyQueryServicePreconditionTests
 
         var actions = query.GetValidActions("QueryPosition", knownProps);
 
-        // ExecuteTrade requires link "Orders" to exist, and absence is explicit.
         var names = actions.Select(a => a.Name).ToList();
         await Assert.That(names).DoesNotContain("ExecuteTrade");
     }
 
+    // ExecuteTrade requires Status == Active (satisfied) and link Orders (satisfied via bool)
     [Test]
     public async Task GetValidActions_LinkExistsSat_IncludesAction()
     {
@@ -415,11 +416,11 @@ public class OntologyQueryServicePreconditionTests
 
         var actions = query.GetValidActions("QueryPosition", knownProps);
 
-        // ExecuteTrade requires Status == Active (satisfied) and link Orders (satisfied via bool)
         var names = actions.Select(a => a.Name).ToList();
         await Assert.That(names).Contains("ExecuteTrade");
     }
 
+    // OpenPosition has no preconditions, so it should always be included
     [Test]
     public async Task GetValidActions_NoPreconditions_IncludesAll()
     {
@@ -431,7 +432,6 @@ public class OntologyQueryServicePreconditionTests
 
         var actions = query.GetValidActions("QueryPosition", knownProps);
 
-        // OpenPosition has no preconditions, so it should always be included
         var names = actions.Select(a => a.Name).ToList();
         await Assert.That(names).Contains("OpenPosition");
     }
@@ -497,6 +497,8 @@ public class OntologyQueryServicePreconditionTests
 
 public class OntologyQueryServiceLifecycleTests
 {
+    // OpenPosition triggers Draft->Active, so it should be included
+    // Plus any actions not bound to lifecycle transitions
     [Test]
     public async Task GetActionsForState_DraftState_ReturnsActivationAction()
     {
@@ -504,8 +506,6 @@ public class OntologyQueryServiceLifecycleTests
 
         var actions = query.GetActionsForState("QueryPosition", "Draft");
 
-        // OpenPosition triggers Draft->Active, so it should be included
-        // Plus any actions not bound to lifecycle transitions
         var names = actions.Select(a => a.Name).ToList();
         await Assert.That(names).Contains("OpenPosition");
     }
@@ -522,6 +522,8 @@ public class OntologyQueryServiceLifecycleTests
         await Assert.That(names).Contains("ClosePosition");
     }
 
+    // Terminal state: no actions trigger transitions FROM Closed
+    // Only non-lifecycle-bound actions should remain (there are none for QueryPosition)
     [Test]
     public async Task GetActionsForState_ClosedState_NoTransitionsOut()
     {
@@ -529,8 +531,6 @@ public class OntologyQueryServiceLifecycleTests
 
         var actions = query.GetActionsForState("QueryPosition", "Closed");
 
-        // Terminal state: no actions trigger transitions FROM Closed
-        // Only non-lifecycle-bound actions should remain (there are none for QueryPosition)
         var names = actions.Select(a => a.Name).ToList();
         await Assert.That(names).DoesNotContain("OpenPosition");
         await Assert.That(names).DoesNotContain("ExecuteTrade");
@@ -607,6 +607,7 @@ public class OntologyQueryServiceLifecycleTests
 
 public class OntologyQueryServiceDerivationTests
 {
+    // UnrealizedPnL directly depends on Quantity
     [Test]
     public async Task GetAffectedProperties_DirectDependency()
     {
@@ -614,12 +615,12 @@ public class OntologyQueryServiceDerivationTests
 
         var affected = query.GetAffectedProperties("QueryPosition", "Quantity");
 
-        // UnrealizedPnL directly depends on Quantity
         var direct = affected.Where(a => a.IsDirect).ToList();
         await Assert.That(direct.Count).IsGreaterThanOrEqualTo(1);
         await Assert.That(direct.Any(a => a.PropertyName == "UnrealizedPnL")).IsTrue();
     }
 
+    // PortfolioWeight transitively depends on Quantity (via UnrealizedPnL)
     [Test]
     public async Task GetAffectedProperties_TransitiveDependency()
     {
@@ -627,7 +628,6 @@ public class OntologyQueryServiceDerivationTests
 
         var affected = query.GetAffectedProperties("QueryPosition", "Quantity");
 
-        // PortfolioWeight transitively depends on Quantity (via UnrealizedPnL)
         var transitive = affected.Where(a => !a.IsDirect).ToList();
         await Assert.That(transitive.Any(a => a.PropertyName == "PortfolioWeight")).IsTrue();
     }
@@ -652,6 +652,7 @@ public class OntologyQueryServiceDerivationTests
         await Assert.That(affected.Count).IsEqualTo(0);
     }
 
+    // UnrealizedPnL depends on Quantity, AverageCost, CurrentPrice
     [Test]
     public async Task GetDerivationChain_ComputedProperty_ReturnsChain()
     {
@@ -659,7 +660,6 @@ public class OntologyQueryServiceDerivationTests
 
         var chain = query.GetDerivationChain("QueryPosition", "UnrealizedPnL");
 
-        // UnrealizedPnL depends on Quantity, AverageCost, CurrentPrice
         await Assert.That(chain.Count).IsEqualTo(3);
         var propNames = chain.Select(s => s.PropertyName).OrderBy(n => n).ToList();
         await Assert.That(propNames).Contains("AverageCost");
@@ -667,6 +667,7 @@ public class OntologyQueryServiceDerivationTests
         await Assert.That(propNames).Contains("Quantity");
     }
 
+    // PortfolioWeight -> UnrealizedPnL -> Quantity, AverageCost, CurrentPrice (transitive)
     [Test]
     public async Task GetDerivationChain_TransitiveProperty_ReturnsFullChain()
     {
@@ -674,7 +675,6 @@ public class OntologyQueryServiceDerivationTests
 
         var chain = query.GetDerivationChain("QueryPosition", "PortfolioWeight");
 
-        // PortfolioWeight -> UnrealizedPnL -> Quantity, AverageCost, CurrentPrice (transitive)
         await Assert.That(chain.Count).IsEqualTo(4);
     }
 
@@ -871,6 +871,11 @@ public class OntologyQueryServiceValidFromStateTests
         return new OntologyQueryService(graphBuilder.Build());
     }
 
+    // ViewItem must be returned for the declared state...
+    //
+    // ...and must NOT be returned for any other state. This is the discriminating
+    // assertion: without the A5 projection, ViewItem would be unconstrained
+    // (appears in no transition) and would leak into every state.
     [Test]
     public async Task GetActionsForState_ReturnsActionDeclaredViaValidFromState()
     {
@@ -879,22 +884,18 @@ public class OntologyQueryServiceValidFromStateTests
         var openActions = query.GetActionsForState("TrackAQueryItem", "Open");
         var closedActions = query.GetActionsForState("TrackAQueryItem", "Closed");
 
-        // ViewItem must be returned for the declared state...
         await Assert.That(openActions.Select(a => a.Name)).Contains("ViewItem");
 
-        // ...and must NOT be returned for any other state. This is the discriminating
-        // assertion: without the A5 projection, ViewItem would be unconstrained
-        // (appears in no transition) and would leak into every state.
         await Assert.That(closedActions.Select(a => a.Name)).DoesNotContain("ViewItem");
     }
 
+    // "Inspect" has no ValidFromState calls and is not referenced by any transition.
+    // It should appear in every lifecycle state.
     [Test]
     public async Task GetActionsForState_UnconstrainedAction_RemainsUnconstrained()
     {
         var query = CreateQueryService();
 
-        // "Inspect" has no ValidFromState calls and is not referenced by any transition.
-        // It should appear in every lifecycle state.
         var openActions = query.GetActionsForState("TrackAQueryItem", "Open");
         var closedActions = query.GetActionsForState("TrackAQueryItem", "Closed");
 
@@ -1035,10 +1036,14 @@ public class OntologyQueryServiceGetObjectTypeNamesTests
 
 public class OntologyQueryServiceGetObjectSetTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task IOntologyQuery_HasGetObjectSetMethod()
     {
-        // Arrange
         var mock = Substitute.For<IOntologyQuery>();
         var provider = Substitute.For<Strategos.Ontology.ObjectSets.IObjectSetProvider>();
         var dispatcher = Substitute.For<Strategos.Ontology.Actions.IActionDispatcher>();
@@ -1050,69 +1055,76 @@ public class OntologyQueryServiceGetObjectSetTests
                 dispatcher,
                 eventStream));
 
-        // Act
         var result = mock.GetObjectSet<QueryPosition>("QueryPosition");
 
-        // Assert
         await Assert.That(result).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task OntologyQueryService_GetObjectSet_ReturnsObjectSetForRegisteredType()
     {
-        // Arrange
         var graph = QueryTestGraphFactory.Build();
         var provider = Substitute.For<Strategos.Ontology.ObjectSets.IObjectSetProvider>();
         var dispatcher = Substitute.For<Strategos.Ontology.Actions.IActionDispatcher>();
         var eventStream = Substitute.For<Strategos.Ontology.Events.IEventStreamProvider>();
         var query = new OntologyQueryService(graph, provider, dispatcher, eventStream);
 
-        // Act
         var set = query.GetObjectSet<QueryPosition>("QueryPosition");
 
-        // Assert
         await Assert.That(set).IsNotNull();
         await Assert.That(set.Expression).IsTypeOf<Strategos.Ontology.ObjectSets.RootExpression>();
         await Assert.That(set.Expression.ObjectType).IsEqualTo(typeof(QueryPosition));
     }
 
+    // Arrange
+    //
+    // Act + Assert
     [Test]
     public async Task OntologyQueryService_GetObjectSet_ForUnregisteredType_ThrowsKeyNotFoundException()
     {
-        // Arrange
         var graph = QueryTestGraphFactory.Build();
         var provider = Substitute.For<Strategos.Ontology.ObjectSets.IObjectSetProvider>();
         var dispatcher = Substitute.For<Strategos.Ontology.Actions.IActionDispatcher>();
         var eventStream = Substitute.For<Strategos.Ontology.Events.IEventStreamProvider>();
         var query = new OntologyQueryService(graph, provider, dispatcher, eventStream);
 
-        // Act + Assert
         await Assert.That(() => query.GetObjectSet<QueryPosition>("BogusType"))
             .Throws<KeyNotFoundException>()
             .WithMessageContaining("BogusType");
     }
 
+    // Arrange — construct via the read-only single-arg ctor (no provider/dispatcher/eventStream).
+    // This path is reachable in production via the DI factory in OntologyServiceCollectionExtensions
+    // when only the OntologyGraph is registered.
+    //
+    // Act + Assert — query a REGISTERED type so KeyNotFoundException does not fire first.
+    // The defensive throw should produce an InvalidOperationException naming the missing
+    // dependency (IObjectSetProvider) so the user knows what to register.
     [Test]
     public async Task OntologyQueryService_GetObjectSet_WithReadOnlyCtor_ThrowsInvalidOperationException()
     {
-        // Arrange — construct via the read-only single-arg ctor (no provider/dispatcher/eventStream).
-        // This path is reachable in production via the DI factory in OntologyServiceCollectionExtensions
-        // when only the OntologyGraph is registered.
         var graph = QueryTestGraphFactory.Build();
         var query = new OntologyQueryService(graph);
 
-        // Act + Assert — query a REGISTERED type so KeyNotFoundException does not fire first.
-        // The defensive throw should produce an InvalidOperationException naming the missing
-        // dependency (IObjectSetProvider) so the user knows what to register.
         await Assert.That(() => query.GetObjectSet<QueryPosition>("QueryPosition"))
             .Throws<InvalidOperationException>()
             .WithMessageContaining(nameof(Strategos.Ontology.ObjectSets.IObjectSetProvider));
     }
 
+    // Arrange — register a single explicit descriptor name for QueryDescriptorFoo.
+    //
+    // Act
+    //
+    // Assert — the root expression must carry the descriptor name that was
+    // *looked up* from the graph (ot.Name), not typeof(T).Name.
     [Test]
     public async Task GetObjectSet_ThreadsDescriptorNameIntoRootExpression()
     {
-        // Arrange — register a single explicit descriptor name for QueryDescriptorFoo.
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new DescriptorNameTestDomain(registrations:
         [
@@ -1125,22 +1137,24 @@ public class OntologyQueryServiceGetObjectSetTests
         var eventStream = Substitute.For<Strategos.Ontology.Events.IEventStreamProvider>();
         var query = new OntologyQueryService(graph, provider, dispatcher, eventStream);
 
-        // Act
         var set = query.GetObjectSet<QueryDescriptorFoo>("custom_name");
 
-        // Assert — the root expression must carry the descriptor name that was
-        // *looked up* from the graph (ot.Name), not typeof(T).Name.
         await Assert.That(set.Expression).IsTypeOf<Strategos.Ontology.ObjectSets.RootExpression>();
         var root = (Strategos.Ontology.ObjectSets.RootExpression)set.Expression;
         await Assert.That(root.ObjectTypeName).IsEqualTo("custom_name");
         await Assert.That(root.ObjectType).IsEqualTo(typeof(QueryDescriptorFoo));
     }
 
+    // Arrange — register the SAME CLR type under two different descriptor names
+    // ("descriptor_a" and "descriptor_b"). This exercises the multi-registration path.
+    //
+    // Act
+    //
+    // Assert — the two root expressions MUST carry the two distinct descriptor names,
+    // not a shared typeof(T).Name fallback (which is the bug being fixed).
     [Test]
     public async Task GetObjectSet_WithMultiRegistration_ReturnsDistinctRootExpressionsPerName()
     {
-        // Arrange — register the SAME CLR type under two different descriptor names
-        // ("descriptor_a" and "descriptor_b"). This exercises the multi-registration path.
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new DescriptorNameTestDomain(registrations:
         [
@@ -1154,12 +1168,9 @@ public class OntologyQueryServiceGetObjectSetTests
         var eventStream = Substitute.For<Strategos.Ontology.Events.IEventStreamProvider>();
         var query = new OntologyQueryService(graph, provider, dispatcher, eventStream);
 
-        // Act
         var setA = query.GetObjectSet<QueryDescriptorFoo>("descriptor_a");
         var setB = query.GetObjectSet<QueryDescriptorFoo>("descriptor_b");
 
-        // Assert — the two root expressions MUST carry the two distinct descriptor names,
-        // not a shared typeof(T).Name fallback (which is the bug being fixed).
         var rootA = (Strategos.Ontology.ObjectSets.RootExpression)setA.Expression;
         var rootB = (Strategos.Ontology.ObjectSets.RootExpression)setB.Expression;
         await Assert.That(rootA.ObjectTypeName).IsEqualTo("descriptor_a");

@@ -51,6 +51,13 @@ public sealed class EventSourcedAuditEventTests
         this.host = host;
     }
 
+    // The OnFailure handler ran (the chain routed), so the failure path executed.
+    //
+    // Audit-event proof: a StepFailed event landed in the Marten stream.
+    //
+    // It carries the failed step name and the exception type (the worker captures
+    // the short type name via ex.GetType().Name, which the trigger forwards).
+
     /// <summary>
     /// Runs the event-sourced failure-proof saga (a middle step that always throws,
     /// NO step-level resilience, with a workflow-level <c>OnFailure</c> chain) and
@@ -74,19 +81,21 @@ public sealed class EventSourcedAuditEventTests
 
         await Assert.That(reachedTerminal).IsTrue();
 
-        // The OnFailure handler ran (the chain routed), so the failure path executed.
         await Assert.That(this.host.Invocations.CountFor(nameof(EventSourcedNotifyFailureStep)))
             .IsEqualTo(1);
 
-        // Audit-event proof: a StepFailed event landed in the Marten stream.
         var stepFailed = await this.host.WaitForStreamEventAsync<EventSourcedFailureProofStepFailed>(workflowId);
         await Assert.That(stepFailed).IsNotNull();
 
-        // It carries the failed step name and the exception type (the worker captures
-        // the short type name via ex.GetType().Name, which the trigger forwards).
         await Assert.That(stepFailed!.FailedStepName).IsEqualTo(nameof(EventSourcedFailingStep));
         await Assert.That(stepFailed.ExceptionType).IsEqualTo(nameof(EventSourcedFailureException));
     }
+
+    // Routing proof: confidence 0.5 < 0.85 → the review handler ran.
+    //
+    // Audit-event proof: a LowConfidenceRouted event landed in the Marten stream.
+    //
+    // It carries the gated step name, the observed score, and the threshold.
 
     /// <summary>
     /// Runs the event-sourced low-confidence saga (its classify step returns
@@ -110,15 +119,12 @@ public sealed class EventSourcedAuditEventTests
 
         await Assert.That(completed).IsTrue();
 
-        // Routing proof: confidence 0.5 < 0.85 → the review handler ran.
         await Assert.That(this.host.Invocations.CountFor(nameof(EventSourcedLcReviewStep)))
             .IsEqualTo(1);
 
-        // Audit-event proof: a LowConfidenceRouted event landed in the Marten stream.
         var routed = await this.host.WaitForStreamEventAsync<EventSourcedLowConfidenceLowConfidenceRouted>(workflowId);
         await Assert.That(routed).IsNotNull();
 
-        // It carries the gated step name, the observed score, and the threshold.
         await Assert.That(routed!.StepName).IsEqualTo(nameof(EventSourcedLcClassifyStep));
         await Assert.That(routed.Confidence).IsEqualTo(0.5);
         await Assert.That(routed.Threshold).IsEqualTo(0.85);

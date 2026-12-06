@@ -33,6 +33,8 @@ public sealed class MockModelProvider : IModelProvider
         _random = seed.HasValue ? new Random(seed.Value) : new Random();
     }
 
+    // Simulate model-specific behavior
+
     /// <inheritdoc/>
     public Task<ModelResponse> GenerateAsync(
         string modelId,
@@ -42,7 +44,6 @@ public sealed class MockModelProvider : IModelProvider
         ArgumentNullException.ThrowIfNull(modelId);
         ArgumentNullException.ThrowIfNull(query);
 
-        // Simulate model-specific behavior
         var (response, confidence) = modelId switch
         {
             "gpt-4" => GenerateGpt4Response(query),
@@ -68,9 +69,9 @@ public sealed class MockModelProvider : IModelProvider
         return (response, Math.Round(baseConfidence, 2));
     }
 
+    // Local model has more variable quality
     private (string Response, decimal Confidence) GenerateLocalModelResponse(string query)
     {
-        // Local model has more variable quality
         var baseConfidence = 0.50m + ((decimal)_random.NextDouble() * 0.40m);
         var response = $"[Local] {GetSimpleResponse(query)}";
         return (response, Math.Round(baseConfidence, 2));

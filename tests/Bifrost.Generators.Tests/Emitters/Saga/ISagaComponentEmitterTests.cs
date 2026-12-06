@@ -17,19 +17,27 @@ namespace Strategos.Generators.Tests.Emitters.Saga;
 [Property("Category", "Unit")]
 public class ISagaComponentEmitterTests
 {
+    // Arrange
+    //
+    // Assert - Interface can be assigned
+
     /// <summary>
     /// Verifies that an implementation of ISagaComponentEmitter can be created.
     /// </summary>
     [Test]
     public async Task Interface_CanBeImplemented()
     {
-        // Arrange
         var emitter = new TestEmitter();
 
-        // Assert - Interface can be assigned
         ISagaComponentEmitter componentEmitter = emitter;
         await Assert.That(componentEmitter).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit method can be called on implementation.
@@ -37,17 +45,20 @@ public class ISagaComponentEmitterTests
     [Test]
     public async Task Emit_WithValidInputs_CanBeCalled()
     {
-        // Arrange
         var emitter = new TestEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         await Assert.That(sb.ToString()).Contains("TestEmitter");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit method produces output.
@@ -55,15 +66,12 @@ public class ISagaComponentEmitterTests
     [Test]
     public async Task Emit_WithValidModel_AppendsToStringBuilder()
     {
-        // Arrange
         var emitter = new TestEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         await Assert.That(sb.Length).IsGreaterThan(0);
     }
 

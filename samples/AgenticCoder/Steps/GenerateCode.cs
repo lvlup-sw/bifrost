@@ -31,6 +31,14 @@ public sealed class GenerateCode : IWorkflowStep<CoderState>
         _generator = generator;
     }
 
+    // Get previous attempt and feedback if available
+    //
+    // Generate new code
+    //
+    // Create the new attempt
+    //
+    // Update state with new attempt
+
     /// <inheritdoc/>
     public async Task<StepResult<CoderState>> ExecuteAsync(
         CoderState state,
@@ -39,7 +47,6 @@ public sealed class GenerateCode : IWorkflowStep<CoderState>
     {
         ArgumentNullException.ThrowIfNull(state, nameof(state));
 
-        // Get previous attempt and feedback if available
         var previousAttempt = state.Attempts.Count > 0
             ? state.Attempts[^1].Code
             : null;
@@ -48,7 +55,6 @@ public sealed class GenerateCode : IWorkflowStep<CoderState>
             ? string.Join("\n", state.LatestTestResults.Failures)
             : null;
 
-        // Generate new code
         var (code, reasoning) = await _generator.GenerateCodeAsync(
             state.TaskDescription,
             state.Plan ?? string.Empty,
@@ -56,10 +62,8 @@ public sealed class GenerateCode : IWorkflowStep<CoderState>
             feedback,
             cancellationToken);
 
-        // Create the new attempt
         var attempt = new CodeAttempt(code, reasoning, DateTimeOffset.UtcNow);
 
-        // Update state with new attempt
         var updatedState = state with
         {
             Attempts = [.. state.Attempts, attempt],

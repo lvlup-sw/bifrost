@@ -36,6 +36,14 @@ namespace Strategos.Generators.Emitters.Saga;
 /// </remarks>
 internal sealed class SagaNotFoundHandlersEmitter : ISagaComponentEmitter
 {
+    // NotFound for StartCommand
+    //
+    // NotFound for each emitted completed event. Shared-type fork-path instances use
+    // ForkPathCompletedNaming stems; keep the unqualified type event only when the
+    // same type also has a linear/non-fork occurrence that EventsEmitter emits.
+    //
+    // Fallback for models without Step collection - extract base step names from phase names
+
     /// <inheritdoc />
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="sb"/> or <paramref name="model"/> is null.
@@ -48,12 +56,8 @@ internal sealed class SagaNotFoundHandlersEmitter : ISagaComponentEmitter
         var sagaClassName = $"{model.PascalName}Saga";
         var naming = ForkPathCompletedNaming.For(model);
 
-        // NotFound for StartCommand
         EmitStartCommandNotFoundHandler(sb, model, sagaClassName);
 
-        // NotFound for each emitted completed event. Shared-type fork-path instances use
-        // ForkPathCompletedNaming stems; keep the unqualified type event only when the
-        // same type also has a linear/non-fork occurrence that EventsEmitter emits.
         var emittedStepEvents = new HashSet<string>(StringComparer.Ordinal);
         if (model.Steps is not null)
         {
@@ -69,7 +73,6 @@ internal sealed class SagaNotFoundHandlersEmitter : ISagaComponentEmitter
         }
         else
         {
-            // Fallback for models without Step collection - extract base step names from phase names
             foreach (var phaseName in model.StepNames)
             {
                 if (naming.IsQualifiedPhase(phaseName))

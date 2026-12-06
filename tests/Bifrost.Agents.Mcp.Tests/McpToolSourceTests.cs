@@ -15,12 +15,12 @@ namespace Strategos.Agents.Mcp.Tests;
 [Property("Category", "Integration")]
 public sealed class McpToolSourceTests
 {
+    // Point at a closed local port. The MCP handshake (or transport open) must fail.
+    // The exception must (a) be AgentMcpException, (b) carry AGAG004, (c) the
+    // RedactedEndpoint property must NOT contain any embedded credentials (user:pass).
     [Test]
     public async Task GetToolsAsync_UnreachableEndpoint_ThrowsAgentMcpExceptionWithAGAG004AndRedactedEndpoint()
     {
-        // Point at a closed local port. The MCP handshake (or transport open) must fail.
-        // The exception must (a) be AgentMcpException, (b) carry AGAG004, (c) the
-        // RedactedEndpoint property must NOT contain any embedded credentials (user:pass).
         var endpointWithCredentials = "http://nobody:secret-token@127.0.0.1:1/mcp";
 
         var source = McpToolSource.ForHttpEndpoint(new Uri(endpointWithCredentials), TimeSpan.FromSeconds(2));
@@ -35,10 +35,10 @@ public sealed class McpToolSourceTests
         await Assert.That(ex.RedactedEndpoint.Contains("nobody")).IsFalse();
     }
 
+    // DR-7: the MCP adapter implements the generalized IToolSource port.
     [Test]
     public async Task McpToolSource_Implements_IToolSource()
     {
-        // DR-7: the MCP adapter implements the generalized IToolSource port.
         var source = McpToolSource.ForHttpEndpoint(new Uri("http://127.0.0.1:1/mcp"), TimeSpan.FromSeconds(2));
         await using var _ = source;
         await Assert.That(source is IToolSource).IsTrue();
@@ -52,11 +52,11 @@ public sealed class McpToolSourceTests
         await source.DisposeAsync();
     }
 
+    // The documented contract is an absolute HTTP/HTTPS URI; a relative URI must
+    // fail fast at construction rather than surfacing later as a transport error.
     [Test]
     public async Task ForHttpEndpoint_RelativeUri_ThrowsArgumentException()
     {
-        // The documented contract is an absolute HTTP/HTTPS URI; a relative URI must
-        // fail fast at construction rather than surfacing later as a transport error.
         var ex = Assert.Throws<ArgumentException>(() =>
             McpToolSource.ForHttpEndpoint(new Uri("/mcp", UriKind.Relative), TimeSpan.FromSeconds(2)));
 

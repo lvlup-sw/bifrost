@@ -20,15 +20,28 @@ namespace Strategos.Ontology.Tests.Provenance;
 /// </remarks>
 public class ProvCoreTests
 {
+    // The G1 seam: a Wolverine-step agent identity is active.
+    //
+    // Attach provenance to a reified association: the agent (from the seam) and
+    // the activity that generated it, with a human reason.
+    //
+    // The reified association IS the PROV Entity (the qualified-influence node).
+    //
+    // The asserting agent was sourced from CurrentAgentIdentity (not invented).
+    //
+    // The activity that generated the assertion.
+    //
+    // The reason rides on the qualified influence.
+    //
+    // The qualified-influence node carries the PROV-DM core relations that bind
+    // the entity to its activity (wasGeneratedBy) and agent (wasAttributedTo),
+    // plus the activity's responsible agent (wasAssociatedWith).
     [Test]
     public async Task Provenance_AttachAndQuery_AgentActivityReason_FromCurrentAgentIdentity()
     {
-        // The G1 seam: a Wolverine-step agent identity is active.
         var accessor = Substitute.For<IAgentIdentityAccessor>();
         accessor.CurrentAgent.Returns(new AgentIdentity("spiffe://td/workflow/wf-1/step/Drafting"));
 
-        // Attach provenance to a reified association: the agent (from the seam) and
-        // the activity that generated it, with a human reason.
         var recorder = new AssociationProvenanceRecorder(() => accessor.CurrentAgent?.Value);
 
         var provenance = recorder.Attach(
@@ -36,22 +49,15 @@ public class ProvCoreTests
             activityId: "wf-1/step/Drafting",
             reason: "promoted from candidate after interview loop");
 
-        // The reified association IS the PROV Entity (the qualified-influence node).
         await Assert.That(provenance.Entity.Id).IsEqualTo("emp-1");
 
-        // The asserting agent was sourced from CurrentAgentIdentity (not invented).
         await Assert.That(provenance.Agent).IsNotNull();
         await Assert.That(provenance.Agent!.Id).IsEqualTo("spiffe://td/workflow/wf-1/step/Drafting");
 
-        // The activity that generated the assertion.
         await Assert.That(provenance.Activity.Id).IsEqualTo("wf-1/step/Drafting");
 
-        // The reason rides on the qualified influence.
         await Assert.That(provenance.Reason).IsEqualTo("promoted from candidate after interview loop");
 
-        // The qualified-influence node carries the PROV-DM core relations that bind
-        // the entity to its activity (wasGeneratedBy) and agent (wasAttributedTo),
-        // plus the activity's responsible agent (wasAssociatedWith).
         await Assert.That(provenance.Influences.Select(i => i.Relation))
             .Contains(ProvRelation.WasGeneratedBy);
         await Assert.That(provenance.Influences.Select(i => i.Relation))
@@ -60,11 +66,16 @@ public class ProvCoreTests
             .Contains(ProvRelation.WasAssociatedWith);
     }
 
+    // No envelope / no agent context active: the seam returns null. Provenance
+    // must NOT fabricate an agent — wasAttributedTo is simply absent.
+    //
+    // The OTHER agent-bearing relation (the activity's responsible agent) is also
+    // absent — no agent means neither agent-binding relation is fabricated.
+    //
+    // The activity-generation relation still holds (no agent required for it).
     [Test]
     public async Task Provenance_NoActiveAgent_AgentIsNull_NotInvented()
     {
-        // No envelope / no agent context active: the seam returns null. Provenance
-        // must NOT fabricate an agent — wasAttributedTo is simply absent.
         var recorder = new AssociationProvenanceRecorder(() => null);
 
         var provenance = recorder.Attach(
@@ -75,21 +86,18 @@ public class ProvCoreTests
         await Assert.That(provenance.Agent).IsNull();
         await Assert.That(provenance.Influences.Select(i => i.Relation))
             .DoesNotContain(ProvRelation.WasAttributedTo);
-        // The OTHER agent-bearing relation (the activity's responsible agent) is also
-        // absent — no agent means neither agent-binding relation is fabricated.
         await Assert.That(provenance.Influences.Select(i => i.Relation))
             .DoesNotContain(ProvRelation.WasAssociatedWith);
-        // The activity-generation relation still holds (no agent required for it).
         await Assert.That(provenance.Influences.Select(i => i.Relation))
             .Contains(ProvRelation.WasGeneratedBy);
     }
 
+    // PROV-DM core is exactly seven relations (Bundles/Collections excluded).
+    // Guard the enum surface so a future edit that adds a non-core relation or
+    // drops a core one is caught.
     [Test]
     public async Task ProvRelation_CoversTheSevenPrimDmCoreRelations()
     {
-        // PROV-DM core is exactly seven relations (Bundles/Collections excluded).
-        // Guard the enum surface so a future edit that adds a non-core relation or
-        // drops a core one is caught.
         var relations = Enum.GetValues<ProvRelation>();
 
         await Assert.That(relations.Length).IsEqualTo(7);
@@ -102,12 +110,12 @@ public class ProvCoreTests
         await Assert.That(relations).Contains(ProvRelation.ActedOnBehalfOf);
     }
 
+    // INV-7: two attachments with identical inputs (same fixed agent seam)
+    // produce structurally-equal provenance — the record carries no hidden
+    // mutable / wall-clock state.
     [Test]
     public async Task Provenance_IsImmutable_StructurallyEqual()
     {
-        // INV-7: two attachments with identical inputs (same fixed agent seam)
-        // produce structurally-equal provenance — the record carries no hidden
-        // mutable / wall-clock state.
         var recorder = new AssociationProvenanceRecorder(() => "agent-x");
 
         var a = recorder.Attach("emp-1", "act-1", "r");

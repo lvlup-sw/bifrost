@@ -37,6 +37,8 @@ public class UnmappedInterfaceActionDomainOntology : DomainOntology
 {
     public override string DomainName => "unmapped-iface-test";
 
+    // In the lambda passed to Object:
+    // Implements but does NOT map the Search action
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Interface<ITestSearchableWithAction>("Searchable", iface =>
@@ -52,7 +54,6 @@ public class UnmappedInterfaceActionDomainOntology : DomainOntology
             obj.Key(p => p.Id);
             obj.Property(p => p.Symbol);
 
-            // Implements but does NOT map the Search action
             obj.Implements<ITestSearchableWithAction>(map =>
             {
                 map.Via(p => p.Symbol, s => s.Title);
@@ -101,14 +102,15 @@ public class OntologyGraphBuilderInterfaceActionTests
             .WithMessageContaining("does not map interface action 'Search'");
     }
 
+    // This tests that interfaces without actions don't require action mappings
+    //
+    // Should build without errors (the interface has an action but it IS mapped)
     [Test]
     public async Task InterfaceWithNoActions_NoValidationNeeded()
     {
-        // This tests that interfaces without actions don't require action mappings
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain(new InterfaceWithActionDomainOntology());
 
-        // Should build without errors (the interface has an action but it IS mapped)
         var graph = graphBuilder.Build();
 
         await Assert.That(graph.ObjectTypes.Count).IsGreaterThan(0);

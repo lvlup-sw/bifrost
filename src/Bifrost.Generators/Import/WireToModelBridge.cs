@@ -81,6 +81,50 @@ internal static class WireToModelBridge
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces);
 
+    // DR-12 / DR-18: a recognized *.workflow.json that parses as well-formed JSON but binds to a
+    // structurally schema-invalid workflow (no name, or no steps — including a non-array `steps`
+    // field the reader coerces to an empty list, or scalar values coerced to defaults) must
+    // surface a STABLE build diagnostic, not be silently swallowed. Fail closed with the stable
+    // AGWF code identity rather than returning an empty result the build never sees.
+    //
+    // DR-14 (rejection half) + DR-2 + DR-3: reject runtime-bindable carriers and semantic
+    // violations LOUDLY before any mapping. A workflow carrying one is not lowered — the
+    // rejection diagnostics are surfaced and NO model (hence NO saga) is produced.
+    //
+    // Resolve the entry step first: it anchors the generated namespace and the inferred state
+    // type (the wire IR carries neither — both are recovered from the resolved step symbol).
+    //
+    // A step in the global namespace has no home for the generated saga; do not lower.
+    //
+    // Map every top-level step. A moniker that does not resolve, or an arm the importable
+    // subset does not carry (e.g. a delegate step), makes the whole workflow non-lowerable —
+    // returning no model rather than a partial, uncompilable saga (task 018 adds the loud
+    // rejection diagnostic for these; here they simply do not lower).
+    //
+    // Fork points → ForkModel. Each fork's parallel path steps are woven INLINE into the linear
+    // step-name list (at the fork position) by ComposeStepNames below — never into the step
+    // MODEL list — mirroring the C#-authoring fluent walk so the fork saga emitter sees the
+    // identical shape.
+    //
+    // Same EffectiveName gate the C# [Workflow] root runs in TransformToResult.
+    // Sharing EmitWorkflowSources is not sharing the gate.
+    //
+    // Context-free approval points → ApprovalModel (DR-14: a context-bearing approval is a
+    // rejected carrier handled by task 018; here only the bare, context-free arm is mapped).
+    //
+    // Diagnostic-fork edges (DR-10) → DiagnosticForkModel, attached to the model. The saga
+    // lowering that consumes them is deferred (#151); the bridge only carries the edge.
+    //
+    // Preserve authored forward-role provenance before approval, confidence-handler, and
+    // compensation lowering append off-main worker types to the shared step collections.
+    // The import subset currently lowers top-level wire steps as its linear flow and supports
+    // fork paths; both are forward roles, while the later folds are not. Keep these collections
+    // non-null so emitters never have to apply the legacy "unknown means forward" fallback to
+    // an imported model.
+    //
+    // A JSON import has no fluent {Pascal}WorkflowDefinition class, so the DI extension must
+    // NOT emit the definition-evaluation line that references it (it would not compile).
+
     // Compose the final step graph exactly as the C#-authoring path does. NOTE the deliberate
     // asymmetry the C# path exhibits:
     //   * StepNames  = top-level linear steps in document order, then each fork's path steps
@@ -122,11 +166,6 @@ internal static class WireToModelBridge
 
         var diagnostics = new List<Diagnostic>();
 
-        // DR-12 / DR-18: a recognized *.workflow.json that parses as well-formed JSON but binds to a
-        // structurally schema-invalid workflow (no name, or no steps — including a non-array `steps`
-        // field the reader coerces to an empty list, or scalar values coerced to defaults) must
-        // surface a STABLE build diagnostic, not be silently swallowed. Fail closed with the stable
-        // AGWF code identity rather than returning an empty result the build never sees.
         var workflowName = definition.Name;
         if (string.IsNullOrWhiteSpace(workflowName))
         {
@@ -143,17 +182,12 @@ internal static class WireToModelBridge
             return new BridgeResult(null, diagnostics);
         }
 
-        // DR-14 (rejection half) + DR-2 + DR-3: reject runtime-bindable carriers and semantic
-        // violations LOUDLY before any mapping. A workflow carrying one is not lowered — the
-        // rejection diagnostics are surfaced and NO model (hence NO saga) is produced.
         var rejections = CollectImportRejections(definition, jsonFilePath);
         if (rejections.Count > 0)
         {
             return new BridgeResult(null, rejections);
         }
 
-        // Resolve the entry step first: it anchors the generated namespace and the inferred state
-        // type (the wire IR carries neither — both are recovered from the resolved step symbol).
         var entryStep = ResolveEntryStep(definition);
         if (entryStep is null || GetStepMoniker(entryStep) is not { } entryMoniker)
         {
@@ -169,7 +203,6 @@ internal static class WireToModelBridge
         var @namespace = entrySymbol.ContainingNamespace?.ToDisplayString();
         if (string.IsNullOrEmpty(@namespace) || @namespace == "<global namespace>")
         {
-            // A step in the global namespace has no home for the generated saga; do not lower.
             return new BridgeResult(null, diagnostics);
         }
 
@@ -179,10 +212,6 @@ internal static class WireToModelBridge
 
         var pascalName = WorkflowIncrementalGenerator.ToPascalCase(workflowName!);
 
-        // Map every top-level step. A moniker that does not resolve, or an arm the importable
-        // subset does not carry (e.g. a delegate step), makes the whole workflow non-lowerable —
-        // returning no model rather than a partial, uncompilable saga (task 018 adds the loud
-        // rejection diagnostic for these; here they simply do not lower).
         var baseStepModels = new List<StepModel>(definition.Steps.Count);
         var stepIdToName = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var stepDef in definition.Steps)
@@ -200,18 +229,12 @@ internal static class WireToModelBridge
             }
         }
 
-        // Fork points → ForkModel. Each fork's parallel path steps are woven INLINE into the linear
-        // step-name list (at the fork position) by ComposeStepNames below — never into the step
-        // MODEL list — mirroring the C#-authoring fluent walk so the fork saga emitter sees the
-        // identical shape.
         var forkModels = MapForks(definition, pascalName, compilation, jsonFilePath, stepIdToName, diagnostics);
         if (forkModels is null)
         {
             return new BridgeResult(null, diagnostics);
         }
 
-        // Same EffectiveName gate the C# [Workflow] root runs in TransformToResult.
-        // Sharing EmitWorkflowSources is not sharing the gate.
         var identityDiagnostics = CollectIdentityDiagnostics(
             definition,
             baseStepModels,
@@ -223,16 +246,12 @@ internal static class WireToModelBridge
             return new BridgeResult(null, diagnostics);
         }
 
-        // Context-free approval points → ApprovalModel (DR-14: a context-bearing approval is a
-        // rejected carrier handled by task 018; here only the bare, context-free arm is mapped).
         var approvalModels = MapApprovals(definition, compilation, jsonFilePath, stepIdToName, diagnostics);
         if (approvalModels is null)
         {
             return new BridgeResult(null, diagnostics);
         }
 
-        // Diagnostic-fork edges (DR-10) → DiagnosticForkModel, attached to the model. The saga
-        // lowering that consumes them is deferred (#151); the bridge only carries the edge.
         var diagnosticForkModels = MapDiagnosticForks(definition, jsonFilePath, diagnostics);
         if (diagnosticForkModels is null)
         {
@@ -242,12 +261,6 @@ internal static class WireToModelBridge
         var stepNames = ComposeStepNames(definition, baseStepModels, forkModels);
         var stepModels = ComposeStepModels(definition, baseStepModels, forkModels);
 
-        // Preserve authored forward-role provenance before approval, confidence-handler, and
-        // compensation lowering append off-main worker types to the shared step collections.
-        // The import subset currently lowers top-level wire steps as its linear flow and supports
-        // fork paths; both are forward roles, while the later folds are not. Keep these collections
-        // non-null so emitters never have to apply the legacy "unknown means forward" fallback to
-        // an imported model.
         var forkPathStepIds = new HashSet<string>(
             definition.ForkPoints
                 .SelectMany(static fork => fork.Paths.SelectMany(static path => path.Steps))
@@ -307,8 +320,6 @@ internal static class WireToModelBridge
         {
             StateHasPhaseProperty = stateHasPhaseProperty,
 
-            // A JSON import has no fluent {Pascal}WorkflowDefinition class, so the DI extension must
-            // NOT emit the definition-evaluation line that references it (it would not compile).
             HasFluentDefinition = false,
             MainFlowStepPhaseNames = mainFlowStepPhaseNames,
             ForwardStepPhaseNames = forwardStepPhaseNames,
@@ -323,6 +334,16 @@ internal static class WireToModelBridge
 
         return new BridgeResult(model, diagnostics);
     }
+
+    // Round-tripped JSON lists fork-path steps in both steps[] and forkPoints.paths.
+    // Consume one base entry only when every serialized field agrees. The nested path
+    // copy is authoritative during model composition, so accepting merely the same id,
+    // phase, type, or action would silently discard conflicting retry, timeout,
+    // compensation, confidence, gate, terminal, runtime, or instance semantics.
+    //
+    // A stable id may occur twice only for the exact top-level/path pair emitted by the
+    // round-trip projection. Any other reuse is ambiguous occurrence identity. Report it
+    // before composition rather than allowing list order to choose which semantics survive.
 
     /// <summary>
     /// Applies the C# duplicate-EffectiveName gate to the mapped import IR so a
@@ -341,11 +362,6 @@ internal static class WireToModelBridge
             .SelectMany(static f => f.Paths.SelectMany(static p => p.Steps))
             .ToList();
 
-        // Round-tripped JSON lists fork-path steps in both steps[] and forkPoints.paths.
-        // Consume one base entry only when every serialized field agrees. The nested path
-        // copy is authoritative during model composition, so accepting merely the same id,
-        // phase, type, or action would silently discard conflicting retry, timeout,
-        // compensation, confidence, gate, terminal, runtime, or instance semantics.
         var remainingForkPathCopies = new Dictionary<ForkPathEchoKey, int>();
         var forkPathCopiesByStepId = new Dictionary<string, List<ForkPathEchoKey>>(StringComparer.Ordinal);
         for (var forkIndex = 0; forkIndex < forkModels.Count; forkIndex++)
@@ -386,9 +402,6 @@ internal static class WireToModelBridge
             }
         }
 
-        // A stable id may occur twice only for the exact top-level/path pair emitted by the
-        // round-trip projection. Any other reuse is ambiguous occurrence identity. Report it
-        // before composition rather than allowing list order to choose which semantics survive.
         var stableStepIds = new SortedSet<string>(baseCopiesByStepId.Keys, StringComparer.Ordinal);
         stableStepIds.UnionWith(forkPathCopiesByStepId.Keys);
         foreach (var stepId in stableStepIds)
@@ -446,12 +459,12 @@ internal static class WireToModelBridge
         return diagnostics;
     }
 
+    // A missing stable id cannot establish that two serialized positions are
+    // representations of one occurrence. Leave both in duplicate detection.
     private static ForkPathEchoKey? CreateForkPathEchoKey(StepDefinition wireStep)
     {
         if (string.IsNullOrWhiteSpace(wireStep.StepId))
         {
-            // A missing stable id cannot establish that two serialized positions are
-            // representations of one occurrence. Leave both in duplicate detection.
             return null;
         }
 
@@ -568,6 +581,48 @@ internal static class WireToModelBridge
         fingerprint.Append(';');
     }
 
+    // The ids a gate step's gateId may back-reference (DR-3): the workflow's gate declarations.
+    //
+    // (1) Importable step positions — the top-level steps (recursing into confidence handler
+    // chains) and every fork path — are scanned for a delegate step, a validation predicate,
+    // and the DR-3 dangling-gateId violation. Branch/loop/approval-handler steps live under
+    // constructs rejected wholesale below, so they are not descended into here.
+    //
+    // (2) Root-level construct carriers rejected wholesale (DR-14): branch points and loops.
+    //
+    // (3) Fork-path failure handlers are represented on the wire but MapForks reduces them to
+    // HasFailureHandler/IsTerminal flags, dropping their recovery steps. Reject before mapping.
+    // Root handlers intentionally remain importable for existing wire/runtime fidelity; their
+    // omission from proof topology is recorded on the resulting WorkflowModel instead.
+    //
+    // (5) Reliability-bearing gate declarations rejected (DR-2 machine-check): reliability
+    // enters a definition only from measured telemetry, never from authored import JSON.
+    //
+    // (6) Diagnostic-fork permitted triggers declaring NO required evidence fields rejected
+    // (DR-8 evidence floor). The wire contract pins @minItems(1) on requiredEvidenceFields and
+    // the C# builder forces >= 1, but the import path copies the list verbatim into
+    // MapDiagnosticForks -> PermittedForkTriggerModel.Create, which enforces the floor by
+    // THROWING on an empty list — an unhandled throw that crashes the whole generator (CS8785)
+    // and drops ALL generated output for the compilation. (Were the model floor bypassed, the
+    // emitter would instead lower a guard arm ForkEvidenceComplete(cmd.Evidence) with ZERO
+    // required fields, an always-true no-op that defeats the DR-8 no-unjustified-fork check.)
+    // Reject it here, BEFORE mapping, so it fails closed with a stable per-file diagnostic and
+    // no saga is lowered — never a generator crash.
+    //
+    // (7) Closed-enum wire slots carrying a value outside their vocabulary (#221).
+    // gates[].class, steps[].runtime, the failure-handler scope and a permitted
+    // fork trigger are CLOSED contract enums, but the netstandard2.0 twins carry
+    // them as plain strings (INV-8: the polyglot identity is the value), so until
+    // now any token was accepted and carried into the IR — the same failure mode
+    // the dangling-gateId check exists to catch. Every declared slot is checked,
+    // including ones under constructs rejected wholesale above: the slot is a
+    // contract violation wherever it appears, and naming it is cheaper than
+    // explaining why one position is exempt.
+    //
+    // Two diagnostic-fork edges whose compensation seeds sanitize to the same
+    // DiagnosticForkCount_{seed} key (#156.3). Reject rather than share a counter:
+    // MapDiagnosticForks would otherwise lower two edges onto one saga property.
+
     // (3b) ForkModel.Create / ForkPathModel.Create throw on a blank previous or join step and a
     // negative path index. MapForks resolves fromStepId / joinStepId against the top-level step
     // ids only, so a reference that is absent or names any other step would reach those throws.
@@ -615,7 +670,6 @@ internal static class WireToModelBridge
     {
         var rejections = new List<Diagnostic>();
 
-        // The ids a gate step's gateId may back-reference (DR-3): the workflow's gate declarations.
         var gateIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var gate in definition.Gates)
         {
@@ -625,10 +679,6 @@ internal static class WireToModelBridge
             }
         }
 
-        // (1) Importable step positions — the top-level steps (recursing into confidence handler
-        // chains) and every fork path — are scanned for a delegate step, a validation predicate,
-        // and the DR-3 dangling-gateId violation. Branch/loop/approval-handler steps live under
-        // constructs rejected wholesale below, so they are not descended into here.
         ScanImportableSteps(
             definition.Steps,
             "$.steps",
@@ -651,7 +701,6 @@ internal static class WireToModelBridge
             }
         }
 
-        // (2) Root-level construct carriers rejected wholesale (DR-14): branch points and loops.
         for (var i = 0; i < definition.BranchPoints.Count; i++)
         {
             rejections.Add(Diagnostic.Create(
@@ -673,10 +722,6 @@ internal static class WireToModelBridge
                 DescribeId(string.IsNullOrEmpty(loop.LoopName) ? loop.LoopId : loop.LoopName)));
         }
 
-        // (3) Fork-path failure handlers are represented on the wire but MapForks reduces them to
-        // HasFailureHandler/IsTerminal flags, dropping their recovery steps. Reject before mapping.
-        // Root handlers intentionally remain importable for existing wire/runtime fidelity; their
-        // omission from proof topology is recorded on the resulting WorkflowModel instead.
         for (var forkIndex = 0; forkIndex < definition.ForkPoints.Count; forkIndex++)
         {
             var fork = definition.ForkPoints[forkIndex];
@@ -757,8 +802,6 @@ internal static class WireToModelBridge
             }
         }
 
-        // (5) Reliability-bearing gate declarations rejected (DR-2 machine-check): reliability
-        // enters a definition only from measured telemetry, never from authored import JSON.
         for (var i = 0; i < definition.Gates.Count; i++)
         {
             if (definition.Gates[i].Reliability is not null)
@@ -772,16 +815,6 @@ internal static class WireToModelBridge
             }
         }
 
-        // (6) Diagnostic-fork permitted triggers declaring NO required evidence fields rejected
-        // (DR-8 evidence floor). The wire contract pins @minItems(1) on requiredEvidenceFields and
-        // the C# builder forces >= 1, but the import path copies the list verbatim into
-        // MapDiagnosticForks -> PermittedForkTriggerModel.Create, which enforces the floor by
-        // THROWING on an empty list — an unhandled throw that crashes the whole generator (CS8785)
-        // and drops ALL generated output for the compilation. (Were the model floor bypassed, the
-        // emitter would instead lower a guard arm ForkEvidenceComplete(cmd.Evidence) with ZERO
-        // required fields, an always-true no-op that defeats the DR-8 no-unjustified-fork check.)
-        // Reject it here, BEFORE mapping, so it fails closed with a stable per-file diagnostic and
-        // no saga is lowered — never a generator crash.
         for (var i = 0; i < definition.DiagnosticForks.Count; i++)
         {
             var permittedTriggers = definition.DiagnosticForks[i].PermittedTriggers;
@@ -926,15 +959,6 @@ internal static class WireToModelBridge
             }
         }
 
-        // (7) Closed-enum wire slots carrying a value outside their vocabulary (#221).
-        // gates[].class, steps[].runtime, the failure-handler scope and a permitted
-        // fork trigger are CLOSED contract enums, but the netstandard2.0 twins carry
-        // them as plain strings (INV-8: the polyglot identity is the value), so until
-        // now any token was accepted and carried into the IR — the same failure mode
-        // the dangling-gateId check exists to catch. Every declared slot is checked,
-        // including ones under constructs rejected wholesale above: the slot is a
-        // contract violation wherever it appears, and naming it is cheaper than
-        // explaining why one position is exempt.
         for (var i = 0; i < definition.Gates.Count; i++)
         {
             CheckClosedEnumSlot(
@@ -965,9 +989,6 @@ internal static class WireToModelBridge
 
         ScanClosedEnumSlots(definition, jsonFilePath, rejections);
 
-        // Two diagnostic-fork edges whose compensation seeds sanitize to the same
-        // DiagnosticForkCount_{seed} key (#156.3). Reject rather than share a counter:
-        // MapDiagnosticForks would otherwise lower two edges onto one saga property.
         var compensationSeeds = new string[definition.DiagnosticForks.Count];
         for (var i = 0; i < definition.DiagnosticForks.Count; i++)
         {
@@ -1025,6 +1046,23 @@ internal static class WireToModelBridge
         return failures.ToImmutable();
     }
 
+    // Delegate (lambda) step — a runtime-bindable carrier (DR-14).
+    //
+    // Approval steps are not executable named-step monikers. In particular, MapStep
+    // returns null for one nested in a low-confidence handler and MapConfidence used to
+    // turn that failure into an empty handler, silently removing the confidence path.
+    //
+    // Validation predicate on the step configuration — a runtime-bindable carrier (DR-14).
+    //
+    // A compensation deadline is proof-bearing executable configuration. Validate its
+    // wire representation before mapping so malformed input cannot silently collapse to
+    // an absent policy, and a non-positive value cannot reach the rollback journal.
+    //
+    // Dangling gateId back-reference — a DR-3 semantic violation.
+    //
+    // The low-confidence handler chain is the only importable nested step position; descend
+    // into it so a carrier buried in a handler step is still rejected.
+
     // The instance name is lowered into generated identifiers, and StepModel.Create throws
     // on a non-identifier. Reject it here so MapStep never reaches that throw.
     // A delayed retry lowers to one generated cooldown argument per attempt, so the count
@@ -1049,7 +1087,6 @@ internal static class WireToModelBridge
             var step = steps[i];
             var path = $"{pathPrefix}[{i}]";
 
-            // Delegate (lambda) step — a runtime-bindable carrier (DR-14).
             if (step is DelegateStep)
             {
                 rejections.Add(Diagnostic.Create(
@@ -1060,9 +1097,6 @@ internal static class WireToModelBridge
                     DescribeId(string.IsNullOrEmpty(step.StepId) ? step.StepName : step.StepId)));
             }
 
-            // Approval steps are not executable named-step monikers. In particular, MapStep
-            // returns null for one nested in a low-confidence handler and MapConfidence used to
-            // turn that failure into an empty handler, silently removing the confidence path.
             if (step is ApprovalStep)
             {
                 rejections.Add(Diagnostic.Create(
@@ -1085,7 +1119,6 @@ internal static class WireToModelBridge
                     $"{path}.instanceName in import file '{jsonFilePath}'"));
             }
 
-            // Validation predicate on the step configuration — a runtime-bindable carrier (DR-14).
             if (step.Configuration?.Validation is not null)
             {
                 rejections.Add(Diagnostic.Create(
@@ -1109,9 +1142,6 @@ internal static class WireToModelBridge
                     RetryModel.MaxSupportedAttempts));
             }
 
-            // A compensation deadline is proof-bearing executable configuration. Validate its
-            // wire representation before mapping so malformed input cannot silently collapse to
-            // an absent policy, and a non-positive value cannot reach the rollback journal.
             if (step.Configuration?.Compensation?.Timeout is { } compensationTimeout)
             {
                 var timeoutPath = $"{path}.configuration.compensation.timeout";
@@ -1134,7 +1164,6 @@ internal static class WireToModelBridge
                 }
             }
 
-            // Dangling gateId back-reference — a DR-3 semantic violation.
             if (step is GateStep gate
                 && !string.IsNullOrEmpty(gate.GateId)
                 && !gateIds.Contains(gate.GateId!))
@@ -1147,8 +1176,6 @@ internal static class WireToModelBridge
                     gate.GateId!));
             }
 
-            // The low-confidence handler chain is the only importable nested step position; descend
-            // into it so a carrier buried in a handler step is still rejected.
             var handlerSteps = step.Configuration?.OnLowConfidence?.HandlerSteps;
             if (handlerSteps is not null && handlerSteps.Count > 0)
             {
@@ -1827,6 +1854,11 @@ internal static class WireToModelBridge
             "<imported-workflow>",
             $"import file '{jsonFilePath}' {detail}");
 
+    // Fail CLOSED on an unresolvable approver moniker: ResolveStepSymbol records the stable
+    // Error diagnostic and returns null, and we treat the workflow as non-lowerable — the
+    // SAME contract the primary step moniker follows (was fail-open: the resolution diagnostic
+    // was discarded and the raw moniker lowered into the approval).
+
     // The saga emitter indexes approvals by preceding phase name; a shared preceding step
     // would fault the generator host at emission instead of failing this file.
     // Context-bearing / escalation / rejection approvals are carriers rejected by task 018.
@@ -1870,10 +1902,6 @@ internal static class WireToModelBridge
                 return null;
             }
 
-            // Fail CLOSED on an unresolvable approver moniker: ResolveStepSymbol records the stable
-            // Error diagnostic and returns null, and we treat the workflow as non-lowerable — the
-            // SAME contract the primary step moniker follows (was fail-open: the resolution diagnostic
-            // was discarded and the raw moniker lowered into the approval).
             var approverSymbol = ResolveStepSymbol(compilation, approvalDef.ApproverType!, jsonFilePath, diagnostics);
             if (approverSymbol is null)
             {
@@ -1992,6 +2020,14 @@ internal static class WireToModelBridge
             "<imported-workflow>",
             $"import file '{jsonFilePath}' declares a construct at {jsonPath} that cannot be lowered: {reason}");
 
+    // Map the wire step id a fork originates from to its ForkModel (same order as the wire fork
+    // points), so a fork's path steps can be woven in right after the step that precedes it.
+    //
+    // An export that already lists its path steps as top-level steps has had them added in
+    // document position above, so this sweep is a dedupe no-op. It remains as the catch-all
+    // for a fork whose originating step id does not resolve, so no path step is ever dropped
+    // from the lowering.
+
     /// <summary>
     /// Composes the linear step-NAME order, weaving each fork's parallel path steps INLINE right
     /// after the step the fork originates from (its wire <c>fromStepId</c>). This mirrors the
@@ -2006,8 +2042,6 @@ internal static class WireToModelBridge
         IReadOnlyList<StepModel> baseStepModels,
         IReadOnlyList<ForkModel> forkModels)
     {
-        // Map the wire step id a fork originates from to its ForkModel (same order as the wire fork
-        // points), so a fork's path steps can be woven in right after the step that precedes it.
         var forksByFromStepId = new Dictionary<string, ForkModel>(StringComparer.Ordinal);
         for (var i = 0; i < forkModels.Count && i < definition.ForkPoints.Count; i++)
         {
@@ -2046,10 +2080,6 @@ internal static class WireToModelBridge
             }
         }
 
-        // An export that already lists its path steps as top-level steps has had them added in
-        // document position above, so this sweep is a dedupe no-op. It remains as the catch-all
-        // for a fork whose originating step id does not resolve, so no path step is ever dropped
-        // from the lowering.
         foreach (var fork in forkModels)
         {
             foreach (var path in fork.Paths)
@@ -2063,6 +2093,15 @@ internal static class WireToModelBridge
 
         return stepNames;
     }
+
+    // Map the wire step id a fork originates from to its ForkModel (same order as the wire fork
+    // points), so a fork's path step models can be woven in right after the step that precedes it.
+    //
+    // In local function AddModel:
+    // StepModel is occurrence-scoped. The same CLR step type may legally appear
+    // more than once when each occurrence has a distinct instance name (and, for
+    // #167, a distinct action contract). Match the C# extractor's PhaseName
+    // deduplication; deduplicating by StepName silently discarded later occurrences.
 
     /// <summary>
     /// Composes the step MODEL list, weaving each fork's parallel path step models INLINE right
@@ -2078,8 +2117,6 @@ internal static class WireToModelBridge
         IReadOnlyList<StepModel> baseStepModels,
         IReadOnlyList<ForkModel> forkModels)
     {
-        // Map the wire step id a fork originates from to its ForkModel (same order as the wire fork
-        // points), so a fork's path step models can be woven in right after the step that precedes it.
         var forksByFromStepId = new Dictionary<string, ForkModel>(StringComparer.Ordinal);
         for (var i = 0; i < forkModels.Count && i < definition.ForkPoints.Count; i++)
         {
@@ -2095,10 +2132,6 @@ internal static class WireToModelBridge
 
         void AddModel(StepModel step)
         {
-            // StepModel is occurrence-scoped. The same CLR step type may legally appear
-            // more than once when each occurrence has a distinct instance name (and, for
-            // #167, a distinct action contract). Match the C# extractor's PhaseName
-            // deduplication; deduplicating by StepName silently discarded later occurrences.
             if (existing.Add(step.PhaseName))
             {
                 stepModels.Add(step);

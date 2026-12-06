@@ -19,13 +19,18 @@ public class SagaEmitterValidationTests
     // A. Step Validation Guard Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates validation guard code for steps with validation.
     /// </summary>
     [Test]
     public async Task Emit_StepWithValidation_GeneratesValidationGuard()
     {
-        // Arrange
         var stepModel = new StepModel(
             StepName: "ValidateInput",
             StepTypeName: "TestNamespace.ValidateInput",
@@ -34,13 +39,17 @@ public class SagaEmitterValidationTests
 
         var model = CreateModelWithSteps([stepModel]);
 
-        // Act
         var result = SagaEmitter.Emit(model);
 
-        // Assert
         await Assert.That(result).Contains("// Validation guard");
         await Assert.That(result).Contains("State.Input != null");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Handler now includes ILogger method injection
 
     /// <summary>
     /// Verifies that Emit generates yield-based handler for validated steps.
@@ -48,7 +57,6 @@ public class SagaEmitterValidationTests
     [Test]
     public async Task Emit_StepWithValidation_GeneratesYieldBasedHandler()
     {
-        // Arrange
         var stepModel = new StepModel(
             StepName: "ValidateInput",
             StepTypeName: "TestNamespace.ValidateInput",
@@ -57,15 +65,19 @@ public class SagaEmitterValidationTests
 
         var model = CreateModelWithSteps([stepModel]);
 
-        // Act
         var result = SagaEmitter.Emit(model);
 
-        // Assert - Handler now includes ILogger method injection
         await Assert.That(result).Contains("IEnumerable<object> Handle(");
         await Assert.That(result).Contains("StartValidateInputCommand command,");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
         await Assert.That(result).Contains("yield return");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit generates ValidationFailed event with correct workflow name.
@@ -73,7 +85,6 @@ public class SagaEmitterValidationTests
     [Test]
     public async Task Emit_StepWithValidation_GeneratesValidationFailedEvent()
     {
-        // Arrange
         var stepModel = new StepModel(
             StepName: "ValidateInput",
             StepTypeName: "TestNamespace.ValidateInput",
@@ -82,14 +93,18 @@ public class SagaEmitterValidationTests
 
         var model = CreateModelWithSteps([stepModel]);
 
-        // Act
         var result = SagaEmitter.Emit(model);
 
-        // Assert
         await Assert.That(result).Contains("TestWorkflowValidationFailed");
         await Assert.That(result).Contains("\"ValidateInput\"");
         await Assert.That(result).Contains("\"State is invalid\"");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit sets ValidationFailed phase when guard fails.
@@ -97,7 +112,6 @@ public class SagaEmitterValidationTests
     [Test]
     public async Task Emit_StepWithValidation_SetsValidationFailedPhase()
     {
-        // Arrange
         var stepModel = new StepModel(
             StepName: "ValidateInput",
             StepTypeName: "TestNamespace.ValidateInput",
@@ -106,10 +120,8 @@ public class SagaEmitterValidationTests
 
         var model = CreateModelWithSteps([stepModel]);
 
-        // Act
         var result = SagaEmitter.Emit(model);
 
-        // Assert
         await Assert.That(result).Contains("Phase = TestWorkflowPhase.ValidationFailed;");
     }
 
@@ -117,28 +129,37 @@ public class SagaEmitterValidationTests
     // B. Steps Without Validation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Standard handler now includes ILogger method injection
+
     /// <summary>
     /// Verifies that Emit generates standard handler for steps without validation.
     /// </summary>
     [Test]
     public async Task Emit_StepWithoutValidation_GeneratesStandardHandler()
     {
-        // Arrange
         var stepModel = new StepModel(
             StepName: "ProcessData",
             StepTypeName: "TestNamespace.ProcessData");
 
         var model = CreateModelWithSteps([stepModel]);
 
-        // Act
         var result = SagaEmitter.Emit(model);
 
-        // Assert - Standard handler now includes ILogger method injection
         await Assert.That(result).Contains("ExecuteProcessDataWorkerCommand? Handle(");
         await Assert.That(result).Contains("StartProcessDataCommand command,");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
         await Assert.That(result).DoesNotContain("// Validation guard");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should not crash and should generate standard handler with ILogger
 
     /// <summary>
     /// Verifies that Emit handles null Steps collection gracefully.
@@ -146,7 +167,6 @@ public class SagaEmitterValidationTests
     [Test]
     public async Task Emit_NullStepsCollection_GeneratesStandardHandlers()
     {
-        // Arrange
         var model = new WorkflowModel(
             WorkflowName: "test-workflow",
             PascalName: "TestWorkflow",
@@ -155,10 +175,8 @@ public class SagaEmitterValidationTests
             StateTypeName: "TestState",
             Steps: null);
 
-        // Act
         var result = SagaEmitter.Emit(model);
 
-        // Assert - Should not crash and should generate standard handler with ILogger
         await Assert.That(result).Contains("ExecuteProcessStepWorkerCommand? Handle(");
         await Assert.That(result).Contains("StartProcessStepCommand command,");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
@@ -168,13 +186,18 @@ public class SagaEmitterValidationTests
     // C. State Parameter Replacement Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - "state." should be replaced with "State."
+
     /// <summary>
     /// Verifies that validation predicate replaces state parameter with State property.
     /// </summary>
     [Test]
     public async Task Emit_ValidationPredicate_ReplacesStateParameter()
     {
-        // Arrange
         var stepModel = new StepModel(
             StepName: "CheckInput",
             StepTypeName: "TestNamespace.CheckInput",
@@ -183,13 +206,17 @@ public class SagaEmitterValidationTests
 
         var model = CreateModelWithSteps([stepModel]);
 
-        // Act
         var result = SagaEmitter.Emit(model);
 
-        // Assert - "state." should be replaced with "State."
         await Assert.That(result).Contains("State.Items.Count > 0");
         await Assert.That(result).DoesNotContain("state.Items");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that complex predicates with multiple state references are handled.
@@ -197,7 +224,6 @@ public class SagaEmitterValidationTests
     [Test]
     public async Task Emit_ComplexPredicate_ReplacesAllStateReferences()
     {
-        // Arrange
         var stepModel = new StepModel(
             StepName: "Validate",
             StepTypeName: "TestNamespace.Validate",
@@ -206,10 +232,8 @@ public class SagaEmitterValidationTests
 
         var model = CreateModelWithSteps([stepModel]);
 
-        // Act
         var result = SagaEmitter.Emit(model);
 
-        // Assert
         await Assert.That(result).Contains("State.A != null && State.B > 0");
     }
 
@@ -217,13 +241,20 @@ public class SagaEmitterValidationTests
     // D. Mixed Step Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - ValidateInput uses yield-based handler with ILogger injection
+    //
+    // Assert - Process uses standard handler with ILogger injection
+
     /// <summary>
     /// Verifies that Emit handles mix of validated and non-validated steps.
     /// </summary>
     [Test]
     public async Task Emit_MixedSteps_GeneratesCorrectHandlersForEach()
     {
-        // Arrange
         var validatedStep = new StepModel(
             StepName: "ValidateInput",
             StepTypeName: "TestNamespace.ValidateInput",
@@ -242,15 +273,12 @@ public class SagaEmitterValidationTests
             StateTypeName: "TestState",
             Steps: [validatedStep, normalStep]);
 
-        // Act
         var result = SagaEmitter.Emit(model);
 
-        // Assert - ValidateInput uses yield-based handler with ILogger injection
         await Assert.That(result).Contains("IEnumerable<object> Handle(");
         await Assert.That(result).Contains("StartValidateInputCommand command,");
         await Assert.That(result).Contains("ILogger<MixedWorkflowSaga> logger)");
 
-        // Assert - Process uses standard handler with ILogger injection
         await Assert.That(result).Contains("ExecuteProcessWorkerCommand? Handle(");
         await Assert.That(result).Contains("StartProcessCommand command,");
     }

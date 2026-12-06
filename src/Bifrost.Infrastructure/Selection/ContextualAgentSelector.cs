@@ -68,6 +68,18 @@ public sealed class ContextualAgentSelector : IAgentSelector
         _random = randomSeed.HasValue ? new Random(randomSeed.Value) : new Random();
     }
 
+    // 1. Extract features using the feature extractor
+    //
+    // 2. Get available agents (exclude any excluded)
+    //
+    // 3. Sample from Beta posteriors for each candidate
+    //
+    // Use existing belief if found with observations, otherwise create prior using factory
+    //
+    // Ensure we have a selection (candidates was verified non-empty above)
+    //
+    // 4. Compute confidence based on observation count
+
     /// <inheritdoc/>
     public async Task<Result<AgentSelection>> SelectAgentAsync(
         AgentSelectionContext context,
@@ -75,11 +87,9 @@ public sealed class ContextualAgentSelector : IAgentSelector
     {
         ArgumentNullException.ThrowIfNull(context, nameof(context));
 
-        // 1. Extract features using the feature extractor
         var features = _featureExtractor.ExtractFeatures(context);
         var categoryName = features.Category.ToString();
 
-        // 2. Get available agents (exclude any excluded)
         var candidates = context.AvailableAgents
             .Except(context.ExcludedAgents ?? [])
             .ToList();
@@ -92,7 +102,6 @@ public sealed class ContextualAgentSelector : IAgentSelector
                 "No available agents after applying exclusions"));
         }
 
-        // 3. Sample from Beta posteriors for each candidate
         string? bestAgentId = null;
         var bestTheta = double.MinValue;
         AgentBelief? bestBelief = null;
@@ -101,7 +110,6 @@ public sealed class ContextualAgentSelector : IAgentSelector
         {
             var beliefResult = await _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
 
-            // Use existing belief if found with observations, otherwise create prior using factory
             AgentBelief belief;
             if (beliefResult.IsSuccess && beliefResult.Value.ObservationCount > 0)
             {
@@ -122,11 +130,9 @@ public sealed class ContextualAgentSelector : IAgentSelector
             }
         }
 
-        // Ensure we have a selection (candidates was verified non-empty above)
         bestAgentId ??= candidates[0];
         bestBelief ??= _priorFactory.CreatePrior(bestAgentId, features);
 
-        // 4. Compute confidence based on observation count
         var confidence = Math.Min(1.0, bestBelief.ObservationCount / 20.0);
 
         return Result<AgentSelection>.Success(new AgentSelection
@@ -139,6 +145,12 @@ public sealed class ContextualAgentSelector : IAgentSelector
         });
     }
 
+    // Get existing belief or create default prior
+    //
+    // Apply outcome with partial credit support
+    //
+    // Save the updated belief
+
     /// <inheritdoc/>
     public async Task<Result<Unit>> RecordOutcomeAsync(
         string agentId,
@@ -150,19 +162,18 @@ public sealed class ContextualAgentSelector : IAgentSelector
         ArgumentNullException.ThrowIfNull(taskCategory, nameof(taskCategory));
         ArgumentNullException.ThrowIfNull(outcome, nameof(outcome));
 
-        // Get existing belief or create default prior
         var beliefResult = await _beliefStore.GetBeliefAsync(agentId, taskCategory, cancellationToken);
 
         var belief = beliefResult.IsSuccess
             ? beliefResult.Value
             : AgentBelief.CreatePrior(agentId, taskCategory);
 
-        // Apply outcome with partial credit support
         var updatedBelief = belief.WithOutcome(outcome);
 
-        // Save the updated belief
         return await _beliefStore.SaveBeliefAsync(updatedBelief, cancellationToken);
     }
+
+    // Handle edge case where both are very small
 
     /// <summary>
     /// Samples from a Beta(alpha, beta) distribution using the gamma distribution method.
@@ -179,7 +190,6 @@ public sealed class ContextualAgentSelector : IAgentSelector
         var x = SampleGamma(alpha);
         var y = SampleGamma(beta);
 
-        // Handle edge case where both are very small
         if (x + y < double.Epsilon)
         {
             return 0.5;
@@ -187,6 +197,8 @@ public sealed class ContextualAgentSelector : IAgentSelector
 
         return x / (x + y);
     }
+
+    // For shape less than 1, boost once: shape + 1 is >= 1, so no further boosting is needed
 
     /// <summary>
     /// Samples from a Gamma(shape) distribution with scale=1 using Marsaglia and Tsang's method.
@@ -211,7 +223,6 @@ public sealed class ContextualAgentSelector : IAgentSelector
                 "Belief parameters must be finite and positive.");
         }
 
-        // For shape less than 1, boost once: shape + 1 is >= 1, so no further boosting is needed
         if (shape < 1)
         {
             return SampleGammaMarsagliaTsang(shape + 1) * Math.Pow(_random.NextDouble(), 1.0 / shape);
@@ -219,6 +230,10 @@ public sealed class ContextualAgentSelector : IAgentSelector
 
         return SampleGammaMarsagliaTsang(shape);
     }
+
+    // Quick acceptance check
+    //
+    // Full acceptance check
 
     /// <summary>
     /// Samples from a Gamma(shape) distribution with scale=1 using Marsaglia and Tsang's method.
@@ -245,13 +260,11 @@ public sealed class ContextualAgentSelector : IAgentSelector
             v = v * v * v;
             var u = _random.NextDouble();
 
-            // Quick acceptance check
             if (u < 1.0 - (0.0331 * x * x * x * x))
             {
                 return d * v;
             }
 
-            // Full acceptance check
             if (Math.Log(u) < (0.5 * x * x) + (d * (1.0 - v + Math.Log(v))))
             {
                 return d * v;
@@ -259,13 +272,15 @@ public sealed class ContextualAgentSelector : IAgentSelector
         }
     }
 
+    // Avoid log(0)
+
     /// <summary>
     /// Samples from a standard normal distribution using Box-Muller transform.
     /// </summary>
     /// <returns>A sample from N(0, 1).</returns>
     private double SampleStandardNormal()
     {
-        var u1 = 1.0 - _random.NextDouble(); // Avoid log(0)
+        var u1 = 1.0 - _random.NextDouble();
         var u2 = 1.0 - _random.NextDouble();
         return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(2.0 * Math.PI * u2);
     }

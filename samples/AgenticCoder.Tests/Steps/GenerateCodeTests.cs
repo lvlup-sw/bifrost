@@ -18,13 +18,18 @@ namespace AgenticCoder.Tests.Steps;
 [Property("Category", "Unit")]
 public class GenerateCodeTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that GenerateCode creates a code attempt.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_CreatesCodeAttempt()
     {
-        // Arrange
         var generator = Substitute.For<ICodeGenerator>();
         generator.GenerateCodeAsync(
             Arg.Any<string>(),
@@ -43,13 +48,17 @@ public class GenerateCodeTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(GenerateCode), "Generating");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.Attempts).HasCount().EqualTo(1);
         await Assert.That(result.UpdatedState.Attempts[0].Code).Contains("public void Test()");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GenerateCode increments attempt count.
@@ -57,7 +66,6 @@ public class GenerateCodeTests
     [Test]
     public async Task ExecuteAsync_IncrementsAttemptCount()
     {
-        // Arrange
         var generator = Substitute.For<ICodeGenerator>();
         generator.GenerateCodeAsync(
             Arg.Any<string>(),
@@ -77,12 +85,16 @@ public class GenerateCodeTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(GenerateCode), "Generating");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.AttemptCount).IsEqualTo(2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - verify generator was called with previous attempt and feedback
 
     /// <summary>
     /// Verifies that GenerateCode passes feedback from failed tests.
@@ -90,7 +102,6 @@ public class GenerateCodeTests
     [Test]
     public async Task ExecuteAsync_WithFailedTests_PassesFeedback()
     {
-        // Arrange
         var generator = Substitute.For<ICodeGenerator>();
         generator.GenerateCodeAsync(
             Arg.Any<string>(),
@@ -112,10 +123,8 @@ public class GenerateCodeTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(GenerateCode), "Generating");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert - verify generator was called with previous attempt and feedback
         await generator.Received(1).GenerateCodeAsync(
             Arg.Any<string>(),
             Arg.Any<string>(),

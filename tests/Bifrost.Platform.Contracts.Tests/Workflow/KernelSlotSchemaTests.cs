@@ -138,6 +138,17 @@ public sealed class KernelSlotSchemaTests
         }
     }
 
+    // Both are REQUIRED: a lattice missing either half decides nothing.
+    //
+    // A coordinate is an ORDERED ARRAY of pairs, never a map. A JSON object has
+    // no canonical member order, so a map lets two producers emit two different
+    // contentHash values for one definition — and #204 compares those digests.
+    //
+    // The asymmetry is deliberate. A REQUIREMENT that demands nothing is spelled
+    // by omitting the optional `authority` field, so an empty array would be a
+    // second spelling of one fact. A DESCRIPTOR sitting at the bottom of every
+    // axis is meaningful, so its list is legitimately empty.
+
     /// <summary>
     /// The authority lattice crosses the wire. Before 0.13.0 only the
     /// <c>x-strategos-authority</c> NAME string did, so a consumer holding two
@@ -154,16 +165,12 @@ public sealed class KernelSlotSchemaTests
         await Assert.That(RefName(properties.GetProperty("authorities").GetProperty("items")))
             .IsEqualTo("AuthorityDescriptorV1");
 
-        // Both are REQUIRED: a lattice missing either half decides nothing.
         var required = RequiredNames(lattice);
         await Assert.That(required).Contains("axes")
             .Because("a lattice with no axes has no order to read.");
         await Assert.That(required).Contains("authorities")
             .Because("a lattice with no authorities places nothing in the order.");
 
-        // A coordinate is an ORDERED ARRAY of pairs, never a map. A JSON object has
-        // no canonical member order, so a map lets two producers emit two different
-        // contentHash values for one definition — and #204 compares those digests.
         var requirement = await LoadAsync("AuthorityRequirementV1");
         var coordinates = requirement.GetProperty("properties").GetProperty("coordinates");
         await Assert.That(coordinates.GetProperty("type").GetString()).IsEqualTo("array")
@@ -172,10 +179,6 @@ public sealed class KernelSlotSchemaTests
             .IsEqualTo("AuthorityCoordinateV1")
             .Because("coordinate items must be the shared axis/level pair model.");
 
-        // The asymmetry is deliberate. A REQUIREMENT that demands nothing is spelled
-        // by omitting the optional `authority` field, so an empty array would be a
-        // second spelling of one fact. A DESCRIPTOR sitting at the bottom of every
-        // axis is meaningful, so its list is legitimately empty.
         await Assert.That(coordinates.GetProperty("minItems").GetInt32()).IsEqualTo(1)
             .Because("an empty requirement coordinate duplicates an omitted authority field.");
         var descriptor = await LoadAsync("AuthorityDescriptorV1");
@@ -189,6 +192,8 @@ public sealed class KernelSlotSchemaTests
             .Because("levels are an ORDERED array (weakest to strongest), never a set — "
                 + "the order is the total order the dominance test reads.");
     }
+
+    // INV-8 / LB-2: no CLR handle is projected, under any name.
 
     /// <summary>
     /// The action contract as a document, carrying the action calculus's own
@@ -214,13 +219,15 @@ public sealed class KernelSlotSchemaTests
         await Assert.That(properties.GetProperty("idempotent").GetProperty("type").GetString())
             .IsEqualTo("boolean");
 
-        // INV-8 / LB-2: no CLR handle is projected, under any name.
         foreach (var forbidden in new[] { "acceptsType", "returnsType", "clrType" })
         {
             await Assert.That(properties.TryGetProperty(forbidden, out _)).IsFalse()
                 .Because($"`{forbidden}` would put a CLR type handle on a language-neutral wire.");
         }
     }
+
+    // schemaVersion is a pinned const, matching the WorkflowDefinitionV1 posture:
+    // an unknown version must be a rejection, not a best-effort parse.
 
     /// <summary>
     /// The #204 manifest root. Frozen here so #204 is emission, consumption and
@@ -232,8 +239,6 @@ public sealed class KernelSlotSchemaTests
         var catalog = await LoadAsync("ProofCatalogV1");
         var properties = catalog.GetProperty("properties");
 
-        // schemaVersion is a pinned const, matching the WorkflowDefinitionV1 posture:
-        // an unknown version must be a rejection, not a best-effort parse.
         var schemaVersion = properties.GetProperty("schemaVersion");
         await Assert.That(schemaVersion.TryGetProperty("const", out var pinned)).IsTrue()
             .Because("an unpinned schemaVersion cannot fail closed on an unknown manifest.");

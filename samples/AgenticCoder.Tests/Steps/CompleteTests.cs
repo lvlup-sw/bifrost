@@ -16,13 +16,18 @@ namespace AgenticCoder.Tests.Steps;
 [Property("Category", "Unit")]
 public class CompleteTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Complete returns the final state unchanged.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_ReturnsFinalState()
     {
-        // Arrange
         var step = new Complete();
         var state = new CoderState
         {
@@ -33,10 +38,8 @@ public class CompleteTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(Complete), "Completing");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState).IsNotNull();
         await Assert.That(result.UpdatedState.TaskDescription).IsEqualTo("Test task");
         await Assert.That(result.UpdatedState.HumanApproved).IsTrue();

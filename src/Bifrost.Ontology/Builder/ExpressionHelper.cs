@@ -23,22 +23,22 @@ internal static class ExpressionHelper
         };
     }
 
+    // Strip the parameter prefix (e.g., "p." or "p => p.")
     public static string ExtractPredicateString<T>(Expression<Func<T, bool>> predicate)
     {
         var body = predicate.Body.ToString();
 
-        // Strip the parameter prefix (e.g., "p." or "p => p.")
         var paramName = predicate.Parameters[0].Name ?? "p";
         body = body.Replace($"{paramName}.", string.Empty);
 
         return body;
     }
 
+    // Method group expressions compile to a unary Convert wrapping a CreateDelegate call:
+    //   Convert(MethodInfo.CreateDelegate(DelegateType, target), Delegate)
+    // The MethodInfo is the Object of the MethodCallExpression.
     public static string ExtractMethodName<TTool>(Expression<Func<TTool, Delegate>> methodSelector)
     {
-        // Method group expressions compile to a unary Convert wrapping a CreateDelegate call:
-        //   Convert(MethodInfo.CreateDelegate(DelegateType, target), Delegate)
-        // The MethodInfo is the Object of the MethodCallExpression.
         if (methodSelector.Body is UnaryExpression { Operand: MethodCallExpression methodCall }
             && methodCall.Object is ConstantExpression { Value: MethodInfo mi })
         {

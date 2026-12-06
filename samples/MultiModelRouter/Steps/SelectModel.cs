@@ -56,6 +56,10 @@ public sealed class SelectModel : IWorkflowStep<RouterState>
         _confidenceThreshold = confidenceThreshold;
     }
 
+    // Fallback to expensive model on selection failure
+    //
+    // If confidence is too low, fall back to expensive model
+
     /// <inheritdoc/>
     public async Task<StepResult<RouterState>> ExecuteAsync(
         RouterState state,
@@ -82,7 +86,6 @@ public sealed class SelectModel : IWorkflowStep<RouterState>
 
         if (!selectionResult.IsSuccess)
         {
-            // Fallback to expensive model on selection failure
             var fallbackState = state with
             {
                 SelectedModel = FallbackModel,
@@ -94,7 +97,6 @@ public sealed class SelectModel : IWorkflowStep<RouterState>
         var selection = selectionResult.Value;
         var confidence = (decimal)selection.SelectionConfidence;
 
-        // If confidence is too low, fall back to expensive model
         if (confidence < _confidenceThreshold)
         {
             var fallbackState = state with

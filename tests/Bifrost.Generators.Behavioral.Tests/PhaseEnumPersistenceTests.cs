@@ -86,6 +86,12 @@ public sealed class PhaseEnumPersistenceTests
         NotStarted,
     }
 
+    // Arrange
+    //
+    // Act - read the stored document, NOT a deserialized saga
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the raw persisted saga document stores its phase as the enum member's NAME.
     /// </summary>
@@ -93,18 +99,24 @@ public sealed class PhaseEnumPersistenceTests
     [Test]
     public async Task PersistedSaga_PhaseColumn_StoresEnumName()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         await this.PersistSagaAsync(workflowId, TerminalBranchPhase.ShipApprovedOrder);
 
-        // Act - read the stored document, NOT a deserialized saga
         var (jsonType, storedPhase) = await this.ReadRawPhaseAsync(workflowId);
 
-        // Assert
         await Assert.That(jsonType).IsEqualTo("string")
             .Because("a phase stored as a number denotes its position, and a reorder moves positions.");
         await Assert.That(storedPhase).IsEqualTo(nameof(TerminalBranchPhase.ShipApprovedOrder));
     }
+
+    // Arrange - the member whose position moved most between the two orders
+    //
+    // Act - write the document as the PRE-reorder build's enum would have written it, then
+    // load it back through the store that now carries the reordered enum.
+    //
+    // Assert
+    //
+    // Assert - and it is genuinely NOT reading the old position, which now names another member
 
     /// <summary>
     /// Verifies that a saga document written while the phase enum was in its previous member order
@@ -114,7 +126,6 @@ public sealed class PhaseEnumPersistenceTests
     [Test]
     public async Task PersistedSaga_WrittenBeforeReorder_LoadsAfterReorder()
     {
-        // Arrange - the member whose position moved most between the two orders
         const TerminalBranchPhase phase = TerminalBranchPhase.RejectOrder;
         const PreReorderTerminalBranchPhase phaseBeforeReorder = PreReorderTerminalBranchPhase.RejectOrder;
 
@@ -123,20 +134,22 @@ public sealed class PhaseEnumPersistenceTests
 
         var workflowId = Guid.NewGuid();
 
-        // Act - write the document as the PRE-reorder build's enum would have written it, then
-        // load it back through the store that now carries the reordered enum.
         await this.PersistPreReorderSagaAsync(workflowId, phaseBeforeReorder);
         var reloaded = await this.LoadSagaAsync(workflowId);
 
-        // Assert
         await Assert.That(reloaded).IsNotNull()
             .Because("a document written by the previous build must still be loadable.");
         await Assert.That(reloaded!.Phase).IsEqualTo(phase)
             .Because("the phase is stored by name, so the member's new position cannot change what it denotes.");
 
-        // Assert - and it is genuinely NOT reading the old position, which now names another member
         await Assert.That(reloaded.Phase).IsNotEqualTo((TerminalBranchPhase)(int)phaseBeforeReorder);
     }
+
+    // Arrange
+    //
+    // Act - the position the pre-reorder enum gave this member, written as a bare JSON number
+    //
+    // Assert - the position now denotes a different member entirely
 
     /// <summary>
     /// Verifies the counterfactual that makes the name representation load-bearing: the SAME
@@ -150,11 +163,9 @@ public sealed class PhaseEnumPersistenceTests
     [Test]
     public async Task PersistedSaga_WrittenPositionally_LoadsTheWrongPhaseAfterReorder()
     {
-        // Arrange
         const PreReorderTerminalBranchPhase phaseBeforeReorder = PreReorderTerminalBranchPhase.RejectOrder;
         var workflowId = Guid.NewGuid();
 
-        // Act - the position the pre-reorder enum gave this member, written as a bare JSON number
         await this.PersistSagaAsync(workflowId, TerminalBranchPhase.NotStarted);
         await this.OverwriteStoredPhaseAsync(
             workflowId,
@@ -162,7 +173,6 @@ public sealed class PhaseEnumPersistenceTests
 
         var reloaded = await this.LoadSagaAsync(workflowId);
 
-        // Assert - the position now denotes a different member entirely
         await Assert.That(reloaded).IsNotNull();
         await Assert.That(reloaded!.Phase).IsEqualTo(TerminalBranchPhase.ProcessApprovedOrder);
         await Assert.That(reloaded.Phase).IsNotEqualTo(TerminalBranchPhase.RejectOrder)
@@ -191,6 +201,10 @@ public sealed class PhaseEnumPersistenceTests
         await session.SaveChangesAsync(CancellationToken.None);
     }
 
+    // Persist through the current enum first so Marten owns the row's shape, then overwrite the
+    // phase with what the pre-reorder build serialized for the same member. Hand-writing the
+    // whole row would sidestep the store's own document format and prove nothing about it.
+
     /// <summary>
     /// Writes a saga document the way the build that preceded the phase reorder would have written
     /// it: the same store, the same serializer, but the phase named by the OLD enum.
@@ -200,9 +214,6 @@ public sealed class PhaseEnumPersistenceTests
     /// <returns>A task that completes when the row is written.</returns>
     private async Task PersistPreReorderSagaAsync(Guid workflowId, PreReorderTerminalBranchPhase phase)
     {
-        // Persist through the current enum first so Marten owns the row's shape, then overwrite the
-        // phase with what the pre-reorder build serialized for the same member. Hand-writing the
-        // whole row would sidestep the store's own document format and prove nothing about it.
         await this.PersistSagaAsync(workflowId, TerminalBranchPhase.NotStarted);
 
         var store = this.host.Services.GetRequiredService<IDocumentStore>();

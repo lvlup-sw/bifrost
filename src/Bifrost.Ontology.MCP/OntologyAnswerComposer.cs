@@ -43,6 +43,16 @@ public sealed class OntologyAnswerComposer
         _auditSink = auditSink;
     }
 
+    // Retrieval decided the null: nothing matched ⇒ abstain, surfacing the nearest
+    // records so the caller sees what was searched (never a hidden result set).
+    //
+    // DR-17 (emission half): every abstention this chokepoint produces is audited.
+    // The record carries only the COUNT of nearest records — never their monikers —
+    // so a record identity cannot be exfiltrated through the audit stream.
+    //
+    // Matched records present ⇒ cite them. The Answer constructor re-asserts the
+    // non-empty invariant — a free-text uncited answer is unrepresentable.
+
     /// <summary>
     /// Decides <see cref="Answer"/> vs <see cref="NoAnswerRecorded"/> from a retrieval
     /// outcome. The null is decided by the RETRIEVAL layer by construction:
@@ -69,22 +79,15 @@ public sealed class OntologyAnswerComposer
         ArgumentNullException.ThrowIfNull(nearestRecords);
         ArgumentNullException.ThrowIfNull(meta);
 
-        // Retrieval decided the null: nothing matched ⇒ abstain, surfacing the nearest
-        // records so the caller sees what was searched (never a hidden result set).
         if (matchedRecords.Count == 0)
         {
             var abstention = new NoAnswerRecorded(nearestRecords, meta);
 
-            // DR-17 (emission half): every abstention this chokepoint produces is audited.
-            // The record carries only the COUNT of nearest records — never their monikers —
-            // so a record identity cannot be exfiltrated through the audit stream.
             _auditSink.RecordAbstention(new OntologyAbstainedRecord(nearestRecords.Count));
 
             return abstention;
         }
 
-        // Matched records present ⇒ cite them. The Answer constructor re-asserts the
-        // non-empty invariant — a free-text uncited answer is unrepresentable.
         return new Answer(content, matchedRecords, meta);
     }
 

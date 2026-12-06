@@ -18,25 +18,31 @@ public class BranchModelTests
     // A. BranchCaseModel Constructor Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that BranchCaseModel can be created with valid parameters.
     /// </summary>
     [Test]
     public async Task BranchCaseModel_Constructor_WithValidParameters_CreatesModel()
     {
-        // Arrange & Act
         var model = new BranchCaseModel(
             CaseValueLiteral: "OrderStatus.Approved",
             BranchPathPrefix: "Approved",
             StepNames: ["ProcessPayment", "ShipOrder"],
             IsTerminal: false);
 
-        // Assert
         await Assert.That(model.CaseValueLiteral).IsEqualTo("OrderStatus.Approved");
         await Assert.That(model.BranchPathPrefix).IsEqualTo("Approved");
         await Assert.That(model.StepNames).HasCount().EqualTo(2);
         await Assert.That(model.IsTerminal).IsFalse();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that terminal BranchCaseModel has IsTerminal set to true.
@@ -44,16 +50,18 @@ public class BranchModelTests
     [Test]
     public async Task BranchCaseModel_Constructor_TerminalCase_SetsIsTerminal()
     {
-        // Arrange & Act
         var model = new BranchCaseModel(
             CaseValueLiteral: "OrderStatus.Rejected",
             BranchPathPrefix: "Rejected",
             StepNames: ["NotifyRejection"],
             IsTerminal: true);
 
-        // Assert
         await Assert.That(model.IsTerminal).IsTrue();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that BranchCaseModel supports string discriminator values.
@@ -61,16 +69,18 @@ public class BranchModelTests
     [Test]
     public async Task BranchCaseModel_Constructor_StringDiscriminator_CapturesLiteral()
     {
-        // Arrange & Act
         var model = new BranchCaseModel(
             CaseValueLiteral: "\"premium\"",
             BranchPathPrefix: "Premium",
             StepNames: ["ApplyPremiumDiscount"],
             IsTerminal: false);
 
-        // Assert
         await Assert.That(model.CaseValueLiteral).IsEqualTo("\"premium\"");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that BranchCaseModel supports integer discriminator values.
@@ -78,16 +88,18 @@ public class BranchModelTests
     [Test]
     public async Task BranchCaseModel_Constructor_IntDiscriminator_CapturesLiteral()
     {
-        // Arrange & Act
         var model = new BranchCaseModel(
             CaseValueLiteral: "1",
             BranchPathPrefix: "Priority1",
             StepNames: ["ProcessUrgent"],
             IsTerminal: false);
 
-        // Assert
         await Assert.That(model.CaseValueLiteral).IsEqualTo("1");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that BranchCaseModel supports boolean discriminator values.
@@ -95,14 +107,12 @@ public class BranchModelTests
     [Test]
     public async Task BranchCaseModel_Constructor_BoolDiscriminator_CapturesLiteral()
     {
-        // Arrange & Act
         var model = new BranchCaseModel(
             CaseValueLiteral: "true",
             BranchPathPrefix: "Enabled",
             StepNames: ["ProcessEnabled"],
             IsTerminal: false);
 
-        // Assert
         await Assert.That(model.CaseValueLiteral).IsEqualTo("true");
     }
 
@@ -110,22 +120,28 @@ public class BranchModelTests
     // B. BranchCaseModel Computed Properties Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that FirstStepName returns the first step in the branch path.
     /// </summary>
     [Test]
     public async Task BranchCaseModel_FirstStepName_ReturnsFirstStep()
     {
-        // Arrange
         var model = new BranchCaseModel(
             CaseValueLiteral: "OrderStatus.Approved",
             BranchPathPrefix: "Approved",
             StepNames: ["ProcessPayment", "ShipOrder", "Complete"],
             IsTerminal: false);
 
-        // Act & Assert
         await Assert.That(model.FirstStepName).IsEqualTo("ProcessPayment");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that LastStepName returns the last step in the branch path.
@@ -133,16 +149,18 @@ public class BranchModelTests
     [Test]
     public async Task BranchCaseModel_LastStepName_ReturnsLastStep()
     {
-        // Arrange
         var model = new BranchCaseModel(
             CaseValueLiteral: "OrderStatus.Approved",
             BranchPathPrefix: "Approved",
             StepNames: ["ProcessPayment", "ShipOrder", "Complete"],
             IsTerminal: false);
 
-        // Act & Assert
         await Assert.That(model.LastStepName).IsEqualTo("Complete");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that FirstStepName equals LastStepName for single-step branches.
@@ -150,17 +168,19 @@ public class BranchModelTests
     [Test]
     public async Task BranchCaseModel_SingleStep_FirstAndLastAreEqual()
     {
-        // Arrange
         var model = new BranchCaseModel(
             CaseValueLiteral: "OrderStatus.Rejected",
             BranchPathPrefix: "Rejected",
             StepNames: ["NotifyRejection"],
             IsTerminal: true);
 
-        // Act & Assert
         await Assert.That(model.FirstStepName).IsEqualTo("NotifyRejection");
         await Assert.That(model.LastStepName).IsEqualTo("NotifyRejection");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that FirstStepName throws when StepNames is empty.
@@ -168,17 +188,19 @@ public class BranchModelTests
     [Test]
     public async Task BranchCaseModel_EmptyStepNames_FirstStepName_ThrowsInvalidOperationException()
     {
-        // Arrange
         var model = new BranchCaseModel(
             CaseValueLiteral: "OrderStatus.Approved",
             BranchPathPrefix: "Approved",
             StepNames: [],
             IsTerminal: false);
 
-        // Act & Assert
         await Assert.That(() => _ = model.FirstStepName)
             .Throws<InvalidOperationException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that LastStepName throws when StepNames is empty.
@@ -186,14 +208,12 @@ public class BranchModelTests
     [Test]
     public async Task BranchCaseModel_EmptyStepNames_LastStepName_ThrowsInvalidOperationException()
     {
-        // Arrange
         var model = new BranchCaseModel(
             CaseValueLiteral: "OrderStatus.Approved",
             BranchPathPrefix: "Approved",
             StepNames: [],
             IsTerminal: false);
 
-        // Act & Assert
         await Assert.That(() => _ = model.LastStepName)
             .Throws<InvalidOperationException>();
     }
@@ -202,20 +222,24 @@ public class BranchModelTests
     // C. BranchModel Constructor Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that BranchModel can be created with valid enum discriminator.
     /// </summary>
     [Test]
     public async Task BranchModel_Constructor_WithEnumDiscriminator_CreatesModel()
     {
-        // Arrange
         var cases = new List<BranchCaseModel>
         {
             new("OrderStatus.Approved", "Approved", ["ProcessPayment"], false),
             new("OrderStatus.Rejected", "Rejected", ["NotifyRejection"], true),
         };
 
-        // Act
         var model = new BranchModel(
             BranchId: "ProcessOrder-OrderStatus",
             PreviousStepName: "ValidateOrder",
@@ -226,7 +250,6 @@ public class BranchModelTests
             Cases: cases,
             RejoinStepName: "Complete");
 
-        // Assert
         await Assert.That(model.BranchId).IsEqualTo("ProcessOrder-OrderStatus");
         await Assert.That(model.PreviousStepName).IsEqualTo("ValidateOrder");
         await Assert.That(model.DiscriminatorPropertyPath).IsEqualTo("Status");
@@ -236,20 +259,24 @@ public class BranchModelTests
         await Assert.That(model.RejoinStepName).IsEqualTo("Complete");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that BranchModel supports string discriminator type.
     /// </summary>
     [Test]
     public async Task BranchModel_Constructor_WithStringDiscriminator_CreatesModel()
     {
-        // Arrange
         var cases = new List<BranchCaseModel>
         {
             new("\"premium\"", "Premium", ["ApplyPremiumDiscount"], false),
             new("\"standard\"", "Standard", ["ApplyStandardRate"], false),
         };
 
-        // Act
         var model = new BranchModel(
             BranchId: "ProcessOrder-CustomerType",
             PreviousStepName: "IdentifyCustomer",
@@ -260,10 +287,15 @@ public class BranchModelTests
             Cases: cases,
             RejoinStepName: "Checkout");
 
-        // Assert
         await Assert.That(model.DiscriminatorTypeName).IsEqualTo("string");
         await Assert.That(model.IsEnumDiscriminator).IsFalse();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that BranchModel supports nested property path discriminator.
@@ -271,14 +303,12 @@ public class BranchModelTests
     [Test]
     public async Task BranchModel_Constructor_WithNestedPropertyPath_CreatesModel()
     {
-        // Arrange
         var cases = new List<BranchCaseModel>
         {
             new("ShippingMethod.Express", "Express", ["ProcessExpress"], false),
             new("ShippingMethod.Standard", "Standard", ["ProcessStandard"], false),
         };
 
-        // Act
         var model = new BranchModel(
             BranchId: "ProcessOrder-ShippingMethod",
             PreviousStepName: "SelectShipping",
@@ -289,9 +319,14 @@ public class BranchModelTests
             Cases: cases,
             RejoinStepName: "Ship");
 
-        // Assert
         await Assert.That(model.DiscriminatorPropertyPath).IsEqualTo("Order.ShippingMethod");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that BranchModel with null RejoinStepName indicates no convergence.
@@ -299,14 +334,12 @@ public class BranchModelTests
     [Test]
     public async Task BranchModel_Constructor_WithNullRejoinStep_IsTerminalBranch()
     {
-        // Arrange
         var cases = new List<BranchCaseModel>
         {
             new("true", "Enabled", ["ProcessEnabled"], true),
             new("false", "Disabled", ["Skip"], true),
         };
 
-        // Act
         var model = new BranchModel(
             BranchId: "ProcessOrder-IsEnabled",
             PreviousStepName: "CheckEnabled",
@@ -317,7 +350,6 @@ public class BranchModelTests
             Cases: cases,
             RejoinStepName: null);
 
-        // Assert
         await Assert.That(model.RejoinStepName).IsNull();
     }
 
@@ -325,13 +357,16 @@ public class BranchModelTests
     // D. BranchModel Computed Properties Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that BranchHandlerMethodName is derived correctly from property path.
     /// </summary>
     [Test]
     public async Task BranchModel_BranchHandlerMethodName_ReturnsCorrectName()
     {
-        // Arrange
         var model = new BranchModel(
             BranchId: "ProcessOrder-OrderStatus",
             PreviousStepName: "ValidateOrder",
@@ -342,9 +377,12 @@ public class BranchModelTests
             Cases: [],
             RejoinStepName: "Complete");
 
-        // Act & Assert
         await Assert.That(model.BranchHandlerMethodName).IsEqualTo("RouteByStatus");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that BranchHandlerMethodName for nested path removes dots.
@@ -352,7 +390,6 @@ public class BranchModelTests
     [Test]
     public async Task BranchModel_BranchHandlerMethodName_NestedPath_RemovesDots()
     {
-        // Arrange
         var model = new BranchModel(
             BranchId: "ProcessOrder-OrderShippingMethod",
             PreviousStepName: "SelectShipping",
@@ -363,9 +400,12 @@ public class BranchModelTests
             Cases: [],
             RejoinStepName: "Ship");
 
-        // Act & Assert
         await Assert.That(model.BranchHandlerMethodName).IsEqualTo("RouteByOrderShippingMethod");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that HasRejoinPoint returns true when RejoinStepName is set.
@@ -373,7 +413,6 @@ public class BranchModelTests
     [Test]
     public async Task BranchModel_HasRejoinPoint_WhenRejoinStepSet_ReturnsTrue()
     {
-        // Arrange
         var model = new BranchModel(
             BranchId: "ProcessOrder-OrderStatus",
             PreviousStepName: "ValidateOrder",
@@ -384,9 +423,12 @@ public class BranchModelTests
             Cases: [],
             RejoinStepName: "Complete");
 
-        // Act & Assert
         await Assert.That(model.HasRejoinPoint).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that HasRejoinPoint returns false when RejoinStepName is null.
@@ -394,7 +436,6 @@ public class BranchModelTests
     [Test]
     public async Task BranchModel_HasRejoinPoint_WhenRejoinStepNull_ReturnsFalse()
     {
-        // Arrange
         var model = new BranchModel(
             BranchId: "ProcessOrder-IsEnabled",
             PreviousStepName: "CheckEnabled",
@@ -405,9 +446,12 @@ public class BranchModelTests
             Cases: [],
             RejoinStepName: null);
 
-        // Act & Assert
         await Assert.That(model.HasRejoinPoint).IsFalse();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that AllCasesTerminal returns true when all cases are terminal.
@@ -415,7 +459,6 @@ public class BranchModelTests
     [Test]
     public async Task BranchModel_AllCasesTerminal_WhenAllTerminal_ReturnsTrue()
     {
-        // Arrange
         var cases = new List<BranchCaseModel>
         {
             new("OrderStatus.Approved", "Approved", ["ProcessPayment"], true),
@@ -432,9 +475,12 @@ public class BranchModelTests
             Cases: cases,
             RejoinStepName: null);
 
-        // Act & Assert
         await Assert.That(model.AllCasesTerminal).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that AllCasesTerminal returns false when any case is non-terminal.
@@ -442,7 +488,6 @@ public class BranchModelTests
     [Test]
     public async Task BranchModel_AllCasesTerminal_WhenSomeNonTerminal_ReturnsFalse()
     {
-        // Arrange
         var cases = new List<BranchCaseModel>
         {
             new("OrderStatus.Approved", "Approved", ["ProcessPayment"], false),
@@ -459,13 +504,16 @@ public class BranchModelTests
             Cases: cases,
             RejoinStepName: "Complete");
 
-        // Act & Assert
         await Assert.That(model.AllCasesTerminal).IsFalse();
     }
 
     // =============================================================================
     // E. Record Equality Tests
     // =============================================================================
+
+    // Arrange - use same list instance for value equality
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that BranchCaseModel has value equality for primitive properties.
@@ -477,7 +525,6 @@ public class BranchModelTests
     [Test]
     public async Task BranchCaseModel_IsValueEqual()
     {
-        // Arrange - use same list instance for value equality
         IReadOnlyList<string> sharedSteps = ["ProcessPayment"];
 
         var model1 = new BranchCaseModel(
@@ -492,9 +539,12 @@ public class BranchModelTests
             StepNames: sharedSteps,
             IsTerminal: false);
 
-        // Assert
         await Assert.That(model1).IsEqualTo(model2);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that BranchModel is a record with value equality.
@@ -502,7 +552,6 @@ public class BranchModelTests
     [Test]
     public async Task BranchModel_IsValueEqual()
     {
-        // Arrange
         var cases = new List<BranchCaseModel>
         {
             new("OrderStatus.Approved", "Approved", ["ProcessPayment"], false),
@@ -528,9 +577,12 @@ public class BranchModelTests
             Cases: cases,
             RejoinStepName: "Complete");
 
-        // Assert
         await Assert.That(model1).IsEqualTo(model2);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that BranchModels with different values are not equal.
@@ -538,7 +590,6 @@ public class BranchModelTests
     [Test]
     public async Task BranchModel_DifferentValues_AreNotEqual()
     {
-        // Arrange
         var model1 = new BranchModel(
             BranchId: "ProcessOrder-OrderStatus",
             PreviousStepName: "ValidateOrder",
@@ -559,7 +610,6 @@ public class BranchModelTests
             Cases: [],
             RejoinStepName: "Ship");
 
-        // Assert
         await Assert.That(model1).IsNotEqualTo(model2);
     }
 }

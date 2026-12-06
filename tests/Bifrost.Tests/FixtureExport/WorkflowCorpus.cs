@@ -173,6 +173,17 @@ internal static class WorkflowCorpus
         }
     }
 
+    // Context-bearing (bucket b): a static-context approval — a lossy carrier the import rejects.
+    //
+    // Context-bearing (bucket b): renamed from the misleading "approval-plain" — it also carries
+    // .WithContext(...), so it is a context-bearing carrier, not a plain/context-free approval.
+    //
+    // Context-FREE (bucket a): no .WithContext / escalation / rejection, so nothing lossy is
+    // carried and the approval is importable (DR-14). The bridge derives the approval-point name
+    // from the approver type (ReviewerApprover -> Reviewer) rather than the GUID approvalPointId,
+    // so the import lowers a saga instead of crashing (CS8785). RoundTripEquivalenceTests
+    // classifies this as bucket (a); the Behavioral.Tests build proves the lowered saga COMPILES.
+
     // awaitApproval — human-approval pauses with a CLR approver type. This family straddles BOTH
     // partition buckets: a CONTEXT-BEARING approval (.WithContext) is a rejected carrier (bucket b,
     // AGWF031), while a CONTEXT-FREE approval is importable (bucket a, DR-12/DR-14).
@@ -193,15 +204,12 @@ internal static class WorkflowCorpus
         {
             var n = i;
 
-            // Context-bearing (bucket b): a static-context approval — a lossy carrier the import rejects.
             yield return new Case("awaitApproval", $"approval-context-{n:D2}",
                 Workflow<TestWorkflowState>.Create($"approval-context-{n}")
                     .StartWith<ValidateStep>()
                     .AwaitApproval<ManagerApprover>(a => a.WithContext($"Approve request {n}"))
                     .Finally<CompleteStep>());
 
-            // Context-bearing (bucket b): renamed from the misleading "approval-plain" — it also carries
-            // .WithContext(...), so it is a context-bearing carrier, not a plain/context-free approval.
             yield return new Case("awaitApproval", $"approval-signoff-{n:D2}",
                 Workflow<TestWorkflowState>.Create($"approval-signoff-{n}")
                     .StartWith<ValidateStep>()
@@ -209,11 +217,6 @@ internal static class WorkflowCorpus
                     .AwaitApproval<ManagerApprover>(a => a.WithContext($"Sign off {n}"))
                     .Finally<CompleteStep>());
 
-            // Context-FREE (bucket a): no .WithContext / escalation / rejection, so nothing lossy is
-            // carried and the approval is importable (DR-14). The bridge derives the approval-point name
-            // from the approver type (ReviewerApprover -> Reviewer) rather than the GUID approvalPointId,
-            // so the import lowers a saga instead of crashing (CS8785). RoundTripEquivalenceTests
-            // classifies this as bucket (a); the Behavioral.Tests build proves the lowered saga COMPILES.
             yield return new Case("awaitApproval", $"approval-free-{n:D2}",
                 Workflow<TestWorkflowState>.Create($"approval-free-{n}")
                     .StartWith<ValidateStep>()

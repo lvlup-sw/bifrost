@@ -92,6 +92,50 @@ public sealed class OntologyGraphBuilder
 
     public OntologyGraph Build() => Build(CancellationToken.None);
 
+    // Per-domain builders are kept so source-emitted deltas land in
+    // the same OntologyBuilder that the hand-authored Define() pass
+    // populated. New domains contributed exclusively by sources get
+    // their own builder created on demand below.
+    //
+    // DR-3 (Task 13): drain registered IOntologySource instances and
+    // apply their deltas via the existing per-domain OntologyBuilder.
+    // Runs after the hand-authored pass so hand descriptors are in
+    // place when ingested deltas reference them (e.g. AddProperty
+    // against a hand-defined ObjectType). Sources whose deltas
+    // reference a domain unseen by the hand pass cause a new
+    // per-domain builder to be created on demand.
+    // DR-10 (Task 17): wrap each source's drain in try/catch so the
+    // SourceId is surfaced in any propagated composition exception.
+    //
+    // Source-only domains (no DomainOntology subclass): fold into the
+    // top-level lists so AONT040 et al. see their descriptors.
+    //
+    // already handled in the hand-authored loop above
+    //
+    // AONT040 — DuplicateObjectTypeName (Track C1)
+    // Enforce per-domain uniqueness of descriptor names with an explicit diagnostic,
+    // before the ToDictionary call below would otherwise throw a cryptic ArgumentException.
+    //
+    // Track C2 — reverse index from CLR type → descriptor names in registration order.
+    // Built after the AONT040 check so callers can trust name uniqueness-per-domain,
+    // and used by C3 below to detect multi-registered types in link positions.
+    // DR-1 polyglot: descriptors with null ClrType (ingested-only) are excluded
+    // from this CLR-keyed index; the (DomainName, Name)-keyed retarget arrives
+    // with DR-8 (AONT041 retarget) in a later task.
+    //
+    // AONT041 must run before ResolveCrossDomainLinks: that resolver does a
+    // first-wins ClrType match on (sourceDomain, ClrType) which would silently
+    // bind a multi-registered source type to one descriptor without surfacing
+    // the violation. Fail fast here so the diagnostic points at the original
+    // multi-registration rather than a downstream "unresolvable" error.
+    //
+    // DR-7 + DR-10 (Tasks 23-30): graph-freeze AONT200-series checks.
+    // Pre-merge ingested originals are collected from each per-domain
+    // builder so hand vs ingested comparisons survive MergeTwo's
+    // per-name union. Error-severity diagnostics aggregate into the
+    // thrown exception; warning/info land on the returned graph and
+    // are mirrored to the structured logger.
+
     /// <summary>
     /// Composes the immutable ontology graph, threading a cancellation
     /// token through the <see cref="IOntologySource"/> drain so a slow or
@@ -112,10 +156,6 @@ public sealed class OntologyGraphBuilder
         var allInterfaces = new List<InterfaceDescriptor>();
         var allCrossDomainLinkDescriptors = new List<(string SourceDomain, CrossDomainLinkDescriptor Descriptor)>();
 
-        // Per-domain builders are kept so source-emitted deltas land in
-        // the same OntologyBuilder that the hand-authored Define() pass
-        // populated. New domains contributed exclusively by sources get
-        // their own builder created on demand below.
         var buildersByDomain = new Dictionary<string, OntologyBuilder>();
 
         foreach (var domainOntology in _domainOntologies)
@@ -125,15 +165,6 @@ public sealed class OntologyGraphBuilder
             buildersByDomain[domainOntology.DomainName] = ontologyBuilder;
         }
 
-        // DR-3 (Task 13): drain registered IOntologySource instances and
-        // apply their deltas via the existing per-domain OntologyBuilder.
-        // Runs after the hand-authored pass so hand descriptors are in
-        // place when ingested deltas reference them (e.g. AddProperty
-        // against a hand-defined ObjectType). Sources whose deltas
-        // reference a domain unseen by the hand pass cause a new
-        // per-domain builder to be created on demand.
-        // DR-10 (Task 17): wrap each source's drain in try/catch so the
-        // SourceId is surfaced in any propagated composition exception.
         DrainSources(buildersByDomain, cancellationToken);
 
         foreach (var domainOntology in _domainOntologies)
@@ -157,13 +188,11 @@ public sealed class OntologyGraphBuilder
             }
         }
 
-        // Source-only domains (no DomainOntology subclass): fold into the
-        // top-level lists so AONT040 et al. see their descriptors.
         foreach (var (domainName, ontologyBuilder) in buildersByDomain)
         {
             if (_domainOntologies.Any(d => d.DomainName == domainName))
             {
-                continue; // already handled in the hand-authored loop above
+                continue;
             }
 
             var domainDescriptor = new DomainDescriptor(domainName)
@@ -185,9 +214,6 @@ public sealed class OntologyGraphBuilder
 
         var domainLookup = domains.ToDictionary(d => d.DomainName);
 
-        // AONT040 — DuplicateObjectTypeName (Track C1)
-        // Enforce per-domain uniqueness of descriptor names with an explicit diagnostic,
-        // before the ToDictionary call below would otherwise throw a cryptic ArgumentException.
         foreach (var group in allObjectTypes.GroupBy(ot => ot.DomainName))
         {
             var seen = new Dictionary<string, ObjectTypeDescriptor>();
@@ -210,12 +236,6 @@ public sealed class OntologyGraphBuilder
             .GroupBy(ot => ot.DomainName)
             .ToDictionary(g => g.Key, g => g.ToDictionary(ot => ot.Name));
 
-        // Track C2 — reverse index from CLR type → descriptor names in registration order.
-        // Built after the AONT040 check so callers can trust name uniqueness-per-domain,
-        // and used by C3 below to detect multi-registered types in link positions.
-        // DR-1 polyglot: descriptors with null ClrType (ingested-only) are excluded
-        // from this CLR-keyed index; the (DomainName, Name)-keyed retarget arrives
-        // with DR-8 (AONT041 retarget) in a later task.
         var namesByType = allObjectTypes
             .Where(ot => ot.ClrType is not null)
             .GroupBy(ot => ot.ClrType!)
@@ -223,11 +243,6 @@ public sealed class OntologyGraphBuilder
                 g => g.Key,
                 g => (IReadOnlyList<string>)g.Select(ot => ot.Name).ToList().AsReadOnly());
 
-        // AONT041 must run before ResolveCrossDomainLinks: that resolver does a
-        // first-wins ClrType match on (sourceDomain, ClrType) which would silently
-        // bind a multi-registered source type to one descriptor without surfacing
-        // the violation. Fail fast here so the diagnostic points at the original
-        // multi-registration rather than a downstream "unresolvable" error.
         ValidateMultiRegisteredTypesNotInLinks(
             allObjectTypes, allCrossDomainLinkDescriptors, namesByType);
 
@@ -247,12 +262,6 @@ public sealed class OntologyGraphBuilder
 
         var workflowChains = BuildWorkflowChains(allObjectTypes, _workflowMetadata, warnings);
 
-        // DR-7 + DR-10 (Tasks 23-30): graph-freeze AONT200-series checks.
-        // Pre-merge ingested originals are collected from each per-domain
-        // builder so hand vs ingested comparisons survive MergeTwo's
-        // per-name union. Error-severity diagnostics aggregate into the
-        // thrown exception; warning/info land on the returned graph and
-        // are mirrored to the structured logger.
         var ingestedOriginals = new Dictionary<(string DomainName, string Name), ObjectTypeDescriptor>();
         foreach (var (_, builder) in buildersByDomain)
         {
@@ -289,6 +298,75 @@ public sealed class OntologyGraphBuilder
             nonFatalDiagnostics: nonFatalDiagnostics.ToImmutable());
     }
 
+    // AONT213 — RFC 9110 safe ⇒ idempotent. Descriptor-first and
+    // contract-authored inputs can bypass the fluent ReadOnly() builder,
+    // which sets both flags by construction, so graph freeze is the common
+    // machine-checked enforcement tier.
+    //
+    // AONT201 — hand-declared property missing from ingested
+    // descriptor (after MergeTwo). Inspect the merged descriptor for
+    // hand-tagged properties and confirm each appears on the
+    // pre-merge ingested original. Skip descriptors that never had
+    // an ingested contribution (hand-only).
+    // AONT202 — hand-declared property type/kind mismatches ingested
+    // contribution (same name). Warning-severity; surfaces on the
+    // returned graph and is mirrored to the structured logger.
+    //
+    // Defensive: an ingested source could in principle emit two
+    // properties with the same name on a single descriptor (e.g. a
+    // malformed source replaying a partial state). Plain
+    // ToDictionary would throw before AONT201/202 could surface
+    // the real problem to the operator. Group by name and take
+    // last-write-wins so the duplicate name survives downstream
+    // diagnostics (where AONT040/AONT042-style messaging belongs).
+    //
+    // AONT202 — type/kind mismatch on a hand-vs-ingested
+    // property with the same name. Kind disagreement is
+    // sufficient (e.g. hand Scalar vs ingested Reference);
+    // a raw PropertyType inequality also trips the warning
+    // because ingested-side types may not be loadable as CLR
+    // (ReferenceSymbolKey carries the truth) but a non-null
+    // PropertyType disagreement is still meaningful drift.
+    // AONT206 — opt-in hygiene hint: the property is
+    // declared on both sides. Fires only when the consumer
+    // has set OntologyOptions.EnableHygieneHints (MSBuild
+    // property OntologyEnableHygieneHints). Always emitted
+    // alongside any AONT202 mismatch (the two are
+    // complementary: 202 says "they disagree", 206 says
+    // "you may not need both").
+    //
+    // AONT203 fold — Strict-mode opt-in: ingested-only properties
+    // missing from hand Define() emit warning AONT203.
+    //
+    // AONT208 — LanguageId disagreement between MergeTwo origins.
+    // After merge, the descriptor's LanguageId mirrors the hand-side
+    // value. We compare that against the pre-merge ingested
+    // original. The diagnostic fires only when the hand-side opted
+    // into a non-default LanguageId (i.e. value != "dotnet"); the
+    // common dotnet/typescript polyglot path is the expected
+    // composition mode and does not trip.
+    //
+    // AONT205 (defensive freeze-time surface) — Task 16 catches the
+    // common case at delta-apply, but a stress scenario where two
+    // ingested sources race intent fields could land a defective
+    // descriptor in the merged graph. Any descriptor with
+    // Source = Ingested that carries non-empty Actions/Events,
+    // Lifecycle, InterfaceActionMappings, or ExternalLinkExtensionPoints
+    // survives this check as an aggregated error. HandAuthored and
+    // HandAuthoredContract are exempt.
+    //
+    // AONT204 — info-severity hint when a purely ingested descriptor
+    // (Source = Ingested at graph-level) is not referenced by any
+    // hand-authored descriptor via Links.TargetTypeName,
+    // ParentTypeName, or KeyProperty links. Orphan ingested types
+    // often indicate a misconfigured ingester or unused contribution
+    // worth pruning.
+    //
+    // Also consider domain-agnostic name references — the hand
+    // link DSL may resolve to a descriptor with the same simple
+    // name in another domain (rare, but the resolver does fall
+    // back to a name-only scan).
+
     /// <summary>
     /// DR-7 (Tasks 23-30): graph-freeze AONT200-series diagnostics.
     /// Iterates merged descriptors against their pre-merge ingested
@@ -312,10 +390,6 @@ public sealed class OntologyGraphBuilder
         ValidateActionInverses(domains, allObjectTypes, fatal);
         ValidateActionContracts(allObjectTypes, fatal, nonFatal);
 
-        // AONT213 — RFC 9110 safe ⇒ idempotent. Descriptor-first and
-        // contract-authored inputs can bypass the fluent ReadOnly() builder,
-        // which sets both flags by construction, so graph freeze is the common
-        // machine-checked enforcement tier.
         foreach (var descriptor in allObjectTypes)
         {
             foreach (var action in descriptor.Actions.Where(candidate =>
@@ -334,14 +408,6 @@ public sealed class OntologyGraphBuilder
             }
         }
 
-        // AONT201 — hand-declared property missing from ingested
-        // descriptor (after MergeTwo). Inspect the merged descriptor for
-        // hand-tagged properties and confirm each appears on the
-        // pre-merge ingested original. Skip descriptors that never had
-        // an ingested contribution (hand-only).
-        // AONT202 — hand-declared property type/kind mismatches ingested
-        // contribution (same name). Warning-severity; surfaces on the
-        // returned graph and is mirrored to the structured logger.
         foreach (var descriptor in allObjectTypes)
         {
             if (!ingestedOriginals.TryGetValue((descriptor.DomainName, descriptor.Name), out var ingested))
@@ -349,13 +415,6 @@ public sealed class OntologyGraphBuilder
                 continue;
             }
 
-            // Defensive: an ingested source could in principle emit two
-            // properties with the same name on a single descriptor (e.g. a
-            // malformed source replaying a partial state). Plain
-            // ToDictionary would throw before AONT201/202 could surface
-            // the real problem to the operator. Group by name and take
-            // last-write-wins so the duplicate name survives downstream
-            // diagnostics (where AONT040/AONT042-style messaging belongs).
             var ingestedByName = ingested.Properties
                 .GroupBy(p => p.Name, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
@@ -383,20 +442,6 @@ public sealed class OntologyGraphBuilder
                     continue;
                 }
 
-                // AONT202 — type/kind mismatch on a hand-vs-ingested
-                // property with the same name. Kind disagreement is
-                // sufficient (e.g. hand Scalar vs ingested Reference);
-                // a raw PropertyType inequality also trips the warning
-                // because ingested-side types may not be loadable as CLR
-                // (ReferenceSymbolKey carries the truth) but a non-null
-                // PropertyType disagreement is still meaningful drift.
-                // AONT206 — opt-in hygiene hint: the property is
-                // declared on both sides. Fires only when the consumer
-                // has set OntologyOptions.EnableHygieneHints (MSBuild
-                // property OntologyEnableHygieneHints). Always emitted
-                // alongside any AONT202 mismatch (the two are
-                // complementary: 202 says "they disagree", 206 says
-                // "you may not need both").
                 if (_options is { EnableHygieneHints: true })
                 {
                     var hint = new OntologyDiagnostic(
@@ -435,8 +480,6 @@ public sealed class OntologyGraphBuilder
                 }
             }
 
-            // AONT203 fold — Strict-mode opt-in: ingested-only properties
-            // missing from hand Define() emit warning AONT203.
             if (IsStrictDomainEntity(descriptor))
             {
                 var handPropNames = new HashSet<string>(
@@ -470,13 +513,6 @@ public sealed class OntologyGraphBuilder
             }
         }
 
-        // AONT208 — LanguageId disagreement between MergeTwo origins.
-        // After merge, the descriptor's LanguageId mirrors the hand-side
-        // value. We compare that against the pre-merge ingested
-        // original. The diagnostic fires only when the hand-side opted
-        // into a non-default LanguageId (i.e. value != "dotnet"); the
-        // common dotnet/typescript polyglot path is the expected
-        // composition mode and does not trip.
         foreach (var descriptor in allObjectTypes)
         {
             if (!ingestedOriginals.TryGetValue((descriptor.DomainName, descriptor.Name), out var ingested))
@@ -509,14 +545,6 @@ public sealed class OntologyGraphBuilder
                 PropertyName: null));
         }
 
-        // AONT205 (defensive freeze-time surface) — Task 16 catches the
-        // common case at delta-apply, but a stress scenario where two
-        // ingested sources race intent fields could land a defective
-        // descriptor in the merged graph. Any descriptor with
-        // Source = Ingested that carries non-empty Actions/Events,
-        // Lifecycle, InterfaceActionMappings, or ExternalLinkExtensionPoints
-        // survives this check as an aggregated error. HandAuthored and
-        // HandAuthoredContract are exempt.
         foreach (var descriptor in allObjectTypes)
         {
             var offending = IngestedIntentInvariant.FindOffendingField(descriptor);
@@ -539,12 +567,6 @@ public sealed class OntologyGraphBuilder
                 PropertyName: offending));
         }
 
-        // AONT204 — info-severity hint when a purely ingested descriptor
-        // (Source = Ingested at graph-level) is not referenced by any
-        // hand-authored descriptor via Links.TargetTypeName,
-        // ParentTypeName, or KeyProperty links. Orphan ingested types
-        // often indicate a misconfigured ingester or unused contribution
-        // worth pruning.
         var handReferencedNames = CollectHandReferencedTypeNames(allObjectTypes);
         foreach (var descriptor in allObjectTypes)
         {
@@ -558,10 +580,6 @@ public sealed class OntologyGraphBuilder
                 continue;
             }
 
-            // Also consider domain-agnostic name references — the hand
-            // link DSL may resolve to a descriptor with the same simple
-            // name in another domain (rare, but the resolver does fall
-            // back to a name-only scan).
             if (handReferencedNames.Any(k => k.Name == descriptor.Name))
             {
                 continue;
@@ -656,6 +674,10 @@ public sealed class OntologyGraphBuilder
         }
     }
 
+    // Contract-shape validation below owns malformed null entries and
+    // reports them as AONT221. Keep the independent frame validator
+    // null-safe so a hand-authored descriptor cannot pre-empt that
+    // diagnostic with a NullReferenceException.
     private static void ValidateActionFrames(
         IReadOnlyList<ObjectTypeDescriptor> objectTypes,
         ImmutableArray<OntologyDiagnostic>.Builder fatal)
@@ -664,10 +686,6 @@ public sealed class OntologyGraphBuilder
         {
             foreach (var action in objectType.Actions)
             {
-                // Contract-shape validation below owns malformed null entries and
-                // reports them as AONT221. Keep the independent frame validator
-                // null-safe so a hand-authored descriptor cannot pre-empt that
-                // diagnostic with a NullReferenceException.
                 var frame = new HashSet<ActionResource>(
                     action.TouchedResources.Where(resource => resource is not null));
                 foreach (var resource in frame.Where(resource => string.IsNullOrWhiteSpace(resource.Name)))
@@ -698,6 +716,11 @@ public sealed class OntologyGraphBuilder
         }
     }
 
+    // AONT214 owns malformed lattices. Avoid duplicating that root failure as AONT216.
+    //
+    // AONT221 owns an invalid forward contract. Do not duplicate that root
+    // failure as an authored-inverse disagreement merely because the
+    // invalid action also names compensation.
     private static void ValidateActionInverses(
         IReadOnlyList<DomainDescriptor> domains,
         IReadOnlyList<ObjectTypeDescriptor> objectTypes,
@@ -714,7 +737,6 @@ public sealed class OntologyGraphBuilder
             }
             catch (ArgumentException)
             {
-                // AONT214 owns malformed lattices. Avoid duplicating that root failure as AONT216.
             }
         }
 
@@ -732,9 +754,6 @@ public sealed class OntologyGraphBuilder
             foreach (var action in objectType.Actions.Where(action =>
                          action.CompensatingActionName is not null))
             {
-                // AONT221 owns an invalid forward contract. Do not duplicate that root
-                // failure as an authored-inverse disagreement merely because the
-                // invalid action also names compensation.
                 if (ActionContractProofEngine.Analyze(action).Kind
                     == ActionContractProofKind.Invalid)
                 {
@@ -931,6 +950,12 @@ public sealed class OntologyGraphBuilder
             TypeName: null,
             PropertyName: memberName);
 
+    // Hand-tagged links (or any link declared by a hand
+    // descriptor) point at TargetTypeName in the same domain
+    // unless the source is genuinely ingested-only on this
+    // descriptor — which is impossible here because we
+    // already gated on descriptor.Source.
+
     /// <summary>
     /// Collects every (DomainName, TargetName) pair that a hand-authored
     /// descriptor references via Links, ParentTypeName, or a property's
@@ -958,11 +983,6 @@ public sealed class OntologyGraphBuilder
 
             foreach (var link in descriptor.Links)
             {
-                // Hand-tagged links (or any link declared by a hand
-                // descriptor) point at TargetTypeName in the same domain
-                // unless the source is genuinely ingested-only on this
-                // descriptor — which is impossible here because we
-                // already gated on descriptor.Source.
                 refs.Add((descriptor.DomainName, link.TargetTypeName));
             }
         }
@@ -991,6 +1011,8 @@ public sealed class OntologyGraphBuilder
         return attr is { Strict: true };
     }
 
+    // Template should be a static expression
+
     /// <summary>
     /// Routes a non-fatal diagnostic through the wired structured logger.
     /// Warnings use <c>LogWarning</c>; info uses <c>LogInformation</c>.
@@ -1002,7 +1024,7 @@ public sealed class OntologyGraphBuilder
     {
         if (diagnostic.Severity == OntologyDiagnosticSeverity.Warning)
         {
-#pragma warning disable CA2254 // Template should be a static expression
+#pragma warning disable CA2254
             _logger.LogWarning(
                 "{DiagnosticId}: {Message} ({DomainName}.{TypeName}.{PropertyName})",
                 diagnostic.Id,
@@ -1073,6 +1095,11 @@ public sealed class OntologyGraphBuilder
         return resolved;
     }
 
+    // Find incoming cross-domain links targeting this object type
+    //
+    // Check domain constraint
+    //
+    // Check interface constraint
     private static void MatchExtensionPoints(
         List<ObjectTypeDescriptor> allObjectTypes,
         List<ResolvedCrossDomainLink> resolvedLinks,
@@ -1086,7 +1113,6 @@ public sealed class OntologyGraphBuilder
                 continue;
             }
 
-            // Find incoming cross-domain links targeting this object type
             var incomingLinks = resolvedLinks
                 .Where(l => l.TargetObjectType.Name == objectType.Name
                          && l.TargetDomain == objectType.DomainName)
@@ -1102,14 +1128,12 @@ public sealed class OntologyGraphBuilder
                 {
                     var isMatch = true;
 
-                    // Check domain constraint
                     if (extensionPoint.RequiredSourceDomain is not null
                         && link.SourceDomain != extensionPoint.RequiredSourceDomain)
                     {
                         isMatch = false;
                     }
 
-                    // Check interface constraint
                     if (isMatch && extensionPoint.RequiredSourceInterface is not null)
                     {
                         var sourceImplementsInterface = link.SourceObjectType.ImplementedInterfaces
@@ -1142,10 +1166,12 @@ public sealed class OntologyGraphBuilder
         }
     }
 
+    // Keys are (DomainName, Name) so that two domains can legally host descriptors
+    // that share a simple name (enforced by the AONT040 per-domain check above).
+    //
+    // Detect cycles using DFS (domain-scoped)
     private static void ValidateIsAHierarchy(List<ObjectTypeDescriptor> allObjectTypes)
     {
-        // Keys are (DomainName, Name) so that two domains can legally host descriptors
-        // that share a simple name (enforced by the AONT040 per-domain check above).
         var typesByKey = allObjectTypes.ToDictionary(ot => (ot.DomainName, ot.Name));
 
         foreach (var objectType in allObjectTypes)
@@ -1162,7 +1188,6 @@ public sealed class OntologyGraphBuilder
             }
         }
 
-        // Detect cycles using DFS (domain-scoped)
         foreach (var objectType in allObjectTypes)
         {
             if (objectType.ParentTypeName is null)
@@ -1194,6 +1219,15 @@ public sealed class OntologyGraphBuilder
         }
     }
 
+    // Try name-based lookup first, then fall back to type-based
+    //
+    // Also include the key property in the lookup (keys are valid interface targets)
+    //
+    // Build a set of interface property names covered by Via() mappings
+    //
+    // Check direct name match first
+    //
+    // Check Via() mapping
     private static void ValidateInterfaceImplementations(
         List<ObjectTypeDescriptor> allObjectTypes,
         List<InterfaceDescriptor> allInterfaces)
@@ -1210,7 +1244,6 @@ public sealed class OntologyGraphBuilder
         {
             foreach (var implementedInterface in objectType.ImplementedInterfaces)
             {
-                // Try name-based lookup first, then fall back to type-based
                 if (!interfaceByName.TryGetValue(implementedInterface.Name, out var interfaceDescriptor))
                 {
                     if (!interfaceByType.TryGetValue(implementedInterface.InterfaceType, out interfaceDescriptor))
@@ -1222,20 +1255,17 @@ public sealed class OntologyGraphBuilder
                 var objectPropertyLookup = objectType.Properties
                     .ToDictionary(p => p.Name, p => p.PropertyType);
 
-                // Also include the key property in the lookup (keys are valid interface targets)
                 if (objectType.KeyProperty is not null)
                 {
                     objectPropertyLookup.TryAdd(objectType.KeyProperty.Name, objectType.KeyProperty.PropertyType);
                 }
 
-                // Build a set of interface property names covered by Via() mappings
                 var viaMappedTargets = objectType.InterfacePropertyMappings
                     .Where(m => m.InterfaceName == implementedInterface.Name)
                     .ToDictionary(m => m.TargetPropertyName, m => m.SourcePropertyName);
 
                 foreach (var interfaceProperty in interfaceDescriptor.Properties)
                 {
-                    // Check direct name match first
                     if (objectPropertyLookup.TryGetValue(interfaceProperty.Name, out var objectPropertyType))
                     {
                         if (!interfaceProperty.PropertyType.IsAssignableFrom(objectPropertyType))
@@ -1247,7 +1277,6 @@ public sealed class OntologyGraphBuilder
                         continue;
                     }
 
-                    // Check Via() mapping
                     if (viaMappedTargets.TryGetValue(interfaceProperty.Name, out var sourcePropName))
                     {
                         if (objectPropertyLookup.TryGetValue(sourcePropName, out var sourcePropertyType))
@@ -1269,12 +1298,12 @@ public sealed class OntologyGraphBuilder
         }
     }
 
+    // Build lookup by InterfaceType since ObjectTypeBuilder uses typeof(TInterface).Name
+    // while InterfaceBuilder uses the user-provided name
     private static void ValidateInterfaceActionMappings(
         List<ObjectTypeDescriptor> allObjectTypes,
         List<InterfaceDescriptor> allInterfaces)
     {
-        // Build lookup by InterfaceType since ObjectTypeBuilder uses typeof(TInterface).Name
-        // while InterfaceBuilder uses the user-provided name
         var interfaceByType = allInterfaces
             .GroupBy(i => i.InterfaceType)
             .ToDictionary(g => g.Key, g => g.First());
@@ -1309,6 +1338,11 @@ public sealed class OntologyGraphBuilder
         }
     }
 
+    // Exactly one initial state
+    //
+    // At least one terminal state
+    //
+    // Validate transition state references
     private static void ValidateLifecycles(List<ObjectTypeDescriptor> allObjectTypes)
     {
         foreach (var objectType in allObjectTypes)
@@ -1320,7 +1354,6 @@ public sealed class OntologyGraphBuilder
 
             var lifecycle = objectType.Lifecycle;
 
-            // Exactly one initial state
             var initialStates = lifecycle.States.Count(s => s.IsInitial);
             if (initialStates != 1)
             {
@@ -1328,7 +1361,6 @@ public sealed class OntologyGraphBuilder
                     $"Object type '{objectType.Name}' lifecycle must have exactly 1 initial state, found {initialStates}.");
             }
 
-            // At least one terminal state
             var terminalStates = lifecycle.States.Count(s => s.IsTerminal);
             if (terminalStates < 1)
             {
@@ -1336,7 +1368,6 @@ public sealed class OntologyGraphBuilder
                     $"Object type '{objectType.Name}' lifecycle must have at least 1 terminal state, found 0.");
             }
 
-            // Validate transition state references
             var stateNames = lifecycle.States.Select(s => s.Name).ToHashSet();
             foreach (var transition in lifecycle.Transitions)
             {
@@ -1427,10 +1458,14 @@ public sealed class OntologyGraphBuilder
         visited.Remove(propertyName);
     }
 
+    // Keyed by (DomainName, Name) because descriptor names are unique only within a
+    // domain — cross-domain name collisions are legal under the AONT040 invariant.
+    //
+    // Target type not found; other validations handle this
+    //
+    // If the inverse link also declares an inverse, verify symmetry
     private static void ValidateInverseLinks(List<ObjectTypeDescriptor> allObjectTypes)
     {
-        // Keyed by (DomainName, Name) because descriptor names are unique only within a
-        // domain — cross-domain name collisions are legal under the AONT040 invariant.
         var typesByKey = allObjectTypes.ToDictionary(ot => (ot.DomainName, ot.Name));
 
         foreach (var objectType in allObjectTypes)
@@ -1444,7 +1479,7 @@ public sealed class OntologyGraphBuilder
 
                 if (!typesByKey.TryGetValue((objectType.DomainName, link.TargetTypeName), out var targetType))
                 {
-                    continue; // Target type not found; other validations handle this
+                    continue;
                 }
 
                 var inverseLink = targetType.Links.FirstOrDefault(l => l.Name == link.InverseLinkName);
@@ -1454,7 +1489,6 @@ public sealed class OntologyGraphBuilder
                         $"Link '{link.Name}' on '{objectType.Name}' declares inverse '{link.InverseLinkName}' but target type '{link.TargetTypeName}' has no link named '{link.InverseLinkName}'.");
                 }
 
-                // If the inverse link also declares an inverse, verify symmetry
                 if (inverseLink.InverseLinkName is not null && inverseLink.InverseLinkName != link.Name)
                 {
                     throw new OntologyCompositionException(
@@ -1463,6 +1497,73 @@ public sealed class OntologyGraphBuilder
             }
         }
     }
+
+    // Polyglot identity reverse index: identity (ClrType-or-SymbolKey, as object) →
+    // list of (DomainName, Name) registrations. A descriptor is "multi-registered"
+    // when its identity bucket holds more than one entry. Ingested-only descriptors
+    // (ClrType == null) participate via SymbolKey identity; descriptors with neither
+    // a ClrType nor a SymbolKey are skipped — there is nothing to key against.
+    //
+    // Direct (DomainName, Name) → descriptor index. Replaces the prior
+    // (DomainName, ClrSimpleName) map and covers polyglot descriptors. Includes
+    // every descriptor regardless of whether ClrType is set.
+    //
+    // CLR-simple-name fallback: HasMany<TLinked>(name) writes typeof(TLinked).Name
+    // into LinkDescriptor.TargetTypeName, which need not match any registered
+    // descriptor name when the underlying type was registered under one or more
+    // explicit names (e.g., "orders" / "open_orders" for TradeOrder). To preserve
+    // the legacy multi-registered-CLR-type-as-link-target diagnostic we keep a
+    // sidecar index from CLR simple name → registered CLR type for types whose
+    // identity bucket holds more than one (Domain, Name) registration.
+    //
+    // Sidecar index for the explicit-name sub-rule: a link whose TargetTypeName is a
+    // CLR simple name that resolves to a descriptor registered under an *explicit*
+    // (non-default) name. The descriptor identity is keyed under its registered name
+    // in descriptorByDomainAndName above, but the link target — which carries the CLR
+    // simple name from HasMany<TLinked> — needs (DomainName, ClrSimpleName) to find
+    // it. Only descriptors with a non-null ClrType participate.
+    //
+    // Check: does this descriptor declare an outgoing link whose target resolves
+    // (within the same domain) to a multi-registered identity? Intra-domain links
+    // identify their target by simple name, so we resolve (descriptor.DomainName,
+    // link.TargetTypeName) and consult the polyglot identity index.
+    //
+    // CLR-simple-name fallback first: when no descriptor is registered under
+    // link.TargetTypeName in this domain, but the CLR simple name matches a
+    // multi-registered CLR type, the HasMany<TLinked>() target would resolve
+    // ambiguously at runtime — surface AONT041 instead.
+    //
+    // AONT041 extension: reject a link whose target type is registered with an
+    // explicit (non-default) descriptor name. HasMany<TLinked> writes the CLR
+    // simple name into TargetTypeName, so if the registered descriptor name
+    // differs from the CLR simple name, reads and writes would diverge silently
+    // across two table names. Enforcing single-registration with default name
+    // is the Option X minimum-invasiveness fix (see #33 Finding 1).
+    // Polyglot note: only meaningful for CLR-typed descriptors — ingested-only
+    // descriptors have no CLR-simple-name baseline to diverge from.
+    // We consult the CLR-simple-name index here because link.TargetTypeName
+    // is the CLR simple name; the explicit-name divergence shows up precisely
+    // when that name does not match any registered descriptor by name.
+    //
+    // Check: does this descriptor's own identity have multiple registrations AND
+    // declare outgoing links? The source side is just as invalid as the target side.
+    // Polyglot: works for both CLR-typed and ingested-only descriptors.
+    //
+    // Cross-domain link checks. Carries the source CLR type on the descriptor and
+    // identifies the target by (TargetDomain, TargetTypeName). We deliberately reject
+    // ANY cross-domain link whose source or target identity appears more than once
+    // in the polyglot reverse index, even if the (sourceDomain, ClrType) lookup would
+    // itself be unambiguous — Option X says multi-registered types are leaf-only,
+    // full stop.
+    //
+    // Source side: link.SourceType is the CLR type the From<T>() builder set.
+    // Cross-domain link sources are still strictly CLR-typed (the From<T>() API
+    // requires it), so the source check stays CLR-keyed via namesByType.
+    //
+    // Target side: resolve the target descriptor by (TargetDomain, TargetTypeName)
+    // and check whether its identity (CLR or SymbolKey) is multi-registered. If
+    // the target is unresolvable here, leave the diagnostic to
+    // ResolveCrossDomainLinks below.
 
     /// <summary>
     /// AONT041 — MultiRegisteredTypeInLink (Track C3).
@@ -1487,11 +1588,6 @@ public sealed class OntologyGraphBuilder
         IReadOnlyList<(string SourceDomain, CrossDomainLinkDescriptor Descriptor)> crossDomainLinks,
         IReadOnlyDictionary<Type, IReadOnlyList<string>> namesByType)
     {
-        // Polyglot identity reverse index: identity (ClrType-or-SymbolKey, as object) →
-        // list of (DomainName, Name) registrations. A descriptor is "multi-registered"
-        // when its identity bucket holds more than one entry. Ingested-only descriptors
-        // (ClrType == null) participate via SymbolKey identity; descriptors with neither
-        // a ClrType nor a SymbolKey are skipped — there is nothing to key against.
         var identityByDescriptor = new Dictionary<(string DomainName, string Name), object>();
         var registrationsByIdentity = new Dictionary<object, List<(string DomainName, string Name)>>();
         foreach (var ot in allObjectTypes)
@@ -1512,31 +1608,15 @@ public sealed class OntologyGraphBuilder
             list.Add((ot.DomainName, ot.Name));
         }
 
-        // Direct (DomainName, Name) → descriptor index. Replaces the prior
-        // (DomainName, ClrSimpleName) map and covers polyglot descriptors. Includes
-        // every descriptor regardless of whether ClrType is set.
         var descriptorByDomainAndName = allObjectTypes
             .GroupBy(ot => (ot.DomainName, ot.Name))
             .ToDictionary(g => g.Key, g => g.First());
 
-        // CLR-simple-name fallback: HasMany<TLinked>(name) writes typeof(TLinked).Name
-        // into LinkDescriptor.TargetTypeName, which need not match any registered
-        // descriptor name when the underlying type was registered under one or more
-        // explicit names (e.g., "orders" / "open_orders" for TradeOrder). To preserve
-        // the legacy multi-registered-CLR-type-as-link-target diagnostic we keep a
-        // sidecar index from CLR simple name → registered CLR type for types whose
-        // identity bucket holds more than one (Domain, Name) registration.
         var multiRegisteredClrByName = namesByType
             .Where(kvp => kvp.Value.Count > 1)
             .GroupBy(kvp => kvp.Key.Name)
             .ToDictionary(g => g.Key, g => g.First().Key);
 
-        // Sidecar index for the explicit-name sub-rule: a link whose TargetTypeName is a
-        // CLR simple name that resolves to a descriptor registered under an *explicit*
-        // (non-default) name. The descriptor identity is keyed under its registered name
-        // in descriptorByDomainAndName above, but the link target — which carries the CLR
-        // simple name from HasMany<TLinked> — needs (DomainName, ClrSimpleName) to find
-        // it. Only descriptors with a non-null ClrType participate.
         var descriptorByDomainAndClrSimpleName = allObjectTypes
             .Where(ot => ot.ClrType is not null)
             .GroupBy(ot => (ot.DomainName, ot.ClrType!.Name))
@@ -1562,16 +1642,8 @@ public sealed class OntologyGraphBuilder
 
         foreach (var descriptor in allObjectTypes)
         {
-            // Check: does this descriptor declare an outgoing link whose target resolves
-            // (within the same domain) to a multi-registered identity? Intra-domain links
-            // identify their target by simple name, so we resolve (descriptor.DomainName,
-            // link.TargetTypeName) and consult the polyglot identity index.
             foreach (var link in descriptor.Links)
             {
-                // CLR-simple-name fallback first: when no descriptor is registered under
-                // link.TargetTypeName in this domain, but the CLR simple name matches a
-                // multi-registered CLR type, the HasMany<TLinked>() target would resolve
-                // ambiguously at runtime — surface AONT041 instead.
                 if (!descriptorByDomainAndName.ContainsKey((descriptor.DomainName, link.TargetTypeName))
                     && multiRegisteredClrByName.TryGetValue(link.TargetTypeName, out var multiClrType))
                 {
@@ -1598,17 +1670,6 @@ public sealed class OntologyGraphBuilder
                         $"See #32 for a future relaxation path.");
                 }
 
-                // AONT041 extension: reject a link whose target type is registered with an
-                // explicit (non-default) descriptor name. HasMany<TLinked> writes the CLR
-                // simple name into TargetTypeName, so if the registered descriptor name
-                // differs from the CLR simple name, reads and writes would diverge silently
-                // across two table names. Enforcing single-registration with default name
-                // is the Option X minimum-invasiveness fix (see #33 Finding 1).
-                // Polyglot note: only meaningful for CLR-typed descriptors — ingested-only
-                // descriptors have no CLR-simple-name baseline to diverge from.
-                // We consult the CLR-simple-name index here because link.TargetTypeName
-                // is the CLR simple name; the explicit-name divergence shows up precisely
-                // when that name does not match any registered descriptor by name.
                 if (descriptorByDomainAndClrSimpleName.TryGetValue(
                         (descriptor.DomainName, link.TargetTypeName), out var explicitNameTarget)
                     && explicitNameTarget.ClrType is not null
@@ -1624,9 +1685,6 @@ public sealed class OntologyGraphBuilder
                 }
             }
 
-            // Check: does this descriptor's own identity have multiple registrations AND
-            // declare outgoing links? The source side is just as invalid as the target side.
-            // Polyglot: works for both CLR-typed and ingested-only descriptors.
             if (descriptor.Links.Count > 0
                 && IsMultiRegistered(descriptor.DomainName, descriptor.Name))
             {
@@ -1642,17 +1700,8 @@ public sealed class OntologyGraphBuilder
             }
         }
 
-        // Cross-domain link checks. Carries the source CLR type on the descriptor and
-        // identifies the target by (TargetDomain, TargetTypeName). We deliberately reject
-        // ANY cross-domain link whose source or target identity appears more than once
-        // in the polyglot reverse index, even if the (sourceDomain, ClrType) lookup would
-        // itself be unambiguous — Option X says multi-registered types are leaf-only,
-        // full stop.
         foreach (var (sourceDomain, link) in crossDomainLinks)
         {
-            // Source side: link.SourceType is the CLR type the From<T>() builder set.
-            // Cross-domain link sources are still strictly CLR-typed (the From<T>() API
-            // requires it), so the source check stays CLR-keyed via namesByType.
             if (namesByType.TryGetValue(link.SourceType, out var srcNames) && srcNames.Count > 1)
             {
                 throw new OntologyCompositionException(
@@ -1662,10 +1711,6 @@ public sealed class OntologyGraphBuilder
                     $"types cannot participate in structural links. See #32 for a future relaxation path.");
             }
 
-            // Target side: resolve the target descriptor by (TargetDomain, TargetTypeName)
-            // and check whether its identity (CLR or SymbolKey) is multi-registered. If
-            // the target is unresolvable here, leave the diagnostic to
-            // ResolveCrossDomainLinks below.
             var targetDescriptor = allObjectTypes.FirstOrDefault(
                 ot => ot.DomainName == link.TargetDomain && ot.Name == link.TargetTypeName);
 
@@ -1684,11 +1729,11 @@ public sealed class OntologyGraphBuilder
         }
     }
 
+    // DR-1 polyglot: ingested-only descriptors (null ClrType) don't participate
+    // in CLR-keyed reference-property inference; they reach reference kinds via
+    // PropertyDescriptor.ReferenceSymbolKey instead (DR-1, Task 4+).
     private static void InferPropertyKinds(List<ObjectTypeDescriptor> allObjectTypes)
     {
-        // DR-1 polyglot: ingested-only descriptors (null ClrType) don't participate
-        // in CLR-keyed reference-property inference; they reach reference kinds via
-        // PropertyDescriptor.ReferenceSymbolKey instead (DR-1, Task 4+).
         var registeredClrTypes = allObjectTypes
             .Select(ot => ot.ClrType)
             .Where(t => t is not null)
@@ -1745,15 +1790,16 @@ public sealed class OntologyGraphBuilder
         }
     }
 
+    // Check the direct type
+    //
+    // Check for Nullable<T>
     private static bool IsReferenceType(Type propertyType, HashSet<Type> registeredClrTypes)
     {
-        // Check the direct type
         if (registeredClrTypes.Contains(propertyType))
         {
             return true;
         }
 
-        // Check for Nullable<T>
         var underlying = Nullable.GetUnderlyingType(propertyType);
         if (underlying is not null && registeredClrTypes.Contains(underlying))
         {
@@ -1763,6 +1809,16 @@ public sealed class OntologyGraphBuilder
         return false;
     }
 
+    // Workflow metadata uses unqualified type names; under the AONT040 invariant the
+    // same simple name can legitimately appear in two domains. Build a multi-valued
+    // index so we can detect ambiguity rather than silently first-wins-binding to
+    // one descriptor and producing a wrong workflow chain.
+    //
+    // Domain-keyed index for metadata that carries a DomainName via InDomain().
+    // Keyed by (DomainName, ClrType.Name) so that Consumes<T>()/Produces<T>() — which
+    // store typeof(T).Name — resolve to the right descriptor in the specified domain
+    // even when the descriptor was registered with an explicit (non-CLR) name.
+    // See #33 Finding 4. DR-1 polyglot: ingested-only types skipped here.
     private static List<WorkflowChain> BuildWorkflowChains(
         List<ObjectTypeDescriptor> allObjectTypes,
         List<WorkflowMetadataBuilder> workflowMetadata,
@@ -1770,19 +1826,10 @@ public sealed class OntologyGraphBuilder
     {
         var chains = new List<WorkflowChain>();
 
-        // Workflow metadata uses unqualified type names; under the AONT040 invariant the
-        // same simple name can legitimately appear in two domains. Build a multi-valued
-        // index so we can detect ambiguity rather than silently first-wins-binding to
-        // one descriptor and producing a wrong workflow chain.
         var objectTypesByName = allObjectTypes
             .GroupBy(ot => ot.Name)
             .ToDictionary(g => g.Key, g => g.ToList());
 
-        // Domain-keyed index for metadata that carries a DomainName via InDomain().
-        // Keyed by (DomainName, ClrType.Name) so that Consumes<T>()/Produces<T>() — which
-        // store typeof(T).Name — resolve to the right descriptor in the specified domain
-        // even when the descriptor was registered with an explicit (non-CLR) name.
-        // See #33 Finding 4. DR-1 polyglot: ingested-only types skipped here.
         var objectTypesByDomainAndClrName = allObjectTypes
             .Where(ot => ot.ClrType is not null)
             .GroupBy(ot => (ot.DomainName, ot.ClrType!.Name))

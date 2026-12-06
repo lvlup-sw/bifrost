@@ -55,6 +55,9 @@ public class MergeTwoAssociationTests
         await Assert.That(merged.AssociationEndpoints[1].DescriptorName).IsEqualTo("Company");
     }
 
+    // Hand contributes no endpoints (e.g. a symbol-only hand registration);
+    // the ingested side supplied them. Mirrors the ClrType lattice: hand
+    // wins, fall back to ingested.
     [Test]
     public async Task MergeTwo_AssociationEndpoints_FallsBackToIngestedWhenHandEmpty()
     {
@@ -64,9 +67,6 @@ public class MergeTwoAssociationTests
             new AssociationEndpoint("Tgt", "Node"),
         };
 
-        // Hand contributes no endpoints (e.g. a symbol-only hand registration);
-        // the ingested side supplied them. Mirrors the ClrType lattice: hand
-        // wins, fall back to ingested.
         var hand = new ObjectTypeDescriptor
         {
             Name = "Link",

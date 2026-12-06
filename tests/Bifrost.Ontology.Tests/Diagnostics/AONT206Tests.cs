@@ -41,6 +41,8 @@ public class AONT206Tests
         }
     }
 
+    // Same property name as the hand declaration:
+    // hygiene-hint territory.
     private static TestOntologySource BuildSourceWithOverlappingSymbol() =>
         new()
         {
@@ -58,8 +60,6 @@ public class AONT206Tests
                         SourceId = "marten-typescript",
                         Properties = new List<PropertyDescriptor>
                         {
-                            // Same property name as the hand declaration:
-                            // hygiene-hint territory.
                             new("Symbol", typeof(string)) { Source = DescriptorSource.Ingested },
                         },
                     })
@@ -87,11 +87,11 @@ public class AONT206Tests
         await Assert.That(aont206.PropertyName).IsEqualTo("Symbol");
     }
 
+    // No WithOptions call — default EnableHygieneHints is false; the
+    // hint must not fire.
     [Test]
     public async Task Build_HandPropertyAlsoIngested_NoAONT206ByDefault()
     {
-        // No WithOptions call — default EnableHygieneHints is false; the
-        // hint must not fire.
         var graph = new OntologyGraphBuilder()
             .AddDomain<HandPositionOntology>()
             .AddSources(new IOntologySource[] { BuildSourceWithOverlappingSymbol() })

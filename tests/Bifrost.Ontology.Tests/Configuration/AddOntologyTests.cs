@@ -112,6 +112,8 @@ public class AddOntologyTests
         await Assert.That(graph.ObjectTypes).HasCount().EqualTo(1);
     }
 
+    // Graph is a sealed class with an internal constructor — it can only be
+    // created through OntologyGraphBuilder.Build(), which freezes it.
     [Test]
     public async Task AddOntology_FreezesGraphAfterRegistration()
     {
@@ -125,8 +127,6 @@ public class AddOntologyTests
         var provider = services.BuildServiceProvider();
         var graph = provider.GetRequiredService<OntologyGraph>();
 
-        // Graph is a sealed class with an internal constructor — it can only be
-        // created through OntologyGraphBuilder.Build(), which freezes it.
         await Assert.That(graph).IsNotNull();
         await Assert.That(graph.Domains).IsNotNull();
         await Assert.That(graph.ObjectTypes).IsNotNull();

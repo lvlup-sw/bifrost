@@ -286,6 +286,7 @@ public class ActionPredicateBuilderTests
             .WithExceptionType(typeof(ArgumentException));
     }
 
+    // Comparing a lifted numeric value with null is legal C# but always false.
     [Test]
     public async Task NullableNumericOrderingAgainstNull_IsRejected()
     {
@@ -293,7 +294,7 @@ public class ActionPredicateBuilderTests
             "RejectNullOrdering",
             new ActionSubject("Trading", "Order"));
 
-#pragma warning disable CS0464 // Comparing a lifted numeric value with null is legal C# but always false.
+#pragma warning disable CS0464
         await Assert.That(() => builder.Requires(order => order.OptionalAttempts < null))
             .ThrowsException()
             .WithExceptionType(typeof(ArgumentException));

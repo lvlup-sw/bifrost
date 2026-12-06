@@ -52,6 +52,8 @@ public class InvariantGuardTests
         await Assert.That(unsealed).IsEmpty();
     }
 
+    // Skip inherited Object members (ToString/Equals/GetHashCode/GetType).
+
     /// <summary>
     /// INV-8 (polyglot identity, structural half): no public member of any
     /// identity type may traffic in <see cref="System.Type"/>. Surfacing a
@@ -69,7 +71,6 @@ public class InvariantGuardTests
 
             foreach (var method in type.GetMethods(flags))
             {
-                // Skip inherited Object members (ToString/Equals/GetHashCode/GetType).
                 if (method.DeclaringType != type)
                 {
                     continue;
@@ -112,6 +113,9 @@ public class InvariantGuardTests
         await Assert.That(offenders).IsEmpty();
     }
 
+    // Resolved by name so the internal AssociationBuilder<> is covered too —
+    // a guard limited to public types would miss it.
+
     /// <summary>
     /// INV-6 (sealed), DR-4 association surface: the new edge-authoring and
     /// edge-descriptor types must be sealed. Covers the
@@ -123,8 +127,6 @@ public class InvariantGuardTests
     [Test]
     public async Task AssociationTypes_AreSealed()
     {
-        // Resolved by name so the internal AssociationBuilder<> is covered too —
-        // a guard limited to public types would miss it.
         var names = new[]
         {
             "Strategos.Ontology.Descriptors.AssociationEndpoint",
@@ -254,6 +256,8 @@ public class InvariantGuardTests
         await Assert.That(offenders).IsEmpty();
     }
 
+    // DR-16 T22: bitemporal event stream + projection.
+
     /// <summary>
     /// INV-6 (sealed) / INV-7 (immutable, event-derived), DR-16 bitemporal
     /// surface: the temporal event/row/projection records must be sealed.
@@ -266,7 +270,6 @@ public class InvariantGuardTests
     {
         var names = new[]
         {
-            // DR-16 T22: bitemporal event stream + projection.
             "Strategos.Ontology.Temporal.AssociationTemporalEvent",
             "Strategos.Ontology.Temporal.TemporalRow",
             "Strategos.Ontology.Temporal.TemporalAssociationProjection",

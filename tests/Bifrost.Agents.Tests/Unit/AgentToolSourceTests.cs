@@ -24,6 +24,7 @@ namespace Strategos.Agents.Tests.Unit;
 [Property("Category", "Unit")]
 public sealed class AgentToolSourceTests
 {
+    // One uses the method name; the other uses the [AgentTool(Name=...)] override.
     [Test]
     public async Task FromObject_AnnotatedMethods_YieldOneAIFunctionEach()
     {
@@ -34,7 +35,6 @@ public sealed class AgentToolSourceTests
         await Assert.That(tools.Count).IsEqualTo(2);
 
         var names = tools.Select(t => t.Name).OrderBy(n => n, StringComparer.Ordinal).ToList();
-        // One uses the method name; the other uses the [AgentTool(Name=...)] override.
         await Assert.That(names).Contains("Add");
         await Assert.That(names).Contains("renamed_multiply");
     }
@@ -73,12 +73,12 @@ public sealed class AgentToolSourceTests
         await Assert.That(tools.Count).IsEqualTo(0);
     }
 
+    // An [AgentTool] applied to a generic method definition cannot be turned into
+    // an AIFunction; AIFunctionFactory.Create throws. The adapter must wrap that
+    // as AgentToolSourceException (AGAG007) naming the offending source type.
     [Test]
     public async Task GetToolsAsync_FactoryThrows_RaisesAGAG007NamingSource()
     {
-        // An [AgentTool] applied to a generic method definition cannot be turned into
-        // an AIFunction; AIFunctionFactory.Create throws. The adapter must wrap that
-        // as AgentToolSourceException (AGAG007) naming the offending source type.
         var instance = new BadToolHost();
         var source = AgentToolSource.FromObject(instance);
 

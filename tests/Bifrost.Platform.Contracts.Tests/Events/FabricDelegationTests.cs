@@ -17,6 +17,16 @@ namespace Strategos.Contracts.Tests.Events;
 [NotInParallel("tsp-compile")]
 public class FabricDelegationTests
 {
+    // ── FabricQueryType enum (ADR §4.2) ───────────────────────────────
+    //
+    // ── FabricQueryData (ADR §4.2) ────────────────────────────────────
+    //
+    // queryType references the FabricQueryType enum.
+    //
+    // ── Remote delegation (ADR §4.3) ──────────────────────────────────
+    //
+    // ── Emitter: FabricQueryType is a generated C# enum ───────────────
+
     /// <summary>
     /// Compiles the contracts <c>.tsp</c> and asserts the fabric-query and
     /// remote-delegation data models + the <c>FabricQueryType</c> enum match
@@ -28,7 +38,6 @@ public class FabricDelegationTests
         var result = await TspToolchain.CompileAsync();
         await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Output);
 
-        // ── FabricQueryType enum (ADR §4.2) ───────────────────────────────
         var queryType = await EventSchemas.LoadAsync("FabricQueryType");
         var queryVals = EventSchemas.EnumValues(queryType);
         foreach (var v in new[] { "ontologyQuery", "designValidation", "domainStateResolution", "intentRegister" })
@@ -36,7 +45,6 @@ public class FabricDelegationTests
             await Assert.That(queryVals).Contains(v).Because($"FabricQueryType must admit '{v}'.");
         }
 
-        // ── FabricQueryData (ADR §4.2) ────────────────────────────────────
         await AssertRequired("FabricQueryData", "queryType", "resultCount", "degraded", "ontologyVersion");
         var fabric = await EventSchemas.LoadAsync("FabricQueryData");
         var objectType = fabric.GetProperty("properties");
@@ -46,16 +54,13 @@ public class FabricDelegationTests
         await Assert.That(fabricReq.Contains("objectType")).IsFalse()
             .Because("FabricQueryData.objectType must be optional.");
 
-        // queryType references the FabricQueryType enum.
         var queryTypeProp = fabric.GetProperty("properties").GetProperty("queryType");
         await Assert.That(EventSchemas.EnumValues(queryTypeProp)).Contains("ontologyQuery")
             .Because("FabricQueryData.queryType must resolve to the FabricQueryType enum.");
 
-        // ── Remote delegation (ADR §4.3) ──────────────────────────────────
         await AssertRequired("TaskDelegatedRemoteData", "taskId", "featureId", "target", "agentRole", "reason", "blastRadiusScope");
         await AssertRequired("CrossTierDependencyResolvedData", "dependentTaskId", "resolvedByTaskId", "resolvedByTier", "branch", "commitSha");
 
-        // ── Emitter: FabricQueryType is a generated C# enum ───────────────
         var asm = typeof(ContractsMarker).Assembly;
         var enumType = asm.GetTypes().FirstOrDefault(t => t.Name == "FabricQueryType");
         await Assert.That(enumType?.IsEnum).IsEqualTo(true)

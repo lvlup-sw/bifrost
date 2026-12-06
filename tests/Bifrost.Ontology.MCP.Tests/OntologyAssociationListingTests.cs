@@ -51,13 +51,17 @@ public sealed class OntologyAssociationListingTests
         }
     }
 
+    // SymbolKey-only: no loaded CLR identity.
+    //
+    // A link to the SymbolKey-only ingested node. Its target is named by
+    // descriptor (TargetTypeName) + TargetSymbolKey, never a CLR type.
     private static OntologyGraph BuildMixedGraph()
     {
         var ingested = new ObjectTypeDescriptor
         {
             Name = IngestedDescriptor,
             DomainName = "listing",
-            ClrType = null, // SymbolKey-only: no loaded CLR identity.
+            ClrType = null,
             SymbolKey = IngestedSymbolKey,
             LanguageId = "typescript",
             Source = DescriptorSource.Ingested,
@@ -70,8 +74,6 @@ public sealed class OntologyAssociationListingTests
             SourceId = "listing-source",
             Links =
             [
-                // A link to the SymbolKey-only ingested node. Its target is named by
-                // descriptor (TargetTypeName) + TargetSymbolKey, never a CLR type.
                 new LinkDescriptor("ingestedLink", IngestedDescriptor, LinkCardinality.OneToMany)
                 {
                     TargetSymbolKey = IngestedSymbolKey,
@@ -106,20 +108,30 @@ public sealed class OntologyAssociationListingTests
         return new OntologyGraphBuilder().AddSources([source]).Build();
     }
 
+    // Arrange
+    //
+    // Act — the associations scope lists every reified association with its
+    // endpoints; the links scope lists links with their polyglot target keys.
+    //
+    // Assert — the association is listed, named by descriptor, with endpoints
+    // named by descriptor (one of which is the SymbolKey-only ingested node).
+    //
+    // The link to the ingested node surfaces its descriptor name AND its
+    // polyglot SymbolKey.
+    //
+    // CLR-LEAK GUARD: the ingested node has ClrType == null, so any reflective
+    // CLR-name path would be wrong. Its only correct identity is descriptor name
+    // / SymbolKey. typeof(ListParty).FullName is the one CLR full name in play; it
+    // must never be used to denote the ingested endpoint in the listing output.
     [Test]
     public async Task ListTool_ReturnsLinkAndAssociationTypes_SymbolKeyTargetsWithoutClrLeak()
     {
-        // Arrange
         var graph = BuildMixedGraph();
         var tool = new OntologyExploreTool(graph);
 
-        // Act — the associations scope lists every reified association with its
-        // endpoints; the links scope lists links with their polyglot target keys.
         var associations = tool.Explore(scope: "associations", domain: "listing");
         var links = tool.Explore(scope: "links", domain: "listing", objectType: ClrNodeDescriptor);
 
-        // Assert — the association is listed, named by descriptor, with endpoints
-        // named by descriptor (one of which is the SymbolKey-only ingested node).
         await Assert.That(associations.Scope).IsEqualTo("associations");
         var listEdge = associations.Items.Single(i => i["name"]?.ToString() == "ListEdge");
         var endpoints = (IReadOnlyList<Dictionary<string, object?>>)listEdge["endpoints"]!;
@@ -129,16 +141,10 @@ public sealed class OntologyAssociationListingTests
             .ToList();
         await Assert.That(endpointDescriptors).IsEquivalentTo(new[] { ClrNodeDescriptor, IngestedDescriptor });
 
-        // The link to the ingested node surfaces its descriptor name AND its
-        // polyglot SymbolKey.
         var ingestedLink = links.Items.Single(i => i["name"]?.ToString() == "ingestedLink");
         await Assert.That(ingestedLink["targetTypeName"]?.ToString()).IsEqualTo(IngestedDescriptor);
         await Assert.That(ingestedLink["targetSymbolKey"]?.ToString()).IsEqualTo(IngestedSymbolKey);
 
-        // CLR-LEAK GUARD: the ingested node has ClrType == null, so any reflective
-        // CLR-name path would be wrong. Its only correct identity is descriptor name
-        // / SymbolKey. typeof(ListParty).FullName is the one CLR full name in play; it
-        // must never be used to denote the ingested endpoint in the listing output.
         var allText = string.Join("\n", associations.Items.Concat(links.Items)
             .SelectMany(d => d.Values)
             .Select(Flatten));

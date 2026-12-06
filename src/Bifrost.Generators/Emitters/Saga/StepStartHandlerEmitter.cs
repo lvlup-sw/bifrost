@@ -37,6 +37,17 @@ namespace Strategos.Generators.Emitters.Saga;
 /// </remarks>
 internal sealed class StepStartHandlerEmitter
 {
+    // Unique-type and linear steps dispatch Execute{StepType}WorkerCommand.
+    // Shared-type fork instances dispatch Execute{stem}WorkerCommand so the
+    // worker Handle that returns {stem}Completed is the one Wolverine binds.
+    //
+    // XML documentation
+    //
+    // When the step declares a timeout, the start handler also cascades a
+    // {Phase}Timeout (a Wolverine TimeoutMessage) alongside the worker command,
+    // so the deadline race begins when the step begins. The timeout type is
+    // named per PHASE so reused step types in distinct phases don't collide.
+
     /// <summary>
     /// Emits a handler method for a step start command.
     /// </summary>
@@ -73,9 +84,6 @@ internal sealed class StepStartHandlerEmitter
             _ = topology.TryResolve(stepName, context.ForkPathKey, out compensationOccurrence!);
         }
 
-        // Unique-type and linear steps dispatch Execute{StepType}WorkerCommand.
-        // Shared-type fork instances dispatch Execute{stem}WorkerCommand so the
-        // worker Handle that returns {stem}Completed is the one Wolverine binds.
         var baseStepName = stepModel?.StepName ?? ExtractBaseStepName(stepName);
         var workerCommandName = $"Execute{baseStepName}WorkerCommand";
         if (context.ForkPathKey is { } forkKey)
@@ -90,16 +98,11 @@ internal sealed class StepStartHandlerEmitter
                 ? ending.Fork.PathPropertyPrefix(ending.Path.PathIndex)
                 : null;
 
-        // XML documentation
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Handles the {commandName} - transitions phase and dispatches to worker.");
         sb.AppendLine("    /// </summary>");
         sb.AppendLine($"    /// <param name=\"command\">The start {stepName} command.</param>");
 
-        // When the step declares a timeout, the start handler also cascades a
-        // {Phase}Timeout (a Wolverine TimeoutMessage) alongside the worker command,
-        // so the deadline race begins when the step begins. The timeout type is
-        // named per PHASE so reused step types in distinct phases don't collide.
         var hasTimeout = stepModel?.Timeout is not null;
 
         if (stepModel?.HasValidation == true)
@@ -129,6 +132,20 @@ internal sealed class StepStartHandlerEmitter
         }
     }
 
+    // Yield-based handler for steps with validation guards
+    // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
+    //
+    // Emit validation guard (Guard-Then-Dispatch pattern)
+    // Replace lambda parameter (typically "state") with saga's State property
+    //
+    // The validation error message is user-supplied text (raw Token.ValueText), so it may
+    // contain double-quotes or backslashes. Emit it via SymbolDisplay.FormatLiteral, which
+    // returns the fully escaped, quote-wrapped literal, so the generated source compiles.
+    //
+    // Validation passed - dispatch to worker
+    //
+    // Cascade the timeout message: Wolverine auto-schedules its delayed
+    // delivery from the TimeoutMessage base and re-enters the saga later.
     private static void EmitValidationHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -142,8 +159,6 @@ internal sealed class StepStartHandlerEmitter
     {
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
 
-        // Yield-based handler for steps with validation guards
-        // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         sb.AppendLine($"    /// <returns>The events/commands for the {stepName} step.</returns>");
         sb.AppendLine($"    public IEnumerable<object> Handle(");
         sb.AppendLine($"        {commandName} command,");
@@ -158,17 +173,12 @@ internal sealed class StepStartHandlerEmitter
         EmitForwardStartGuard(sb, model, compensationOccurrence, "yield break;", forkPath);
         EmitPendingForkStartQuiescenceGuard(sb, model, compensationOccurrence);
 
-        // Emit validation guard (Guard-Then-Dispatch pattern)
-        // Replace lambda parameter (typically "state") with saga's State property
         var guardPredicate = ReplaceStateParameter(stepModel.ValidationPredicate!);
         sb.AppendLine("        // Validation guard");
         sb.AppendLine($"        if (!({guardPredicate}))");
         sb.AppendLine("        {");
         sb.AppendLine($"            Phase = {model.PhaseEnumName}.ValidationFailed;");
         sb.AppendLine();
-        // The validation error message is user-supplied text (raw Token.ValueText), so it may
-        // contain double-quotes or backslashes. Emit it via SymbolDisplay.FormatLiteral, which
-        // returns the fully escaped, quote-wrapped literal, so the generated source compiles.
         var validationMessageLiteral = SymbolDisplay.FormatLiteral(stepModel.ValidationErrorMessage!, quote: true);
         sb.AppendLine($"            logger.LogWarning(");
         sb.AppendLine($"                \"Validation failed for step {{StepName}} in workflow {{WorkflowId}}: {{ValidationMessage}}\",");
@@ -199,7 +209,6 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine("        }");
         sb.AppendLine();
 
-        // Validation passed - dispatch to worker
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.{stepName};");
         sb.AppendLine();
         sb.AppendLine($"        logger.LogDebug(");
@@ -220,8 +229,6 @@ internal sealed class StepStartHandlerEmitter
 
         if (hasTimeout)
         {
-            // Cascade the timeout message: Wolverine auto-schedules its delayed
-            // delivery from the TimeoutMessage base and re-enters the saga later.
             sb.AppendLine();
             sb.AppendLine("        // Start the timeout deadline race for this step.");
             EmitTimeoutConstruction(sb, model, stepName, compensationOccurrence, forkPath);
@@ -290,6 +297,8 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine("            };");
     }
 
+    // Return the worker command directly - this is the standard saga cascading pattern
+    // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
     private static void EmitStandardHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -330,8 +339,6 @@ internal sealed class StepStartHandlerEmitter
             return;
         }
 
-        // Return the worker command directly - this is the standard saga cascading pattern
-        // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         sb.AppendLine($"    /// <returns>The worker command to execute the step, or null when this saga did not dispatch the start.</returns>");
         sb.AppendLine($"    public {workerCommandName}? Handle(");
         sb.AppendLine($"        {commandName} command,");
@@ -403,6 +410,10 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine("    }");
     }
 
+    // Yield-based handler so the start handler can cascade BOTH the worker
+    // command and the {Phase}Timeout (Wolverine TimeoutMessage) that begins the
+    // deadline race. Uses method injection for ILogger to work with Wolverine's
+    // saga rehydration pattern.
     private static void EmitTimeoutCascadingStandardHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -413,10 +424,6 @@ internal sealed class StepStartHandlerEmitter
         CompensationOccurrence? compensationOccurrence,
         string? forkPath)
     {
-        // Yield-based handler so the start handler can cascade BOTH the worker
-        // command and the {Phase}Timeout (Wolverine TimeoutMessage) that begins the
-        // deadline race. Uses method injection for ILogger to work with Wolverine's
-        // saga rehydration pattern.
         sb.AppendLine($"    /// <returns>The worker command and the timeout deadline message.</returns>");
         sb.AppendLine($"    public IEnumerable<object> Handle(");
         sb.AppendLine($"        {commandName} command,");
@@ -512,6 +519,8 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine();
     }
 
+    // A stale command from another scope is not authoritative enough to mutate
+    // the pending fork; it still must not start new external forward work.
     private static void EmitPendingForkStartQuiescenceGuard(
         StringBuilder sb,
         WorkflowModel model,
@@ -565,8 +574,6 @@ internal sealed class StepStartHandlerEmitter
             sb.AppendLine();
         }
 
-        // A stale command from another scope is not authoritative enough to mutate
-        // the pending fork; it still must not start new external forward work.
         sb.AppendLine("        if (PendingCompensationScopeKey is not null)");
         sb.AppendLine("        {");
         sb.AppendLine("            yield break;");
@@ -705,6 +712,9 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine($"{indent}}};");
     }
 
+    // Common lambda parameter names in order of specificity
+    // Match "state." at word boundary to avoid partial matches
+
     /// <summary>
     /// Replaces the lambda parameter name (typically "state") with the saga's State property.
     /// </summary>
@@ -712,8 +722,6 @@ internal sealed class StepStartHandlerEmitter
     /// <returns>The predicate with lambda parameter replaced by State.</returns>
     private static string ReplaceStateParameter(string predicate)
     {
-        // Common lambda parameter names in order of specificity
-        // Match "state." at word boundary to avoid partial matches
         var result = Regex.Replace(
             predicate,
             @"\bstate\.",

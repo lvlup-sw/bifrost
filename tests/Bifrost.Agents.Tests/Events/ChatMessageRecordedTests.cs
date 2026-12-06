@@ -26,13 +26,18 @@ public class ChatMessageRecordedTests
     // A. Construction Tests (4 tests)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ChatMessageRecorded creates an event with all required parameters.
     /// </summary>
     [Test]
     public async Task ChatMessageRecorded_WithValidParams_CreatesEvent()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         var taskId = "task-123";
         var specialistType = SpecialistType.Coder;
@@ -40,7 +45,6 @@ public class ChatMessageRecordedTests
         var content = "def hello(): print('hello')";
         var timestamp = DateTimeOffset.UtcNow;
 
-        // Act
         var evt = new ChatMessageRecorded(
             workflowId,
             taskId,
@@ -49,7 +53,6 @@ public class ChatMessageRecordedTests
             content,
             timestamp);
 
-        // Assert
         await Assert.That(evt.WorkflowId).IsEqualTo(workflowId);
         await Assert.That(evt.TaskId).IsEqualTo(taskId);
         await Assert.That(evt.SpecialistType).IsEqualTo(specialistType);
@@ -58,13 +61,16 @@ public class ChatMessageRecordedTests
         await Assert.That(evt.Timestamp).IsEqualTo(timestamp);
     }
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ChatMessageRecorded can store system messages.
     /// </summary>
     [Test]
     public async Task ChatMessageRecorded_WithSystemRole_CreatesEvent()
     {
-        // Arrange & Act
         var evt = new ChatMessageRecorded(
             Guid.NewGuid(),
             "task-1",
@@ -73,10 +79,13 @@ public class ChatMessageRecordedTests
             "You are a data analyst specialist.",
             DateTimeOffset.UtcNow);
 
-        // Assert
         await Assert.That(evt.Role).IsEqualTo(MessageRole.System);
         await Assert.That(evt.Content).StartsWith("You are");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ChatMessageRecorded can store user messages.
@@ -84,7 +93,6 @@ public class ChatMessageRecordedTests
     [Test]
     public async Task ChatMessageRecorded_WithUserRole_CreatesEvent()
     {
-        // Arrange & Act
         var evt = new ChatMessageRecorded(
             Guid.NewGuid(),
             "task-2",
@@ -93,9 +101,12 @@ public class ChatMessageRecordedTests
             "Search for Python tutorials.",
             DateTimeOffset.UtcNow);
 
-        // Assert
         await Assert.That(evt.Role).IsEqualTo(MessageRole.User);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ChatMessageRecorded can store empty content (for tool calls, etc.).
@@ -103,7 +114,6 @@ public class ChatMessageRecordedTests
     [Test]
     public async Task ChatMessageRecorded_WithEmptyContent_CreatesEvent()
     {
-        // Arrange & Act
         var evt = new ChatMessageRecorded(
             Guid.NewGuid(),
             "task-3",
@@ -112,7 +122,6 @@ public class ChatMessageRecordedTests
             string.Empty,
             DateTimeOffset.UtcNow);
 
-        // Assert
         await Assert.That(evt.Content).IsEmpty();
     }
 
@@ -120,13 +129,16 @@ public class ChatMessageRecordedTests
     // B. Interface Implementation Tests (2 tests)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ChatMessageRecorded implements IProgressEvent.
     /// </summary>
     [Test]
     public async Task ChatMessageRecorded_ImplementsIProgressEvent()
     {
-        // Arrange & Act
         var evt = new ChatMessageRecorded(
             Guid.NewGuid(),
             "task-1",
@@ -135,9 +147,14 @@ public class ChatMessageRecordedTests
             "Hello",
             DateTimeOffset.UtcNow);
 
-        // Assert
         await Assert.That(evt).IsAssignableTo<IProgressEvent>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that IProgressEvent members are accessible through interface.
@@ -145,11 +162,9 @@ public class ChatMessageRecordedTests
     [Test]
     public async Task ChatMessageRecorded_IProgressEvent_PropertiesAccessible()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         var timestamp = DateTimeOffset.UtcNow;
 
-        // Act
         IProgressEvent evt = new ChatMessageRecorded(
             workflowId,
             "task-1",
@@ -158,7 +173,6 @@ public class ChatMessageRecordedTests
             "Content",
             timestamp);
 
-        // Assert
         await Assert.That(evt.WorkflowId).IsEqualTo(workflowId);
         await Assert.That(evt.Timestamp).IsEqualTo(timestamp);
     }
@@ -167,22 +181,28 @@ public class ChatMessageRecordedTests
     // C. Record Equality Tests (2 tests)
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that two events with same values are equal.
     /// </summary>
     [Test]
     public async Task ChatMessageRecorded_SameValues_AreEqual()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         var timestamp = DateTimeOffset.UtcNow;
         var evt1 = new ChatMessageRecorded(workflowId, "task-1", SpecialistType.Coder, MessageRole.User, "Hello", timestamp);
         var evt2 = new ChatMessageRecorded(workflowId, "task-1", SpecialistType.Coder, MessageRole.User, "Hello", timestamp);
 
-        // Assert
         await Assert.That(evt1).IsEqualTo(evt2);
         await Assert.That(evt1.GetHashCode()).IsEqualTo(evt2.GetHashCode());
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that events with different content are not equal.
@@ -190,13 +210,11 @@ public class ChatMessageRecordedTests
     [Test]
     public async Task ChatMessageRecorded_DifferentContent_NotEqual()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         var timestamp = DateTimeOffset.UtcNow;
         var evt1 = new ChatMessageRecorded(workflowId, "task-1", SpecialistType.Coder, MessageRole.User, "Hello", timestamp);
         var evt2 = new ChatMessageRecorded(workflowId, "task-1", SpecialistType.Coder, MessageRole.User, "Goodbye", timestamp);
 
-        // Assert
         await Assert.That(evt1).IsNotEqualTo(evt2);
     }
 
@@ -204,13 +222,16 @@ public class ChatMessageRecordedTests
     // D. MessageRole Enum Tests (3 tests)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that all MessageRole values can be used.
     /// </summary>
     [Test]
     public async Task MessageRole_AllValues_CanBeUsed()
     {
-        // Arrange & Act
         var systemEvt = new ChatMessageRecorded(
             Guid.NewGuid(), "t1", SpecialistType.Coder, MessageRole.System, "sys", DateTimeOffset.UtcNow);
         var userEvt = new ChatMessageRecorded(
@@ -220,12 +241,15 @@ public class ChatMessageRecordedTests
         var toolEvt = new ChatMessageRecorded(
             Guid.NewGuid(), "t4", SpecialistType.Coder, MessageRole.Tool, "tool", DateTimeOffset.UtcNow);
 
-        // Assert
         await Assert.That(systemEvt.Role).IsEqualTo(MessageRole.System);
         await Assert.That(userEvt.Role).IsEqualTo(MessageRole.User);
         await Assert.That(assistantEvt.Role).IsEqualTo(MessageRole.Assistant);
         await Assert.That(toolEvt.Role).IsEqualTo(MessageRole.Tool);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that different roles produce different events.
@@ -233,15 +257,17 @@ public class ChatMessageRecordedTests
     [Test]
     public async Task ChatMessageRecorded_DifferentRoles_NotEqual()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         var timestamp = DateTimeOffset.UtcNow;
         var userEvt = new ChatMessageRecorded(workflowId, "t1", SpecialistType.Coder, MessageRole.User, "msg", timestamp);
         var assistantEvt = new ChatMessageRecorded(workflowId, "t1", SpecialistType.Coder, MessageRole.Assistant, "msg", timestamp);
 
-        // Assert
         await Assert.That(userEvt).IsNotEqualTo(assistantEvt);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that different specialist types produce different events.
@@ -249,13 +275,11 @@ public class ChatMessageRecordedTests
     [Test]
     public async Task ChatMessageRecorded_DifferentSpecialist_NotEqual()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         var timestamp = DateTimeOffset.UtcNow;
         var coderEvt = new ChatMessageRecorded(workflowId, "t1", SpecialistType.Coder, MessageRole.User, "msg", timestamp);
         var analystEvt = new ChatMessageRecorded(workflowId, "t1", SpecialistType.Analyst, MessageRole.User, "msg", timestamp);
 
-        // Assert
         await Assert.That(coderEvt).IsNotEqualTo(analystEvt);
     }
 }

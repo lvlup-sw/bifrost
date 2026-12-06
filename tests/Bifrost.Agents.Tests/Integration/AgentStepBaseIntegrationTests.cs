@@ -41,14 +41,74 @@ namespace Strategos.Agents.Tests.Integration;
 // metadata gate is forbidden so it cannot be silently skipped.
 public sealed class AgentStepBaseIntegrationTests
 {
+    // ----- Arrange ----------------------------------------------------------
+    //
+    // Tool: a single AIFunction that adds two ints. The closure increments
+    // toolInvocations on each call so we can assert the round-trip count
+    // independently of MEAI's bookkeeping (DR-9 (ii)).
+    //
+    // Fake terminal IChatClient (the BOTTOM of the chain).
+    // Call 1 → ChatResponse with FinishReason==ToolCalls containing a
+    //          FunctionCallContent invoking add(2, 3). FunctionInvokingChatClient
+    //          (one layer up) will execute the tool and re-call us with the
+    //          tool result appended to the message list.
+    // Call 2 → ChatResponse whose .Text is the JSON serialization of
+    //          MyDto { Sum = 5 }. The MEAI typed extension that the orchestrator
+    //          uses wraps this into a ChatResponse<MyDto> whose TryGetResult
+    //          deserializes successfully.
+    //
+    // Probe layer — inserted via ConfigureChatClient so it wraps everything the
+    // builder appends after it. That places the probe ABOVE both
+    // StrategosFunctionsChatClient and FunctionInvokingChatClient. We use the
+    // probe to (1) confirm the fake is the inner terminal and (2) record call
+    // ordering between the outermost host layer and the fake.
+    //
+    // Host configurator: inject the probe via builder.Use(...). Per T-015's chain
+    // composition contract, _chatClientConfigurator runs FIRST, so the probe ends
+    // up as the OUTERMOST middleware wrapping the rest of the pipeline.
+    //
+    // ----- Act --------------------------------------------------------------
+    //
+    // ----- Assert (DR-9 acceptance: i + ii) ---------------------------------
+    //
+    // (a) The fake IChatClient was reached exactly twice — once for the
+    // tool-call solicitation, once for the final structured response.
+    //
+    // (b) The add(2, 3) tool was invoked exactly once via the
+    // FunctionInvokingChatClient layer and returned 5 (captured implicitly
+    // by the assistant DTO).
+    //
+    // (c) The ApplyResult hook received the typed MyDto, not raw text.
+    //
+    // (d) The fake is at the BOTTOM of the chain — mechanically verified.
+    //
+    // The composed pipeline structure (outermost → innermost) is:
+    //
+    //   probe (host configurator)
+    //     → StrategosFunctionsChatClient (UseStrategosFunctions)
+    //       → FunctionInvokingChatClient (UseFunctionInvocation)
+    //         → fakeClient (the inner terminal)
+    //
+    // Verify each layer is present via IChatClient.GetService<T>() (T-015's
+    // technique), AND that the per-invocation ordering recorded into
+    // observedLayerSequence shows the probe is hit before the fake on every
+    // request.
+    //
+    // Ordering proof: the probe (outermost host layer) is entered exactly once
+    // per ExecuteAsync invocation; the FunctionInvokingChatClient internally
+    // re-prompts its INNER client (StrategosFunctionsChatClient → fake) without
+    // bubbling back up through the probe — so the fake is reached twice while
+    // the probe is reached once. The probe MUST appear first in the recorded
+    // sequence, mechanically proving:
+    //   - the probe (host configurator) is outermost,
+    //   - the fake is innermost (chain bottom),
+    //   - and the function-invocation re-prompt loop sits BETWEEN them.
+    //
+    // In the lambda passed to new SequenceChatClient:
+    // Final structured-output response.
     [Test]
     public async Task MeaiPipeline_StructuredOutputWithAIFunctionTool_RoundTripsThroughChain()
     {
-        // ----- Arrange ----------------------------------------------------------
-        //
-        // Tool: a single AIFunction that adds two ints. The closure increments
-        // toolInvocations on each call so we can assert the round-trip count
-        // independently of MEAI's bookkeeping (DR-9 (ii)).
         var toolInvocations = 0;
         var addTool = AIFunctionFactory.Create(
             (int a, int b) =>
@@ -58,15 +118,6 @@ public sealed class AgentStepBaseIntegrationTests
             },
             name: "add");
 
-        // Fake terminal IChatClient (the BOTTOM of the chain).
-        // Call 1 → ChatResponse with FinishReason==ToolCalls containing a
-        //          FunctionCallContent invoking add(2, 3). FunctionInvokingChatClient
-        //          (one layer up) will execute the tool and re-call us with the
-        //          tool result appended to the message list.
-        // Call 2 → ChatResponse whose .Text is the JSON serialization of
-        //          MyDto { Sum = 5 }. The MEAI typed extension that the orchestrator
-        //          uses wraps this into a ChatResponse<MyDto> whose TryGetResult
-        //          deserializes successfully.
         var observedLayerSequence = new List<string>();
         var fakeCallCount = 0;
         var fakeClient = new SequenceChatClient(
@@ -92,7 +143,6 @@ public sealed class AgentStepBaseIntegrationTests
                     };
                 }
 
-                // Final structured-output response.
                 var dto = new MyDto { Sum = 5 };
                 var json = JsonSerializer.Serialize(dto);
                 var assistantFinal = new ChatMessage(ChatRole.Assistant, json);
@@ -103,11 +153,6 @@ public sealed class AgentStepBaseIntegrationTests
             },
             observedLayerSequence: observedLayerSequence);
 
-        // Probe layer — inserted via ConfigureChatClient so it wraps everything the
-        // builder appends after it. That places the probe ABOVE both
-        // StrategosFunctionsChatClient and FunctionInvokingChatClient. We use the
-        // probe to (1) confirm the fake is the inner terminal and (2) record call
-        // ordering between the outermost host layer and the fake.
         var probe = new RecordingProbeChatClient(observedLayerSequence, "probe");
 
         MyDto? capturedDto = null;
@@ -124,9 +169,6 @@ public sealed class AgentStepBaseIntegrationTests
         });
         builder.WithTool(addTool);
 
-        // Host configurator: inject the probe via builder.Use(...). Per T-015's chain
-        // composition contract, _chatClientConfigurator runs FIRST, so the probe ends
-        // up as the OUTERMOST middleware wrapping the rest of the pipeline.
         builder.ConfigureChatClient(b =>
         {
             b.Use(inner => probe.WithInner(inner));
@@ -145,39 +187,17 @@ public sealed class AgentStepBaseIntegrationTests
             CurrentPhase = "Testing",
         };
 
-        // ----- Act --------------------------------------------------------------
         var stepResult = await step.ExecuteAsync(initialState, stepContext, CancellationToken.None);
 
-        // ----- Assert (DR-9 acceptance: i + ii) ---------------------------------
-
-        // (a) The fake IChatClient was reached exactly twice — once for the
-        // tool-call solicitation, once for the final structured response.
         await Assert.That(fakeCallCount).IsEqualTo(2);
 
-        // (b) The add(2, 3) tool was invoked exactly once via the
-        // FunctionInvokingChatClient layer and returned 5 (captured implicitly
-        // by the assistant DTO).
         await Assert.That(toolInvocations).IsEqualTo(1);
 
-        // (c) The ApplyResult hook received the typed MyDto, not raw text.
         await Assert.That(applyResultInvocations).IsEqualTo(1);
         await Assert.That(capturedDto).IsNotNull();
         await Assert.That(capturedDto!.Sum).IsEqualTo(5);
         await Assert.That(stepResult.UpdatedState.Answer).IsEqualTo("5");
 
-        // (d) The fake is at the BOTTOM of the chain — mechanically verified.
-        //
-        // The composed pipeline structure (outermost → innermost) is:
-        //
-        //   probe (host configurator)
-        //     → StrategosFunctionsChatClient (UseStrategosFunctions)
-        //       → FunctionInvokingChatClient (UseFunctionInvocation)
-        //         → fakeClient (the inner terminal)
-        //
-        // Verify each layer is present via IChatClient.GetService<T>() (T-015's
-        // technique), AND that the per-invocation ordering recorded into
-        // observedLayerSequence shows the probe is hit before the fake on every
-        // request.
         var composed = GetComposedChatClient(step);
 
         var strategosLayer = composed.GetService<StrategosFunctionsChatClient>();
@@ -188,15 +208,6 @@ public sealed class AgentStepBaseIntegrationTests
         var fnInvoker = composed.GetService<FunctionInvokingChatClient>();
         await Assert.That(fnInvoker).IsNotNull();
 
-        // Ordering proof: the probe (outermost host layer) is entered exactly once
-        // per ExecuteAsync invocation; the FunctionInvokingChatClient internally
-        // re-prompts its INNER client (StrategosFunctionsChatClient → fake) without
-        // bubbling back up through the probe — so the fake is reached twice while
-        // the probe is reached once. The probe MUST appear first in the recorded
-        // sequence, mechanically proving:
-        //   - the probe (host configurator) is outermost,
-        //   - the fake is innermost (chain bottom),
-        //   - and the function-invocation re-prompt loop sits BETWEEN them.
         await Assert.That(observedLayerSequence.Count(s => s == "probe")).IsEqualTo(1);
         await Assert.That(observedLayerSequence.Count(s => s == "fake")).IsEqualTo(2);
         await Assert.That(observedLayerSequence[0]).IsEqualTo("probe");
@@ -204,28 +215,100 @@ public sealed class AgentStepBaseIntegrationTests
         await Assert.That(observedLayerSequence[2]).IsEqualTo("fake");
     }
 
+    // ----- Arrange ----------------------------------------------------------
+    //
+    // T-020 acceptance for DR-9 (iii) MCP tool resolution + (iv) host-middleware-
+    // injection ordering. The `multiply` tool is supplied ONLY through the
+    // IToolSource adapter (no .WithTool(...) call for it) so a successful
+    // round-trip mechanically proves the MCP path is live.
+    //
+    // The host middleware (UseLogging) is injected via .ConfigureChatClient(...)
+    // and a real LoggerFactory wired to an OrderedLogRecorder captures the
+    // global emission order. The closure-side-channel inside the multiply
+    // AIFunction records the log index AT the moment the tool is invoked, so
+    // we can prove LoggingChatClient logs appeared BEFORE function invocation.
+    //
+    // Cache verification: ExecuteAsync is called twice. The lazy MCP resolver
+    // must be consulted exactly once across both calls.
+    //
+    // Multiply tool — closure captures the recorder's current entry count at
+    // the precise moment of invocation. That index is the "boundary" for
+    // proving logging fired strictly BEFORE function invocation.
+    //
+    // In-process IToolSource adapter (hand-rolled — NOT the production
+    // McpToolSource). Yields the multiply tool and counts resolver calls so
+    // the cache assertion can be made directly against the adapter.
+    //
+    // Fake terminal IChatClient. Same pattern as the T-019 GREEN test but
+    // emits multiply(3, 4) instead of add(2, 3) and returns {"product": 12}.
+    // ExecuteAsync is called twice — each call follows the same
+    // ToolCalls → Stop two-step sequence. fakeCallCount % 2 drives the
+    // pattern so the second ExecuteAsync also produces a clean structured
+    // output (call 3 = ToolCalls, call 4 = Stop).
+    //
+    // MCP path ONLY — no WithTool(multiplyTool). If multiply ever fires, it
+    // *must* have come through the IToolSource adapter.
+    //
+    // Host configurator: UseLogging wraps the entire downstream chain, so the
+    // LoggingChatClient entry-side log fires before descending into
+    // StrategosFunctionsChatClient → FunctionInvokingChatClient → multiplyTool.
+    //
+    // ----- Act: first execution --------------------------------------------
+    //
+    // ----- Assert (DR-9 (iii): MCP path exercised + tool invoked via MCP) --
+    //
+    // The fake reached the bottom twice (ToolCalls then Stop).
+    //
+    // The multiply tool was invoked exactly once during this ExecuteAsync.
+    // It was ONLY supplied via the IToolSource adapter — no .WithTool(...).
+    // Any invocation here proves the MCP-discovered tool surfaced to
+    // FunctionInvokingChatClient through the real builder chain.
+    //
+    // ApplyResult received the typed DTO carrying the tool's product.
+    //
+    // ----- Assert (DR-9 (iii bis): adapter actually consulted) -------------
+    //
+    // Even an explicit positive signal that the resolver was hit — independent
+    // of MEAI's bookkeeping. Coincidence would require the multiply tool to
+    // materialize from nowhere; this rules it out.
+    //
+    // ----- Assert (DR-9 (iv): logging fires BEFORE function invocation) ---
+    //
+    // firstToolInvocationLogIndex was captured INSIDE the multiply lambda,
+    // so it reflects the recorder's entry count at the exact moment of tool
+    // execution. Every LoggingChatClient entry recorded at an index strictly
+    // less than that boundary is a log that fired before the tool ran. The
+    // host configurator's UseLogging must produce at least one such entry,
+    // proving it wraps StrategosFunctionsChatClient + FunctionInvokingChatClient.
+    //
+    // Also verify the chain structure — the MCP-resolved tool must be visible
+    // on the StrategosFunctionsChatClient layer's per-request merge surface,
+    // and the FunctionInvokingChatClient layer must be present so the
+    // resolved tool actually gets invoked.
+    //
+    // Strategos-registered tools list is empty — multiply came from MCP only.
+    //
+    // ----- Act: second execution (cache assertion) -------------------------
+    //
+    // The MCP resolver caches forever per middleware-instance after a
+    // successful resolution. A second ExecuteAsync on the same step must
+    // NOT trigger a re-resolution.
+    //
+    // Multiply was invoked once per ExecuteAsync — twice total.
+    //
+    // ----- Assert (cache verification) -------------------------------------
+    //
+    // Touch the AGAG codes referenced by upstream failure paths so the using
+    // import stays anchored (kept from the original placeholder).
+    //
+    // In the lambda passed to Create:
+    // Trace level so LoggingChatClient's entry/exit messages are captured.
     [Test]
     public async Task MeaiPipeline_McpToolResolutionAndMiddlewareInjection_RoundTripsThroughChain()
     {
-        // ----- Arrange ----------------------------------------------------------
-        //
-        // T-020 acceptance for DR-9 (iii) MCP tool resolution + (iv) host-middleware-
-        // injection ordering. The `multiply` tool is supplied ONLY through the
-        // IToolSource adapter (no .WithTool(...) call for it) so a successful
-        // round-trip mechanically proves the MCP path is live.
-        //
-        // The host middleware (UseLogging) is injected via .ConfigureChatClient(...)
-        // and a real LoggerFactory wired to an OrderedLogRecorder captures the
-        // global emission order. The closure-side-channel inside the multiply
-        // AIFunction records the log index AT the moment the tool is invoked, so
-        // we can prove LoggingChatClient logs appeared BEFORE function invocation.
-        //
-        // Cache verification: ExecuteAsync is called twice. The lazy MCP resolver
-        // must be consulted exactly once across both calls.
         var recorder = new OrderedLogRecorder();
         using var loggerFactory = LoggerFactory.Create(b =>
         {
-            // Trace level so LoggingChatClient's entry/exit messages are captured.
             b.SetMinimumLevel(LogLevel.Trace);
             b.AddProvider(recorder);
         });
@@ -233,9 +316,6 @@ public sealed class AgentStepBaseIntegrationTests
         var toolInvocations = 0;
         int? firstToolInvocationLogIndex = null;
 
-        // Multiply tool — closure captures the recorder's current entry count at
-        // the precise moment of invocation. That index is the "boundary" for
-        // proving logging fired strictly BEFORE function invocation.
         var multiplyTool = AIFunctionFactory.Create(
             (int a, int b) =>
             {
@@ -245,17 +325,8 @@ public sealed class AgentStepBaseIntegrationTests
             },
             name: "multiply");
 
-        // In-process IToolSource adapter (hand-rolled — NOT the production
-        // McpToolSource). Yields the multiply tool and counts resolver calls so
-        // the cache assertion can be made directly against the adapter.
         var adapter = new InProcessTestToolSource(new[] { multiplyTool });
 
-        // Fake terminal IChatClient. Same pattern as the T-019 GREEN test but
-        // emits multiply(3, 4) instead of add(2, 3) and returns {"product": 12}.
-        // ExecuteAsync is called twice — each call follows the same
-        // ToolCalls → Stop two-step sequence. fakeCallCount % 2 drives the
-        // pattern so the second ExecuteAsync also produces a clean structured
-        // output (call 3 = ToolCalls, call 4 = Stop).
         var fakeCallCount = 0;
         var fakeClient = new SequenceChatClient(
             response: () =>
@@ -303,13 +374,8 @@ public sealed class AgentStepBaseIntegrationTests
             return Task.FromResult(new StepResult<TestState>(state with { Answer = result.Product.ToString() }));
         });
 
-        // MCP path ONLY — no WithTool(multiplyTool). If multiply ever fires, it
-        // *must* have come through the IToolSource adapter.
         builder.WithToolSource(adapter);
 
-        // Host configurator: UseLogging wraps the entire downstream chain, so the
-        // LoggingChatClient entry-side log fires before descending into
-        // StrategosFunctionsChatClient → FunctionInvokingChatClient → multiplyTool.
         builder.ConfigureChatClient(b => b.UseLogging(loggerFactory));
 
         var step = builder.Build(fakeClient);
@@ -325,41 +391,19 @@ public sealed class AgentStepBaseIntegrationTests
             CurrentPhase = "Testing",
         };
 
-        // ----- Act: first execution --------------------------------------------
         var firstResult = await step.ExecuteAsync(initialState, stepContext, CancellationToken.None);
 
-        // ----- Assert (DR-9 (iii): MCP path exercised + tool invoked via MCP) --
-
-        // The fake reached the bottom twice (ToolCalls then Stop).
         await Assert.That(fakeCallCount).IsEqualTo(2);
 
-        // The multiply tool was invoked exactly once during this ExecuteAsync.
-        // It was ONLY supplied via the IToolSource adapter — no .WithTool(...).
-        // Any invocation here proves the MCP-discovered tool surfaced to
-        // FunctionInvokingChatClient through the real builder chain.
         await Assert.That(toolInvocations).IsEqualTo(1);
 
-        // ApplyResult received the typed DTO carrying the tool's product.
         await Assert.That(applyResultInvocations).IsEqualTo(1);
         await Assert.That(capturedDto).IsNotNull();
         await Assert.That(capturedDto!.Product).IsEqualTo(12);
         await Assert.That(firstResult.UpdatedState.Answer).IsEqualTo("12");
 
-        // ----- Assert (DR-9 (iii bis): adapter actually consulted) -------------
-        //
-        // Even an explicit positive signal that the resolver was hit — independent
-        // of MEAI's bookkeeping. Coincidence would require the multiply tool to
-        // materialize from nowhere; this rules it out.
         await Assert.That(adapter.GetToolsAsyncCount).IsGreaterThanOrEqualTo(1);
 
-        // ----- Assert (DR-9 (iv): logging fires BEFORE function invocation) ---
-        //
-        // firstToolInvocationLogIndex was captured INSIDE the multiply lambda,
-        // so it reflects the recorder's entry count at the exact moment of tool
-        // execution. Every LoggingChatClient entry recorded at an index strictly
-        // less than that boundary is a log that fired before the tool ran. The
-        // host configurator's UseLogging must produce at least one such entry,
-        // proving it wraps StrategosFunctionsChatClient + FunctionInvokingChatClient.
         await Assert.That(firstToolInvocationLogIndex).IsNotNull();
         var boundary = firstToolInvocationLogIndex!.Value;
         await Assert.That(boundary).IsGreaterThan(0);
@@ -371,79 +415,101 @@ public sealed class AgentStepBaseIntegrationTests
             .ToList();
         await Assert.That(loggingClientEntriesBeforeTool.Count).IsGreaterThan(0);
 
-        // Also verify the chain structure — the MCP-resolved tool must be visible
-        // on the StrategosFunctionsChatClient layer's per-request merge surface,
-        // and the FunctionInvokingChatClient layer must be present so the
-        // resolved tool actually gets invoked.
         var composed = GetComposedChatClient(step);
         var strategosLayer = composed.GetService<StrategosFunctionsChatClient>();
         await Assert.That(strategosLayer).IsNotNull();
-        // Strategos-registered tools list is empty — multiply came from MCP only.
         await Assert.That(strategosLayer!.Tools.Count).IsEqualTo(0);
         var fnInvoker = composed.GetService<FunctionInvokingChatClient>();
         await Assert.That(fnInvoker).IsNotNull();
 
-        // ----- Act: second execution (cache assertion) -------------------------
-        //
-        // The MCP resolver caches forever per middleware-instance after a
-        // successful resolution. A second ExecuteAsync on the same step must
-        // NOT trigger a re-resolution.
         var secondResult = await step.ExecuteAsync(initialState, stepContext, CancellationToken.None);
 
-        // Multiply was invoked once per ExecuteAsync — twice total.
         await Assert.That(toolInvocations).IsEqualTo(2);
         await Assert.That(secondResult.UpdatedState.Answer).IsEqualTo("12");
 
-        // ----- Assert (cache verification) -------------------------------------
         await Assert.That(adapter.GetToolsAsyncCount).IsEqualTo(1);
 
-        // Touch the AGAG codes referenced by upstream failure paths so the using
-        // import stays anchored (kept from the original placeholder).
         _ = AgentDiagnostics.AGAG002;
         _ = AgentDiagnostics.AGAG005;
     }
 
+    // T-001 / T-020 acceptance (DR-12, DR-1, DR-8, DR-9).
+    //
+    // Drives the FULL ChatClientBuilder pipeline with a streaming-capable
+    // fake IChatClient at the BOTTOM and proves, through the real chain:
+    //   (i)   streaming materializes typed TResult AND the IStreamingHandler
+    //         token callbacks fire BEFORE ApplyResult (shared ordering recorder);
+    //   (ii)  an in-process AgentToolSource tool is actually INVOKED (round-trip)
+    //         via UseFunctionInvocation — not merely registered;
+    //   (iii) an MCP-shaped IToolSource (InProcessTestToolSource fake) resolves
+    //         and merges;
+    //   (iv)  two tool sources merge with correct precedence (registration order:
+    //         the first-registered source wins a name collision).
+    //
+    // Nothing here is mocked except the bottom IChatClient — the builder,
+    // AgentStepConfiguration, AgentToolSource and StrategosFunctionsChatClient
+    // are all constructed real.
+    //
+    // Shared ordering recorder. Each entry is a phase tag in arrival order so we
+    // can assert "every streaming token fired before ApplyResult ran".
+    //
+    // ----- (ii) real in-process AgentToolSource -----------------------------
+    // `agentEcho` is supplied ONLY through the production AgentToolSource adapter
+    // (no .WithTool). Any invocation proves the in-process source round-tripped
+    // through the real chain. FromObject is used (not FromDelegates) so the tool
+    // names are deterministic via [AgentTool(Name=...)] — the model addresses
+    // them by stable name. `ping` collides with sourceB's ping; because sourceA
+    // is registered FIRST, the documented registration-order precedence means
+    // THIS impl must win (iv).
+    //
+    // ----- (iii) MCP-shaped IToolSource (InProcessTestToolSource) -----------
+    // `mcpMultiply` is supplied ONLY through the MCP-path fake. A collision tool
+    // `ping` (returning "B") is also exposed so the precedence assertion has a
+    // loser to compare against.
+    //
+    // ----- streaming-capable fake terminal IChatClient ---------------------
+    // Streaming turn 1 → tool-call updates for agentEcho, mcpMultiply, ping
+    //   (FinishReason == ToolCalls). FunctionInvokingChatClient executes them and
+    //   re-streams.
+    // Streaming turn 2 → the final JSON answer streamed in three chunks so the
+    //   handler observes multiple token callbacks (FinishReason == Stop).
+    //
+    // Tool sources merged in registration order: A (AgentToolSource) then B (MCP).
+    //
+    // Streaming observability layer over the terminal typed contract.
+    //
+    // ----- Act --------------------------------------------------------------
+    //
+    // ----- Assert (i): streaming materialized typed TResult ----------------
+    //
+    // ----- Assert (i): token callbacks fired BEFORE ApplyResult ------------
+    // The recorder interleaves "token:*" (from the handler) and "apply" (from
+    // ApplyResult). ApplyResult must appear exactly once and be the LAST entry —
+    // every streamed token preceded it.
+    //
+    // ----- Assert (ii): AgentToolSource tool actually invoked --------------
+    //
+    // ----- Assert (iii): MCP-shaped IToolSource resolved + invoked ---------
+    //
+    // ----- Assert (iv): precedence — sourceA's ping wins -------------------
+    // Both sources expose a `ping`. sourceA was registered first, so its impl
+    // (tagged "tool:pingA", returning "A") must be the one invoked; sourceB's
+    // pingB must never fire.
+    //
+    // Structural proof: the composed chain carries both Strategos + Fn-invocation
+    // layers and the fake streamed (never buffered).
+    //
+    // In the lambda passed to new StreamingSequenceChatClient:
+    // Final structured payload streamed across chunks. The last chunk carries
+    // FinishReason.Stop so the FunctionInvokingChatClient loop terminates.
     [Test]
     public async Task FullChain_StreamingWithToolSourceAndMcp_RoundTripsThroughPipeline()
     {
-        // =====================================================================
-        // T-001 / T-020 acceptance (DR-12, DR-1, DR-8, DR-9).
-        //
-        // Drives the FULL ChatClientBuilder pipeline with a streaming-capable
-        // fake IChatClient at the BOTTOM and proves, through the real chain:
-        //   (i)   streaming materializes typed TResult AND the IStreamingHandler
-        //         token callbacks fire BEFORE ApplyResult (shared ordering recorder);
-        //   (ii)  an in-process AgentToolSource tool is actually INVOKED (round-trip)
-        //         via UseFunctionInvocation — not merely registered;
-        //   (iii) an MCP-shaped IToolSource (InProcessTestToolSource fake) resolves
-        //         and merges;
-        //   (iv)  two tool sources merge with correct precedence (registration order:
-        //         the first-registered source wins a name collision).
-        //
-        // Nothing here is mocked except the bottom IChatClient — the builder,
-        // AgentStepConfiguration, AgentToolSource and StrategosFunctionsChatClient
-        // are all constructed real.
-        // =====================================================================
-
-        // Shared ordering recorder. Each entry is a phase tag in arrival order so we
-        // can assert "every streaming token fired before ApplyResult ran".
         var order = new List<string>();
 
-        // ----- (ii) real in-process AgentToolSource -----------------------------
-        // `agentEcho` is supplied ONLY through the production AgentToolSource adapter
-        // (no .WithTool). Any invocation proves the in-process source round-tripped
-        // through the real chain. FromObject is used (not FromDelegates) so the tool
-        // names are deterministic via [AgentTool(Name=...)] — the model addresses
-        // them by stable name. `ping` collides with sourceB's ping; because sourceA
-        // is registered FIRST, the documented registration-order precedence means
-        // THIS impl must win (iv).
         var toolHostA = new AgentEchoToolHost(order);
         var sourceA = AgentToolSource.FromObject(toolHostA);
 
-        // ----- (iii) MCP-shaped IToolSource (InProcessTestToolSource) -----------
-        // `mcpMultiply` is supplied ONLY through the MCP-path fake. A collision tool
-        // `ping` (returning "B") is also exposed so the precedence assertion has a
-        // loser to compare against.
         var mcpMultiplyInvocations = 0;
         var mcpMultiply = AIFunctionFactory.Create(
             (int a, int b) =>
@@ -462,12 +528,6 @@ public sealed class AgentStepBaseIntegrationTests
             name: "ping");
         var sourceB = new InProcessTestToolSource(new[] { mcpMultiply, pingB });
 
-        // ----- streaming-capable fake terminal IChatClient ---------------------
-        // Streaming turn 1 → tool-call updates for agentEcho, mcpMultiply, ping
-        //   (FinishReason == ToolCalls). FunctionInvokingChatClient executes them and
-        //   re-streams.
-        // Streaming turn 2 → the final JSON answer streamed in three chunks so the
-        //   handler observes multiple token callbacks (FinishReason == Stop).
         var streamingTurn = 0;
         var fakeClient = new StreamingSequenceChatClient(() =>
         {
@@ -492,8 +552,6 @@ public sealed class AgentStepBaseIntegrationTests
                 return toolCalls;
             }
 
-            // Final structured payload streamed across chunks. The last chunk carries
-            // FinishReason.Stop so the FunctionInvokingChatClient loop terminates.
             return new List<ChatResponseUpdate>
             {
                 new(ChatRole.Assistant, "{\"prod"),
@@ -518,11 +576,9 @@ public sealed class AgentStepBaseIntegrationTests
             return Task.FromResult(new StepResult<TestState>(state with { Answer = result.Product.ToString() }));
         });
 
-        // Tool sources merged in registration order: A (AgentToolSource) then B (MCP).
         builder.WithToolSource(sourceA);
         builder.WithToolSource(sourceB);
 
-        // Streaming observability layer over the terminal typed contract.
         builder.WithStreaming(streamingHandler);
 
         var step = builder.Build(fakeClient);
@@ -538,19 +594,13 @@ public sealed class AgentStepBaseIntegrationTests
             CurrentPhase = "Testing",
         };
 
-        // ----- Act --------------------------------------------------------------
         var stepResult = await step.ExecuteAsync(initialState, stepContext, CancellationToken.None);
 
-        // ----- Assert (i): streaming materialized typed TResult ----------------
         await Assert.That(applyResultInvocations).IsEqualTo(1);
         await Assert.That(capturedDto).IsNotNull();
         await Assert.That(capturedDto!.Product).IsEqualTo(42);
         await Assert.That(stepResult.UpdatedState.Answer).IsEqualTo("42");
 
-        // ----- Assert (i): token callbacks fired BEFORE ApplyResult ------------
-        // The recorder interleaves "token:*" (from the handler) and "apply" (from
-        // ApplyResult). ApplyResult must appear exactly once and be the LAST entry —
-        // every streamed token preceded it.
         await Assert.That(streamingHandler.Tokens.Count).IsGreaterThan(0);
         var applyIndex = order.IndexOf("apply");
         await Assert.That(applyIndex).IsEqualTo(order.Count - 1);
@@ -560,25 +610,17 @@ public sealed class AgentStepBaseIntegrationTests
         await Assert.That(anyTokenAfterApply).IsFalse();
         await Assert.That(streamingHandler.CompletionCount).IsEqualTo(1);
 
-        // ----- Assert (ii): AgentToolSource tool actually invoked --------------
         await Assert.That(toolHostA.EchoInvocations).IsGreaterThanOrEqualTo(1);
         await Assert.That(order.Contains("tool:agentEcho")).IsTrue();
 
-        // ----- Assert (iii): MCP-shaped IToolSource resolved + invoked ---------
         await Assert.That(sourceB.GetToolsAsyncCount).IsGreaterThanOrEqualTo(1);
         await Assert.That(mcpMultiplyInvocations).IsGreaterThanOrEqualTo(1);
         await Assert.That(order.Contains("tool:mcpMultiply")).IsTrue();
 
-        // ----- Assert (iv): precedence — sourceA's ping wins -------------------
-        // Both sources expose a `ping`. sourceA was registered first, so its impl
-        // (tagged "tool:pingA", returning "A") must be the one invoked; sourceB's
-        // pingB must never fire.
         await Assert.That(order.Contains("tool:pingA")).IsTrue();
         await Assert.That(order.Contains("tool:pingB")).IsFalse();
         await Assert.That(capturedDto.Ping).IsEqualTo("A");
 
-        // Structural proof: the composed chain carries both Strategos + Fn-invocation
-        // layers and the fake streamed (never buffered).
         var composed = GetComposedChatClient(step);
         await Assert.That(composed.GetService<StrategosFunctionsChatClient>()).IsNotNull();
         await Assert.That(composed.GetService<FunctionInvokingChatClient>()).IsNotNull();
@@ -769,9 +811,9 @@ public sealed class AgentStepBaseIntegrationTests
             }
         }
 
+        // no-op
         public void Dispose()
         {
-            // no-op
         }
 
         private void Record(LogEntry entry)
@@ -858,9 +900,9 @@ public sealed class AgentStepBaseIntegrationTests
             return null;
         }
 
+        // no-op
         public void Dispose()
         {
-            // no-op
         }
     }
 
@@ -918,9 +960,9 @@ public sealed class AgentStepBaseIntegrationTests
             return _inner?.GetService(serviceType, serviceKey);
         }
 
+        // no-op
         public void Dispose()
         {
-            // no-op
         }
     }
 }

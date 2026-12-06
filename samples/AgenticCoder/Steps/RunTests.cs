@@ -28,6 +28,10 @@ public sealed class RunTests : IWorkflowStep<CoderState>
         _runner = runner;
     }
 
+    // Get the latest code attempt
+    //
+    // Run tests
+
     /// <inheritdoc/>
     public async Task<StepResult<CoderState>> ExecuteAsync(
         CoderState state,
@@ -41,10 +45,8 @@ public sealed class RunTests : IWorkflowStep<CoderState>
             throw new InvalidOperationException("Cannot run tests - no code attempts exist.");
         }
 
-        // Get the latest code attempt
         var latestCode = state.Attempts[^1].Code;
 
-        // Run tests
         var results = await _runner.RunTestsAsync(latestCode, state.TaskDescription, cancellationToken);
 
         var updatedState = state with { LatestTestResults = results };

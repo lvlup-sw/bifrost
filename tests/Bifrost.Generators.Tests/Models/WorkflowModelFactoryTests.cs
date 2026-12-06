@@ -13,23 +13,25 @@ namespace Strategos.Generators.Tests.Models;
 /// </summary>
 public sealed class WorkflowModelFactoryTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithValidParameters_ReturnsModel()
     {
-        // Arrange
         var workflowName = "process-order";
         var pascalName = "ProcessOrder";
         var @namespace = "MyCompany.Workflows";
         var stepNames = new[] { "ValidateOrder", "ProcessPayment", "ShipOrder" };
 
-        // Act
         var model = WorkflowModel.Create(
             workflowName: workflowName,
             pascalName: pascalName,
             @namespace: @namespace,
             stepNames: stepNames);
 
-        // Assert
         await Assert.That(model.WorkflowName).IsEqualTo(workflowName);
         await Assert.That(model.PascalName).IsEqualTo(pascalName);
         await Assert.That(model.Namespace).IsEqualTo(@namespace);
@@ -38,10 +40,14 @@ public sealed class WorkflowModelFactoryTests
         await Assert.That(model.StateTypeName).IsNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithAllOptionalParameters_ReturnsModel()
     {
-        // Arrange
         var workflowName = "process-order";
         var pascalName = "ProcessOrder";
         var @namespace = "MyCompany.Workflows";
@@ -55,7 +61,6 @@ public sealed class WorkflowModelFactoryTests
         var loops = new List<LoopModel>();
         var branches = new List<BranchModel>();
 
-        // Act
         var model = WorkflowModel.Create(
             workflowName: workflowName,
             pascalName: pascalName,
@@ -67,7 +72,6 @@ public sealed class WorkflowModelFactoryTests
             loops: loops,
             branches: branches);
 
-        // Assert
         await Assert.That(model.StateTypeName).IsEqualTo(stateTypeName);
         await Assert.That(model.Version).IsEqualTo(version);
         await Assert.That(model.Steps).IsNotNull();
@@ -75,16 +79,19 @@ public sealed class WorkflowModelFactoryTests
         await Assert.That(model.Branches).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithNullPascalName_ThrowsArgumentNullException()
     {
-        // Arrange
         var workflowName = "process-order";
         string? pascalName = null;
         var @namespace = "MyCompany.Workflows";
         var stepNames = new[] { "ValidateOrder" };
 
-        // Act
         var exception = Assert.Throws<ArgumentNullException>(() =>
         {
             WorkflowModel.Create(
@@ -94,20 +101,24 @@ public sealed class WorkflowModelFactoryTests
                 stepNames: stepNames);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Starts with number - invalid
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithInvalidPascalName_ThrowsArgumentException()
     {
-        // Arrange
         var workflowName = "process-order";
-        var pascalName = "123Invalid"; // Starts with number - invalid
+        var pascalName = "123Invalid";
         var @namespace = "MyCompany.Workflows";
         var stepNames = new[] { "ValidateOrder" };
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             WorkflowModel.Create(
@@ -117,20 +128,22 @@ public sealed class WorkflowModelFactoryTests
                 stepNames: stepNames);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithEmptyNamespace_ThrowsArgumentException()
     {
-        // Arrange
         var workflowName = "process-order";
         var pascalName = "ProcessOrder";
         var @namespace = "";
         var stepNames = new[] { "ValidateOrder" };
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             WorkflowModel.Create(
@@ -140,20 +153,22 @@ public sealed class WorkflowModelFactoryTests
                 stepNames: stepNames);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithEmptyStepNames_ThrowsArgumentException()
     {
-        // Arrange
         var workflowName = "process-order";
         var pascalName = "ProcessOrder";
         var @namespace = "MyCompany.Workflows";
         var stepNames = Array.Empty<string>();
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             WorkflowModel.Create(
@@ -163,20 +178,24 @@ public sealed class WorkflowModelFactoryTests
                 stepNames: stepNames);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Duplicate
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithDuplicateStepNames_ThrowsArgumentException()
     {
-        // Arrange
         var workflowName = "process-order";
         var pascalName = "ProcessOrder";
         var @namespace = "MyCompany.Workflows";
-        var stepNames = new[] { "ValidateOrder", "ProcessPayment", "ValidateOrder" }; // Duplicate
+        var stepNames = new[] { "ValidateOrder", "ProcessPayment", "ValidateOrder" };
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             WorkflowModel.Create(
@@ -186,20 +205,24 @@ public sealed class WorkflowModelFactoryTests
                 stepNames: stepNames);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Hyphen is invalid
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithInvalidStepName_ThrowsArgumentException()
     {
-        // Arrange
         var workflowName = "process-order";
         var pascalName = "ProcessOrder";
         var @namespace = "MyCompany.Workflows";
-        var stepNames = new[] { "ValidateOrder", "Invalid-Step" }; // Hyphen is invalid
+        var stepNames = new[] { "ValidateOrder", "Invalid-Step" };
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             WorkflowModel.Create(
@@ -209,20 +232,22 @@ public sealed class WorkflowModelFactoryTests
                 stepNames: stepNames);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithVersionZero_ThrowsArgumentOutOfRangeException()
     {
-        // Arrange
         var workflowName = "process-order";
         var pascalName = "ProcessOrder";
         var @namespace = "MyCompany.Workflows";
         var stepNames = new[] { "ValidateOrder" };
 
-        // Act
         var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
         {
             WorkflowModel.Create(
@@ -233,9 +258,14 @@ public sealed class WorkflowModelFactoryTests
                 version: 0);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — the DR-5 handler identity survives the factory.
 
     /// <summary>
     /// F4 (CodeRabbit / epic #135): the <see cref="WorkflowModel.Create"/> factory
@@ -250,11 +280,9 @@ public sealed class WorkflowModelFactoryTests
     [Test]
     public async Task Create_WithConfidenceHandlerStepNames_PreservesHandlerMetadata()
     {
-        // Arrange
         var stepNames = new[] { "ValidateOrder", "ClassifyIntent", "HumanReview", "SendConfirmation" };
         var confidenceHandlerStepNames = new[] { "HumanReview" };
 
-        // Act
         var model = WorkflowModel.Create(
             workflowName: "process-order",
             pascalName: "ProcessOrder",
@@ -262,12 +290,15 @@ public sealed class WorkflowModelFactoryTests
             stepNames: stepNames,
             confidenceHandlerStepNames: confidenceHandlerStepNames);
 
-        // Assert — the DR-5 handler identity survives the factory.
         await Assert.That(model.ConfidenceHandlerStepNames).IsNotNull();
         await Assert.That(model.HasConfidenceHandlers).IsTrue();
         await Assert.That(model.IsConfidenceHandlerStep("HumanReview")).IsTrue();
         await Assert.That(model.IsConfidenceHandlerStep("ClassifyIntent")).IsFalse();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// F4 regression guard: with no confidence handler step names supplied a
@@ -278,14 +309,12 @@ public sealed class WorkflowModelFactoryTests
     [Test]
     public async Task Create_WithoutConfidenceHandlerStepNames_ReportsNoConfidenceHandlers()
     {
-        // Arrange & Act
         var model = WorkflowModel.Create(
             workflowName: "process-order",
             pascalName: "ProcessOrder",
             @namespace: "MyCompany.Workflows",
             stepNames: new[] { "ValidateOrder", "SendConfirmation" });
 
-        // Assert
         await Assert.That(model.ConfidenceHandlerStepNames).IsNull();
         await Assert.That(model.HasConfidenceHandlers).IsFalse();
         await Assert.That(model.IsConfidenceHandlerStep("ValidateOrder")).IsFalse();

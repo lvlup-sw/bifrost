@@ -16,6 +16,12 @@ namespace Strategos.Tests.Orchestration.Ledgers;
 [Property("Category", "Unit")]
 public sealed class ProgressEntrySerializationTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ProgressEntry can be serialized and deserialized with MemoryPack,
     /// preserving all property values through the round-trip.
@@ -23,7 +29,6 @@ public sealed class ProgressEntrySerializationTests
     [Test]
     public async Task ProgressEntry_MemoryPackSerialize_RoundTrips()
     {
-        // Arrange
         var original = ProgressEntry.Create(
             taskId: "task-123",
             executorId: "executor-456",
@@ -36,11 +41,9 @@ public sealed class ProgressEntrySerializationTests
             Artifacts = new[] { "artifact1", "artifact2" }
         };
 
-        // Act
         var bytes = MemoryPackSerializer.Serialize(original);
         var deserialized = MemoryPackSerializer.Deserialize<ProgressEntry>(bytes);
 
-        // Assert
         await Assert.That(deserialized).IsNotNull();
         await Assert.That(deserialized!.EntryId).IsEqualTo(original.EntryId);
         await Assert.That(deserialized.TaskId).IsEqualTo(original.TaskId);
@@ -53,24 +56,27 @@ public sealed class ProgressEntrySerializationTests
         await Assert.That(deserialized.Artifacts).IsEquivalentTo(original.Artifacts);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ProgressEntry with null optional properties can be serialized and deserialized.
     /// </summary>
     [Test]
     public async Task ProgressEntry_MemoryPackSerialize_WithNullProperties_RoundTrips()
     {
-        // Arrange
         var original = ProgressEntry.Create(
             taskId: "task-456",
             executorId: "executor-789",
             action: "MinimalAction",
             progressMade: false);
 
-        // Act
         var bytes = MemoryPackSerializer.Serialize(original);
         var deserialized = MemoryPackSerializer.Deserialize<ProgressEntry>(bytes);
 
-        // Assert
         await Assert.That(deserialized).IsNotNull();
         await Assert.That(deserialized!.TaskId).IsEqualTo(original.TaskId);
         await Assert.That(deserialized.ExecutorId).IsEqualTo(original.ExecutorId);

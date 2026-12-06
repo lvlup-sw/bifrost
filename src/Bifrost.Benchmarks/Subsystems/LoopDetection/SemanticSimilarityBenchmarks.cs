@@ -54,6 +54,10 @@ public class SemanticSimilarityBenchmarks
     /// </summary>
     public int SimilarityCallCount => _trackingCalculator.CallCount;
 
+    // High confidence: All repeated actions (should detect ExactRepetition)
+    //
+    // Low confidence: Distinct actions (requires semantic analysis)
+
     /// <summary>
     /// Sets up the benchmark environment with tracking similarity calculator.
     /// </summary>
@@ -77,10 +81,8 @@ public class SemanticSimilarityBenchmarks
             Options.Create(options),
             _trackingCalculator);
 
-        // High confidence: All repeated actions (should detect ExactRepetition)
         _highConfidenceLedger = CreateHighConfidenceLedger();
 
-        // Low confidence: Distinct actions (requires semantic analysis)
         _lowConfidenceLedger = CreateLowConfidenceLedger();
     }
 
@@ -183,6 +185,8 @@ public class SemanticSimilarityBenchmarks
             _callCount = 0;
         }
 
+        // Return low similarity to not trigger semantic repetition detection
+
         /// <inheritdoc/>
         public Task<double> CalculateMaxSimilarityAsync(
             IEnumerable<string?> outputs,
@@ -190,7 +194,6 @@ public class SemanticSimilarityBenchmarks
         {
             Interlocked.Increment(ref _callCount);
 
-            // Return low similarity to not trigger semantic repetition detection
             return Task.FromResult(0.2);
         }
     }

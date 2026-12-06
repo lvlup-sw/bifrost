@@ -249,6 +249,13 @@ public static partial class BranchFlowWorkflow
 }
 ";
 
+    // Act
+    //
+    // F5: the assembler for the failure-handler step is emitted (the context
+    // attached to the LogFailure step model).
+    //
+    // F5: the assembler is wired into the LogFailure worker handler.
+
     /// <summary>
     /// F5: <c>.WithContext(...)</c> on an <c>OnFailure</c> handler step must
     /// attach to that handler step model (because the merge now runs after the
@@ -260,22 +267,22 @@ public static partial class BranchFlowWorkflow
     [Test]
     public async Task Generate_FailureHandlerStepWithContext_EmitsAssemblerAndWiresWorker()
     {
-        // Act
         var result = GeneratorTestHelper.RunGenerator(FailureHandlerContextSource);
         var assemblerSource = GeneratorTestHelper.GetGeneratedSource(result, "OrderFlowAssemblers.g.cs");
         var handlersSource = GeneratorTestHelper.GetGeneratedSource(result, "OrderFlowHandlers.g.cs");
 
-        // F5: the assembler for the failure-handler step is emitted (the context
-        // attached to the LogFailure step model).
         await Assert.That(assemblerSource).IsNotNull().And.IsNotEmpty();
         await Assert.That(assemblerSource).Contains("LogFailureContextAssembler");
         await Assert.That(assemblerSource).Contains("IObjectSetProvider");
         await Assert.That(assemblerSource).DoesNotContain("Strategos.Rag");
 
-        // F5: the assembler is wired into the LogFailure worker handler.
         await Assert.That(handlersSource).Contains("LogFailureContextAssembler");
         await Assert.That(handlersSource).Contains("AssembleAsync");
     }
+
+    // Act
+    //
+    // F3: the assembler registration covers the failure-handler step.
 
     /// <summary>
     /// F3: the <c>OnFailure</c> handler step's <c>{Step}ContextAssembler</c> must
@@ -286,14 +293,14 @@ public static partial class BranchFlowWorkflow
     [Test]
     public async Task Generate_FailureHandlerStepWithContext_RegistersAssemblerInDi()
     {
-        // Act
         var result = GeneratorTestHelper.RunGenerator(FailureHandlerContextSource);
         var extensionsSource = GeneratorTestHelper.GetGeneratedSource(result, "OrderFlowExtensions.g.cs");
 
-        // F3: the assembler registration covers the failure-handler step.
         await Assert.That(extensionsSource).Contains(
             "services.AddTransient<LogFailureContextAssembler>();");
     }
+
+    // Act
 
     /// <summary>
     /// F5: <c>.WithContext(...)</c> on an <c>OnLowConfidence</c> handler step must
@@ -304,7 +311,6 @@ public static partial class BranchFlowWorkflow
     [Test]
     public async Task Generate_LowConfidenceHandlerStepWithContext_EmitsAssemblerAndWiresWorker()
     {
-        // Act
         var result = GeneratorTestHelper.RunGenerator(LowConfidenceHandlerContextSource);
         var assemblerSource = GeneratorTestHelper.GetGeneratedSource(result, "ClassifyFlowAssemblers.g.cs");
         var handlersSource = GeneratorTestHelper.GetGeneratedSource(result, "ClassifyFlowHandlers.g.cs");
@@ -315,6 +321,8 @@ public static partial class BranchFlowWorkflow
         await Assert.That(handlersSource).Contains("AssembleAsync");
     }
 
+    // Act
+
     /// <summary>
     /// F3: the <c>OnLowConfidence</c> handler step's assembler must be DI-registered.
     /// </summary>
@@ -322,13 +330,14 @@ public static partial class BranchFlowWorkflow
     [Test]
     public async Task Generate_LowConfidenceHandlerStepWithContext_RegistersAssemblerInDi()
     {
-        // Act
         var result = GeneratorTestHelper.RunGenerator(LowConfidenceHandlerContextSource);
         var extensionsSource = GeneratorTestHelper.GetGeneratedSource(result, "ClassifyFlowExtensions.g.cs");
 
         await Assert.That(extensionsSource).Contains(
             "services.AddTransient<HumanReviewContextAssembler>();");
     }
+
+    // Act
 
     /// <summary>
     /// F3 (branch case): <c>.WithContext(...)</c> on a <c>Branch</c> case step must
@@ -341,7 +350,6 @@ public static partial class BranchFlowWorkflow
     [Test]
     public async Task Generate_BranchCaseStepWithContext_EmitsAssemblerAndWiresWorker()
     {
-        // Act
         var result = GeneratorTestHelper.RunGenerator(BranchCaseContextSource);
         var assemblerSource = GeneratorTestHelper.GetGeneratedSource(result, "BranchFlowAssemblers.g.cs");
         var handlersSource = GeneratorTestHelper.GetGeneratedSource(result, "BranchFlowHandlers.g.cs");
@@ -351,6 +359,12 @@ public static partial class BranchFlowWorkflow
         await Assert.That(handlersSource).Contains("HandleSuccessContextAssembler");
         await Assert.That(handlersSource).Contains("AssembleAsync");
     }
+
+    // Act
+    //
+    // The branch step type and worker handler are registered...
+    //
+    // ...so the assembler must be registered too (parity), exactly once.
 
     /// <summary>
     /// F3 (branch case): the <c>Branch</c> case step's <c>{Step}ContextAssembler</c>
@@ -363,15 +377,12 @@ public static partial class BranchFlowWorkflow
     [Test]
     public async Task Generate_BranchCaseStepWithContext_RegistersAssemblerInDi()
     {
-        // Act
         var result = GeneratorTestHelper.RunGenerator(BranchCaseContextSource);
         var extensionsSource = GeneratorTestHelper.GetGeneratedSource(result, "BranchFlowExtensions.g.cs");
 
-        // The branch step type and worker handler are registered...
         await Assert.That(extensionsSource).Contains("services.AddTransient<HandleSuccess>();");
         await Assert.That(extensionsSource).Contains("services.AddTransient<HandleSuccessHandler>();");
 
-        // ...so the assembler must be registered too (parity), exactly once.
         await Assert.That(extensionsSource).Contains(
             "services.AddTransient<HandleSuccessContextAssembler>();");
         await Assert.That(CountOccurrences(

@@ -23,13 +23,14 @@ public class InvocationChainWalkerTests
     // A. Guard Clause Tests
     // =============================================================================
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that WalkChain throws ArgumentNullException when context is null.
     /// </summary>
     [Test]
     public void WalkChain_NullContext_ThrowsArgumentNullException()
     {
-        // Act & Assert
         Assert.Throws<ArgumentNullException>(() =>
             InvocationChainWalker.WalkChain(null!).ToList());
     }
@@ -38,13 +39,18 @@ public class InvocationChainWalkerTests
     // B. Empty/No Finally Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WalkChain returns empty enumerable when no Finally call exists.
     /// </summary>
     [Test]
     public async Task WalkChain_NoFinallyCall_ReturnsEmpty()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -55,10 +61,8 @@ public class InvocationChainWalkerTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = InvocationChainWalker.WalkChain(context).ToList();
 
-        // Assert
         await Assert.That(result).IsEmpty();
     }
 
@@ -66,13 +70,20 @@ public class InvocationChainWalkerTests
     // C. Linear Workflow Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should find StartWith, Then, Finally
+    //
+    // Verify step invocations have IsStepMethod = true
+
     /// <summary>
     /// Verifies that WalkChain returns all invocations in a linear workflow.
     /// </summary>
     [Test]
     public async Task WalkChain_LinearWorkflow_ReturnsAllInvocations()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -85,13 +96,10 @@ public class InvocationChainWalkerTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = InvocationChainWalker.WalkChain(context).ToList();
 
-        // Assert - Should find StartWith, Then, Finally
         await Assert.That(result.Count).IsGreaterThanOrEqualTo(3);
 
-        // Verify step invocations have IsStepMethod = true
         var stepNodes = result.Where(n => n.IsStepMethod).ToList();
         await Assert.That(stepNodes.Count).IsEqualTo(3);
     }
@@ -125,13 +133,18 @@ public class InvocationChainWalkerTests
     // D. Loop Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Steps inside loop should have LoopPrefix set
+
     /// <summary>
     /// Verifies that WalkChain applies correct prefix to steps inside a single loop.
     /// </summary>
     [Test]
     public async Task WalkChain_SingleLoop_AppliesCorrectPrefix()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -147,13 +160,17 @@ public class InvocationChainWalkerTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = InvocationChainWalker.WalkChain(context).ToList();
 
-        // Assert - Steps inside loop should have LoopPrefix set
         var loopSteps = result.Where(n => n.LoopPrefix == "Retry").ToList();
         await Assert.That(loopSteps.Count).IsGreaterThan(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Outer loop steps have "Outer" prefix, inner have "Outer_Inner" prefix
 
     /// <summary>
     /// Verifies that WalkChain applies hierarchical prefix to nested loops.
@@ -161,7 +178,6 @@ public class InvocationChainWalkerTests
     [Test]
     public async Task WalkChain_NestedLoops_AppliesHierarchicalPrefix()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -184,10 +200,8 @@ public class InvocationChainWalkerTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = InvocationChainWalker.WalkChain(context).ToList();
 
-        // Assert - Outer loop steps have "Outer" prefix, inner have "Outer_Inner" prefix
         var outerSteps = result.Where(n => n.LoopPrefix == "Outer").ToList();
         var innerSteps = result.Where(n => n.LoopPrefix == "Outer_Inner").ToList();
 
@@ -236,13 +250,16 @@ public class InvocationChainWalkerTests
     // E. Cancellation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that WalkChain respects cancellation token.
     /// </summary>
     [Test]
     public async Task WalkChain_CancellationRequested_ThrowsOperationCanceledException()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -257,7 +274,6 @@ public class InvocationChainWalkerTests
 
         var context = CreateContext(code, cts.Token);
 
-        // Act & Assert
         await Assert.That(() => InvocationChainWalker.WalkChain(context).ToList())
             .Throws<OperationCanceledException>();
     }

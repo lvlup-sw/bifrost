@@ -43,6 +43,8 @@ public class TaskLedgerBenchmarks
     [Params(10, 100, 1000)]
     public int TaskCount { get; set; }
 
+    // Create a new task for append benchmarks
+
     /// <summary>
     /// Sets up the benchmark by creating a pre-populated task ledger.
     /// </summary>
@@ -60,7 +62,6 @@ public class TaskLedgerBenchmarks
         _tasks = tasks;
         _ledger = TaskLedger.Create(_originalRequest, _tasks);
 
-        // Create a new task for append benchmarks
         _newTask = TaskEntry.Create(
             description: "New benchmark task to append",
             priority: 5,

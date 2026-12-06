@@ -22,18 +22,26 @@ public class UnpublishContentTests
     private readonly IPublishingService _mockPublishingService = Substitute.For<IPublishingService>();
     private readonly TimeProvider _mockTimeProvider = Substitute.For<TimeProvider>();
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that UnpublishContent implements IWorkflowStep interface.
     /// </summary>
     [Test]
     public async Task UnpublishContent_ImplementsIWorkflowStep()
     {
-        // Arrange & Act
         var step = new UnpublishContent(_mockPublishingService, _mockTimeProvider);
 
-        // Assert
         await Assert.That(step).IsAssignableTo<IWorkflowStep<ContentState>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync calls unpublish when content is published.
@@ -41,7 +49,6 @@ public class UnpublishContentTests
     [Test]
     public async Task ExecuteAsync_WhenPublished_CallsUnpublish()
     {
-        // Arrange
         var step = new UnpublishContent(_mockPublishingService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var publishedUrl = "https://example.com/articles/test-article";
@@ -58,12 +65,16 @@ public class UnpublishContentTests
             .Returns(true);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await _mockPublishingService.Received(1).UnpublishAsync(publishedUrl, Arg.Any<CancellationToken>());
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync clears published state.
@@ -71,7 +82,6 @@ public class UnpublishContentTests
     [Test]
     public async Task ExecuteAsync_Success_ClearsPublishedState()
     {
-        // Arrange
         var step = new UnpublishContent(_mockPublishingService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var state = new ContentState
@@ -87,13 +97,17 @@ public class UnpublishContentTests
             .Returns(true);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.PublishedUrl).IsNull();
         await Assert.That(result.UpdatedState.PublishedAt).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync adds audit entry.
@@ -101,7 +115,6 @@ public class UnpublishContentTests
     [Test]
     public async Task ExecuteAsync_Success_AddsAuditEntry()
     {
-        // Arrange
         var step = new UnpublishContent(_mockPublishingService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var state = new ContentState
@@ -117,14 +130,18 @@ public class UnpublishContentTests
             .Returns(true);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(1);
         await Assert.That(result.UpdatedState.AuditEntries[0].Action).IsEqualTo("Content Unpublished (Compensation)");
         await Assert.That(result.UpdatedState.AuditEntries[0].Actor).IsEqualTo("System");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync skips unpublishing if not published.
@@ -132,7 +149,6 @@ public class UnpublishContentTests
     [Test]
     public async Task ExecuteAsync_NotPublished_SkipsUnpublishing()
     {
-        // Arrange
         var step = new UnpublishContent(_mockPublishingService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var state = new ContentState
@@ -146,15 +162,19 @@ public class UnpublishContentTests
 
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await _mockPublishingService.DidNotReceive().UnpublishAsync(
             Arg.Any<string>(),
             Arg.Any<CancellationToken>());
         await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync preserves state when UnpublishAsync returns false.
@@ -162,7 +182,6 @@ public class UnpublishContentTests
     [Test]
     public async Task ExecuteAsync_UnpublishFails_PreservesPublishedState()
     {
-        // Arrange
         var step = new UnpublishContent(_mockPublishingService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var publishedUrl = "https://example.com/articles/test-article";
@@ -180,13 +199,17 @@ public class UnpublishContentTests
             .Returns(false);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.PublishedUrl).IsEqualTo(publishedUrl);
         await Assert.That(result.UpdatedState.PublishedAt).IsEqualTo(publishedAt);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync adds failure audit entry when UnpublishAsync returns false.
@@ -194,7 +217,6 @@ public class UnpublishContentTests
     [Test]
     public async Task ExecuteAsync_UnpublishFails_AddsFailureAuditEntry()
     {
-        // Arrange
         var step = new UnpublishContent(_mockPublishingService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var publishedUrl = "https://example.com/articles/test-article";
@@ -211,10 +233,8 @@ public class UnpublishContentTests
             .Returns(false);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(1);
         await Assert.That(result.UpdatedState.AuditEntries[0].Action).IsEqualTo("Content Unpublish Failed (Compensation)");
         await Assert.That(result.UpdatedState.AuditEntries[0].Actor).IsEqualTo("System");

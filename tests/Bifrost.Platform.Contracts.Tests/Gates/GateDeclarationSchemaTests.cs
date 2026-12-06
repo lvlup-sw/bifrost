@@ -32,6 +32,10 @@ public sealed class GateDeclarationSchemaTests
     private const string GateDeclarationSchema = "GateDeclaration";
     private const string GateReliabilitySchema = "GateReliability";
 
+    // A reliability block WITHOUT provenance — must be rejected.
+    //
+    // A fully-measured block WITH provenance — must validate.
+
     /// <summary>
     /// The PROVENANCE gate: <c>GateReliability.source</c> is schema-required, so a
     /// reliability block that omits it fails validation. A complete block validates.
@@ -47,7 +51,6 @@ public sealed class GateDeclarationSchemaTests
         var schema = await JsonSchema.FromFileAsync(
             Path.Combine(EventSchemas.SchemaDir, GateReliabilitySchema + ".json"));
 
-        // A reliability block WITHOUT provenance — must be rejected.
         const string missingSource =
             """{ "fpr": 0.02, "sampleSize": 500, "asOf": "2026-07-07T00:00:00Z" }""";
         var missingErrors = schema.Validate(missingSource);
@@ -59,7 +62,6 @@ public sealed class GateDeclarationSchemaTests
             .IsTrue()
             .Because("the validation failure must be the MISSING REQUIRED `source` property.");
 
-        // A fully-measured block WITH provenance — must validate.
         const string withSource =
             """
             { "fpr": 0.02, "sampleSize": 500, "asOf": "2026-07-07T00:00:00Z",
@@ -70,6 +72,14 @@ public sealed class GateDeclarationSchemaTests
             .Because("a complete, provenance-bearing reliability block must validate:\n"
                 + string.Join("\n", okErrors.Select(e => e.ToString())));
     }
+
+    // fpr ABOVE the closed unit interval (@maxValue 1) — rejected.
+    //
+    // fpr BELOW the closed unit interval (@minValue 0) — rejected.
+    //
+    // NEGATIVE sampleSize (@minValue 0) — an impossible observation count — rejected.
+    //
+    // A bounded, in-range block — validates (fpr on the closed interval, non-negative sampleSize).
 
     /// <summary>
     /// L7 — <c>GateReliability.fpr</c> is a fraction in the CLOSED unit interval
@@ -90,25 +100,21 @@ public sealed class GateDeclarationSchemaTests
         var schema = await JsonSchema.FromFileAsync(
             Path.Combine(EventSchemas.SchemaDir, GateReliabilitySchema + ".json"));
 
-        // fpr ABOVE the closed unit interval (@maxValue 1) — rejected.
         const string fprTooHigh =
             """{ "fpr": 2.5, "sampleSize": 500, "asOf": "2026-07-07T00:00:00Z", "source": "telemetry://x" }""";
         await Assert.That(schema.Validate(fprTooHigh).Count).IsGreaterThan(0)
             .Because("an fpr of 2.5 is above the closed unit interval (@maxValue 1) and must fail validation.");
 
-        // fpr BELOW the closed unit interval (@minValue 0) — rejected.
         const string fprNegative =
             """{ "fpr": -0.1, "sampleSize": 500, "asOf": "2026-07-07T00:00:00Z", "source": "telemetry://x" }""";
         await Assert.That(schema.Validate(fprNegative).Count).IsGreaterThan(0)
             .Because("a negative fpr is below the closed unit interval (@minValue 0) and must fail validation.");
 
-        // NEGATIVE sampleSize (@minValue 0) — an impossible observation count — rejected.
         const string negativeSample =
             """{ "fpr": 0.02, "sampleSize": -1, "asOf": "2026-07-07T00:00:00Z", "source": "telemetry://x" }""";
         await Assert.That(schema.Validate(negativeSample).Count).IsGreaterThan(0)
             .Because("a negative sampleSize is impossible (@minValue 0) and must fail validation.");
 
-        // A bounded, in-range block — validates (fpr on the closed interval, non-negative sampleSize).
         const string inRange =
             """{ "fpr": 0.02, "sampleSize": 500, "asOf": "2026-07-07T00:00:00Z", "source": "telemetry://x" }""";
         var okErrors = schema.Validate(inRange);
@@ -116,6 +122,11 @@ public sealed class GateDeclarationSchemaTests
             .Because("a bounded, in-range reliability block must validate:\n"
                 + string.Join("\n", okErrors.Select(e => e.ToString())));
     }
+
+    // `class` binds the shared GateClass enum by $ref (INV-8 single vocabulary),
+    // never an inline/loose string.
+    //
+    // `reliability`, when present, binds the GateReliability model by $ref.
 
     /// <summary>
     /// The declaration shape: <c>class</c> (the DR-1 typed gate identity) and
@@ -139,19 +150,20 @@ public sealed class GateDeclarationSchemaTests
         await Assert.That(required).DoesNotContain("reliability")
             .Because("reliability is measured after the fact — OPTIONAL on the declaration (DR-2).");
 
-        // `class` binds the shared GateClass enum by $ref (INV-8 single vocabulary),
-        // never an inline/loose string.
         await Assert.That(root.TryGetProperty("properties", out var props)).IsTrue();
         await Assert.That(props.TryGetProperty("class", out var classProp)).IsTrue();
         await Assert.That(classProp.TryGetProperty("$ref", out var classRef)).IsTrue()
             .Because("`class` must reference the shared GateClass enum, not a loose string.");
         await Assert.That(Path.GetFileNameWithoutExtension(classRef.GetString())).IsEqualTo("GateClass");
 
-        // `reliability`, when present, binds the GateReliability model by $ref.
         await Assert.That(props.TryGetProperty("reliability", out var relProp)).IsTrue();
         await Assert.That(relProp.TryGetProperty("$ref", out var relRef)).IsTrue();
         await Assert.That(Path.GetFileNameWithoutExtension(relRef.GetString())).IsEqualTo("GateReliability");
     }
+
+    // `Class` is the typed GateClass enum (the shared identity), not a string.
+    //
+    // `Reliability` is the OPTIONAL nested annotation (nullable reference).
 
     /// <summary>
     /// INV-6/INV-7 — both emitted records are <c>sealed</c> and every settable
@@ -195,13 +207,11 @@ public sealed class GateDeclarationSchemaTests
             }
         }
 
-        // `Class` is the typed GateClass enum (the shared identity), not a string.
         var classProp = declType!.GetProperty("Class");
         await Assert.That(classProp).IsNotNull();
         await Assert.That(classProp!.PropertyType).IsEqualTo(
             asm.GetType("Strategos.Contracts.Generated.GateClass"));
 
-        // `Reliability` is the OPTIONAL nested annotation (nullable reference).
         var relProp = declType.GetProperty("Reliability");
         await Assert.That(relProp).IsNotNull();
         await Assert.That(relProp!.PropertyType).IsEqualTo(relType);

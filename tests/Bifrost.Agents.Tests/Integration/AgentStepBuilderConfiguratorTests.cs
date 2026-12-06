@@ -36,20 +36,43 @@ namespace Strategos.Agents.Tests.Integration;
 // metadata gate is forbidden so it cannot be silently skipped.
 public sealed class AgentStepBuilderConfiguratorTests
 {
+    // Arrange — capture logger output sequence via a real LoggerFactory + custom provider.
+    //
+    // Terminal chat client — emits a marker log via the SAME factory when invoked.
+    // That way the recorder's sequence reflects: outer middleware logs → ... → terminal marker.
+    //
+    // The single AIFunction tool, registered via WithTool().
+    //
+    // Build configuration — host configurator wires UseLogging(loggerFactory).
+    //
+    // Act — produce the step, then exercise the composed IChatClient.
+    //
+    // Assert — the terminal was reached exactly once.
+    //
+    // 1. The terminal's marker was recorded — proves the call reached the inner client.
+    //
+    // 2. UseStrategosFunctions registered a wrapper between host configurator and UseFunctionInvocation.
+    //    Verify by resolving the wrapper through IChatClient.GetService<T>() — the chain MUST expose it.
+    //
+    // 3. UseFunctionInvocation was applied with MaximumIterationsPerRequest = DefaultMaxToolIterations.
+    //
+    // 4. LoggingChatClient (from the host configurator) is the outermost wrapper.
+    //    Its ENTRY-SIDE log must appear BEFORE the terminal marker — that mechanically
+    //    proves host middleware wraps the rest of the pipeline. (Exit-side logs from
+    //    LoggingChatClient naturally appear AFTER the terminal returns, which is fine.)
+    //
+    // In the lambda passed to Create:
+    // Trace level so LoggingChatClient's entry/exit messages are captured.
     [Test]
     public async Task Build_ConfigureChatClientHook_AppliesHostConfiguratorBeforeStrategosFunctionsAndFunctionInvocation()
     {
-        // Arrange — capture logger output sequence via a real LoggerFactory + custom provider.
         var recorder = new OrderedLogRecorder();
         using var loggerFactory = LoggerFactory.Create(b =>
         {
-            // Trace level so LoggingChatClient's entry/exit messages are captured.
             b.SetMinimumLevel(LogLevel.Trace);
             b.AddProvider(recorder);
         });
 
-        // Terminal chat client — emits a marker log via the SAME factory when invoked.
-        // That way the recorder's sequence reflects: outer middleware logs → ... → terminal marker.
         var terminalLogger = loggerFactory.CreateLogger("test.TerminalChatClient");
         var terminalCalls = 0;
         var terminalClient = Substitute.For<IChatClient>();
@@ -65,10 +88,8 @@ public sealed class AgentStepBuilderConfiguratorTests
                 return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok")));
             });
 
-        // The single AIFunction tool, registered via WithTool().
         var fakeTool = AIFunctionFactory.Create(() => "tool-result", name: "fake_tool");
 
-        // Build configuration — host configurator wires UseLogging(loggerFactory).
         var builder = new AgentStepBuilder<TestState, string>();
         builder.WithSystemPrompt(_ => "sys");
         builder.WithUserPrompt(_ => "user");
@@ -76,7 +97,6 @@ public sealed class AgentStepBuilderConfiguratorTests
         builder.WithTool(fakeTool);
         builder.ConfigureChatClient(b => b.UseLogging(loggerFactory));
 
-        // Act — produce the step, then exercise the composed IChatClient.
         var step = builder.Build(terminalClient);
         var composed = GetComposedChatClient(step);
         await composed.GetResponseAsync(
@@ -84,32 +104,23 @@ public sealed class AgentStepBuilderConfiguratorTests
             options: null,
             CancellationToken.None);
 
-        // Assert — the terminal was reached exactly once.
         await Assert.That(terminalCalls).IsEqualTo(1);
 
         var entries = recorder.Snapshot();
 
-        // 1. The terminal's marker was recorded — proves the call reached the inner client.
         var terminalIdx = entries.FindIndex(e => e.Message.Contains("terminal:invoked", StringComparison.Ordinal));
         await Assert.That(terminalIdx).IsGreaterThanOrEqualTo(0);
 
-        // 2. UseStrategosFunctions registered a wrapper between host configurator and UseFunctionInvocation.
-        //    Verify by resolving the wrapper through IChatClient.GetService<T>() — the chain MUST expose it.
         var fnExtensionsClient = composed.GetService<StrategosFunctionsChatClient>();
         await Assert.That(fnExtensionsClient).IsNotNull();
         await Assert.That(fnExtensionsClient!.Tools.Count).IsEqualTo(1);
         await Assert.That(fnExtensionsClient.Tools[0]).IsSameReferenceAs(fakeTool);
 
-        // 3. UseFunctionInvocation was applied with MaximumIterationsPerRequest = DefaultMaxToolIterations.
         var fnInvoker = composed.GetService<FunctionInvokingChatClient>();
         await Assert.That(fnInvoker).IsNotNull();
         await Assert.That(fnInvoker!.MaximumIterationsPerRequest)
             .IsEqualTo(AgentStepBase<TestState, string>.DefaultMaxToolIterations);
 
-        // 4. LoggingChatClient (from the host configurator) is the outermost wrapper.
-        //    Its ENTRY-SIDE log must appear BEFORE the terminal marker — that mechanically
-        //    proves host middleware wraps the rest of the pipeline. (Exit-side logs from
-        //    LoggingChatClient naturally appear AFTER the terminal returns, which is fine.)
         var loggingClientEntries = entries
             .Select((e, i) => (Index: i, Entry: e))
             .Where(x => x.Entry.Category.Contains("LoggingChatClient", StringComparison.Ordinal))
@@ -129,12 +140,12 @@ public sealed class AgentStepBuilderConfiguratorTests
         await Assert.That(ex).IsNotNull();
     }
 
+    // Without a host configurator, the chain is still composed with
+    // UseStrategosFunctions(tools) → UseFunctionInvocation(opts) so AIFunction
+    // tools registered via WithTool() are surfaced for automatic invocation.
     [Test]
     public async Task Build_NoConfigureChatClient_AppliesStrategosFunctionsAndFunctionInvocationInOrder()
     {
-        // Without a host configurator, the chain is still composed with
-        // UseStrategosFunctions(tools) → UseFunctionInvocation(opts) so AIFunction
-        // tools registered via WithTool() are surfaced for automatic invocation.
         var terminalClient = Substitute.For<IChatClient>();
         terminalClient
             .GetResponseAsync(
@@ -162,33 +173,46 @@ public sealed class AgentStepBuilderConfiguratorTests
         await Assert.That(fnInvoker).IsNotNull();
     }
 
+    // DR-6 acceptance bullet 2: a consumer calling
+    // `.ConfigureChatClient(b => b.UseDistributedCache(cache))` sees cached
+    // responses on repeat calls. Wiring parity (DIM-4) demands a real
+    // IDistributedCache (MemoryDistributedCache), NOT NSubstitute — the
+    // production code path must serialize/deserialize through actual
+    // distributed-cache semantics.
+    //
+    // Pipeline composed by AgentStepBuilder.Build for this test:
+    //   DistributedCachingChatClient (outermost, from host configurator)
+    //     → StrategosFunctionsChatClient
+    //       → FunctionInvokingChatClient
+    //         → CountingChatClient (terminal — hand-rolled, NOT a mock)
+    //
+    // The cache wraps the rest of the chain, so a second ExecuteAsync call
+    // with identical inputs MUST be served from cache and never reach the
+    // terminal CountingChatClient. We assert that by checking CallCount == 1.
+    //
+    // Arrange — real MemoryDistributedCache (no mock).
+    //
+    // Deterministic structured-output payload. AgentStepBase calls
+    // GetResponseAsync<TResult>, which serializes/deserializes through JSON.
+    // Returning a CachedDto JSON keeps the test compatible with that path.
+    //
+    // Fixed WorkflowId so both calls produce identical message sequences.
+    //
+    // Act — two ExecuteAsync calls with identical state.
+    //
+    // Assert — terminal client invoked exactly ONCE. The second call was
+    // served from the MemoryDistributedCache without reaching the bottom
+    // of the chain.
+    //
+    // Sanity: ApplyResult fired both times — the cached response is still
+    // delivered to the consumer-facing pipeline output. Only the inner
+    // chat-client invocation was elided.
     [Test]
     public async Task Build_ConfigureChatClientWithDistributedCache_RepeatCallsReturnCachedResponse()
     {
-        // DR-6 acceptance bullet 2: a consumer calling
-        // `.ConfigureChatClient(b => b.UseDistributedCache(cache))` sees cached
-        // responses on repeat calls. Wiring parity (DIM-4) demands a real
-        // IDistributedCache (MemoryDistributedCache), NOT NSubstitute — the
-        // production code path must serialize/deserialize through actual
-        // distributed-cache semantics.
-        //
-        // Pipeline composed by AgentStepBuilder.Build for this test:
-        //   DistributedCachingChatClient (outermost, from host configurator)
-        //     → StrategosFunctionsChatClient
-        //       → FunctionInvokingChatClient
-        //         → CountingChatClient (terminal — hand-rolled, NOT a mock)
-        //
-        // The cache wraps the rest of the chain, so a second ExecuteAsync call
-        // with identical inputs MUST be served from cache and never reach the
-        // terminal CountingChatClient. We assert that by checking CallCount == 1.
-
-        // Arrange — real MemoryDistributedCache (no mock).
         var cache = new MemoryDistributedCache(
             Options.Create(new MemoryDistributedCacheOptions()));
 
-        // Deterministic structured-output payload. AgentStepBase calls
-        // GetResponseAsync<TResult>, which serializes/deserializes through JSON.
-        // Returning a CachedDto JSON keeps the test compatible with that path.
         const string jsonPayload = "{\"value\":\"cached-answer\"}";
         var fake = new CountingChatClient(
             new ChatResponse(new ChatMessage(ChatRole.Assistant, jsonPayload)));
@@ -206,7 +230,6 @@ public sealed class AgentStepBuilderConfiguratorTests
 
         var step = builder.Build(fake);
 
-        // Fixed WorkflowId so both calls produce identical message sequences.
         var state = new TestState { WorkflowId = Guid.Parse("11111111-1111-1111-1111-111111111111") };
         var context = new StepContext
         {
@@ -218,18 +241,11 @@ public sealed class AgentStepBuilderConfiguratorTests
             CurrentPhase = "Testing",
         };
 
-        // Act — two ExecuteAsync calls with identical state.
         await step.ExecuteAsync(state, context, CancellationToken.None);
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert — terminal client invoked exactly ONCE. The second call was
-        // served from the MemoryDistributedCache without reaching the bottom
-        // of the chain.
         await Assert.That(fake.CallCount).IsEqualTo(1);
 
-        // Sanity: ApplyResult fired both times — the cached response is still
-        // delivered to the consumer-facing pipeline output. Only the inner
-        // chat-client invocation was elided.
         await Assert.That(applyResultInvocations).IsEqualTo(2);
     }
 
@@ -284,9 +300,9 @@ public sealed class AgentStepBuilderConfiguratorTests
             }
         }
 
+        // no-op
         public void Dispose()
         {
-            // no-op
         }
 
         private void Record(LogEntry entry)
@@ -381,9 +397,9 @@ public sealed class AgentStepBuilderConfiguratorTests
 
         public object? GetService(Type serviceType, object? serviceKey = null) => null;
 
+        // no-op
         public void Dispose()
         {
-            // no-op
         }
     }
 }

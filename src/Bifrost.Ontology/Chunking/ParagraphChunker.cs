@@ -22,6 +22,12 @@ public sealed class ParagraphChunker : ITextChunker
         _sentenceChunker = sentenceChunker ?? new SentenceBoundaryChunker();
     }
 
+    // If total word count fits in a single chunk, return as-is
+    //
+    // Accumulate paragraphs until adding the next would exceed maxWords
+    //
+    // If a single paragraph exceeds maxWords, delegate to sentence chunker
+
     /// <inheritdoc />
     public IReadOnlyList<TextChunk> Chunk(string text, ChunkOptions? options = null)
     {
@@ -41,7 +47,6 @@ public sealed class ParagraphChunker : ITextChunker
             return [];
         }
 
-        // If total word count fits in a single chunk, return as-is
         var totalWords = CountWords(text);
         if (totalWords <= maxWords)
         {
@@ -57,7 +62,6 @@ public sealed class ParagraphChunker : ITextChunker
             var currentWords = 0;
             var startParagraphIndex = paragraphIndex;
 
-            // Accumulate paragraphs until adding the next would exceed maxWords
             while (paragraphIndex < paragraphs.Count)
             {
                 var paraWordCount = CountWords(paragraphs[paragraphIndex].Content);
@@ -71,7 +75,6 @@ public sealed class ParagraphChunker : ITextChunker
                 paragraphIndex++;
             }
 
-            // If a single paragraph exceeds maxWords, delegate to sentence chunker
             if (paragraphIndex == startParagraphIndex + 1 && currentWords > maxWords)
             {
                 var para = paragraphs[startParagraphIndex];
@@ -102,6 +105,11 @@ public sealed class ParagraphChunker : ITextChunker
         return chunks;
     }
 
+    // Find the start of the paragraph (skip leading paragraph separators)
+    //
+    // Find the end of this paragraph (look for \n\n or \r\n\r\n)
+    //
+    // Skip past the paragraph separator
     private static List<ParagraphSpan> SplitParagraphs(string text)
     {
         var paragraphs = new List<ParagraphSpan>();
@@ -109,10 +117,8 @@ public sealed class ParagraphChunker : ITextChunker
 
         while (i < text.Length)
         {
-            // Find the start of the paragraph (skip leading paragraph separators)
             var paragraphStart = i;
 
-            // Find the end of this paragraph (look for \n\n or \r\n\r\n)
             var paragraphEnd = FindParagraphEnd(text, i);
 
             if (paragraphEnd > paragraphStart)
@@ -121,7 +127,6 @@ public sealed class ParagraphChunker : ITextChunker
                 paragraphs.Add(new ParagraphSpan(content, paragraphStart));
             }
 
-            // Skip past the paragraph separator
             i = paragraphEnd;
             i = SkipParagraphSeparator(text, i);
         }
@@ -152,6 +157,9 @@ public sealed class ParagraphChunker : ITextChunker
         return text.Length;
     }
 
+    // Skip \r\n\r\n
+    //
+    // Skip \n\n
     private static int SkipParagraphSeparator(string text, int i)
     {
         if (i >= text.Length)
@@ -159,14 +167,12 @@ public sealed class ParagraphChunker : ITextChunker
             return i;
         }
 
-        // Skip \r\n\r\n
         if (i + 3 < text.Length && text[i] == '\r' && text[i + 1] == '\n' &&
             text[i + 2] == '\r' && text[i + 3] == '\n')
         {
             return i + 4;
         }
 
-        // Skip \n\n
         if (i + 1 < text.Length && text[i] == '\n' && text[i + 1] == '\n')
         {
             return i + 2;

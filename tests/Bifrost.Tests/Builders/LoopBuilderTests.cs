@@ -24,16 +24,20 @@ public class LoopBuilderTests
     // A. Then Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Then returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task Then_WithStepType_ReturnsBuilder()
     {
-        // Arrange
         ILoopBuilder<TestWorkflowState>? capturedBuilder = null;
 
-        // Act
         Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -47,9 +51,12 @@ public class LoopBuilderTests
                 maxIterations: 5)
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(capturedBuilder).IsNotNull();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Then adds a step to the loop body.
@@ -57,7 +64,6 @@ public class LoopBuilderTests
     [Test]
     public async Task Then_AddsStepToLoopBody()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -68,11 +74,14 @@ public class LoopBuilderTests
                 maxIterations: 5)
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.Loops).HasCount().EqualTo(1);
         await Assert.That(workflow.Loops[0].BodySteps).HasCount().EqualTo(1);
         await Assert.That(workflow.Loops[0].BodySteps[0].StepType).IsEqualTo(typeof(CritiqueStep));
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that multiple Then calls can be chained.
@@ -80,7 +89,6 @@ public class LoopBuilderTests
     [Test]
     public async Task Then_MultipleCalls_CanBeChained()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -93,9 +101,12 @@ public class LoopBuilderTests
                 maxIterations: 5)
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.Loops[0].BodySteps).HasCount().EqualTo(2);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that multiple steps in loop have correct order.
@@ -103,7 +114,6 @@ public class LoopBuilderTests
     [Test]
     public async Task Then_MultipleCalls_MaintainsOrder()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -116,7 +126,6 @@ public class LoopBuilderTests
                 maxIterations: 5)
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.Loops[0].BodySteps[0].StepType).IsEqualTo(typeof(CritiqueStep));
         await Assert.That(workflow.Loops[0].BodySteps[1].StepType).IsEqualTo(typeof(RefineStep));
     }
@@ -125,13 +134,16 @@ public class LoopBuilderTests
     // B. Loop Definition Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that loop captures the loop name.
     /// </summary>
     [Test]
     public async Task RepeatUntil_CapturesLoopName()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -142,9 +154,12 @@ public class LoopBuilderTests
                 maxIterations: 5)
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.Loops[0].LoopName).IsEqualTo("Refinement");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that loop captures max iterations.
@@ -152,7 +167,6 @@ public class LoopBuilderTests
     [Test]
     public async Task RepeatUntil_CapturesMaxIterations()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -163,9 +177,12 @@ public class LoopBuilderTests
                 maxIterations: 7)
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.Loops[0].MaxIterations).IsEqualTo(7);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that loop body steps are marked as loop body steps.
@@ -173,7 +190,6 @@ public class LoopBuilderTests
     [Test]
     public async Task RepeatUntil_BodyStepsAreMarkedAsLoopBodySteps()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -186,10 +202,13 @@ public class LoopBuilderTests
                 maxIterations: 5)
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.Loops[0].BodySteps[0].IsLoopBodyStep).IsTrue();
         await Assert.That(workflow.Loops[0].BodySteps[1].IsLoopBodyStep).IsTrue();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that loop body steps have parent loop ID set.
@@ -197,7 +216,6 @@ public class LoopBuilderTests
     [Test]
     public async Task RepeatUntil_BodyStepsHaveParentLoopId()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -208,7 +226,6 @@ public class LoopBuilderTests
                 maxIterations: 5)
             .Finally<CompleteStep>();
 
-        // Assert
         var loopId = workflow.Loops[0].LoopId;
         await Assert.That(workflow.Loops[0].BodySteps[0].ParentLoopId).IsEqualTo(loopId);
     }

@@ -94,11 +94,12 @@ public sealed class RtConfigImportStart(WorkflowInvocationLog log) : IWorkflowSt
 /// <param name="log">The shared invocation log injected by the host.</param>
 public sealed class RtConfigImportWork(WorkflowInvocationLog log) : IWorkflowStep<RoundTripConfigState>
 {
+    // Record FIRST, then decide based on this invocation's attempt number (CountFor reflects all
+    // prior recordings plus this one) — mirroring the proven RetryFlakyStep pattern.
+
     /// <inheritdoc />
     public Task<StepResult<RoundTripConfigState>> ExecuteAsync(RoundTripConfigState state, StepContext context, CancellationToken cancellationToken)
     {
-        // Record FIRST, then decide based on this invocation's attempt number (CountFor reflects all
-        // prior recordings plus this one) — mirroring the proven RetryFlakyStep pattern.
         log.Record(nameof(RtConfigImportWork));
         var attempt = log.CountFor(nameof(RtConfigImportWork));
         if (attempt <= RoundTripConfigRetry.InducedFailures)

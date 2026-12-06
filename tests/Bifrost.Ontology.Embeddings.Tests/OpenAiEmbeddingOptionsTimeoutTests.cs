@@ -24,10 +24,14 @@ public class OpenAiEmbeddingOptionsTimeoutTests
         await Assert.That(options.Timeout).IsEqualTo(TimeSpan.FromMinutes(2));
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task AddOpenAiEmbeddings_ConfiguresTimeout()
     {
-        // Arrange
         var services = new ServiceCollection();
         services.AddOpenAiEmbeddings(o =>
         {
@@ -38,10 +42,8 @@ public class OpenAiEmbeddingOptionsTimeoutTests
 
         var provider = services.BuildServiceProvider();
 
-        // Act
         var options = provider.GetRequiredService<IOptions<OpenAiEmbeddingOptions>>().Value;
 
-        // Assert
         await Assert.That(options.Timeout).IsEqualTo(TimeSpan.FromSeconds(60));
     }
 }

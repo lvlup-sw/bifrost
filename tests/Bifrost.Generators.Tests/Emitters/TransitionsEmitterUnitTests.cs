@@ -22,21 +22,30 @@ public class TransitionsEmitterUnitTests
     // A. Transition Class Structure Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the emitter generates a transitions class.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_GeneratesTransitionsClass()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public static partial class ProcessOrderTransitions");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the transitions class has a ValidTransitions dictionary.
@@ -44,13 +53,10 @@ public class TransitionsEmitterUnitTests
     [Test]
     public async Task Emit_TransitionsClass_HasValidTransitionsDictionary()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("IReadOnlyDictionary<ProcessOrderPhase, ProcessOrderPhase[]>");
         await Assert.That(source).Contains("ValidTransitions");
     }
@@ -59,21 +65,30 @@ public class TransitionsEmitterUnitTests
     // B. Transition Entries Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that NotStarted transitions to the first step.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_NotStartedToFirstStep()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ProcessOrderPhase.NotStarted, [ProcessOrderPhase.ValidateOrder]");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that steps transition sequentially.
@@ -81,16 +96,19 @@ public class TransitionsEmitterUnitTests
     [Test]
     public async Task Emit_LinearWorkflow_StepsTransitionSequentially()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ProcessOrderPhase.ValidateOrder, [ProcessOrderPhase.ProcessPayment, ProcessOrderPhase.Failed]");
         await Assert.That(source).Contains("ProcessOrderPhase.ProcessPayment, [ProcessOrderPhase.SendConfirmation, ProcessOrderPhase.Failed]");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the last step transitions to Completed.
@@ -98,15 +116,18 @@ public class TransitionsEmitterUnitTests
     [Test]
     public async Task Emit_LinearWorkflow_LastStepToCompleted()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ProcessOrderPhase.SendConfirmation, [ProcessOrderPhase.Completed, ProcessOrderPhase.Failed]");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that terminal phases have no transitions.
@@ -114,16 +135,19 @@ public class TransitionsEmitterUnitTests
     [Test]
     public async Task Emit_LinearWorkflow_TerminalPhasesHaveNoTransitions()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ProcessOrderPhase.Completed, []");
         await Assert.That(source).Contains("ProcessOrderPhase.Failed, []");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that IsValidTransition helper method is generated.
@@ -131,15 +155,18 @@ public class TransitionsEmitterUnitTests
     [Test]
     public async Task Emit_Transitions_GeneratesIsValidTransitionMethod()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public static bool IsValidTransition(ProcessOrderPhase from, ProcessOrderPhase to)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies IsValidTransition uses ValidTransitions dictionary.
@@ -147,19 +174,24 @@ public class TransitionsEmitterUnitTests
     [Test]
     public async Task Emit_IsValidTransition_UsesValidTransitionsDictionary()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ValidTransitions.TryGetValue(from, out var validTargets)");
     }
 
     // =============================================================================
     // B2. Real-Graph Entry Tests
     // =============================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - both parallel paths converge on the join
+    //
+    // Assert - the fork's predecessor dispatches both paths at once
 
     /// <summary>
     /// Verifies that each fork path's last step reaches the join rather than the entry that
@@ -168,19 +200,21 @@ public class TransitionsEmitterUnitTests
     [Test]
     public async Task Emit_ForkWorkflow_PathLastStepReachesJoin()
     {
-        // Arrange
         var model = CreateForkModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert - both parallel paths converge on the join
         await Assert.That(source).Contains("ParallelOrderPhase.ProcessPayment, [ParallelOrderPhase.SynthesizeResults, ParallelOrderPhase.Failed]");
         await Assert.That(source).Contains("ParallelOrderPhase.ReserveInventory, [ParallelOrderPhase.SynthesizeResults, ParallelOrderPhase.Failed]");
 
-        // Assert - the fork's predecessor dispatches both paths at once
         await Assert.That(source).Contains("ParallelOrderPhase.ValidateOrder, [ParallelOrderPhase.ProcessPayment, ParallelOrderPhase.ReserveInventory, ParallelOrderPhase.Failed]");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that a branch case which ends the workflow completes at its own last step, and
@@ -189,13 +223,10 @@ public class TransitionsEmitterUnitTests
     [Test]
     public async Task Emit_TerminalBranchCase_CompletesInsteadOfChaining()
     {
-        // Arrange
         var model = CreateTerminalBranchModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ValidateOrderPhase.RejectOrder, [ValidateOrderPhase.Completed, ValidateOrderPhase.Failed]");
         await Assert.That(source).Contains("ValidateOrderPhase.ProcessOrder, [ValidateOrderPhase.ShipOrder, ValidateOrderPhase.Failed]");
         await Assert.That(source).DoesNotContain("ValidateOrderPhase.RejectOrder, [ValidateOrderPhase.ShipOrder");
@@ -205,21 +236,30 @@ public class TransitionsEmitterUnitTests
     // C. Header and Namespace Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the auto-generated header is included.
     /// </summary>
     [Test]
     public async Task Emit_WithValidModel_IncludesAutoGeneratedHeader()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("// <auto-generated/>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that nullable enable directive is included.
@@ -227,15 +267,18 @@ public class TransitionsEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_IncludesNullableEnable()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("#nullable enable");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the emitter uses the correct namespace.
@@ -243,13 +286,10 @@ public class TransitionsEmitterUnitTests
     [Test]
     public async Task Emit_Transitions_UsesCorrectNamespace()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = TransitionsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("namespace TestNamespace;");
     }
 
@@ -257,13 +297,14 @@ public class TransitionsEmitterUnitTests
     // C. Guard Clause Tests
     // =============================================================================
 
+    // Arrange & Act & Assert
+
     /// <summary>
     /// Verifies that null model throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Emit_WithNullModel_ThrowsArgumentNullException()
     {
-        // Arrange & Act & Assert
         await Assert.That(() => TransitionsEmitter.Emit(null!))
             .Throws<ArgumentNullException>();
     }

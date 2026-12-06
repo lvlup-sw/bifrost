@@ -61,6 +61,13 @@ public sealed class ForkPathConfidenceTests
         this.host = host;
     }
 
+    // The intake step and the gated fork-path step each ran exactly once.
+    //
+    // Routing proof: confidence 0.5 < 0.85 → the OnLowConfidence handler ran...
+    //
+    // ...and the gate diverted before the path was marked joined, so neither the join
+    // step nor the terminal settle step ran.
+
     // The saga reached its terminal phase: the single-step OnLowConfidence handler
     // calls MarkCompleted(), removing the persisted saga document.
     /// <summary>
@@ -84,18 +91,20 @@ public sealed class ForkPathConfidenceTests
 
         await Assert.That(completed).IsTrue();
 
-        // The intake step and the gated fork-path step each ran exactly once.
         await Assert.That(this.host.Invocations.CountFor(nameof(ForkConfIntakeStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(ForkConfAssessStep))).IsEqualTo(1);
 
-        // Routing proof: confidence 0.5 < 0.85 → the OnLowConfidence handler ran...
         await Assert.That(this.host.Invocations.CountFor(nameof(ForkConfReviewStep))).IsEqualTo(1);
 
-        // ...and the gate diverted before the path was marked joined, so neither the join
-        // step nor the terminal settle step ran.
         await Assert.That(this.host.Invocations.CountFor(nameof(ForkConfAggregateStep))).IsEqualTo(0);
         await Assert.That(this.host.Invocations.CountFor(nameof(ForkConfSettleStep))).IsEqualTo(0);
     }
+
+    // Routing proof: confidence 0.5 < 0.85 → the review handler ran.
+    //
+    // Audit-event proof: a LowConfidenceRouted event landed in the Marten stream.
+    //
+    // It carries the gated fork-path step name, the observed score, and the threshold.
 
     /// <summary>
     /// Runs the same fork-path confidence saga and asserts a <c>LowConfidenceRouted</c>
@@ -117,18 +126,25 @@ public sealed class ForkPathConfidenceTests
 
         await Assert.That(completed).IsTrue();
 
-        // Routing proof: confidence 0.5 < 0.85 → the review handler ran.
         await Assert.That(this.host.Invocations.CountFor(nameof(ForkConfReviewStep))).IsEqualTo(1);
 
-        // Audit-event proof: a LowConfidenceRouted event landed in the Marten stream.
         var routed = await this.host.WaitForStreamEventAsync<ForkPathConfidenceLowConfidenceRouted>(workflowId);
         await Assert.That(routed).IsNotNull();
 
-        // It carries the gated fork-path step name, the observed score, and the threshold.
         await Assert.That(routed!.StepName).IsEqualTo(nameof(ForkConfAssessStep));
         await Assert.That(routed.Confidence).IsEqualTo(0.5);
         await Assert.That(routed.Threshold).IsEqualTo(0.85);
     }
+
+    // Each intake completion is the result of an intake execution the saga dispatched.
+    //
+    // Restart the fork with a result from the former execution still in flight.
+    //
+    // The path finished on time. Its delayed deadline may fire before its sibling finishes.
+    //
+    // The same deadline still fails an active path when another path owns the phase.
+    //
+    // A sibling redelivery while the review is pending cannot open the join.
 
     /// <summary>
     /// Exercises both completion orders without relying on worker timing.
@@ -154,7 +170,6 @@ public sealed class ForkPathConfidenceTests
         var assessStart = new StartForkConfAssessStepCommand(workflowId);
         var siblingStart = new StartForkConfSecondPathStepCommand(workflowId);
 
-        // Each intake completion is the result of an intake execution the saga dispatched.
         IEnumerable<object> CompleteIntake()
         {
             var intakeExecutionId = Guid.NewGuid();
@@ -166,7 +181,6 @@ public sealed class ForkPathConfidenceTests
                 logger);
         }
 
-        // Restart the fork with a result from the former execution still in flight.
         _ = CompleteIntake().ToArray();
         var former = saga.Handle(assessStart, logger).ToArray();
         var formerWorker = former.OfType<ExecuteForkConfAssessStepWorkerCommand>().Single();
@@ -193,11 +207,9 @@ public sealed class ForkPathConfidenceTests
         events.DidNotReceive().Append(workflowId, Arg.Any<ForkPathConfidenceLowConfidenceRouted>());
         if (gatedPathFirst)
         {
-            // The path finished on time. Its delayed deadline may fire before its sibling finishes.
             saga.Handle(deadline, logger);
             await Assert.That(saga.Phase).IsEqualTo(ForkPathConfidencePhase.ForkConfAssessStep);
 
-            // The same deadline still fails an active path when another path owns the phase.
             var active = new ForkPathConfidenceSaga
             {
                 WorkflowId = workflowId,
@@ -217,7 +229,6 @@ public sealed class ForkPathConfidenceTests
         await Assert.That(saga.Fork_ForkPathConfidence_Fork0_Path0Status).IsEqualTo(ForkPathStatus.Success);
         await Assert.That(saga.Fork_ForkPathConfidence_Fork0_Path1Status).IsEqualTo(ForkPathStatus.Success);
 
-        // A sibling redelivery while the review is pending cannot open the join.
         await Assert.That(saga.Handle(siblingResult, session, logger).ToArray().Length).IsEqualTo(0);
         await Assert.That(saga.Phase).IsEqualTo(ForkPathConfidencePhase.ForkConfReviewStep);
         events.Received(1).Append(workflowId, siblingResult);

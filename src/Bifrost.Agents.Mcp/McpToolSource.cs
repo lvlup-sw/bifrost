@@ -65,6 +65,10 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         _access = access;
     }
 
+    // Uri.Scheme is normalized to lower-case per RFC 3986, so an ordinal compare
+    // against the canonical http/https constants is sufficient. The constants are
+    // static readonly (not compile-time const), so they cannot appear in a pattern.
+
     /// <summary>
     /// Creates an adapter that opens an HTTP/streamable connection to the given MCP
     /// endpoint on the first call to <see cref="GetToolsAsync"/>.
@@ -82,9 +86,6 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             throw new ArgumentException("Endpoint must be an absolute URI.", nameof(endpoint));
         }
 
-        // Uri.Scheme is normalized to lower-case per RFC 3986, so an ordinal compare
-        // against the canonical http/https constants is sufficient. The constants are
-        // static readonly (not compile-time const), so they cannot appear in a pattern.
         if (!string.Equals(endpoint.Scheme, Uri.UriSchemeHttp, StringComparison.Ordinal)
             && !string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
         {
@@ -142,6 +143,11 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         return new McpToolSource(peerName, timeout, token => createTransport(scope, token), access);
     }
 
+    // Caller-driven cancellation propagates unwrapped — only domain failures wrap.
+    //
+    // Disposal raced with this call; surface the lifecycle violation unwrapped
+    // rather than masking it as a domain MCP failure.
+
     /// <inheritdoc/>
     public async Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken cancellationToken)
     {
@@ -186,13 +192,10 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Caller-driven cancellation propagates unwrapped — only domain failures wrap.
             throw;
         }
         catch (ObjectDisposedException)
         {
-            // Disposal raced with this call; surface the lifecycle violation unwrapped
-            // rather than masking it as a domain MCP failure.
             throw;
         }
         catch (Exception ex)
@@ -238,11 +241,16 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         }
     }
 
+    // Swap out the client under the lifecycle gate so a concurrent GetToolsAsync
+    // initializer cannot resurrect _client after we decide to dispose it.
+    //
+    // Disposal must never throw to callers; the underlying client may already
+    // be in a faulted state from a failed handshake. Surface via Trace so the
+    // failure is observable without forcing logger wiring on callers.
+
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
-        // Swap out the client under the lifecycle gate so a concurrent GetToolsAsync
-        // initializer cannot resurrect _client after we decide to dispose it.
         McpClient? client;
         await _lifecycleGate.WaitAsync(CancellationToken.None);
         try
@@ -269,9 +277,6 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             }
             catch (Exception ex)
             {
-                // Disposal must never throw to callers; the underlying client may already
-                // be in a faulted state from a failed handshake. Surface via Trace so the
-                // failure is observable without forcing logger wiring on callers.
                 Trace.WriteLine(
                     $"AGAG004 swallowed dispose failure on McpToolSource: {ex.GetType().Name}: {ex.Message}");
             }

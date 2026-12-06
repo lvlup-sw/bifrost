@@ -64,6 +64,12 @@ public sealed class WorkflowCatalogTests
         await Assert.That(entryDef!.PropertyType.Name).IsEqualTo("WorkflowDefinitionV1");
     }
 
+    // Present pair resolves to the entry.
+    //
+    // Unknown version fails resolution.
+    //
+    // Unknown workflowId fails resolution too.
+
     /// <summary>
     /// Asserts the consumer-time resolver validates a catalog <c>WorkflowRef</c>
     /// against a manifest: a present <c>(WorkflowId, CatalogVersion)</c> pair
@@ -99,7 +105,6 @@ public sealed class WorkflowCatalogTests
             ],
         };
 
-        // Present pair resolves to the entry.
         var present = new CatalogWorkflowRef { WorkflowId = "merge-gate", CatalogVersion = "1.4.0" };
         var hit = WorkflowCatalogResolver.Resolve(catalog, present);
         await Assert.That(hit.Resolved).IsTrue()
@@ -107,14 +112,12 @@ public sealed class WorkflowCatalogTests
         await Assert.That(hit.Entry).IsNotNull();
         await Assert.That(hit.Entry!.Definition.Name).IsEqualTo("merge-gate");
 
-        // Unknown version fails resolution.
         var unknownVersion = new CatalogWorkflowRef { WorkflowId = "merge-gate", CatalogVersion = "9.9.9" };
         var miss = WorkflowCatalogResolver.Resolve(catalog, unknownVersion);
         await Assert.That(miss.Resolved).IsFalse()
             .Because("a catalogVersion absent from the manifest must NOT resolve.");
         await Assert.That(miss.Entry).IsNull();
 
-        // Unknown workflowId fails resolution too.
         var unknownId = new CatalogWorkflowRef { WorkflowId = "nope", CatalogVersion = "1.4.0" };
         await Assert.That(WorkflowCatalogResolver.Resolve(catalog, unknownId).Resolved).IsFalse();
     }

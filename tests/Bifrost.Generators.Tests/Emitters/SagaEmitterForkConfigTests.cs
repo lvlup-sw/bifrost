@@ -100,6 +100,10 @@ public class SagaEmitterForkConfigTests
         }
         """;
 
+    // Act
+    //
+    // Assert - the fork-path step's validation guard lowers into the saga
+
     /// <summary>
     /// A fork-path step configured with <c>.ValidateState(...)</c> must emit its
     /// Guard-Then-Dispatch validation guard in the generated saga, exactly as a
@@ -108,15 +112,22 @@ public class SagaEmitterForkConfigTests
     [Test]
     public async Task SagaEmitter_ConfiguredForkPathStep_AppliesValidationGuard()
     {
-        // Act
         var result = GeneratorTestHelper.RunGenerator(ForkWithValidatedBranchStep);
         var saga = GeneratorTestHelper.GetGeneratedSource(result, "ForkConfigSaga.g.cs");
 
-        // Assert - the fork-path step's validation guard lowers into the saga
         await Assert.That(saga).Contains("// Validation guard");
         await Assert.That(saga).Contains("State.ItemCount > 0");
         await Assert.That(saga).Contains("Order must have items");
     }
+
+    // Act
+    //
+    // Assert - the fork phase enum still carries a forking phase value
+    //
+    // Assert - fork dispatch sets the forking phase and the durable per-path
+    // checkpoint status properties survive the config threading
+    //
+    // Assert - both branch start commands are still dispatched
 
     /// <summary>
     /// Threading config onto the configured fork-path step must not disturb the
@@ -126,21 +137,16 @@ public class SagaEmitterForkConfigTests
     [Test]
     public async Task SagaEmitter_ConfiguredForkPathStep_PreservesPhaseAndCheckpoint()
     {
-        // Act
         var result = GeneratorTestHelper.RunGenerator(ForkWithValidatedBranchStep);
         var saga = GeneratorTestHelper.GetGeneratedSource(result, "ForkConfigSaga.g.cs");
         var phase = GeneratorTestHelper.GetGeneratedSource(result, "ForkConfigPhase.g.cs");
 
-        // Assert - the fork phase enum still carries a forking phase value
         await Assert.That(phase).Contains("Forking_");
 
-        // Assert - fork dispatch sets the forking phase and the durable per-path
-        // checkpoint status properties survive the config threading
         await Assert.That(saga).Contains("Phase = ForkConfigPhase.Forking_");
         await Assert.That(saga).Contains("_Path0Status = Strategos.Definitions.ForkPathStatus.InProgress");
         await Assert.That(saga).Contains("_Path1Status = Strategos.Definitions.ForkPathStatus.InProgress");
 
-        // Assert - both branch start commands are still dispatched
         await Assert.That(saga).Contains("StartProcessPaymentStepCommand");
         await Assert.That(saga).Contains("StartReserveInventoryStepCommand");
     }

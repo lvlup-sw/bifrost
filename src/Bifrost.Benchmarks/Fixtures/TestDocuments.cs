@@ -24,6 +24,8 @@ public static class TestDocuments
         "selection", "sampling", "thompson", "detection", "loop",
     ];
 
+    // Fixed seed for reproducibility
+
     /// <summary>
     /// Creates a list of documents with synthetic content for benchmarks.
     /// </summary>
@@ -38,7 +40,7 @@ public static class TestDocuments
     /// </remarks>
     public static IReadOnlyList<TestDocument> CreateDocuments(int count)
     {
-        var random = new Random(42); // Fixed seed for reproducibility
+        var random = new Random(42);
         var documents = new List<TestDocument>(count);
 
         for (int i = 0; i < count; i++)
@@ -57,6 +59,8 @@ public static class TestDocuments
         return documents;
     }
 
+    // Different seed
+
     /// <summary>
     /// Creates a list of search queries for benchmarks.
     /// </summary>
@@ -71,7 +75,7 @@ public static class TestDocuments
     /// </remarks>
     public static IReadOnlyList<string> CreateQueries(int count)
     {
-        var random = new Random(123); // Different seed
+        var random = new Random(123);
         var queries = new List<string>(count);
 
         for (int i = 0; i < count; i++)

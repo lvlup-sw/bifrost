@@ -16,24 +16,31 @@ public class ValidationDefinitionTests
     // A. Create Factory Method Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create with valid inputs returns a definition.
     /// </summary>
     [Test]
     public async Task Create_WithValidInputs_ReturnsDefinition()
     {
-        // Arrange
         const string predicate = "state.Order.Items.Any()";
         const string errorMessage = "Order must have items";
 
-        // Act
         var definition = ValidationDefinition.Create(predicate, errorMessage);
 
-        // Assert
         await Assert.That(definition).IsNotNull();
         await Assert.That(definition.PredicateExpression).IsEqualTo(predicate);
         await Assert.That(definition.ErrorMessage).IsEqualTo(errorMessage);
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws for null predicate expression.
@@ -41,14 +48,16 @@ public class ValidationDefinitionTests
     [Test]
     public async Task Create_WithNullPredicateExpression_ThrowsArgumentNullException()
     {
-        // Arrange
         const string errorMessage = "Order must have items";
 
-        // Act & Assert
         await Assert.That(() => ValidationDefinition.Create(null!, errorMessage))
             .Throws<ArgumentNullException>()
             .WithMessageContaining("predicateExpression");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws for null error message.
@@ -56,14 +65,16 @@ public class ValidationDefinitionTests
     [Test]
     public async Task Create_WithNullErrorMessage_ThrowsArgumentNullException()
     {
-        // Arrange
         const string predicate = "state.Order.Items.Any()";
 
-        // Act & Assert
         await Assert.That(() => ValidationDefinition.Create(predicate, null!))
             .Throws<ArgumentNullException>()
             .WithMessageContaining("errorMessage");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws for empty error message.
@@ -71,14 +82,16 @@ public class ValidationDefinitionTests
     [Test]
     public async Task Create_WithEmptyErrorMessage_ThrowsArgumentException()
     {
-        // Arrange
         const string predicate = "state.Order.Items.Any()";
 
-        // Act & Assert
         await Assert.That(() => ValidationDefinition.Create(predicate, string.Empty))
             .Throws<ArgumentException>()
             .WithMessageContaining("errorMessage");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws for whitespace-only error message.
@@ -86,10 +99,8 @@ public class ValidationDefinitionTests
     [Test]
     public async Task Create_WithWhitespaceErrorMessage_ThrowsArgumentException()
     {
-        // Arrange
         const string predicate = "state.Order.Items.Any()";
 
-        // Act & Assert
         await Assert.That(() => ValidationDefinition.Create(predicate, "   "))
             .Throws<ArgumentException>()
             .WithMessageContaining("errorMessage");
@@ -99,19 +110,25 @@ public class ValidationDefinitionTests
     // B. Property Access Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that PredicateExpression stores the expression text correctly.
     /// </summary>
     [Test]
     public async Task PredicateExpression_StoresExpressionText()
     {
-        // Arrange
         const string predicate = "state.Order.Total > 0";
         var definition = ValidationDefinition.Create(predicate, "Total must be positive");
 
-        // Act & Assert
         await Assert.That(definition.PredicateExpression).IsEqualTo(predicate);
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ErrorMessage stores the message correctly.
@@ -119,11 +136,9 @@ public class ValidationDefinitionTests
     [Test]
     public async Task ErrorMessage_StoresMessageText()
     {
-        // Arrange
         const string message = "Order total must be positive";
         var definition = ValidationDefinition.Create("state.Order.Total > 0", message);
 
-        // Act & Assert
         await Assert.That(definition.ErrorMessage).IsEqualTo(message);
     }
 
@@ -131,19 +146,22 @@ public class ValidationDefinitionTests
     // C. Immutability Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act - Use record with syntax
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ValidationDefinition is an immutable record.
     /// </summary>
     [Test]
     public async Task ValidationDefinition_IsImmutableRecord()
     {
-        // Arrange
         var original = ValidationDefinition.Create("state.Value > 0", "Value must be positive");
 
-        // Act - Use record with syntax
         var modified = original with { ErrorMessage = "Updated message" };
 
-        // Assert
         await Assert.That(original.ErrorMessage).IsEqualTo("Value must be positive");
         await Assert.That(modified.ErrorMessage).IsEqualTo("Updated message");
         await Assert.That(original).IsNotEqualTo(modified);

@@ -19,60 +19,65 @@ namespace Strategos.Ontology.Npgsql.Tests.Integration;
 // ---------------------------------------------------------------------------
 public class TemporalExcludeNpgsqlTests
 {
+    // First assertion: Person p1 employed by Company c1, valid from 2026-01-01,
+    // open-ended, currently asserted (system_to NULL). Succeeds.
+    //
+    // Second assertion: SAME endpoints, OVERLAPPING valid-time, also currently
+    // asserted. The partial GiST EXCLUDE rejects it with a unique/exclusion
+    // violation (SQLSTATE 23P01).
+    //
+    // Retract the first assertion (close its system interval — NO physical
+    // delete). Now a fresh overlapping assertion is allowed: the partial
+    // constraint only sees CURRENTLY-asserted (system_to IS NULL) rows.
+    //
+    // The retracted row was NOT deleted: the table still holds both the closed
+    // and the fresh open row (INV-7 — soft-delete via interval close).
     [Test]
     [SkipIfNoPostgres]
     public async Task Exclude_RejectsSecondOverlappingAssertion_AndAllowsAfterRetraction()
     {
         await using var harness = await TemporalExcludeHarness.CreateAsync(RequireConn());
 
-        // First assertion: Person p1 employed by Company c1, valid from 2026-01-01,
-        // open-ended, currently asserted (system_to NULL). Succeeds.
         await harness.AssertEmploymentAsync(
             "p1", "c1", validFrom: "2026-01-01T00:00:00Z", validTo: null);
 
-        // Second assertion: SAME endpoints, OVERLAPPING valid-time, also currently
-        // asserted. The partial GiST EXCLUDE rejects it with a unique/exclusion
-        // violation (SQLSTATE 23P01).
         var violation = await Assert.That(async () =>
             await harness.AssertEmploymentAsync(
                 "p1", "c1", validFrom: "2026-06-01T00:00:00Z", validTo: null))
             .Throws<PostgresException>();
         await Assert.That(violation!.SqlState).IsEqualTo("23P01");
 
-        // Retract the first assertion (close its system interval — NO physical
-        // delete). Now a fresh overlapping assertion is allowed: the partial
-        // constraint only sees CURRENTLY-asserted (system_to IS NULL) rows.
         await harness.RetractAllOpenAsync("p1", "c1");
         await harness.AssertEmploymentAsync(
             "p1", "c1", validFrom: "2026-06-01T00:00:00Z", validTo: null);
 
-        // The retracted row was NOT deleted: the table still holds both the closed
-        // and the fresh open row (INV-7 — soft-delete via interval close).
         await Assert.That(await harness.RowCountAsync()).IsEqualTo(2L);
         await Assert.That(await harness.OpenRowCountAsync()).IsEqualTo(1L);
     }
 
+    // Assert, capture the as-of-now transaction instant, then retract. The anchor
+    // is read from the DATABASE clock (clock_timestamp()), not app-side UtcNow:
+    // the interval boundaries (system_from/system_to) are stamped by Postgres
+    // now(), so an app-side anchor could drift under clock skew and intermittently
+    // miss the just-inserted row.
+    //
+    // As of the captured instant, the relationship was KNOWN — the historical
+    // reconstruction (BuildAsOfTransactionTimeSql) returns it ...
+    //
+    // ... but as of NOW it has been retracted, so the as-of-now read omits it.
     [Test]
     [SkipIfNoPostgres]
     public async Task AsOfTransactionTime_ReadsBackHistoricalSet()
     {
         await using var harness = await TemporalExcludeHarness.CreateAsync(RequireConn());
 
-        // Assert, capture the as-of-now transaction instant, then retract. The anchor
-        // is read from the DATABASE clock (clock_timestamp()), not app-side UtcNow:
-        // the interval boundaries (system_from/system_to) are stamped by Postgres
-        // now(), so an app-side anchor could drift under clock skew and intermittently
-        // miss the just-inserted row.
         await harness.AssertEmploymentAsync(
             "p1", "c1", validFrom: "2026-01-01T00:00:00Z", validTo: null);
         var afterAssert = await harness.DatabaseNowAsync();
         await Task.Delay(10);
         await harness.RetractAllOpenAsync("p1", "c1");
 
-        // As of the captured instant, the relationship was KNOWN — the historical
-        // reconstruction (BuildAsOfTransactionTimeSql) returns it ...
         await Assert.That(await harness.AsOfTransactionCountAsync(afterAssert)).IsEqualTo(1L);
-        // ... but as of NOW it has been retracted, so the as-of-now read omits it.
         await Assert.That(await harness.AsOfTransactionCountAsync(await harness.DatabaseNowAsync())).IsEqualTo(0L);
     }
 
@@ -122,11 +127,11 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
         return harness;
     }
 
+    // Resolve endpoint surrogate ids by business id, write the association row
+    // with the user-asserted valid interval. system_from defaults to now();
+    // system_to stays NULL (open assertion).
     public async Task AssertEmploymentAsync(string personId, string companyId, string validFrom, string? validTo)
     {
-        // Resolve endpoint surrogate ids by business id, write the association row
-        // with the user-asserted valid interval. system_from defaults to now();
-        // system_to stays NULL (open assertion).
         var json = JsonSerializer.Serialize(new { Id = $"{personId}-{companyId}-{validFrom}" });
         await ExecuteAsync(
             $"INSERT INTO \"{_schema}\".\"{AssocTable}\" "
@@ -141,12 +146,12 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
             ("companyId", companyId));
     }
 
+    // Soft-delete: CLOSE the system interval of the open rows for this endpoint
+    // pair. No physical delete (INV-7). In the in-memory model this is an
+    // appended close event; the live projection materializes it as a system_to
+    // set, which is the projection's terminal effect either way.
     public async Task RetractAllOpenAsync(string personId, string companyId)
     {
-        // Soft-delete: CLOSE the system interval of the open rows for this endpoint
-        // pair. No physical delete (INV-7). In the in-memory model this is an
-        // appended close event; the live projection materializes it as a system_to
-        // set, which is the projection's terminal effect either way.
         await ExecuteAsync(
             $"UPDATE \"{_schema}\".\"{AssocTable}\" a SET system_to = now() "
             + $"FROM \"{_schema}\".\"person\" p, \"{_schema}\".\"company\" c "
@@ -157,6 +162,10 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
             ("companyId", companyId));
     }
 
+    // Read clock_timestamp() AS a timestamptz cast to an offset-aware text and back
+    // so it materializes as a DateTimeOffset regardless of the default timestamptz
+    // CLR mapping (Npgsql maps bare timestamptz to a UTC DateTime).
+
     /// <summary>
     /// Reads the current instant from the DATABASE clock so as-of anchors share the
     /// same time source as the Postgres-stamped interval boundaries (system_from/to),
@@ -164,9 +173,6 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
     /// </summary>
     public async Task<DateTimeOffset> DatabaseNowAsync()
     {
-        // Read clock_timestamp() AS a timestamptz cast to an offset-aware text and back
-        // so it materializes as a DateTimeOffset regardless of the default timestamptz
-        // CLR mapping (Npgsql maps bare timestamptz to a UTC DateTime).
         await using var cmd = _dataSource.CreateCommand(
             "SELECT clock_timestamp()::timestamptz;");
         var scalar = await cmd.ExecuteScalarAsync();
@@ -194,6 +200,7 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
         return Convert.ToInt64(scalar);
     }
 
+    // Best-effort cleanup.
     public async ValueTask DisposeAsync()
     {
         try
@@ -202,12 +209,13 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
         }
         catch (NpgsqlException)
         {
-            // Best-effort cleanup.
         }
 
         await _dataSource.DisposeAsync();
     }
 
+    // The SAME DDL the provider emits — including the btree_gist extension, the
+    // temporal EXCLUDE, and the as-of-now partial index.
     private async Task CreateSchemaAsync()
     {
         await ExecuteAsync($"CREATE SCHEMA IF NOT EXISTS \"{_schema}\";");
@@ -234,8 +242,6 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
             ],
         };
 
-        // The SAME DDL the provider emits — including the btree_gist extension, the
-        // temporal EXCLUDE, and the as-of-now partial index.
         var ddl = SqlGenerator.BuildAssociationObjectTableDdl(_schema, association);
         await ExecuteAsync(ddl);
     }

@@ -22,28 +22,37 @@ public sealed class SagaApprovalIntegrationTests
     // A. Full Workflow with Basic Approval Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Core approval commands should be generated
+    // Note: Timeout command is only generated when escalation is configured
+
     /// <summary>
     /// Verifies that a workflow with basic approval generates all required commands.
     /// </summary>
     [Test]
     public async Task FullWorkflow_WithApproval_GeneratesAllApprovalCommands()
     {
-        // Arrange
         var approval = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "TestNamespace.ManagerApprover",
             precedingStepName: "ValidateOrder");
         var model = CreateModelWithApproval(approval);
 
-        // Act
         var result = CommandsEmitter.Emit(model);
 
-        // Assert - Core approval commands should be generated
-        // Note: Timeout command is only generated when escalation is configured
         await Assert.That(result).Contains("ResumeManagerReviewApprovalCommand");
         await Assert.That(result).Contains("RequestManagerReviewApprovalEvent");
         await Assert.That(result).Contains("SetManagerReviewPendingApprovalCommand");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that a workflow with approval generates approval phases.
@@ -51,19 +60,22 @@ public sealed class SagaApprovalIntegrationTests
     [Test]
     public async Task FullWorkflow_WithApproval_GeneratesApprovalPhase()
     {
-        // Arrange
         var approval = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "TestNamespace.ManagerApprover",
             precedingStepName: "ValidateOrder");
         var model = CreateModelWithApproval(approval);
 
-        // Act
         var result = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(result).Contains("AwaitApproval_ManagerReview");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that a workflow with approval generates saga properties.
@@ -71,7 +83,6 @@ public sealed class SagaApprovalIntegrationTests
     [Test]
     public async Task FullWorkflow_WithApproval_GeneratesSagaProperties()
     {
-        // Arrange
         var propertiesEmitter = new SagaPropertiesEmitter();
         var sb = new StringBuilder();
         var approval = ApprovalModel.Create(
@@ -80,14 +91,18 @@ public sealed class SagaApprovalIntegrationTests
             precedingStepName: "ValidateOrder");
         var model = CreateModelWithApproval(approval);
 
-        // Act
         propertiesEmitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("PendingApprovalRequestId");
         await Assert.That(result).Contains("ApprovalInstructions");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Timeout command should be generated when escalation is configured
 
     /// <summary>
     /// Verifies that a workflow with escalation generates timeout command.
@@ -95,7 +110,6 @@ public sealed class SagaApprovalIntegrationTests
     [Test]
     public async Task FullWorkflow_WithEscalation_GeneratesTimeoutCommand()
     {
-        // Arrange
         var escalationSteps = new List<StepModel>
         {
             StepModel.Create("NotifyEscalation", "TestNamespace.NotifyEscalation"),
@@ -107,10 +121,8 @@ public sealed class SagaApprovalIntegrationTests
             escalationSteps: escalationSteps);
         var model = CreateModelWithApproval(approval);
 
-        // Act
         var result = CommandsEmitter.Emit(model);
 
-        // Assert - Timeout command should be generated when escalation is configured
         await Assert.That(result).Contains("ManagerReviewApprovalTimeoutCommand");
     }
 
@@ -118,13 +130,18 @@ public sealed class SagaApprovalIntegrationTests
     // B. Rejection Path Integration Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Rejection step phases should be generated
+
     /// <summary>
     /// Verifies that a workflow with rejection steps generates rejection step phases.
     /// </summary>
     [Test]
     public async Task FullWorkflow_WithRejectionPath_GeneratesRejectionStepPhases()
     {
-        // Arrange
         var rejectionSteps = new List<StepModel>
         {
             StepModel.Create("LogRejection", "TestNamespace.LogRejection"),
@@ -137,13 +154,17 @@ public sealed class SagaApprovalIntegrationTests
             rejectionSteps: rejectionSteps);
         var model = CreateModelWithApproval(approval);
 
-        // Act
         var result = PhaseEnumEmitter.Emit(model);
 
-        // Assert - Rejection step phases should be generated
         await Assert.That(result).Contains("LogRejection");
         await Assert.That(result).Contains("NotifyUser");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should transition to rejection step on rejection
 
     /// <summary>
     /// Verifies that resume handler transitions to rejection step.
@@ -151,7 +172,6 @@ public sealed class SagaApprovalIntegrationTests
     [Test]
     public async Task FullWorkflow_WithRejectionPath_ResumeHandlerTransitionsToRejectionStep()
     {
-        // Arrange
         var handlersEmitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var rejectionSteps = new List<StepModel>
@@ -166,11 +186,9 @@ public sealed class SagaApprovalIntegrationTests
         var model = CreateModelWithApproval(approval);
         var context = new ApprovalResumeContext(IsLastStep: false, NextStepName: "ProcessOrder");
 
-        // Act
         handlersEmitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert - Should transition to rejection step on rejection
         await Assert.That(result).Contains("StartLogRejectionCommand");
     }
 
@@ -178,13 +196,18 @@ public sealed class SagaApprovalIntegrationTests
     // C. Escalation Path Integration Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Escalation step phases should be generated
+
     /// <summary>
     /// Verifies that a workflow with escalation steps generates escalation phases.
     /// </summary>
     [Test]
     public async Task FullWorkflow_WithEscalation_GeneratesEscalationStepPhases()
     {
-        // Arrange
         var escalationSteps = new List<StepModel>
         {
             StepModel.Create("NotifyEscalation", "TestNamespace.NotifyEscalation"),
@@ -196,12 +219,16 @@ public sealed class SagaApprovalIntegrationTests
             escalationSteps: escalationSteps);
         var model = CreateModelWithApproval(approval);
 
-        // Act
         var result = PhaseEnumEmitter.Emit(model);
 
-        // Assert - Escalation step phases should be generated
         await Assert.That(result).Contains("NotifyEscalation");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should transition to escalation step on timeout
 
     /// <summary>
     /// Verifies that timeout handler transitions to escalation step.
@@ -209,7 +236,6 @@ public sealed class SagaApprovalIntegrationTests
     [Test]
     public async Task FullWorkflow_WithEscalation_TimeoutHandlerTransitionsToEscalationStep()
     {
-        // Arrange
         var handlersEmitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var escalationSteps = new List<StepModel>
@@ -223,11 +249,9 @@ public sealed class SagaApprovalIntegrationTests
             escalationSteps: escalationSteps);
         var model = CreateModelWithApproval(approval);
 
-        // Act
         handlersEmitter.EmitTimeoutHandler(sb, model, approval);
         var result = sb.ToString();
 
-        // Assert - Should transition to escalation step on timeout
         await Assert.That(result).Contains("StartNotifyEscalationCommand");
     }
 
@@ -235,13 +259,18 @@ public sealed class SagaApprovalIntegrationTests
     // D. Nested Approval Integration Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Both approval phases should be generated
+
     /// <summary>
     /// Verifies that a workflow with nested approval generates escalated approval phases.
     /// </summary>
     [Test]
     public async Task FullWorkflow_WithNestedApproval_GeneratesEscalatedApprovalPhases()
     {
-        // Arrange
         var nestedApproval = ApprovalModel.Create(
             approvalPointName: "DirectorReview",
             approverTypeName: "TestNamespace.DirectorApprover",
@@ -253,13 +282,17 @@ public sealed class SagaApprovalIntegrationTests
             nestedEscalationApprovals: [nestedApproval]);
         var model = CreateModelWithApproval(approval);
 
-        // Act
         var result = PhaseEnumEmitter.Emit(model);
 
-        // Assert - Both approval phases should be generated
         await Assert.That(result).Contains("AwaitApproval_ManagerReview");
         await Assert.That(result).Contains("AwaitApproval_DirectorReview");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Both sets of approval commands should be generated
 
     /// <summary>
     /// Verifies that nested approval generates its own commands.
@@ -267,7 +300,6 @@ public sealed class SagaApprovalIntegrationTests
     [Test]
     public async Task FullWorkflow_WithNestedApproval_GeneratesNestedApprovalCommands()
     {
-        // Arrange
         var nestedApproval = ApprovalModel.Create(
             approvalPointName: "DirectorReview",
             approverTypeName: "TestNamespace.DirectorApprover",
@@ -279,10 +311,8 @@ public sealed class SagaApprovalIntegrationTests
             nestedEscalationApprovals: [nestedApproval]);
         var model = CreateModelWithApproval(approval);
 
-        // Act
         var result = CommandsEmitter.Emit(model);
 
-        // Assert - Both sets of approval commands should be generated
         await Assert.That(result).Contains("ResumeManagerReviewApprovalCommand");
         await Assert.That(result).Contains("ResumeDirectorReviewApprovalCommand");
         await Assert.That(result).Contains("RequestDirectorReviewApprovalEvent");
@@ -292,13 +322,18 @@ public sealed class SagaApprovalIntegrationTests
     // E. ApprovalIntegrationHandler Integration Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Integration handler should be generated
+
     /// <summary>
     /// Verifies that ApprovalIntegrationHandler generates all approval handlers.
     /// </summary>
     [Test]
     public async Task FullWorkflow_WithApproval_GeneratesApprovalIntegrationHandler()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var approval = ApprovalModel.Create(
@@ -307,11 +342,9 @@ public sealed class SagaApprovalIntegrationTests
             precedingStepName: "ValidateOrder");
         var model = CreateModelWithApproval(approval);
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert - Integration handler should be generated
         await Assert.That(result).Contains("TestWorkflowApprovalIntegrationHandler");
         await Assert.That(result).Contains("IHumanApprovalHandler");
         await Assert.That(result).Contains("RequestManagerReviewApprovalEvent");
@@ -321,13 +354,18 @@ public sealed class SagaApprovalIntegrationTests
     // F. Step Completed Handler Integration Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should emit RequestApprovalEvent
+
     /// <summary>
     /// Verifies that step completed handler emits approval request event.
     /// </summary>
     [Test]
     public async Task FullWorkflow_WithApproval_StepCompletedEmitsRequestApprovalEvent()
     {
-        // Arrange
         var emitter = new StepCompletedHandlerEmitter();
         var sb = new StringBuilder();
         var approval = ApprovalModel.Create(
@@ -349,11 +387,9 @@ public sealed class SagaApprovalIntegrationTests
             JoinForkAtStep: null,
             IsForkPathStep: false);
 
-        // Act
         emitter.EmitHandler(sb, model, "ValidateOrder", context);
         var result = sb.ToString();
 
-        // Assert - Should emit RequestApprovalEvent
         await Assert.That(result).Contains("RequestManagerReviewApprovalEvent");
         await Assert.That(result).Contains("AwaitApproval_ManagerReview");
     }
@@ -362,13 +398,18 @@ public sealed class SagaApprovalIntegrationTests
     // G. Complete Approval Flow Integration Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act - Generate with each emitter
+    //
+    // Assert - All key artifacts should be present
+
     /// <summary>
     /// Verifies that all emitters produce consistent output for a complete approval workflow.
     /// </summary>
     [Test]
     public async Task CompleteApprovalFlow_AllEmitters_ProduceConsistentOutput()
     {
-        // Arrange
         var rejectionSteps = new List<StepModel>
         {
             StepModel.Create("LogRejection", "TestNamespace.LogRejection"),
@@ -385,7 +426,6 @@ public sealed class SagaApprovalIntegrationTests
             escalationSteps: escalationSteps);
         var model = CreateModelWithApproval(approval);
 
-        // Act - Generate with each emitter
         var commandsResult = CommandsEmitter.Emit(model);
         var phasesResult = PhaseEnumEmitter.Emit(model);
 
@@ -397,7 +437,6 @@ public sealed class SagaApprovalIntegrationTests
         new ApprovalIntegrationHandlerEmitter().Emit(integrationSb, model);
         var integrationResult = integrationSb.ToString();
 
-        // Assert - All key artifacts should be present
         await Assert.That(commandsResult).Contains("ResumeManagerReviewApprovalCommand");
         await Assert.That(commandsResult).Contains("ApprovalDecision Decision");
         await Assert.That(phasesResult).Contains("AwaitApproval_ManagerReview");

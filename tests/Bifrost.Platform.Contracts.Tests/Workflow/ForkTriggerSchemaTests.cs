@@ -161,6 +161,15 @@ public sealed class ForkTriggerSchemaTests
             .Because("the version marker is mandatory — an occurrence with no version is unversioned.");
     }
 
+    // The evidence slot is a map ($ref to the string-valued RecordString map), not a
+    // fixed pair of ratification fields — so ANY trigger's evidence is representable.
+    //
+    // The non-empty floor: an occurrence with an empty evidence map carries no
+    // justification (@minProperties(1)); per-trigger completeness is the guard's job.
+    //
+    // The RecordString map itself is a string-valued open map (unevaluated/additional
+    // properties typed as string).
+
     /// <summary>
     /// The evidence shape: <c>ForkEvidence</c> is a field-name → value MAP
     /// (<c>Record&lt;string&gt;</c>), so any permitted trigger's declared evidence fields
@@ -180,26 +189,28 @@ public sealed class ForkTriggerSchemaTests
         await Assert.That(props.TryGetProperty("evidence", out var evidence)).IsTrue()
             .Because("ForkOccurrence carries an evidence slot.");
 
-        // The evidence slot is a map ($ref to the string-valued RecordString map), not a
-        // fixed pair of ratification fields — so ANY trigger's evidence is representable.
         await Assert.That(evidence.TryGetProperty("$ref", out var evidenceRef)).IsTrue()
             .Because("evidence is a field-name → value map (Record<string>), carried as a $ref.");
         await Assert.That(evidenceRef.GetString()).IsEqualTo("RecordString.json")
             .Because("the evidence map is the string-valued RecordString map.");
 
-        // The non-empty floor: an occurrence with an empty evidence map carries no
-        // justification (@minProperties(1)); per-trigger completeness is the guard's job.
         await Assert.That(evidence.TryGetProperty("minProperties", out var minProps)).IsTrue()
             .Because("the evidence map declares a non-empty floor (@minProperties(1)).");
         await Assert.That(minProps.GetInt32()).IsEqualTo(1);
 
-        // The RecordString map itself is a string-valued open map (unevaluated/additional
-        // properties typed as string).
         await Assert.That(EventSchemas.Exists("RecordString")).IsTrue()
             .Because("the Record<string> map schema must be emitted.");
         var mapRoot = await EventSchemas.LoadAsync("RecordString");
         await Assert.That(mapRoot.GetProperty("type").GetString()).IsEqualTo("object");
     }
+
+    // An occurrence with a trigger but NO evidence — must be rejected.
+    //
+    // A complete, justified occurrence — the evidence is a non-empty field-name → value
+    // map keyed by the trigger's declared fields (exercises $ref resolution to the map).
+    //
+    // A non-ratification trigger carrying its OWN declared evidence fields is equally
+    // representable — the map is not fixed to the ratification fields.
 
     /// <summary>
     /// The occurrence shape: <c>schemaVersion</c>, <c>trigger</c>, and
@@ -224,7 +235,6 @@ public sealed class ForkTriggerSchemaTests
         var schema = await JsonSchema.FromFileAsync(
             Path.Combine(EventSchemas.SchemaDir, OccurrenceSchema + ".json"));
 
-        // An occurrence with a trigger but NO evidence — must be rejected.
         const string missingEvidence =
             """{ "schemaVersion": "fork.v1", "trigger": "ratification_failure" }""";
         var missingErrors = schema.Validate(missingEvidence);
@@ -234,8 +244,6 @@ public sealed class ForkTriggerSchemaTests
             .IsTrue()
             .Because("an occurrence missing its REQUIRED `evidence` must fail schema validation.");
 
-        // A complete, justified occurrence — the evidence is a non-empty field-name → value
-        // map keyed by the trigger's declared fields (exercises $ref resolution to the map).
         const string complete =
             """
             {
@@ -252,8 +260,6 @@ public sealed class ForkTriggerSchemaTests
             .Because("a complete, justified fork occurrence must validate:\n"
                 + string.Join("\n", okErrors.Select(e => e.ToString())));
 
-        // A non-ratification trigger carrying its OWN declared evidence fields is equally
-        // representable — the map is not fixed to the ratification fields.
         const string gateContradiction =
             """
             {
@@ -270,6 +276,9 @@ public sealed class ForkTriggerSchemaTests
             .Because("a gate_contradiction occurrence carrying its own evidence fields must validate:\n"
                 + string.Join("\n", gateErrors.Select(e => e.ToString())));
     }
+
+    // The FUTURE ForkTrigger: the emitted closed set with the budget-bounded
+    // `exploratory` member appended (basileus PR #401 rec L-4).
 
     /// <summary>
     /// The DR-18 evolution property the version marker exists for: appending a future
@@ -288,8 +297,6 @@ public sealed class ForkTriggerSchemaTests
         var emitted = await File.ReadAllTextAsync(
             Path.Combine(EventSchemas.SchemaDir, TriggerSchema + ".json"));
 
-        // The FUTURE ForkTrigger: the emitted closed set with the budget-bounded
-        // `exploratory` member appended (basileus PR #401 rec L-4).
         var futureNode = JsonNode.Parse(emitted)!;
         futureNode["enum"]!.AsArray().Add("exploratory");
         var future = futureNode.ToJsonString();
@@ -305,6 +312,12 @@ public sealed class ForkTriggerSchemaTests
                 && c.Description.Contains("exploratory", StringComparison.Ordinal))
             .Because("the differ must report the added `exploratory` member.");
     }
+
+    // The monomorphic ForkEvidence record is gone — evidence is now a map.
+    //
+    // Trigger is the typed shared enum, not a loose string.
+    //
+    // Evidence is the required (non-nullable) field-name → value map.
 
     /// <summary>
     /// INV-6/INV-7 mirror for the DR-8 occurrence surface: <c>ForkOccurrence</c> is a
@@ -326,20 +339,17 @@ public sealed class ForkTriggerSchemaTests
         await Assert.That(triggerType).IsNotNull()
             .Because("the codegen must emit Strategos.Contracts.Generated.ForkTrigger.");
 
-        // The monomorphic ForkEvidence record is gone — evidence is now a map.
         await Assert.That(asm.GetType("Strategos.Contracts.Generated.ForkEvidence")).IsNull()
             .Because("the monomorphic ForkEvidence record is replaced by a field-name → value map.");
 
         await Assert.That(occType!.IsSealed).IsTrue()
             .Because("ForkOccurrence must be a sealed record (INV-6).");
 
-        // Trigger is the typed shared enum, not a loose string.
         var triggerProp = occType.GetProperty("Trigger");
         await Assert.That(triggerProp).IsNotNull();
         await Assert.That(triggerProp!.PropertyType).IsEqualTo(triggerType)
             .Because("ForkOccurrence.Trigger must be the typed ForkTrigger enum (INV-8).");
 
-        // Evidence is the required (non-nullable) field-name → value map.
         var evidenceProp = occType.GetProperty("Evidence");
         await Assert.That(evidenceProp).IsNotNull();
         await Assert.That(evidenceProp!.PropertyType).IsEqualTo(typeof(IReadOnlyDictionary<string, string>))

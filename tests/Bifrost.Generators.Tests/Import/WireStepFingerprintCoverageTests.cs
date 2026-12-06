@@ -92,6 +92,9 @@ public sealed class WireStepFingerprintCoverageTests
             ? type.GetGenericArguments()[0]
             : type;
 
+    // #193 kernel slots (Contracts 0.13.0). Carried, not proved — but still
+    // part of wire step identity: two positions claiming to serialize one
+    // occurrence must agree on them before either is discarded.
     private static StepDefinition CreateFixture(Type targetType)
     {
         StepDefinition root = targetType == typeof(HandlerStep)
@@ -124,9 +127,6 @@ public sealed class WireStepFingerprintCoverageTests
             ActionName = "analyze",
         };
 
-        // #193 kernel slots (Contracts 0.13.0). Carried, not proved — but still
-        // part of wire step identity: two positions claiming to serialize one
-        // occurrence must agree on them before either is discarded.
         root.Completion = new ActionGuaranteeV1
         {
             Predicate = "relation-holds:owner",
@@ -246,6 +246,8 @@ public sealed class WireStepFingerprintCoverageTests
             $"Reachable wire DTO '{targetType.FullName}' needs a populated fingerprint fixture.");
     }
 
+    // The predicate is carried opaquely by the import front-end; any
+    // different opaque value must still move the fingerprint.
     private static object? CreateDifferentValue(PropertyInfo property, object target)
     {
         var current = property.GetValue(target);
@@ -299,8 +301,6 @@ public sealed class WireStepFingerprintCoverageTests
 
         if (property.PropertyType == typeof(object))
         {
-            // The predicate is carried opaquely by the import front-end; any
-            // different opaque value must still move the fingerprint.
             return (current as string ?? "opaque") + "-changed";
         }
 

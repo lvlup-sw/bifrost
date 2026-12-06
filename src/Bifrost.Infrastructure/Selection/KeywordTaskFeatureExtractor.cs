@@ -174,6 +174,12 @@ public sealed class KeywordTaskFeatureExtractor : ITaskFeatureExtractor
         return matched;
     }
 
+    // Normalize length contribution (0 to 0.5)
+    //
+    // Approximate sentence count (periods) and normalize (0 to 0.5)
+    //
+    // Combine and clamp to [0, 1]
+
     /// <summary>
     /// Estimates task complexity based on description characteristics.
     /// </summary>
@@ -198,14 +204,11 @@ public sealed class KeywordTaskFeatureExtractor : ITaskFeatureExtractor
     /// </remarks>
     private static double EstimateComplexity(string description)
     {
-        // Normalize length contribution (0 to 0.5)
         var lengthScore = Math.Min((double)description.Length / MaxDescriptionLength, 1.0) * 0.5;
 
-        // Approximate sentence count (periods) and normalize (0 to 0.5)
         var sentenceCount = description.Count(c => c == '.');
         var sentenceScore = Math.Min((double)sentenceCount / MaxSentences, 1.0) * 0.5;
 
-        // Combine and clamp to [0, 1]
         var complexity = lengthScore + sentenceScore;
         return Math.Min(Math.Max(complexity, 0.0), 1.0);
     }

@@ -181,6 +181,39 @@ public sealed class RationaleOntologyFixture
         return new TraverseLinkExpression(filtered, linkName, typeof(RationaleNode));
     }
 
+    // Reflection-free id accessor shared by every partition: identity is the
+    // carrier's Id, read through this delegate only (DR-1 / INV-8).
+    //
+    // --- Object types (nodes): SymbolKey-only, ClrType == null. ---
+    //
+    // The polyglot key field: the instances' business id lives under this
+    // jsonb key. ClrType stays null (INV-8) — the key NAMES the field, it
+    // is not a CLR member. T13's Npgsql replay resolves each endpoint's
+    // stored row via data->>'Id' from this descriptor, the same id the
+    // reflection-free IdAccessor projects in-memory.
+    //
+    // Edge-view link: target is the Supersedes ASSOCIATION, named by
+    // its SymbolKey. The hop surfaces the reified edge object.
+    //
+    // Far-node link: target is the superseded Decision NODE, named by
+    // the Decision SymbolKey. The hop resolves the related node.
+    //
+    // --- Reified associations: SymbolKey-only, Kind == Association, two
+    // endpoints each named by descriptor name (never a CLR type). ---
+    //
+    // --- Instances (partitions by descriptor name). Nodes carry their own
+    // attributes; reified association objects carry the EDGE attributes. ---
+    //
+    // --- Relate rows (the relate-store materialization). Edge-view rows carry
+    // an AssociationObjectId; far-node rows are plain DR-2 relates. ---
+    //
+    // D1 supersedes D0 — attributed relate. The edge-view link surfaces the
+    // "sup-1" association object; the far-node link resolves Decision "D0".
+    //
+    // C1 motivates D1 — attributed relate to the Motivates edge "mot-1".
+    //
+    // D1 conflicts with D2 — attributed relate to the ConflictsWith edge.
+
     /// <summary>
     /// Builds the CLR-free rationale ontology + its relate rows. The corpus is
     /// authored entirely through SymbolKey-only descriptors and association
@@ -188,11 +221,8 @@ public sealed class RationaleOntologyFixture
     /// </summary>
     public static RationaleOntologyFixture Build()
     {
-        // Reflection-free id accessor shared by every partition: identity is the
-        // carrier's Id, read through this delegate only (DR-1 / INV-8).
         Func<object, object?> id = instance => ((RationaleNode)instance).Id;
 
-        // --- Object types (nodes): SymbolKey-only, ClrType == null. ---
         var decision = new ObjectTypeDescriptor
         {
             Name = Decision,
@@ -203,23 +233,14 @@ public sealed class RationaleOntologyFixture
             Source = DescriptorSource.Ingested,
             SourceId = "rationale-source",
             IdAccessor = id,
-            // The polyglot key field: the instances' business id lives under this
-            // jsonb key. ClrType stays null (INV-8) — the key NAMES the field, it
-            // is not a CLR member. T13's Npgsql replay resolves each endpoint's
-            // stored row via data->>'Id' from this descriptor, the same id the
-            // reflection-free IdAccessor projects in-memory.
             KeyProperty = IdKey,
             Links =
             [
-                // Edge-view link: target is the Supersedes ASSOCIATION, named by
-                // its SymbolKey. The hop surfaces the reified edge object.
                 new LinkDescriptor(LinkSupersedesEdge, string.Empty, LinkCardinality.OneToMany)
                 {
                     TargetSymbolKey = SupersedesSymbol,
                     Source = DescriptorSource.Ingested,
                 },
-                // Far-node link: target is the superseded Decision NODE, named by
-                // the Decision SymbolKey. The hop resolves the related node.
                 new LinkDescriptor(LinkSupersededDecision, string.Empty, LinkCardinality.OneToMany)
                 {
                     TargetSymbolKey = DecisionSymbol,
@@ -254,8 +275,6 @@ public sealed class RationaleOntologyFixture
             ],
         };
 
-        // --- Reified associations: SymbolKey-only, Kind == Association, two
-        // endpoints each named by descriptor name (never a CLR type). ---
         var supersedes = Association(Supersedes, SupersedesSymbol, Decision, Decision, id);
         var motivates = Association(Motivates, MotivatesSymbol, Constraint, Decision, id);
         var conflictsWith = Association(ConflictsWith, ConflictsWithSymbol, Decision, Decision, id);
@@ -268,8 +287,6 @@ public sealed class RationaleOntologyFixture
             crossDomainLinks: [],
             workflowChains: []);
 
-        // --- Instances (partitions by descriptor name). Nodes carry their own
-        // attributes; reified association objects carry the EDGE attributes. ---
         var instances = new Dictionary<string, IReadOnlyList<RationaleNode>>(StringComparer.Ordinal)
         {
             [Decision] =
@@ -296,17 +313,11 @@ public sealed class RationaleOntologyFixture
             ],
         };
 
-        // --- Relate rows (the relate-store materialization). Edge-view rows carry
-        // an AssociationObjectId; far-node rows are plain DR-2 relates. ---
         var relations = new List<RelateRow>
         {
-            // D1 supersedes D0 — attributed relate. The edge-view link surfaces the
-            // "sup-1" association object; the far-node link resolves Decision "D0".
             new(Decision, "D1", LinkSupersedesEdge, Supersedes, "n/a", "sup-1"),
             new(Decision, "D1", LinkSupersededDecision, Decision, "D0"),
-            // C1 motivates D1 — attributed relate to the Motivates edge "mot-1".
             new(Constraint, "C1", LinkMotivatesEdge, Motivates, "n/a", "mot-1"),
-            // D1 conflicts with D2 — attributed relate to the ConflictsWith edge.
             new(Decision, "D1", LinkConflictsWithEdge, ConflictsWith, "n/a", "cfl-1"),
         };
 

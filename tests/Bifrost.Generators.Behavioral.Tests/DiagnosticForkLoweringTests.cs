@@ -45,6 +45,14 @@ public sealed class DiagnosticForkLoweringTests
         this.host = host;
     }
 
+    // A permitted trigger with complete evidence, but at an anchor the edge never declared.
+    //
+    // Refused: the seeded compensation never ran.
+    //
+    // The saga is untouched — still PARKED AT ITS ANCHOR (not crashed/deleted), no fork
+    // counted. Asserting the phase is the positive discriminator: a swallowed handler
+    // exception would ALSO leave the count at 0, so the phase distinguishes refusal.
+
     /// <summary>
     /// AnchorStepIds lowering proof: a fork whose claimed anchor is NOT a declared anchor
     /// moniker is refused by the anchor guard — it seeds no compensation and the saga stays
@@ -58,24 +66,25 @@ public sealed class DiagnosticForkLoweringTests
         this.host.Invocations.Reset();
         await this.SeedAtAnchorAsync(workflowId);
 
-        // A permitted trigger with complete evidence, but at an anchor the edge never declared.
         await this.host.PublishForkAsync(new ForkDiagnosticForkProofCommand(
             workflowId,
             "NotADeclaredAnchor",
             "ratification_failure",
             Evidence(("provisionalStampEventId", "stamp-evt-1"), ("taints", "taint-a"))));
 
-        // Refused: the seeded compensation never ran.
         await Assert.That(this.host.Invocations.CountFor(nameof(DfRollbackStep))).IsEqualTo(0);
 
-        // The saga is untouched — still PARKED AT ITS ANCHOR (not crashed/deleted), no fork
-        // counted. Asserting the phase is the positive discriminator: a swallowed handler
-        // exception would ALSO leave the count at 0, so the phase distinguishes refusal.
         var saga = await this.host.LoadSagaAsync<DiagnosticForkProofSaga>(workflowId);
         await Assert.That(saga).IsNotNull();
         await Assert.That(saga!.DiagnosticForkCount_DfStampStep).IsEqualTo(0);
         await Assert.That(saga.Phase).IsEqualTo(DiagnosticForkProofPhase.DfAnchorStep);
     }
+
+    // A permitted trigger at a declared anchor, but with an EMPTY evidence map.
+    //
+    // Refused: the incomplete occurrence seeds no compensation.
+    //
+    // Positive discriminator: still parked at the anchor phase (a refused fork, not a crash).
 
     /// <summary>
     /// PermittedTriggers lowering proof (the DR-8 occurrence chokepoint): a fork carrying a
@@ -91,22 +100,23 @@ public sealed class DiagnosticForkLoweringTests
         this.host.Invocations.Reset();
         await this.SeedAtAnchorAsync(workflowId);
 
-        // A permitted trigger at a declared anchor, but with an EMPTY evidence map.
         await this.host.PublishForkAsync(new ForkDiagnosticForkProofCommand(
             workflowId,
             "DfAnchorStep",
             "ratification_failure",
             Evidence()));
 
-        // Refused: the incomplete occurrence seeds no compensation.
         await Assert.That(this.host.Invocations.CountFor(nameof(DfRollbackStep))).IsEqualTo(0);
 
-        // Positive discriminator: still parked at the anchor phase (a refused fork, not a crash).
         var saga = await this.host.LoadSagaAsync<DiagnosticForkProofSaga>(workflowId);
         await Assert.That(saga).IsNotNull();
         await Assert.That(saga!.DiagnosticForkCount_DfStampStep).IsEqualTo(0);
         await Assert.That(saga.Phase).IsEqualTo(DiagnosticForkProofPhase.DfAnchorStep);
     }
+
+    // The fork admitted: its seeded compensation ran the declared rollback step exactly once.
+    //
+    // The WorkflowForked audit event landed in the stream carrying the verified event ids.
 
     /// <summary>
     /// CompensationSeed lowering proof: a valid fork (permitted trigger at the saga's current
@@ -130,16 +140,21 @@ public sealed class DiagnosticForkLoweringTests
             "ratification_failure",
             Evidence(("provisionalStampEventId", recorded[0]), ("taints", recorded[1]))));
 
-        // The fork admitted: its seeded compensation ran the declared rollback step exactly once.
         await Assert.That(this.host.Invocations.CountFor(nameof(DfRollbackStep))).IsEqualTo(1);
 
-        // The WorkflowForked audit event landed in the stream carrying the verified event ids.
         var forked = await this.host.WaitForStreamEventAsync<DiagnosticForkProofWorkflowForked>(workflowId);
         await Assert.That(forked).IsNotNull();
         await Assert.That(forked!.Trigger).IsEqualTo("ratification_failure");
         await Assert.That(forked.Evidence["provisionalStampEventId"]).IsEqualTo(recorded[0]);
         await Assert.That(forked.Evidence["taints"]).IsEqualTo(recorded[1]);
     }
+
+    // Admitted: gate_contradiction WITH its declared leftGateId/rightGateId evidence.
+    //
+    // Refused: gate_contradiction carrying the WRONG (ratification) evidence — its own
+    // declared fields are absent. The old hardcoded guard checked only
+    // provisionalStampEventId + taints, so it would have ADMITTED this; the per-trigger
+    // guard refuses it.
 
     /// <summary>
     /// Per-trigger evidence proof (DR-8, the core fix): the <c>gate_contradiction</c> trigger
@@ -152,7 +167,6 @@ public sealed class DiagnosticForkLoweringTests
     [Test]
     public async Task Behavioral_GateContradictionFork_RequiresItsOwnDeclaredEvidence()
     {
-        // Admitted: gate_contradiction WITH its declared leftGateId/rightGateId evidence.
         var admittedId = Guid.NewGuid();
         this.host.Invocations.Reset();
         await this.SeedAtAnchorAsync(admittedId);
@@ -172,10 +186,6 @@ public sealed class DiagnosticForkLoweringTests
         await Assert.That(forked.Evidence["leftGateId"]).IsEqualTo(admittedEvents[0]);
         await Assert.That(forked.Evidence["rightGateId"]).IsEqualTo(admittedEvents[1]);
 
-        // Refused: gate_contradiction carrying the WRONG (ratification) evidence — its own
-        // declared fields are absent. The old hardcoded guard checked only
-        // provisionalStampEventId + taints, so it would have ADMITTED this; the per-trigger
-        // guard refuses it.
         var refusedId = Guid.NewGuid();
         this.host.Invocations.Reset();
         await this.SeedAtAnchorAsync(refusedId);
@@ -195,6 +205,12 @@ public sealed class DiagnosticForkLoweringTests
         await Assert.That(refusedSaga.Phase).IsEqualTo(DiagnosticForkProofPhase.DfAnchorStep);
     }
 
+    // Seed already AT the maxForks bound (the edge declares MaxForks(1)).
+    //
+    // Overflowing fork blocked: no further compensation seeded.
+    //
+    // Routed to the blocked / human-escalation terminal (the saga is parked, not deleted).
+
     /// <summary>
     /// MaxForks lowering proof: with the saga already at its maxForks bound, the next valid
     /// fork routes to the blocked / human-escalation terminal phase (the loop MaxIterations
@@ -207,7 +223,6 @@ public sealed class DiagnosticForkLoweringTests
         var workflowId = Guid.NewGuid();
         this.host.Invocations.Reset();
 
-        // Seed already AT the maxForks bound (the edge declares MaxForks(1)).
         await this.SeedAtAnchorAsync(workflowId, diagnosticForkCount: 1);
         var recorded = await this.host.RecordStreamEventsAsync(workflowId, 2);
 
@@ -217,10 +232,8 @@ public sealed class DiagnosticForkLoweringTests
             "ratification_failure",
             Evidence(("provisionalStampEventId", recorded[0]), ("taints", recorded[1]))));
 
-        // Overflowing fork blocked: no further compensation seeded.
         await Assert.That(this.host.Invocations.CountFor(nameof(DfRollbackStep))).IsEqualTo(0);
 
-        // Routed to the blocked / human-escalation terminal (the saga is parked, not deleted).
         var saga = await this.host.LoadSagaAsync<DiagnosticForkProofSaga>(workflowId);
         await Assert.That(saga).IsNotNull();
         await Assert.That(saga!.Phase).IsEqualTo(DiagnosticForkProofPhase.ForkBlocked);

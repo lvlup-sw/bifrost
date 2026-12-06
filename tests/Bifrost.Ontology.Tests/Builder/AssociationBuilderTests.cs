@@ -43,16 +43,19 @@ public class AssociationBuilderTests
         return graph.ObjectTypes.First(ot => ot.Name == "Employment");
     }
 
+    // The association is a standalone object type tagged with the Association kind.
+    //
+    // It exposes exactly two endpoints, referenced by descriptor name — never
+    // by a bare System.Type (INV-8).
+    //
+    // The role records which property on the association object carries the endpoint.
     [Test]
     public async Task Association_DeclaresRelationWithTwoTypedEndpoints()
     {
         var descriptor = BuildAssociationDescriptor();
 
-        // The association is a standalone object type tagged with the Association kind.
         await Assert.That(descriptor.Kind).IsEqualTo(ObjectKind.Association);
 
-        // It exposes exactly two endpoints, referenced by descriptor name — never
-        // by a bare System.Type (INV-8).
         await Assert.That(descriptor.AssociationEndpoints).HasCount().EqualTo(2);
 
         var left = descriptor.AssociationEndpoints[0];
@@ -61,22 +64,22 @@ public class AssociationBuilderTests
         await Assert.That(left.DescriptorName).IsEqualTo(nameof(AssocPerson));
         await Assert.That(right.DescriptorName).IsEqualTo(nameof(AssocCompany));
 
-        // The role records which property on the association object carries the endpoint.
         await Assert.That(left.Role).IsEqualTo(nameof(Employment.Employee));
         await Assert.That(right.Role).IsEqualTo(nameof(Employment.Employer));
     }
 
+    // The association carries its own properties (edge attributes), like any object type.
+    //
+    // Its own key/id flows through the DR-1 IdAccessor path like any object type.
     [Test]
     public async Task Association_WithProperty_CapturesEdgeAttribute()
     {
         var descriptor = BuildAssociationDescriptor();
 
-        // The association carries its own properties (edge attributes), like any object type.
         await Assert.That(descriptor.Properties.Count).IsEqualTo(1);
         await Assert.That(descriptor.Properties[0].Name).IsEqualTo(nameof(Employment.Title));
         await Assert.That(descriptor.Properties[0].IsRequired).IsTrue();
 
-        // Its own key/id flows through the DR-1 IdAccessor path like any object type.
         await Assert.That(descriptor.KeyProperty).IsNotNull();
         await Assert.That(descriptor.KeyProperty!.Name).IsEqualTo(nameof(Employment.Id));
         await Assert.That(descriptor.IdAccessor).IsNotNull();

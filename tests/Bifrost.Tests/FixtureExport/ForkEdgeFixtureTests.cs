@@ -66,13 +66,23 @@ public sealed class ForkEdgeFixtureTests
     // two edges on one workflow, and a fork composed with a `then` chain.
     // -------------------------------------------------------------------------
 
+    // Single anchor / single trigger — one case per closed trigger value, so
+    // every member of the ForkTrigger vocabulary round-trips by wire value.
+    //
+    // Multiple anchors — first via the required parameter, the rest via params.
+    //
+    // Multiple permitted triggers, each with its own evidence-ref schema.
+    //
+    // Two fork edges on a single workflow — both must survive independently.
+    //
+    // A fork edge composed after a linear `then` chain — the edge is orthogonal
+    // to the surrounding combinators and rides the same wire document.
+
     /// <summary>Builds the fork-edge fixture family.</summary>
     private static IReadOnlyList<WorkflowCorpus.Case> ForkEdgeCases()
     {
         var cases = new List<WorkflowCorpus.Case>();
 
-        // Single anchor / single trigger — one case per closed trigger value, so
-        // every member of the ForkTrigger vocabulary round-trips by wire value.
         var triggers = new[]
         {
             ForkTrigger.RatificationFailure,
@@ -94,7 +104,6 @@ public sealed class ForkEdgeFixtureTests
                     .Finally<CompleteStep>()));
         }
 
-        // Multiple anchors — first via the required parameter, the rest via params.
         cases.Add(new WorkflowCorpus.Case(ForkTag, "fork-multi-anchor",
             Workflow<TestWorkflowState>.Create("fork-multi-anchor")
                 .StartWith<ValidateStep>()
@@ -106,7 +115,6 @@ public sealed class ForkEdgeFixtureTests
                     .MaxForks(3))
                 .Finally<CompleteStep>()));
 
-        // Multiple permitted triggers, each with its own evidence-ref schema.
         cases.Add(new WorkflowCorpus.Case(ForkTag, "fork-multi-trigger",
             Workflow<TestWorkflowState>.Create("fork-multi-trigger")
                 .StartWith<ValidateStep>()
@@ -118,7 +126,6 @@ public sealed class ForkEdgeFixtureTests
                     .MaxForks(5))
                 .Finally<CompleteStep>()));
 
-        // Two fork edges on a single workflow — both must survive independently.
         cases.Add(new WorkflowCorpus.Case(ForkTag, "fork-two-edges",
             Workflow<TestWorkflowState>.Create("fork-two-edges")
                 .StartWith<ValidateStep>()
@@ -134,8 +141,6 @@ public sealed class ForkEdgeFixtureTests
                     .MaxForks(4))
                 .Finally<CompleteStep>()));
 
-        // A fork edge composed after a linear `then` chain — the edge is orthogonal
-        // to the surrounding combinators and rides the same wire document.
         cases.Add(new WorkflowCorpus.Case(ForkTag, "fork-with-chain",
             Workflow<TestWorkflowState>.Create("fork-with-chain")
                 .StartWith<ValidateStep>()
@@ -158,6 +163,8 @@ public sealed class ForkEdgeFixtureTests
     // → schema-valid, exactly as the #53 corpus export requires.
     // -------------------------------------------------------------------------
 
+    // Every manifest entry is a real fork-tagged file on disk.
+
     /// <summary>
     /// Exports the fork-edge family and validates every emitted fixture against
     /// <c>workflow-definition-v1.schema.json</c> — the fork slot and its nested
@@ -175,7 +182,6 @@ public sealed class ForkEdgeFixtureTests
         await Assert.That(manifest.Count).IsEqualTo(cases.Count)
             .Because("every fork-edge case must export to exactly one fixture.");
 
-        // Every manifest entry is a real fork-tagged file on disk.
         foreach (var entry in manifest.Fixtures)
         {
             await Assert.That(entry.Tag).IsEqualTo(ForkTag);
@@ -209,6 +215,9 @@ public sealed class ForkEdgeFixtureTests
     // canonical JSON carries the diagnosticForks slot (INV-8 monikers + the
     // snake_case ForkTrigger wire values).
     // -------------------------------------------------------------------------
+
+    // And the canonical JSON carries the slot with its monikers and the closed
+    // ForkTrigger *wire* values (snake_case), not the CLR enum member names.
 
     /// <summary>
     /// A fork edge with multiple anchors and multiple permitted triggers projects
@@ -249,8 +258,6 @@ public sealed class ForkEdgeFixtureTests
         await Assert.That(edge.PermittedTriggers[1].RequiredEvidenceFields)
             .IsEquivalentTo(new[] { "leftGateId", "rightGateId" });
 
-        // And the canonical JSON carries the slot with its monikers and the closed
-        // ForkTrigger *wire* values (snake_case), not the CLR enum member names.
         var json = ContractsJson.Serialize(v1);
         await Assert.That(json.Contains("\"diagnosticForks\"", StringComparison.Ordinal)).IsTrue()
             .Because("the wire document must carry the diagnosticForks slot key.");
@@ -260,6 +267,8 @@ public sealed class ForkEdgeFixtureTests
         await Assert.That(json.Contains("\"gate_contradiction\"", StringComparison.Ordinal)).IsTrue();
         await Assert.That(json.Contains("leftGateId", StringComparison.Ordinal)).IsTrue();
     }
+
+    // The serialized wire document carries the slot for every case.
 
     /// <summary>
     /// T-FE3 — every case in the family projects a populated, well-formed
@@ -297,7 +306,6 @@ public sealed class ForkEdgeFixtureTests
                 }
             }
 
-            // The serialized wire document carries the slot for every case.
             var json = ContractsJson.Serialize(v1);
             await Assert.That(json.Contains("\"diagnosticForks\"", StringComparison.Ordinal)).IsTrue()
                 .Because($"{c.Name}: the diagnosticForks slot must appear in the wire JSON.");
@@ -383,6 +391,9 @@ public sealed class ForkEdgeFixtureTests
     // coupled to one file.
     // -------------------------------------------------------------------------
 
+    // Synthesize the pre-DR-10 root: the shipped schema with the diagnosticForks
+    // root property removed (JsonSchemaDiff compares top-level properties/required).
+
     /// <summary>
     /// Adding the OPTIONAL <c>diagnosticForks</c> slot to the bundled fixture-gate
     /// schema is a purely additive, NON-BREAKING change. Diffs the shipped schema
@@ -399,8 +410,6 @@ public sealed class ForkEdgeFixtureTests
             .IsTrue()
             .Because("the bundled schema must actually carry the root diagnosticForks slot to remove.");
 
-        // Synthesize the pre-DR-10 root: the shipped schema with the diagnosticForks
-        // root property removed (JsonSchemaDiff compares top-level properties/required).
         var before = RemoveRootProperty(emitted, "diagnosticForks");
 
         var result = JsonSchemaDiff.Compare(before, emitted);
@@ -418,6 +427,12 @@ public sealed class ForkEdgeFixtureTests
     // -------------------------------------------------------------------------
     // Helpers.
     // -------------------------------------------------------------------------
+
+    // DiagnosticForkDefinition members.
+    //
+    // The PermittedTriggers collection surfaces via its projected content.
+    //
+    // PermittedForkTriggerDefinition members.
 
     /// <summary>
     /// Builds a single fork edge with every builder-IR member set to a distinctive
@@ -439,14 +454,11 @@ public sealed class ForkEdgeFixtureTests
 
         var json = ContractsJson.Serialize(workflow.ToContract());
 
-        // DiagnosticForkDefinition members.
         Record(present, nameof(BuilderForkDef.AnchorStepIds), json, "anchor-sentinel-alpha");
         Record(present, nameof(BuilderForkDef.CompensationSeed), json, "seed-sentinel-omega");
         Record(present, nameof(BuilderForkDef.MaxForks), json, "4242");
-        // The PermittedTriggers collection surfaces via its projected content.
         Record(present, nameof(BuilderForkDef.PermittedTriggers), json, "gate_contradiction");
 
-        // PermittedForkTriggerDefinition members.
         Record(present, nameof(BuilderPermittedTrigger.Trigger), json, "gate_contradiction");
         Record(present, nameof(BuilderPermittedTrigger.RequiredEvidenceFields), json, "evidence-sentinel-field");
 

@@ -72,6 +72,11 @@ public class ProjectionTests
             .Because("null optional action slots must not change legacy workflow JSON bytes.");
     }
 
+    // Every step projects to a concrete StepDefinition arm (the polymorphic
+    // base is abstract — each element must be a derived kind).
+    //
+    // The entry step is preserved by id.
+
     /// <summary>
     /// T18 — a simple skill-step workflow projects to a populated, correctly
     /// versioned <see cref="WorkflowDefinitionV1"/> with its steps in order.
@@ -93,16 +98,19 @@ public class ProjectionTests
         await Assert.That(v1.Steps.Count).IsGreaterThanOrEqualTo(2)
             .Because("the projected workflow must carry its steps.");
 
-        // Every step projects to a concrete StepDefinition arm (the polymorphic
-        // base is abstract — each element must be a derived kind).
         foreach (var step in v1.Steps)
         {
             await Assert.That(step).IsNotNull();
         }
 
-        // The entry step is preserved by id.
         await Assert.That(v1.EntryStepId).IsNotNull();
     }
+
+    // The inline lambda step projects to a DelegateStep arm.
+    //
+    // LB-1 structural guarantee: no member of any projected step arm can
+    // hold executable code — assert no property is a Delegate (or assignable
+    // from one) across the entire generated step type hierarchy.
 
     /// <summary>
     /// T19 — LB-1: a lambda step (built via <c>Then(name, delegate)</c>)
@@ -122,7 +130,6 @@ public class ProjectionTests
 
         var v1 = workflow.ToContract();
 
-        // The inline lambda step projects to a DelegateStep arm.
         var delegateStep = v1.Steps.OfType<DelegateStep>().SingleOrDefault();
         await Assert.That(delegateStep).IsNotNull()
             .Because("the lambda step must project to a single delegate-kind arm.");
@@ -130,9 +137,6 @@ public class ProjectionTests
         await Assert.That(delegateStep.Lambda).IsTrue()
             .Because("LB-1: the dropped body must be made visible by lambda: true.");
 
-        // LB-1 structural guarantee: no member of any projected step arm can
-        // hold executable code — assert no property is a Delegate (or assignable
-        // from one) across the entire generated step type hierarchy.
         foreach (var step in v1.Steps)
         {
             foreach (var prop in step.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
@@ -144,6 +148,10 @@ public class ProjectionTests
             }
         }
     }
+
+    // Exactly the simple name — equal to typeof(T).Name.
+    //
+    // No namespace qualifier, no assembly qualifier, no CLR path leakage.
 
     /// <summary>
     /// T20 — LB-2: a typed (CLR) step projects its <see cref="System.Type"/> to
@@ -163,10 +171,8 @@ public class ProjectionTests
 
         var skill = v1.Steps.OfType<SkillStep>().First();
 
-        // Exactly the simple name — equal to typeof(T).Name.
         await Assert.That(skill.StepType).IsEqualTo(typeof(ValidateStep).Name);
 
-        // No namespace qualifier, no assembly qualifier, no CLR path leakage.
         await Assert.That(skill.StepType).DoesNotContain(".")
             .Because("LB-2: the moniker must not be namespace-qualified.");
         await Assert.That(skill.StepType).DoesNotContain(",")
@@ -174,6 +180,11 @@ public class ProjectionTests
         await Assert.That(skill.StepType).DoesNotContain("Strategos.Tests")
             .Because("LB-2: the moniker must not leak the CLR namespace.");
     }
+
+    // No method named like a rehydration / deserialize entry point.
+    //
+    // No public method returns a builder WorkflowDefinition<T> (the
+    // export direction returns the wire type only).
 
     /// <summary>
     /// T21 — LB-2: the projection is <b>export-only</b> in 0.2.0. Reflection
@@ -192,7 +203,6 @@ public class ProjectionTests
 
         foreach (var method in publicMethods)
         {
-            // No method named like a rehydration / deserialize entry point.
             var name = method.Name;
             var looksLikeRehydration =
                 name.Contains("FromContract", StringComparison.OrdinalIgnoreCase)
@@ -203,8 +213,6 @@ public class ProjectionTests
             await Assert.That(looksLikeRehydration).IsFalse()
                 .Because($"LB-2: {name} would be a rehydration API; none ships in 0.2.0.");
 
-            // No public method returns a builder WorkflowDefinition<T> (the
-            // export direction returns the wire type only).
             var returnType = method.ReturnType;
             var returnsBuilderIr = returnType.IsGenericType
                 && returnType.GetGenericTypeDefinition() == typeof(WorkflowDefinition<>);
@@ -212,6 +220,10 @@ public class ProjectionTests
                 .Because($"LB-2: {name} must not reconstruct the builder IR (export-only).");
         }
     }
+
+    // The first branch's configured step projects to a SkillStep carrying config.
+    //
+    // The unconfigured branch step carries no configuration.
 
     /// <summary>
     /// DR-17 — a fork-path step configured via the new
@@ -243,7 +255,6 @@ public class ProjectionTests
 
         await Assert.That(v1.ForkPoints.Count).IsEqualTo(1);
 
-        // The first branch's configured step projects to a SkillStep carrying config.
         var configuredStep = v1.ForkPoints[0].Paths[0].Steps.OfType<SkillStep>().First();
         await Assert.That(configuredStep.Configuration).IsNotNull()
             .Because("DR-17: fork-path step config must survive the export.");
@@ -258,11 +269,16 @@ public class ProjectionTests
         await Assert.That(configuredStep.Configuration!.Compensation!.InverseAction!.ActionName)
             .IsEqualTo("refund");
 
-        // The unconfigured branch step carries no configuration.
         var plainStep = v1.ForkPoints[0].Paths[1].Steps.OfType<SkillStep>().First();
         await Assert.That(plainStep.Configuration).IsNull()
             .Because("an unconfigured fork-path step must not synthesize config.");
     }
+
+    // The generic builder root and the CLR-typed / lambda-bearing step
+    // definition cannot be generated wire records — they must remain.
+    //
+    // StepDefinition retains the live CLR handle and the delegate the wire
+    // contract deliberately cannot carry (proving the two IRs are distinct).
 
     /// <summary>
     /// T21 hygiene — the #50 swap correction: the builder IR in
@@ -273,13 +289,9 @@ public class ProjectionTests
     [Test]
     public async Task BuilderDefinitions_AreRetained_NotDeletedForWireContract()
     {
-        // The generic builder root and the CLR-typed / lambda-bearing step
-        // definition cannot be generated wire records — they must remain.
         await Assert.That(typeof(WorkflowDefinition<>).IsClass).IsTrue();
         await Assert.That(typeof(Strategos.Definitions.StepDefinition)).IsNotNull();
 
-        // StepDefinition retains the live CLR handle and the delegate the wire
-        // contract deliberately cannot carry (proving the two IRs are distinct).
         var stepTypeProp = typeof(Strategos.Definitions.StepDefinition)
             .GetProperty(nameof(Strategos.Definitions.StepDefinition.StepType));
         await Assert.That(stepTypeProp!.PropertyType).IsEqualTo(typeof(Type))

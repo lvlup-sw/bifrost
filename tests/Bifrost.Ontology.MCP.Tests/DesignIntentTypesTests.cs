@@ -83,11 +83,11 @@ public class DesignIntentTypesTests
         await Assert.That(intent.KnownProperties).IsNull();
     }
 
+    // Verifies the interface contract: GetCoverage returns CoverageReport?
+    // We use NSubstitute to build a stub without production code.
     [Test]
     public async Task IOntologyCoverageProvider_GetCoverage_ReturnsNullable()
     {
-        // Verifies the interface contract: GetCoverage returns CoverageReport?
-        // We use NSubstitute to build a stub without production code.
         var provider = Substitute.For<IOntologyCoverageProvider>();
         var nodeRef = new OntologyNodeRef(Domain: "trading", ObjectTypeName: "Order", Key: "ord-001");
         var intent = new DesignIntent(

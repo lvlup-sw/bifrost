@@ -29,21 +29,27 @@ public class IWorkflowRegistryTests
     // A. Registration Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert - should not throw, verify condition is retrievable
+
     /// <summary>
     /// Verifies that a condition can be registered with the registry.
     /// </summary>
     [Test]
     public async Task RegisterCondition_WithValidExpression_Succeeds()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         Expression<Func<TestWorkflowState, bool>> condition = s => s.QualityScore >= 0.9m;
 
-        // Act & Assert - should not throw, verify condition is retrievable
         registry.RegisterCondition("ProcessClaim-Refinement", condition);
         var retrieved = registry.GetCondition<TestWorkflowState>("ProcessClaim-Refinement");
         await Assert.That(retrieved).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that registering a condition with null ID throws.
@@ -51,14 +57,16 @@ public class IWorkflowRegistryTests
     [Test]
     public async Task RegisterCondition_WithNullId_ThrowsArgumentNullException()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         Expression<Func<TestWorkflowState, bool>> condition = s => s.QualityScore >= 0.9m;
 
-        // Act & Assert
         await Assert.That(() => registry.RegisterCondition(null!, condition))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that registering a condition with null expression throws.
@@ -66,13 +74,15 @@ public class IWorkflowRegistryTests
     [Test]
     public async Task RegisterCondition_WithNullExpression_ThrowsArgumentNullException()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
 
-        // Act & Assert
         await Assert.That(() => registry.RegisterCondition<TestWorkflowState>("Test", null!))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that registering duplicate condition ID throws.
@@ -80,14 +90,12 @@ public class IWorkflowRegistryTests
     [Test]
     public async Task RegisterCondition_WithDuplicateId_ThrowsInvalidOperationException()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         Expression<Func<TestWorkflowState, bool>> condition1 = s => s.QualityScore >= 0.9m;
         Expression<Func<TestWorkflowState, bool>> condition2 = s => s.QualityScore >= 0.8m;
 
         registry.RegisterCondition("ProcessClaim-Refinement", condition1);
 
-        // Act & Assert
         await Assert.That(() => registry.RegisterCondition("ProcessClaim-Refinement", condition2))
             .Throws<InvalidOperationException>();
     }
@@ -96,23 +104,30 @@ public class IWorkflowRegistryTests
     // B. Retrieval Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that a registered condition can be retrieved.
     /// </summary>
     [Test]
     public async Task GetCondition_WhenRegistered_ReturnsCondition()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         Expression<Func<TestWorkflowState, bool>> condition = s => s.QualityScore >= 0.9m;
         registry.RegisterCondition("ProcessClaim-Refinement", condition);
 
-        // Act
         var retrieved = registry.GetCondition<TestWorkflowState>("ProcessClaim-Refinement");
 
-        // Assert
         await Assert.That(retrieved).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that retrieving unregistered condition throws.
@@ -120,13 +135,17 @@ public class IWorkflowRegistryTests
     [Test]
     public async Task GetCondition_WhenNotRegistered_ThrowsKeyNotFoundException()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
 
-        // Act & Assert
         await Assert.That(() => registry.GetCondition<TestWorkflowState>("Unknown-Condition"))
             .Throws<KeyNotFoundException>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that TryGetCondition returns true when condition exists.
@@ -134,18 +153,21 @@ public class IWorkflowRegistryTests
     [Test]
     public async Task TryGetCondition_WhenRegistered_ReturnsTrueAndCondition()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         Expression<Func<TestWorkflowState, bool>> condition = s => s.QualityScore >= 0.9m;
         registry.RegisterCondition("ProcessClaim-Refinement", condition);
 
-        // Act
         var found = registry.TryGetCondition<TestWorkflowState>("ProcessClaim-Refinement", out var retrieved);
 
-        // Assert
         await Assert.That(found).IsTrue();
         await Assert.That(retrieved).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that TryGetCondition returns false when condition doesn't exist.
@@ -153,13 +175,10 @@ public class IWorkflowRegistryTests
     [Test]
     public async Task TryGetCondition_WhenNotRegistered_ReturnsFalseAndNull()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
 
-        // Act
         var found = registry.TryGetCondition<TestWorkflowState>("Unknown-Condition", out var retrieved);
 
-        // Assert
         await Assert.That(found).IsFalse();
         await Assert.That(retrieved).IsNull();
     }
@@ -168,13 +187,18 @@ public class IWorkflowRegistryTests
     // C. Execution Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that condition can be executed with true result.
     /// </summary>
     [Test]
     public async Task WorkflowCondition_Execute_WhenConditionMet_ReturnsTrue()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         Expression<Func<TestWorkflowState, bool>> condition = s => s.QualityScore >= 0.9m;
         registry.RegisterCondition("ProcessClaim-Refinement", condition);
@@ -185,13 +209,17 @@ public class IWorkflowRegistryTests
             QualityScore = 0.95m,
         };
 
-        // Act
         var retrieved = registry.GetCondition<TestWorkflowState>("ProcessClaim-Refinement");
         var result = retrieved.Execute(state);
 
-        // Assert
         await Assert.That(result).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that condition can be executed with false result.
@@ -199,7 +227,6 @@ public class IWorkflowRegistryTests
     [Test]
     public async Task WorkflowCondition_Execute_WhenConditionNotMet_ReturnsFalse()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         Expression<Func<TestWorkflowState, bool>> condition = s => s.QualityScore >= 0.9m;
         registry.RegisterCondition("ProcessClaim-Refinement", condition);
@@ -210,11 +237,9 @@ public class IWorkflowRegistryTests
             QualityScore = 0.7m,
         };
 
-        // Act
         var retrieved = registry.GetCondition<TestWorkflowState>("ProcessClaim-Refinement");
         var result = retrieved.Execute(state);
 
-        // Assert
         await Assert.That(result).IsFalse();
     }
 
@@ -222,25 +247,34 @@ public class IWorkflowRegistryTests
     // D. Auditability Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - the exact string varies by compiler, but should contain key elements
+
     /// <summary>
     /// Verifies that condition ToString returns the expression text.
     /// </summary>
     [Test]
     public async Task WorkflowCondition_ToString_ReturnsExpressionText()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         Expression<Func<TestWorkflowState, bool>> condition = s => s.QualityScore >= 0.9m;
         registry.RegisterCondition("ProcessClaim-Refinement", condition);
 
-        // Act
         var retrieved = registry.GetCondition<TestWorkflowState>("ProcessClaim-Refinement");
         var text = retrieved.ToString();
 
-        // Assert - the exact string varies by compiler, but should contain key elements
         await Assert.That(text).Contains("QualityScore");
         await Assert.That(text).Contains("0.9");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ConditionId property is set correctly.
@@ -248,15 +282,12 @@ public class IWorkflowRegistryTests
     [Test]
     public async Task WorkflowCondition_ConditionId_ReturnsRegisteredId()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         Expression<Func<TestWorkflowState, bool>> condition = s => s.QualityScore >= 0.9m;
         registry.RegisterCondition("ProcessClaim-Refinement", condition);
 
-        // Act
         var retrieved = registry.GetCondition<TestWorkflowState>("ProcessClaim-Refinement");
 
-        // Assert
         await Assert.That(retrieved.ConditionId).IsEqualTo("ProcessClaim-Refinement");
     }
 
@@ -264,17 +295,21 @@ public class IWorkflowRegistryTests
     // E. Thread Safety Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - all conditions should be retrievable
+
     /// <summary>
     /// Verifies that registry is thread-safe for concurrent registrations.
     /// </summary>
     [Test]
     public async Task Registry_ConcurrentRegistration_DoesNotCorrupt()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         var tasks = new List<Task>();
 
-        // Act
         for (int i = 0; i < 100; i++)
         {
             var id = $"Condition-{i}";
@@ -285,7 +320,6 @@ public class IWorkflowRegistryTests
 
         await Task.WhenAll(tasks);
 
-        // Assert - all conditions should be retrievable
         for (int i = 0; i < 100; i++)
         {
             var id = $"Condition-{i}";
@@ -298,13 +332,18 @@ public class IWorkflowRegistryTests
     // F. Complex Condition Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that complex conditions with multiple clauses work correctly.
     /// </summary>
     [Test]
     public async Task WorkflowCondition_ComplexExpression_ExecutesCorrectly()
     {
-        // Arrange
         var registry = new WorkflowRegistry();
         Expression<Func<TestWorkflowState, bool>> condition =
             s => s.QualityScore >= 0.8m && s.IterationCount < 5;
@@ -324,12 +363,10 @@ public class IWorkflowRegistryTests
             IterationCount = 6,
         };
 
-        // Act
         var retrieved = registry.GetCondition<TestWorkflowState>("ProcessClaim-Complex");
         var passResult = retrieved.Execute(passingState);
         var failResult = retrieved.Execute(failingState);
 
-        // Assert
         await Assert.That(passResult).IsTrue();
         await Assert.That(failResult).IsFalse();
     }

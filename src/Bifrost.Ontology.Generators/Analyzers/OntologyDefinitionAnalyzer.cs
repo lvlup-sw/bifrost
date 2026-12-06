@@ -67,28 +67,39 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             OntologyDiagnostics.InvalidActionContract,
             OntologyDiagnostics.BindingNotExported);
 
+    // AONT211 needs a COMPILATION-WIDE view: the Object<T>(...) registrations
+    // that establish multi-registration live in Define() bodies, while the
+    // TraverseLink<TLinked>("role") call sites it guards live in arbitrary
+    // query code. A per-method action can't correlate the two, so we collect
+    // both across the whole compilation and decide at compilation end.
+    //
+    // #204 — the declaring side of the cross-assembly seam. An assembly that
+    // references this analyzer and not the workflow generator declares bindings
+    // that no generator is present to notice, so the check belongs here.
     public override void Initialize(AnalysisContext context)
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
         context.RegisterSyntaxNodeAction(AnalyzeMethod, SyntaxKind.MethodDeclaration);
 
-        // AONT211 needs a COMPILATION-WIDE view: the Object<T>(...) registrations
-        // that establish multi-registration live in Define() bodies, while the
-        // TraverseLink<TLinked>("role") call sites it guards live in arbitrary
-        // query code. A per-method action can't correlate the two, so we collect
-        // both across the whole compilation and decide at compilation end.
         context.RegisterCompilationStartAction(RegisterAmbiguousTraversalGuard);
         context.RegisterCompilationAction(OntologyInverseContractAnalyzer.Analyze);
 
-        // #204 — the declaring side of the cross-assembly seam. An assembly that
-        // references this analyzer and not the workflow generator declares bindings
-        // that no generator is present to notice, so the check belongs here.
         context.RegisterCompilationAction(BindingExportAnalyzer.Analyze);
         context.RegisterSyntaxNodeAction(
             ActionCompositionAnalyzer.AnalyzeInvocation,
             SyntaxKind.InvocationExpression);
     }
+
+    // FULLY-QUALIFIED CLR type -> distinct descriptor names registered for it.
+    // A type with two or more distinct names is "ambiguously multi-registered".
+    // INV-8 / #128: keying by the fully-qualified type (not the simple name)
+    // keeps two same-named types in different namespaces from being conflated,
+    // which would otherwise produce false AONT211 hits (or mask real ones).
+    //
+    // Candidate one-arg TraverseLink sites: (fully-qualified target type, its
+    // simple display name for the diagnostic message, link name, location). The
+    // override (two-arg) form is filtered out at collection time.
 
     // AONT211 (DR-10/DR-6, #128/#121): the compile-time guard for the DR-10
     // identity-flow fix (INV-5: earliest-tier). A one-arg
@@ -100,16 +111,8 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
     // analyzer-only — there is no runtime counterpart in this task.
     private static void RegisterAmbiguousTraversalGuard(CompilationStartAnalysisContext startContext)
     {
-        // FULLY-QUALIFIED CLR type -> distinct descriptor names registered for it.
-        // A type with two or more distinct names is "ambiguously multi-registered".
-        // INV-8 / #128: keying by the fully-qualified type (not the simple name)
-        // keeps two same-named types in different namespaces from being conflated,
-        // which would otherwise produce false AONT211 hits (or mask real ones).
         var registrationNamesByType = new ConcurrentDictionary<string, ConcurrentDictionary<string, byte>>();
 
-        // Candidate one-arg TraverseLink sites: (fully-qualified target type, its
-        // simple display name for the diagnostic message, link name, location). The
-        // override (two-arg) form is filtered out at collection time.
         var candidateTraversals = new ConcurrentBag<(string TargetTypeKey, string TargetTypeDisplay, string LinkName, Location Location)>();
 
         startContext.RegisterSyntaxNodeAction(
@@ -131,6 +134,22 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         });
     }
+
+    // INV-8 / #128: key the multi-registration set by the FULLY-QUALIFIED type
+    // so two same-named types in different namespaces are never conflated. The
+    // simple name is retained only for the default-descriptor-name fallback
+    // (mirroring the runtime typeof(T).Name default) and the diagnostic message.
+    //
+    // builder.Object<T>(...) — must be an IOntologyBuilder receiver so a
+    // stray .Object<T>(...) on an unrelated type doesn't poison the
+    // multi-registration set.
+    //
+    // The descriptor name is the leading string-literal argument when
+    // present (the Object<T>(name, configure) overload), else the
+    // typeof(T).Name fallback the parameterless overload uses.
+    //
+    // set.TraverseLink<TLinked>("role") — one-arg form only. The two-arg
+    // override carries an explicit descriptorName and is exempt.
 
     // Per-invocation collector for AONT211. Two shapes are recognised:
     //   - builder.Object<T>(...) / builder.Object<T>(name, ...) registrations —
@@ -160,25 +179,15 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
 
         var typeArg = symbol.TypeArguments[0];
-        // INV-8 / #128: key the multi-registration set by the FULLY-QUALIFIED type
-        // so two same-named types in different namespaces are never conflated. The
-        // simple name is retained only for the default-descriptor-name fallback
-        // (mirroring the runtime typeof(T).Name default) and the diagnostic message.
         var typeArgKey = typeArg.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var typeArgName = typeArg.Name;
         var args = invocation.ArgumentList.Arguments;
 
         switch (genericName.Identifier.Text)
         {
-            // builder.Object<T>(...) — must be an IOntologyBuilder receiver so a
-            // stray .Object<T>(...) on an unrelated type doesn't poison the
-            // multi-registration set.
             case "Object"
                 when IsOntologyBuilderType(symbol.ContainingType?.Name ?? string.Empty):
             {
-                // The descriptor name is the leading string-literal argument when
-                // present (the Object<T>(name, configure) overload), else the
-                // typeof(T).Name fallback the parameterless overload uses.
                 var descriptorName =
                     (args.Count > 0 ? ExtractStringArg(invocation, 0) : null) ?? typeArgName;
 
@@ -188,8 +197,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 break;
             }
 
-            // set.TraverseLink<TLinked>("role") — one-arg form only. The two-arg
-            // override carries an explicit descriptorName and is exempt.
             case "TraverseLink"
                 when symbol.Name == "TraverseLink" && args.Count == 1:
             {
@@ -200,6 +207,9 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // Check if containing type derives from DomainOntology
+    //
+    // Collect all builder invocations in the method body
     private static void AnalyzeMethod(SyntaxNodeAnalysisContext context)
     {
         var method = (MethodDeclarationSyntax)context.Node;
@@ -214,14 +224,12 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // Check if containing type derives from DomainOntology
         var containingType = methodSymbol.ContainingType;
         if (!IsDomainOntologySubclass(containingType))
         {
             return;
         }
 
-        // Collect all builder invocations in the method body
         var body = method.Body ?? (SyntaxNode?)method.ExpressionBody;
         if (body == null)
         {
@@ -614,6 +622,9 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             location,
             detail));
 
+    // Two-arg `ManyToMany<T>(name, edgeConfig)` only — the surviving
+    // one-arg `ManyToMany<T>(name)` (no edge config) is allowed.
+
     // AONT209 (DR-5, #120, closes #114): the schema-only edge-properties
     // surface was removed. Its authoring vectors no longer resolve to a
     // symbol, so detection is purely SYNTACTIC (INV-2: analyzer only). We
@@ -648,8 +659,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
 
             string? removedVector = memberName switch
             {
-                // Two-arg `ManyToMany<T>(name, edgeConfig)` only — the surviving
-                // one-arg `ManyToMany<T>(name)` (no edge config) is allowed.
                 "ManyToMany" when invocation.ArgumentList.Arguments.Count >= 2
                     => "ManyToMany<T>(name, edgeConfig)",
                 "WithEdge" => "ICrossDomainLinkBuilder.WithEdge",
@@ -669,6 +678,26 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // Member-access form `<receiver>.ObjectType(...)` only.
+    //
+    // Generic overload uses GenericNameSyntax — exempt.
+    //
+    // Receiver must be an IOntologyBuilder (or the concrete
+    // OntologyBuilder). When the semantic model can't resolve the
+    // receiver type (e.g. heavily-broken source mid-edit), we err
+    // on the side of "skip" rather than false-fire — the user's
+    // editor will report the real error before AONT037 matters.
+    //
+    // Either form satisfies the invariant:
+    //  - a `symbolKey:` named argument,
+    //  - a `clrType:` named argument (Type-valued, regardless of
+    //    expression form — typeof, variable, factory call, etc.),
+    //  - any positional argument whose expression is `typeof(...)`.
+    //
+    // Use the first positional argument (typically the descriptor
+    // name literal) as the {0} placeholder when we can extract it;
+    // fall back to "<unknown>".
+
     // AONT037: Polyglot identity invariant — descriptor-by-name overload
     // (non-generic `ObjectType(name, …)`) must supply either a Type argument
     // or a `symbolKey:` named argument. Generic `ObjectType<T>()` is exempt
@@ -682,13 +711,11 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
     {
         foreach (var invocation in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
-            // Member-access form `<receiver>.ObjectType(...)` only.
             if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
             {
                 continue;
             }
 
-            // Generic overload uses GenericNameSyntax — exempt.
             if (memberAccess.Name is not IdentifierNameSyntax identifier)
             {
                 continue;
@@ -699,11 +726,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            // Receiver must be an IOntologyBuilder (or the concrete
-            // OntologyBuilder). When the semantic model can't resolve the
-            // receiver type (e.g. heavily-broken source mid-edit), we err
-            // on the side of "skip" rather than false-fire — the user's
-            // editor will report the real error before AONT037 matters.
             var receiverType = context.SemanticModel
                 .GetTypeInfo(memberAccess.Expression, context.CancellationToken).Type;
             if (receiverType is null || !IsOntologyBuilderType(receiverType.Name))
@@ -713,11 +735,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
 
             var args = invocation.ArgumentList.Arguments;
 
-            // Either form satisfies the invariant:
-            //  - a `symbolKey:` named argument,
-            //  - a `clrType:` named argument (Type-valued, regardless of
-            //    expression form — typeof, variable, factory call, etc.),
-            //  - any positional argument whose expression is `typeof(...)`.
             var hasSymbolKey = args.Any(a =>
                 a.NameColon?.Name.Identifier.Text == "symbolKey");
             var hasTypeArgument = args.Any(a =>
@@ -729,9 +746,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            // Use the first positional argument (typically the descriptor
-            // name literal) as the {0} placeholder when we can extract it;
-            // fall back to "<unknown>".
             var descriptorName = "<unknown>";
             if (args.Count > 0
                 && args[0].Expression is LiteralExpressionSyntax literal
@@ -747,6 +761,18 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // Member-access form `<receiver>.Association<TRel>(name, configure)`.
+    //
+    // The generic `Association<TRel>` uses a GenericNameSyntax name.
+    //
+    // Receiver must be an IOntologyBuilder. When the receiver type can't
+    // be resolved (broken source mid-edit), skip rather than false-fire.
+    //
+    // The configure lambda is the last argument.
+    //
+    // Conformant (or unrecognised — don't false-fire on a value
+    // we can't read syntactically).
+
     // AONT210 (DR-6, #121): a reified association is a junction object — many
     // association rows fold INTO one endpoint object on each side, so the only
     // endpoint cardinality that forms a valid reified relation is ManyToOne.
@@ -760,21 +786,17 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
     {
         foreach (var invocation in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
-            // Member-access form `<receiver>.Association<TRel>(name, configure)`.
             if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
             {
                 continue;
             }
 
-            // The generic `Association<TRel>` uses a GenericNameSyntax name.
             if (memberAccess.Name is not GenericNameSyntax genericName ||
                 genericName.Identifier.Text != "Association")
             {
                 continue;
             }
 
-            // Receiver must be an IOntologyBuilder. When the receiver type can't
-            // be resolved (broken source mid-edit), skip rather than false-fire.
             var receiverType = context.SemanticModel
                 .GetTypeInfo(memberAccess.Expression, context.CancellationToken).Type;
             if (receiverType is null || !IsOntologyBuilderType(receiverType.Name))
@@ -785,7 +807,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             var args = invocation.ArgumentList.Arguments;
             var associationName = args.Count > 0 ? (ExtractStringArg(invocation, 0) ?? "<unknown>") : "<unknown>";
 
-            // The configure lambda is the last argument.
             if (args.Count == 0 || args.Last().Expression is not LambdaExpressionSyntax configureLambda)
             {
                 continue;
@@ -802,8 +823,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 var cardinalityName = ExtractEndpointCardinalityName(withCardinality);
                 if (cardinalityName is null || cardinalityName == "ManyToOne")
                 {
-                    // Conformant (or unrecognised — don't false-fire on a value
-                    // we can't read syntactically).
                     continue;
                 }
 
@@ -866,6 +885,21 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    // builder.Object<T>(...)
+    //
+    // Parse the configure lambda
+    //
+    // builder.CrossDomainLink(...)
+    //
+    // Walk forward through the fluent chain to collect From<T>, WithEdge, etc.
+    //
+    // builder.Interface<T>(...)
+    //
+    // INV-8: capture the interface's CLR type name alongside the
+    // descriptor name. With a custom descriptor name the two diverge,
+    // and a link by CLR type would otherwise lose the registration.
+    //
+    // Parse the configure lambda for interface actions
     private static void CollectDomainInfo(SyntaxNode body, SemanticModel model, DomainAnalysisInfo info)
     {
         var invocations = body.DescendantNodes().OfType<InvocationExpressionSyntax>();
@@ -881,7 +915,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             var methodName = calledMethod.Name;
             var receiverType = calledMethod.ContainingType?.Name ?? "";
 
-            // builder.Object<T>(...)
             if (methodName == "Object" && calledMethod.TypeArguments.Length == 1 &&
                 IsOntologyBuilderType(receiverType))
             {
@@ -897,7 +930,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                     info.ObjectTypes[typeName] = objectInfo;
                 }
 
-                // Parse the configure lambda
                 var args = invocation.ArgumentList.Arguments;
                 if (args.Count > 0 && args[0].Expression is LambdaExpressionSyntax lambda)
                 {
@@ -905,7 +937,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 }
             }
 
-            // builder.CrossDomainLink(...)
             if (methodName == "CrossDomainLink" && IsOntologyBuilderType(receiverType))
             {
                 var linkName = ExtractStringArg(invocation, 0);
@@ -914,24 +945,18 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                     var cdLink = new CrossDomainLinkInfo(linkName, invocation.GetLocation());
                     info.CrossDomainLinks.Add(cdLink);
 
-                    // Walk forward through the fluent chain to collect From<T>, WithEdge, etc.
                     CollectCrossDomainLinkChain(invocation, model, cdLink);
                 }
             }
 
-            // builder.Interface<T>(...)
             if (methodName == "Interface" && calledMethod.TypeArguments.Length == 1 &&
                 IsOntologyBuilderType(receiverType))
             {
-                // INV-8: capture the interface's CLR type name alongside the
-                // descriptor name. With a custom descriptor name the two diverge,
-                // and a link by CLR type would otherwise lose the registration.
                 var clrTypeName = calledMethod.TypeArguments[0].Name;
                 var interfaceName = ExtractStringArg(invocation, 0) ?? clrTypeName;
                 var ifaceInfo = new InterfaceInfo(interfaceName, invocation.GetLocation(), clrTypeName);
                 info.Interfaces[interfaceName] = ifaceInfo;
 
-                // Parse the configure lambda for interface actions
                 if (invocation.ArgumentList.Arguments.Count > 1)
                 {
                     var lastArg = invocation.ArgumentList.Arguments.Last();
@@ -1058,6 +1083,10 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // DR-5 (#120, closes #114): the schema-only edge-properties surface was
+    // removed. The two-arg ManyToMany<T>(name, edgeConfig) overload no
+    // longer exists, so there is no edge-on-link to validate here — residual
+    // authoring attempts are flagged syntactically by AONT209.
     private static void CollectLinkDeclaration(
         InvocationExpressionSyntax invocation,
         IMethodSymbol calledMethod,
@@ -1074,11 +1103,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             var linkTargetType = calledMethod.TypeArguments[0].Name;
             info.LinkTargets.Add((linkName ?? "", linkTargetType, invocation.GetLocation()));
         }
-
-        // DR-5 (#120, closes #114): the schema-only edge-properties surface was
-        // removed. The two-arg ManyToMany<T>(name, edgeConfig) overload no
-        // longer exists, so there is no edge-on-link to validate here — residual
-        // authoring attempts are flagged syntactically by AONT209.
     }
 
     private static void CollectActionDeclaration(
@@ -1146,15 +1170,15 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // Always record the mutating call presence so AONT036 can flag a
+    // ReadOnly+mutate conflict even when the property argument is
+    // non-literal and ExtractPropertyNameFromExpression returns null.
     private static void CollectModifiesInfo(
         InvocationExpressionSyntax invocation, SemanticModel model, ObjectTypeInfo info)
     {
         var modifiesActionName = FindActionNameInChain(invocation, model);
         if (modifiesActionName != null)
         {
-            // Always record the mutating call presence so AONT036 can flag a
-            // ReadOnly+mutate conflict even when the property argument is
-            // non-literal and ExtractPropertyNameFromExpression returns null.
             info.ActionMutationCalls.Add((modifiesActionName, "Modifies", invocation.GetLocation()));
         }
 
@@ -1396,11 +1420,15 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // Walk up the syntax tree to find the statement containing this fluent chain
+    // Then look at all invocations that are part of the chain
+    //
+    // DR-5 (#120, closes #114): ICrossDomainLinkBuilder.WithEdge was
+    // removed along with the rest of the schema-only edge-properties
+    // surface, so only the From<T> source-type capture remains.
     private static void CollectCrossDomainLinkChain(
         InvocationExpressionSyntax crossDomainLinkInvocation, SemanticModel model, CrossDomainLinkInfo linkInfo)
     {
-        // Walk up the syntax tree to find the statement containing this fluent chain
-        // Then look at all invocations that are part of the chain
         var statement = crossDomainLinkInvocation.FirstAncestorOrSelf<StatementSyntax>();
         if (statement == null)
         {
@@ -1422,9 +1450,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            // DR-5 (#120, closes #114): ICrossDomainLinkBuilder.WithEdge was
-            // removed along with the rest of the schema-only edge-properties
-            // surface, so only the From<T> source-type capture remains.
             switch (method.Name)
             {
                 case "From" when method.TypeArguments.Length > 0:
@@ -1434,6 +1459,8 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // DR-5 (#120, closes #114): RequiresEdgeProperty removed with
+    // the schema-only edge-properties surface.
     private static void CollectExtensionPointInfo(
         LambdaExpressionSyntax lambda, SemanticModel model, ExtensionPointInfo info)
     {
@@ -1457,8 +1484,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
 
                     break;
 
-                // DR-5 (#120, closes #114): RequiresEdgeProperty removed with
-                // the schema-only edge-properties surface.
                 case "MaxLinks":
                     if (invocation.ArgumentList.Arguments.Count > 0 &&
                         invocation.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax maxLiteral &&
@@ -1497,10 +1522,12 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // The lifecycle configure lambda may be wrapped in a cast: (Action<ILifecycleBuilder<T>>)(lifecycle => {...})
+    //
+    // Extract enum value from argument
     private static void CollectLifecycleInfo(
         ExpressionSyntax expression, SemanticModel model, ObjectTypeInfo info)
     {
-        // The lifecycle configure lambda may be wrapped in a cast: (Action<ILifecycleBuilder<T>>)(lifecycle => {...})
         SyntaxNode? lambdaBody = null;
 
         if (expression is CastExpressionSyntax cast && cast.Expression is ParenthesizedExpressionSyntax paren)
@@ -1534,7 +1561,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             switch (calledMethod.Name)
             {
                 case "State":
-                    // Extract enum value from argument
                     var stateArg = invocation.ArgumentList.Arguments.FirstOrDefault();
                     if (stateArg != null)
                     {
@@ -1635,6 +1661,9 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // Via(p => p.SourceProp, i => i.TargetProp)
+    //
+    // ActionDefault implicitly maps the action
     private static void CollectImplementsMappingInfo(
         LambdaExpressionSyntax lambda, SemanticModel model, ObjectTypeInfo info, string interfaceTypeName)
     {
@@ -1651,7 +1680,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             if (calledMethod.Name == "Via" &&
                 invocation.ArgumentList.Arguments.Count >= 2)
             {
-                // Via(p => p.SourceProp, i => i.TargetProp)
                 var sourceProp = ExtractPropertyNameFromLambdaArg(invocation.ArgumentList.Arguments[0].Expression);
                 if (sourceProp != null)
                 {
@@ -1676,7 +1704,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 var ifaceAction = ExtractStringArg(invocation, 0);
                 if (ifaceAction != null)
                 {
-                    // ActionDefault implicitly maps the action
                     info.InterfaceActionMappings.Add((interfaceTypeName, ifaceAction, ifaceAction, invocation.GetLocation()));
                 }
             }
@@ -1704,10 +1731,10 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         ReportExtensionPointDiagnostics(context, info);
     }
 
+    // AONT006: Duplicate object types
     private static void ReportDuplicateObjectTypes(
         SyntaxNodeAnalysisContext context, DomainAnalysisInfo info)
     {
-        // AONT006: Duplicate object types
         foreach (var (name, location) in info.DuplicateObjectTypes)
         {
             context.ReportDiagnostic(Diagnostic.Create(
@@ -1715,24 +1742,32 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT001: Missing Key()
+    //
+    // AONT002: Invalid property expression
+    //
+    // AONT005: Interface mapping references non-existent property
+    //
+    // AONT008 (EdgeTypeMissingProperty) is no longer reachable: the
+    // edge-on-link authoring surface it validated was removed in DR-5
+    // (#120, closes #114). The descriptor/id are retained (INV-5: ids
+    // are never reused) but dormant; residual authoring is now flagged
+    // syntactically by AONT209.
     private static void ReportObjectTypeBasicDiagnostics(
         SyntaxNodeAnalysisContext context, ObjectTypeInfo ot)
     {
-        // AONT001: Missing Key()
         if (!ot.HasKey)
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 OntologyDiagnostics.MissingKey, ot.Location, ot.Name));
         }
 
-        // AONT002: Invalid property expression
         foreach (var location in ot.InvalidPropertyExpressions)
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 OntologyDiagnostics.InvalidPropertyExpression, location, ot.Name));
         }
 
-        // AONT005: Interface mapping references non-existent property
         foreach (var (interfaceType, propName, location) in ot.InterfaceViaMappings)
         {
             if (!ot.DeclaredProperties.Contains(propName))
@@ -1741,32 +1776,31 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                     OntologyDiagnostics.InterfaceMappingBadProperty, location, ot.Name, propName));
             }
         }
-
-        // AONT008 (EdgeTypeMissingProperty) is no longer reachable: the
-        // edge-on-link authoring surface it validated was removed in DR-5
-        // (#120, closes #114). The descriptor/id are retained (INV-5: ids
-        // are never reused) but dormant; residual authoring is now flagged
-        // syntactically by AONT209.
     }
 
+    // A CONCRETE object target is the common case — registered, nothing to
+    // report.
+    //
+    // DR-11 (#128): a link to a registered INTERFACE is a POLYMORPHIC
+    // target. Under the per-(link, target-descriptor) junction posture it
+    // fans out into one junction table per IMPLEMENTOR descriptor, so it is
+    // NOT an AONT003 "target not registered" case. Instead AONT212 guards
+    // the fan-out: with zero implementors, no junction table can be
+    // provisioned and the link is dead.
+    //
+    // AONT003: a concrete target type that is neither a registered object
+    // nor a registered interface — no partition (and thus no junction
+    // table) exists for it at all.
     private static void ReportLinkDiagnostics(
         SyntaxNodeAnalysisContext context, DomainAnalysisInfo info, ObjectTypeInfo ot)
     {
         foreach (var (linkName, targetType, location) in ot.LinkTargets)
         {
-            // A CONCRETE object target is the common case — registered, nothing to
-            // report.
             if (info.ObjectTypes.ContainsKey(targetType))
             {
                 continue;
             }
 
-            // DR-11 (#128): a link to a registered INTERFACE is a POLYMORPHIC
-            // target. Under the per-(link, target-descriptor) junction posture it
-            // fans out into one junction table per IMPLEMENTOR descriptor, so it is
-            // NOT an AONT003 "target not registered" case. Instead AONT212 guards
-            // the fan-out: with zero implementors, no junction table can be
-            // provisioned and the link is dead.
             if (TryFindInterfaceByTypeName(info.Interfaces, targetType, out _))
             {
                 var hasImplementor = info.ObjectTypes.Values.Any(
@@ -1781,18 +1815,32 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            // AONT003: a concrete target type that is neither a registered object
-            // nor a registered interface — no partition (and thus no junction
-            // table) exists for it at all.
             context.ReportDiagnostic(Diagnostic.Create(
                 OntologyDiagnostics.LinkTargetNotRegistered, location, linkName, ot.Name, targetType));
         }
     }
 
+    // AONT004: Action not bound
+    //
+    // AONT009: EmitsEvent undeclared
+    //
+    // AONT010: Modifies undeclared property
+    //
+    // AONT011: CreatesLinked undeclared
+    //
+    // AONT012: RequiresLink undeclared
+    //
+    // AONT036: ReadOnly action declares mutating chain call. Keyed on
+    // mutating-call presence (not on parsed payload), so non-literal
+    // Modifies(...) / CreatesLinked(...) shapes still trigger the
+    // diagnostic when chained with ReadOnly().
+    //
+    // AONT216 is compilation-wide and is owned by
+    // OntologyInverseContractAnalyzer. It uses the same closed action parser,
+    // finite-domain kernel, and authority lattice as workflow binding proof.
     private static void ReportActionDiagnostics(
         SyntaxNodeAnalysisContext context, ObjectTypeInfo ot)
     {
-        // AONT004: Action not bound
         foreach (var actionName in ot.DeclaredActions)
         {
             if (!ot.BoundActions.Contains(actionName) && ot.ActionLocations.TryGetValue(actionName, out var loc))
@@ -1802,7 +1850,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT009: EmitsEvent undeclared
         foreach (var (actionName, eventType, location) in ot.ActionEmitsEvents)
         {
             if (!ot.DeclaredEvents.Contains(eventType))
@@ -1812,7 +1859,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT010: Modifies undeclared property
         foreach (var (actionName, propName, location) in ot.ActionModifiesProperties)
         {
             if (!ot.DeclaredProperties.Contains(propName))
@@ -1822,7 +1868,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT011: CreatesLinked undeclared
         foreach (var (actionName, linkName, location) in ot.ActionCreatesLinked)
         {
             if (!ot.DeclaredLinks.Contains(linkName))
@@ -1832,7 +1877,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT012: RequiresLink undeclared
         foreach (var (actionName, linkName, location) in ot.ActionRequiresLinks)
         {
             if (!ot.DeclaredLinks.Contains(linkName))
@@ -1842,10 +1886,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT036: ReadOnly action declares mutating chain call. Keyed on
-        // mutating-call presence (not on parsed payload), so non-literal
-        // Modifies(...) / CreatesLinked(...) shapes still trigger the
-        // diagnostic when chained with ReadOnly().
         foreach (var (actionName, mutator, location) in ot.ActionMutationCalls)
         {
             if (ot.ReadOnlyActions.Contains(actionName))
@@ -1854,16 +1894,12 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                     OntologyDiagnostics.ReadOnlyConflictsWithMutation, location, actionName, ot.Name, mutator));
             }
         }
-
-        // AONT216 is compilation-wide and is owned by
-        // OntologyInverseContractAnalyzer. It uses the same closed action parser,
-        // finite-domain kernel, and authority lattice as workflow binding proof.
     }
 
+    // AONT013: Postcondition overlaps event
     private static void ReportPostconditionOverlapDiagnostics(
         SyntaxNodeAnalysisContext context, ObjectTypeInfo ot)
     {
-        // AONT013: Postcondition overlaps event
         var eventUpdatedProps = new HashSet<string>(ot.EventUpdatesProperties.Select(e => e.PropertyName));
         foreach (var (actionName, propName, location) in ot.ActionModifiesProperties)
         {
@@ -1884,31 +1920,38 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT014: Lifecycle property undeclared
+    //
+    // AONT015: Lifecycle initial state count
+    //
+    // AONT016: Lifecycle no terminal
+    //
+    // AONT017: Transition references undeclared state
+    //
+    // AONT018: TriggeredByAction references undeclared action
+    //
+    // AONT019: TriggeredByEvent references undeclared event
     private static void ReportLifecycleDiagnostics(
         SyntaxNodeAnalysisContext context, ObjectTypeInfo ot)
     {
-        // AONT014: Lifecycle property undeclared
         if (ot.LifecyclePropertyName != null && !ot.DeclaredProperties.Contains(ot.LifecyclePropertyName))
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 OntologyDiagnostics.LifecyclePropertyUndeclared, ot.LifecycleLocation!, ot.Name, ot.LifecyclePropertyName));
         }
 
-        // AONT015: Lifecycle initial state count
         if (ot.LifecyclePropertyName != null && ot.LifecycleInitialCount != 1)
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 OntologyDiagnostics.LifecycleInitialStateCount, ot.LifecycleLocation!, ot.Name, ot.LifecycleInitialCount.ToString()));
         }
 
-        // AONT016: Lifecycle no terminal
         if (ot.LifecyclePropertyName != null && ot.LifecycleTerminalCount == 0)
         {
             context.ReportDiagnostic(Diagnostic.Create(
                 OntologyDiagnostics.LifecycleNoTerminalState, ot.LifecycleLocation!, ot.Name));
         }
 
-        // AONT017: Transition references undeclared state
         foreach (var (from, to, location) in ot.LifecycleTransitions)
         {
             if (!ot.LifecycleStates.Contains(from))
@@ -1924,7 +1967,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT018: TriggeredByAction references undeclared action
         foreach (var (actionName, location) in ot.LifecycleTransitionActions)
         {
             if (!ot.DeclaredActions.Contains(actionName))
@@ -1934,7 +1976,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT019: TriggeredByEvent references undeclared event
         foreach (var (eventType, location) in ot.LifecycleTransitionEvents)
         {
             if (!ot.DeclaredEvents.Contains(eventType))
@@ -1947,6 +1988,9 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         ReportLifecycleReachabilityDiagnostics(context, ot);
     }
 
+    // AONT020: Unreachable state (not Initial and not target of any transition)
+    //
+    // AONT021: Dead-end non-terminal state (no outgoing transitions and not Terminal)
     private static void ReportLifecycleReachabilityDiagnostics(
         SyntaxNodeAnalysisContext context, ObjectTypeInfo ot)
     {
@@ -1955,7 +1999,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        // AONT020: Unreachable state (not Initial and not target of any transition)
         var reachableStates = new HashSet<string>(ot.LifecycleInitialStates);
         foreach (var (_, to, _) in ot.LifecycleTransitions)
         {
@@ -1971,7 +2014,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT021: Dead-end non-terminal state (no outgoing transitions and not Terminal)
         var statesWithOutgoing = new HashSet<string>(ot.LifecycleTransitions.Select(t => t.FromState));
         foreach (var state in ot.LifecycleStates)
         {
@@ -1983,10 +2025,18 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT022: DerivedFrom references undeclared property
+    //
+    // AONT023: DerivedFrom on non-Computed property
+    //
+    // AONT024: Derivation cycle detection
+    //
+    // AONT025: DerivedFromExternal unresolvable
+    //
+    // AONT026: Computed but no DerivedFrom
     private static void ReportDerivedPropertyDiagnostics(
         SyntaxNodeAnalysisContext context, ObjectTypeInfo ot)
     {
-        // AONT022: DerivedFrom references undeclared property
         foreach (var (propName, sourceProp, location) in ot.DerivedFromReferences)
         {
             if (!ot.DeclaredProperties.Contains(sourceProp))
@@ -1996,7 +2046,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT023: DerivedFrom on non-Computed property
         foreach (var propName in ot.PropertiesWithDerivedFrom)
         {
             if (!ot.ComputedProperties.Contains(propName))
@@ -2006,10 +2055,8 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT024: Derivation cycle detection
         DetectDerivationCycles(context, ot);
 
-        // AONT025: DerivedFromExternal unresolvable
         foreach (var (propName, domain, objectType, property, location) in ot.DerivedFromExternalReferences)
         {
             context.ReportDiagnostic(Diagnostic.Create(
@@ -2017,7 +2064,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 propName, ot.Name, domain, objectType, property));
         }
 
-        // AONT026: Computed but no DerivedFrom
         foreach (var propName in ot.ComputedProperties)
         {
             if (!ot.PropertiesWithDerivedFrom.Contains(propName))
@@ -2028,10 +2074,10 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT027/028/029: Interface action mappings
     private static void ReportInterfaceActionDiagnostics(
         SyntaxNodeAnalysisContext context, DomainAnalysisInfo info, ObjectTypeInfo ot)
     {
-        // AONT027/028/029: Interface action mappings
         foreach (var interfaceTypeName in ot.ImplementedInterfaces)
         {
             ReportUnmappedInterfaceActions(context, info, ot, interfaceTypeName);
@@ -2040,13 +2086,13 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT027: Interface action unmapped
     private static void ReportUnmappedInterfaceActions(
         SyntaxNodeAnalysisContext context,
         DomainAnalysisInfo info,
         ObjectTypeInfo ot,
         string interfaceTypeName)
     {
-        // AONT027: Interface action unmapped
         if (!info.Interfaces.TryGetValue(interfaceTypeName, out var ifaceInfo) &&
             !TryFindInterfaceByTypeName(info.Interfaces, interfaceTypeName, out ifaceInfo))
         {
@@ -2069,10 +2115,10 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT028: ActionVia references undeclared action
     private static void ReportBadActionViaReferences(
         SyntaxNodeAnalysisContext context, ObjectTypeInfo ot, string interfaceTypeName)
     {
-        // AONT028: ActionVia references undeclared action
         foreach (var (ifType, ifAction, concreteAction, location) in ot.InterfaceActionMappings)
         {
             if (ifType == interfaceTypeName && !ot.DeclaredActions.Contains(concreteAction) &&
@@ -2085,13 +2131,13 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT029: Interface action Accepts<T> incompatible with concrete action
     private static void ReportIncompatibleAcceptsTypes(
         SyntaxNodeAnalysisContext context,
         DomainAnalysisInfo info,
         ObjectTypeInfo ot,
         string interfaceTypeName)
     {
-        // AONT029: Interface action Accepts<T> incompatible with concrete action
         if (!info.Interfaces.TryGetValue(interfaceTypeName, out var ifaceInfo) &&
             !TryFindInterfaceByTypeName(info.Interfaces, interfaceTypeName, out ifaceInfo))
         {
@@ -2116,10 +2162,10 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT030: Interface declares actions but no implementors
     private static void ReportInterfaceNoImplementorsDiagnostics(
         SyntaxNodeAnalysisContext context, DomainAnalysisInfo info)
     {
-        // AONT030: Interface declares actions but no implementors
         foreach (var kvp in info.Interfaces)
         {
             var ifaceInfo = kvp.Value;
@@ -2142,10 +2188,14 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT007: Cross-domain link unverifiable
+    //
+    // Build lookup: which object types have extension points
+    //
+    // AONT031: Cross-domain link targets type with no extension point
     private static void ReportCrossDomainLinkDiagnostics(
         SyntaxNodeAnalysisContext context, DomainAnalysisInfo info)
     {
-        // AONT007: Cross-domain link unverifiable
         foreach (var link in info.CrossDomainLinks)
         {
             context.ReportDiagnostic(Diagnostic.Create(
@@ -2153,7 +2203,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 link.Name, "external", "external domain"));
         }
 
-        // Build lookup: which object types have extension points
         var typesWithExtensionPoints = new HashSet<string>();
         foreach (var kvpOt in info.ObjectTypes)
         {
@@ -2163,7 +2212,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        // AONT031: Cross-domain link targets type with no extension point
         foreach (var link in info.CrossDomainLinks)
         {
             if (link.SourceType != null && !typesWithExtensionPoints.Contains(link.SourceType))
@@ -2175,10 +2223,10 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT032/033/034/035: Extension point validations
     private static void ReportExtensionPointDiagnostics(
         SyntaxNodeAnalysisContext context, DomainAnalysisInfo info)
     {
-        // AONT032/033/034/035: Extension point validations
         foreach (var kvpOt in info.ObjectTypes)
         {
             var ot = kvpOt.Value;
@@ -2189,13 +2237,22 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // AONT032: Extension point interface constraint unsatisfied
+    //
+    // AONT033 (ExtensionPointEdgeMissing) is no longer reachable: the
+    // RequiresEdgeProperty authoring vector it validated was removed in
+    // DR-5 (#120, closes #114). The descriptor/id are retained (INV-5)
+    // but dormant; residual authoring is flagged by AONT209.
+    //
+    // AONT034: Extension point declared but no links match
+    //
+    // AONT035: Max links exceeded
     private static void ReportSingleExtensionPointDiagnostics(
         SyntaxNodeAnalysisContext context,
         DomainAnalysisInfo info,
         ObjectTypeInfo ot,
         ExtensionPointInfo ep)
     {
-        // AONT032: Extension point interface constraint unsatisfied
         if (ep.RequiredInterface != null && !ot.ImplementedInterfaces.Contains(ep.RequiredInterface))
         {
             context.ReportDiagnostic(Diagnostic.Create(
@@ -2207,12 +2264,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             .Where(l => l.SourceType == ot.Name)
             .ToList();
 
-        // AONT033 (ExtensionPointEdgeMissing) is no longer reachable: the
-        // RequiresEdgeProperty authoring vector it validated was removed in
-        // DR-5 (#120, closes #114). The descriptor/id are retained (INV-5)
-        // but dormant; residual authoring is flagged by AONT209.
-
-        // AONT034: Extension point declared but no links match
         if (matchingLinks.Count == 0)
         {
             context.ReportDiagnostic(Diagnostic.Create(
@@ -2220,7 +2271,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 ep.Name, ot.Name));
         }
 
-        // AONT035: Max links exceeded
         if (ep.MaxLinks.HasValue && matchingLinks.Count > ep.MaxLinks.Value)
         {
             context.ReportDiagnostic(Diagnostic.Create(
@@ -2229,9 +2279,15 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // Build adjacency list: property -> properties it derives from
+    //
+    // DFS cycle detection
+    //
+    // Find the cycle portion of the path
+    //
+    // Report only first cycle found
     private static void DetectDerivationCycles(SyntaxNodeAnalysisContext context, ObjectTypeInfo ot)
     {
-        // Build adjacency list: property -> properties it derives from
         var graph = new Dictionary<string, List<string>>();
         foreach (var (propName, sourceProp, _) in ot.DerivedFromReferences)
         {
@@ -2243,7 +2299,6 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             graph[propName].Add(sourceProp);
         }
 
-        // DFS cycle detection
         var visited = new HashSet<string>();
         var inStack = new HashSet<string>();
 
@@ -2257,14 +2312,13 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             var path = new List<string>();
             if (HasCycle(node, graph, visited, inStack, path))
             {
-                // Find the cycle portion of the path
                 var cycleStart = path.Last();
                 var cycleStartIndex = path.IndexOf(cycleStart);
                 var cyclePath = string.Join(" -> ", path.Skip(cycleStartIndex));
 
                 context.ReportDiagnostic(Diagnostic.Create(
                     OntologyDiagnostics.DerivationCycle, ot.Location, ot.Name, cyclePath));
-                return; // Report only first cycle found
+                return;
             }
         }
     }
@@ -2302,13 +2356,13 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    // INV-8 (polyglot identity): an interface is identifiable by EITHER its
+    // descriptor name (the dictionary key / Name) OR its CLR type name. A link
+    // or object type may reference it by typeof(T).Name even when the interface
+    // was registered with a custom descriptor name, so match on all three.
     private static bool TryFindInterfaceByTypeName(
         Dictionary<string, InterfaceInfo> interfaces, string typeName, out InterfaceInfo result)
     {
-        // INV-8 (polyglot identity): an interface is identifiable by EITHER its
-        // descriptor name (the dictionary key / Name) OR its CLR type name. A link
-        // or object type may reference it by typeof(T).Name even when the interface
-        // was registered with a custom descriptor name, so match on all three.
         foreach (var kvp in interfaces)
         {
             if (kvp.Key == typeName || kvp.Value.Name == typeName || kvp.Value.ClrTypeName == typeName)
@@ -2356,6 +2410,9 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         return ExtractPropertyNameFromLambdaArg(firstArg);
     }
 
+    // p => p.PropertyName or (p) => p.PropertyName
+    //
+    // p => (object)p.PropertyName or (p) => (object)p.PropertyName (boxing)
     private static string? ExtractPropertyNameFromLambdaArg(ExpressionSyntax expression)
     {
         ExpressionSyntax? body = expression switch
@@ -2370,13 +2427,11 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             return null;
         }
 
-        // p => p.PropertyName or (p) => p.PropertyName
         if (body is MemberAccessExpressionSyntax memberAccess)
         {
             return memberAccess.Name.Identifier.Text;
         }
 
-        // p => (object)p.PropertyName or (p) => (object)p.PropertyName (boxing)
         if (body is CastExpressionSyntax castBody &&
             castBody.Expression is MemberAccessExpressionSyntax castMember)
         {
@@ -2396,9 +2451,9 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
+    // Walk the fluent chain backwards to find the Action("name") call
     private static string? FindActionNameInChain(InvocationExpressionSyntax invocation, SemanticModel model)
     {
-        // Walk the fluent chain backwards to find the Action("name") call
         var current = invocation.Expression;
         while (current is MemberAccessExpressionSyntax memberAccess)
         {
@@ -2421,9 +2476,9 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
+    // Walk the fluent chain backwards to find the Property(p => p.Name) call
     private static string? FindPropertyNameInChain(InvocationExpressionSyntax invocation, SemanticModel model)
     {
-        // Walk the fluent chain backwards to find the Property(p => p.Name) call
         var current = invocation.Expression;
         while (current is MemberAccessExpressionSyntax memberAccess)
         {
@@ -2446,9 +2501,9 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
+    // Walk the fluent chain backwards to find the Action("name") call, syntactically
     private static string? FindActionNameInChainSyntactic(InvocationExpressionSyntax invocation)
     {
-        // Walk the fluent chain backwards to find the Action("name") call, syntactically
         var current = invocation.Expression;
         while (current is MemberAccessExpressionSyntax memberAccess)
         {
@@ -2471,16 +2526,17 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
+    // Walk the fluent chain backwards to find the State(Enum.Value) call
+    // Pattern: lc.State(Status.Draft).Initial()
+    //
+    // Check if the parent is a State() call by looking at the method name syntactically
     private static string? FindStateNameInChain(InvocationExpressionSyntax invocation)
     {
-        // Walk the fluent chain backwards to find the State(Enum.Value) call
-        // Pattern: lc.State(Status.Draft).Initial()
         var current = invocation.Expression;
         while (current is MemberAccessExpressionSyntax memberAccess)
         {
             if (memberAccess.Expression is InvocationExpressionSyntax parentInvocation)
             {
-                // Check if the parent is a State() call by looking at the method name syntactically
                 if (parentInvocation.Expression is MemberAccessExpressionSyntax parentMemberAccess &&
                     parentMemberAccess.Name.Identifier.Text == "State")
                 {

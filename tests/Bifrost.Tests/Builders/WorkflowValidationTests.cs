@@ -24,6 +24,10 @@ public class WorkflowValidationTests
     // A. Entry Step Validation (already covered in WorkflowBuilderTests)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Finally without StartWith throws InvalidOperationException.
     /// This validates the entry step requirement.
@@ -31,10 +35,8 @@ public class WorkflowValidationTests
     [Test]
     public async Task Build_RequiresEntryStep()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow");
 
-        // Act & Assert
         await Assert.That(() => builder.Finally<CompleteStep>())
             .Throws<InvalidOperationException>();
     }
@@ -43,20 +45,22 @@ public class WorkflowValidationTests
     // B. Workflow Structure Validation
     // =============================================================================
 
+    // Act
+    //
+    // Assert - Workflow should build successfully with proper structure
+
     /// <summary>
     /// Verifies that a valid linear workflow passes validation.
     /// </summary>
     [Test]
     public async Task Build_ValidLinearWorkflow_Succeeds()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>()
             .Finally<CompleteStep>();
 
-        // Assert - Workflow should build successfully with proper structure
         await Assert.That(workflow).IsNotNull();
         await Assert.That(workflow.EntryStep).IsNotNull();
         await Assert.That(workflow.TerminalStep).IsNotNull();
@@ -64,31 +68,39 @@ public class WorkflowValidationTests
         await Assert.That(workflow.Transitions.Count).IsEqualTo(2);
     }
 
+    // Act
+    //
+    // Assert - All steps should be connected via transitions
+    //
+    // First transition: Entry -> Process
+    //
+    // Second transition: Process -> Terminal
+
     /// <summary>
     /// Verifies that all steps are reachable from entry step.
     /// </summary>
     [Test]
     public async Task Build_AllStepsReachable_FromEntryStep()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>()
             .Finally<CompleteStep>();
 
-        // Assert - All steps should be connected via transitions
         var entryId = workflow.EntryStep!.StepId;
         var terminalId = workflow.TerminalStep!.StepId;
 
-        // First transition: Entry -> Process
         var firstTransition = workflow.Transitions[0];
         await Assert.That(firstTransition.FromStepId).IsEqualTo(entryId);
 
-        // Second transition: Process -> Terminal
         var secondTransition = workflow.Transitions[1];
         await Assert.That(secondTransition.ToStepId).IsEqualTo(terminalId);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that minimal workflow (StartWith + Finally) is valid.
@@ -96,16 +108,20 @@ public class WorkflowValidationTests
     [Test]
     public async Task Build_MinimalWorkflow_Succeeds()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.Steps.Count).IsEqualTo(2);
         await Assert.That(workflow.Transitions.Count).IsEqualTo(1);
     }
+
+    // Act
+    //
+    // Assert - Both branch paths should have transitions to terminal
+    //
+    // RejoinStepId should be set (the terminal step in this case)
 
     /// <summary>
     /// Verifies that branching workflow has all paths connected.
@@ -113,7 +129,6 @@ public class WorkflowValidationTests
     [Test]
     public async Task Build_BranchingWorkflow_AllPathsConnected()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -126,13 +141,11 @@ public class WorkflowValidationTests
                     path => path.Then<ManualProcessStep>()))
             .Finally<CompleteStep>();
 
-        // Assert - Both branch paths should have transitions to terminal
         await Assert.That(workflow.BranchPoints.Count).IsEqualTo(1);
 
         var branchPoint = workflow.BranchPoints[0];
         await Assert.That(branchPoint.Paths.Count).IsEqualTo(2);
 
-        // RejoinStepId should be set (the terminal step in this case)
         await Assert.That(branchPoint.RejoinStepId).IsEqualTo(workflow.TerminalStep!.StepId);
     }
 
@@ -140,13 +153,16 @@ public class WorkflowValidationTests
     // C. Step ID Uniqueness
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that all step IDs are unique within a workflow.
     /// </summary>
     [Test]
     public async Task Build_StepIds_AreUnique()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -154,12 +170,15 @@ public class WorkflowValidationTests
             .Then<NotifyStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         var stepIds = workflow.Steps.Select(s => s.StepId).ToList();
         var uniqueIds = stepIds.Distinct().ToList();
 
         await Assert.That(uniqueIds.Count).IsEqualTo(stepIds.Count);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that transition IDs are unique.
@@ -167,7 +186,6 @@ public class WorkflowValidationTests
     [Test]
     public async Task Build_TransitionIds_AreUnique()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -175,7 +193,6 @@ public class WorkflowValidationTests
             .Then<NotifyStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         var transitionIds = workflow.Transitions.Select(t => t.TransitionId).ToList();
         var uniqueIds = transitionIds.Distinct().ToList();
 
@@ -186,21 +203,27 @@ public class WorkflowValidationTests
     // D. Terminal Step Validation
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that terminal step is marked as terminal.
     /// </summary>
     [Test]
     public async Task Build_TerminalStep_IsMarkedAsTerminal()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.TerminalStep!.IsTerminal).IsTrue();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that entry step is not marked as terminal.
@@ -208,13 +231,11 @@ public class WorkflowValidationTests
     [Test]
     public async Task Build_EntryStep_IsNotTerminal()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.EntryStep!.IsTerminal).IsFalse();
     }
 
@@ -222,20 +243,22 @@ public class WorkflowValidationTests
     // E. Transition Validation
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that transitions reference valid step IDs.
     /// </summary>
     [Test]
     public async Task Build_Transitions_ReferenceValidSteps()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         var stepIds = workflow.Steps.Select(s => s.StepId).ToHashSet();
 
         foreach (var transition in workflow.Transitions)
@@ -245,13 +268,22 @@ public class WorkflowValidationTests
         }
     }
 
+    // Act
+    //
+    // Assert - Verify chain: Entry -> Process -> Notify -> Terminal
+    //
+    // First transition starts from entry
+    //
+    // Last transition ends at terminal
+    //
+    // Chain is connected: each ToStepId matches next FromStepId
+
     /// <summary>
     /// Verifies that transitions form a proper chain.
     /// </summary>
     [Test]
     public async Task Build_Transitions_FormProperChain()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -259,16 +291,12 @@ public class WorkflowValidationTests
             .Then<NotifyStep>()
             .Finally<CompleteStep>();
 
-        // Assert - Verify chain: Entry -> Process -> Notify -> Terminal
         var transitions = workflow.Transitions.ToList();
 
-        // First transition starts from entry
         await Assert.That(transitions[0].FromStepId).IsEqualTo(workflow.EntryStep!.StepId);
 
-        // Last transition ends at terminal
         await Assert.That(transitions[^1].ToStepId).IsEqualTo(workflow.TerminalStep!.StepId);
 
-        // Chain is connected: each ToStepId matches next FromStepId
         for (int i = 0; i < transitions.Count - 1; i++)
         {
             await Assert.That(transitions[i].ToStepId).IsEqualTo(transitions[i + 1].FromStepId);

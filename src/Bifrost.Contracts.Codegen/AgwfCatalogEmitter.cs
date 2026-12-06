@@ -40,6 +40,23 @@ public static class AgwfCatalogEmitter
     /// <summary>The AGWF enum schema file name (owned by this emitter, not <see cref="RecordEmitter"/>).</summary>
     public const string EnumSchemaFileName = "AgwfCode.json";
 
+    // Guard before the filesystem call so a null/empty/missing schemasDir
+    // takes the intended non-zero exit path rather than throwing out of
+    // Directory.GetFiles (matches RecordEmitter.RunAsync's guard).
+    //
+    // The entry model name carries the symbolic enum member name:
+    //   AgwfEntryEmptyWorkflowName.json -> EmptyWorkflowName
+    //
+    // Stable, deterministic ordering by wire ID (ascending) — the gaps stay
+    // gaps; the order is what the catalog JSON, the enum, and the doc table
+    // all share so regeneration is idempotent.
+    //
+    // The reference page lives at the repo root (docs/diagnostics/agwf.md),
+    // not under the output dir. When the emitter runs against a throwaway
+    // output dir outside the repo (the codegen-guard's regenerate-into-temp
+    // diff path), the repo root is unreachable — skip the doc in that case;
+    // the JSON + C# under the temp dir are all the guard diffs.
+
     /// <summary>
     /// Reads the <c>AgwfEntry*.json</c> schemas under <paramref name="schemasDir"/>
     /// and emits the enum + catalog JSON into <paramref name="outputDir"/> and the
@@ -50,9 +67,6 @@ public static class AgwfCatalogEmitter
     /// <returns>Process exit code (0 on success).</returns>
     public static async Task<int> RunAsync(string schemasDir, string outputDir)
     {
-        // Guard before the filesystem call so a null/empty/missing schemasDir
-        // takes the intended non-zero exit path rather than throwing out of
-        // Directory.GetFiles (matches RecordEmitter.RunAsync's guard).
         if (string.IsNullOrWhiteSpace(schemasDir) || !Directory.Exists(schemasDir))
         {
             await Console.Error.WriteLineAsync($"schemas dir not found: {schemasDir}");
@@ -70,8 +84,6 @@ public static class AgwfCatalogEmitter
         var entries = new List<AgwfEntry>();
         foreach (var file in entryFiles)
         {
-            // The entry model name carries the symbolic enum member name:
-            //   AgwfEntryEmptyWorkflowName.json -> EmptyWorkflowName
             var memberName = Path.GetFileNameWithoutExtension(file)[EntryPrefix.Length..];
 
             using var parsed = JsonDocument.Parse(await File.ReadAllTextAsync(file));
@@ -86,9 +98,6 @@ public static class AgwfCatalogEmitter
                 Since: ConstOf(props, "since")));
         }
 
-        // Stable, deterministic ordering by wire ID (ascending) — the gaps stay
-        // gaps; the order is what the catalog JSON, the enum, and the doc table
-        // all share so regeneration is idempotent.
         entries.Sort((a, b) => string.CompareOrdinal(a.Id, b.Id));
 
         var enumSchemaPath = Path.Combine(schemasDir, EnumSchemaFileName);
@@ -126,11 +135,6 @@ public static class AgwfCatalogEmitter
         await File.WriteAllTextAsync(
             Path.Combine(outputDir, "agwf-catalog.json"), EmitCatalogJson(entries));
 
-        // The reference page lives at the repo root (docs/diagnostics/agwf.md),
-        // not under the output dir. When the emitter runs against a throwaway
-        // output dir outside the repo (the codegen-guard's regenerate-into-temp
-        // diff path), the repo root is unreachable — skip the doc in that case;
-        // the JSON + C# under the temp dir are all the guard diffs.
         var docPath = TryResolveDocPath(outputDir);
         if (docPath is not null)
         {
@@ -166,6 +170,8 @@ public static class AgwfCatalogEmitter
         return null;
     }
 
+    // External source-generated serializer contexts instantiate the
+    // attribute-bound converter directly, so it must be public.
     private static string EmitEnum(IReadOnlyList<AgwfEntry> entries)
     {
         var sb = new StringBuilder();
@@ -209,8 +215,6 @@ public static class AgwfCatalogEmitter
 
         sb.AppendLine("}");
         sb.AppendLine();
-        // External source-generated serializer contexts instantiate the
-        // attribute-bound converter directly, so it must be public.
         sb.AppendLine("public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>");
         sb.AppendLine("{");
         sb.AppendLine("    public override AgwfCode Read(");
@@ -303,15 +307,18 @@ public static class AgwfCatalogEmitter
         return sb.ToString();
     }
 
+    // The catalog is a human-readable published data artifact; emit
+    // verbatim characters (no '/< escaping) so the JSON and
+    // the Markdown table carry identical, readable text.
+    //
+    // Trailing newline so the file is POSIX-clean and the codegen-guard diff
+    // is stable across editors.
     private static string EmitCatalogJson(IReadOnlyList<AgwfEntry> entries)
     {
         var options = new JsonSerializerOptions
         {
             WriteIndented = true,
 
-            // The catalog is a human-readable published data artifact; emit
-            // verbatim characters (no '/< escaping) so the JSON and
-            // the Markdown table carry identical, readable text.
             Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         };
         var manifest = new CatalogManifest(
@@ -319,8 +326,6 @@ public static class AgwfCatalogEmitter
             Count: entries.Count,
             Entries: [.. entries]);
 
-        // Trailing newline so the file is POSIX-clean and the codegen-guard diff
-        // is stable across editors.
         return JsonSerializer.Serialize(manifest, options) + "\n";
     }
 

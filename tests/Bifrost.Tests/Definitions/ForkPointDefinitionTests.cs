@@ -24,13 +24,18 @@ public class ForkPointDefinitionTests
     // A. Create Factory Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create returns a non-null definition with valid inputs.
     /// </summary>
     [Test]
     public async Task Create_WithValidInputs_ReturnsDefinition()
     {
-        // Arrange
         var path1Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ProcessStep)) };
         var path2Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ValidateStep)) };
         var paths = new List<ForkPathDefinition>
@@ -39,15 +44,19 @@ public class ForkPointDefinitionTests
             ForkPathDefinition.Create(pathIndex: 1, steps: path2Steps),
         };
 
-        // Act
         var definition = ForkPointDefinition.Create(
             fromStepId: "step-1",
             paths: paths,
             joinStepId: "join-step");
 
-        // Assert
         await Assert.That(definition).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create generates a unique ForkPointId.
@@ -55,7 +64,6 @@ public class ForkPointDefinitionTests
     [Test]
     public async Task Create_GeneratesUniqueForkPointId()
     {
-        // Arrange
         var path1Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ProcessStep)) };
         var path2Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ValidateStep)) };
         var paths = new List<ForkPathDefinition>
@@ -64,13 +72,15 @@ public class ForkPointDefinitionTests
             ForkPathDefinition.Create(pathIndex: 1, steps: path2Steps),
         };
 
-        // Act
         var definition1 = ForkPointDefinition.Create("step-1", paths, "join-step");
         var definition2 = ForkPointDefinition.Create("step-2", paths, "join-step");
 
-        // Assert
         await Assert.That(definition1.ForkPointId).IsNotEqualTo(definition2.ForkPointId);
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create with null fromStepId throws ArgumentNullException.
@@ -78,7 +88,6 @@ public class ForkPointDefinitionTests
     [Test]
     public async Task Create_WithNullFromStepId_ThrowsArgumentNullException()
     {
-        // Arrange
         var path1Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ProcessStep)) };
         var path2Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ValidateStep)) };
         var paths = new List<ForkPathDefinition>
@@ -87,7 +96,6 @@ public class ForkPointDefinitionTests
             ForkPathDefinition.Create(pathIndex: 1, steps: path2Steps),
         };
 
-        // Act & Assert
         await Assert.That(() => ForkPointDefinition.Create(
             fromStepId: null!,
             paths: paths,
@@ -95,13 +103,14 @@ public class ForkPointDefinitionTests
             .Throws<ArgumentNullException>();
     }
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create with null paths throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Create_WithNullPaths_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => ForkPointDefinition.Create(
             fromStepId: "step-1",
             paths: null!,
@@ -109,13 +118,16 @@ public class ForkPointDefinitionTests
             .Throws<ArgumentNullException>();
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create with null joinStepId throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Create_WithNullJoinStepId_ThrowsArgumentNullException()
     {
-        // Arrange
         var path1Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ProcessStep)) };
         var path2Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ValidateStep)) };
         var paths = new List<ForkPathDefinition>
@@ -124,7 +136,6 @@ public class ForkPointDefinitionTests
             ForkPathDefinition.Create(pathIndex: 1, steps: path2Steps),
         };
 
-        // Act & Assert
         await Assert.That(() => ForkPointDefinition.Create(
             fromStepId: "step-1",
             paths: paths,
@@ -132,20 +143,22 @@ public class ForkPointDefinitionTests
             .Throws<ArgumentNullException>();
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create with less than two paths throws ArgumentException.
     /// </summary>
     [Test]
     public async Task Create_WithLessThanTwoPaths_ThrowsArgumentException()
     {
-        // Arrange
         var pathSteps = new List<StepDefinition> { StepDefinition.Create(typeof(ProcessStep)) };
         var paths = new List<ForkPathDefinition>
         {
             ForkPathDefinition.Create(pathIndex: 0, steps: pathSteps),
         };
 
-        // Act & Assert
         await Assert.That(() => ForkPointDefinition.Create(
             fromStepId: "step-1",
             paths: paths,
@@ -153,16 +166,18 @@ public class ForkPointDefinitionTests
             .Throws<ArgumentException>();
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create with zero paths throws ArgumentException.
     /// </summary>
     [Test]
     public async Task Create_WithZeroPaths_ThrowsArgumentException()
     {
-        // Arrange
         var paths = new List<ForkPathDefinition>();
 
-        // Act & Assert
         await Assert.That(() => ForkPointDefinition.Create(
             fromStepId: "step-1",
             paths: paths,
@@ -174,13 +189,18 @@ public class ForkPointDefinitionTests
     // B. FromStepId Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create stores fromStepId correctly.
     /// </summary>
     [Test]
     public async Task Create_WithFromStepId_StoresFromStepIdCorrectly()
     {
-        // Arrange
         var path1Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ProcessStep)) };
         var path2Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ValidateStep)) };
         var paths = new List<ForkPathDefinition>
@@ -189,13 +209,11 @@ public class ForkPointDefinitionTests
             ForkPathDefinition.Create(pathIndex: 1, steps: path2Steps),
         };
 
-        // Act
         var definition = ForkPointDefinition.Create(
             fromStepId: "my-origin-step",
             paths: paths,
             joinStepId: "join-step");
 
-        // Assert
         await Assert.That(definition.FromStepId).IsEqualTo("my-origin-step");
     }
 
@@ -203,13 +221,18 @@ public class ForkPointDefinitionTests
     // C. Paths Collection Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create stores paths correctly.
     /// </summary>
     [Test]
     public async Task Create_WithPaths_StoresPathsCorrectly()
     {
-        // Arrange
         var path1Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ProcessStep)) };
         var path2Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ValidateStep)) };
         var path3Steps = new List<StepDefinition> { StepDefinition.Create(typeof(CompleteStep)) };
@@ -220,13 +243,11 @@ public class ForkPointDefinitionTests
             ForkPathDefinition.Create(pathIndex: 2, steps: path3Steps),
         };
 
-        // Act
         var definition = ForkPointDefinition.Create(
             fromStepId: "step-1",
             paths: paths,
             joinStepId: "join-step");
 
-        // Assert
         await Assert.That(definition.Paths).HasCount().EqualTo(3);
         await Assert.That(definition.Paths[0].PathIndex).IsEqualTo(0);
         await Assert.That(definition.Paths[1].PathIndex).IsEqualTo(1);
@@ -237,13 +258,18 @@ public class ForkPointDefinitionTests
     // D. JoinStepId Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create stores joinStepId correctly.
     /// </summary>
     [Test]
     public async Task Create_WithJoinStepId_StoresJoinStepIdCorrectly()
     {
-        // Arrange
         var path1Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ProcessStep)) };
         var path2Steps = new List<StepDefinition> { StepDefinition.Create(typeof(ValidateStep)) };
         var paths = new List<ForkPathDefinition>
@@ -252,13 +278,11 @@ public class ForkPointDefinitionTests
             ForkPathDefinition.Create(pathIndex: 1, steps: path2Steps),
         };
 
-        // Act
         var definition = ForkPointDefinition.Create(
             fromStepId: "step-1",
             paths: paths,
             joinStepId: "my-join-step");
 
-        // Assert
         await Assert.That(definition.JoinStepId).IsEqualTo("my-join-step");
     }
 }

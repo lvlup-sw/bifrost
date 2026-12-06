@@ -54,6 +54,8 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
         _descriptorName = descriptorName;
     }
 
+    // Phase 1: Chunk all texts
+
     /// <inheritdoc />
     public async Task<IngestionResult> ExecuteAsync(IEnumerable<string> texts, CancellationToken ct = default)
     {
@@ -61,7 +63,6 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
 
         var sw = Stopwatch.StartNew();
 
-        // Phase 1: Chunk all texts
         var allChunks = new List<TextChunk>();
         foreach (var text in texts)
         {
@@ -73,6 +74,8 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
         return await ExecuteCoreAsync(allChunks, sw, ct);
     }
 
+    // Phase 1: Chunk all texts
+
     /// <inheritdoc />
     public async Task<IngestionResult> ExecuteAsync(IAsyncEnumerable<string> texts, CancellationToken ct = default)
     {
@@ -80,7 +83,6 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
 
         var sw = Stopwatch.StartNew();
 
-        // Phase 1: Chunk all texts
         var allChunks = new List<TextChunk>();
         await foreach (var text in texts.WithCancellation(ct).ConfigureAwait(false))
         {
@@ -91,6 +93,13 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
         return await ExecuteCoreAsync(allChunks, sw, ct);
     }
 
+    // Phase 2: Embed all chunk contents in a single batch
+    //
+    // Phase 3: Map each (chunk, embedding) pair to the target type
+    //
+    // Phase 4: Store via writer — dispatch through the explicit-name overload
+    // when a descriptor name was configured, otherwise use the default overload
+    // (conventional descriptor resolution).
     private async Task<IngestionResult> ExecuteCoreAsync(
         List<TextChunk> allChunks, Stopwatch sw, CancellationToken ct)
     {
@@ -104,7 +113,6 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
 
         _progress?.Report(new IngestionProgress(0, totalChunks, "Chunking"));
 
-        // Phase 2: Embed all chunk contents in a single batch
         var chunkContents = allChunks.Select(c => c.Content).ToList();
         var embeddings = await _embedder.EmbedBatchAsync(chunkContents, ct);
 
@@ -116,7 +124,6 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
 
         _progress?.Report(new IngestionProgress(totalChunks, totalChunks, "Embedding"));
 
-        // Phase 3: Map each (chunk, embedding) pair to the target type
         var mappedItems = new List<T>(totalChunks);
         for (var i = 0; i < totalChunks; i++)
         {
@@ -125,9 +132,6 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
             mappedItems.Add(mapped);
         }
 
-        // Phase 4: Store via writer — dispatch through the explicit-name overload
-        // when a descriptor name was configured, otherwise use the default overload
-        // (conventional descriptor resolution).
         if (_descriptorName is not null)
         {
             await _writer.StoreBatchAsync<T>(_descriptorName, mappedItems, ct);

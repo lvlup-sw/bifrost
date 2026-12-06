@@ -28,13 +28,18 @@ public sealed class BudgetGuardTests
     // A. Resource Sufficiency Tests - Individual Resources
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that when all resources are sufficient, CanAffordReservation returns success.
     /// </summary>
     [Test]
     public async Task CanAffordReservation_AllResourcesSufficient_ReturnsSuccess()
     {
-        // Arrange
         var budget = WorkflowBudget.Create(
             workflowId: "sufficient-workflow",
             steps: 100,
@@ -50,14 +55,20 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(60));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, reservation);
 
-        // Assert
         await Assert.That(result.CanContinue).IsTrue();
         await Assert.That(result.HasWarning).IsFalse();
         await Assert.That(result.Reason).IsNull();
     }
+
+    // Arrange - Budget with very limited steps
+    //
+    // Consume most steps to make them insufficient
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that when Steps are insufficient, the result reports Steps.
@@ -65,7 +76,6 @@ public sealed class BudgetGuardTests
     [Test]
     public async Task CanAffordReservation_StepsInsufficient_ReportsSteps()
     {
-        // Arrange - Budget with very limited steps
         var budget = WorkflowBudget.Create(
             workflowId: "steps-limited",
             steps: 5,
@@ -74,7 +84,6 @@ public sealed class BudgetGuardTests
             toolCalls: 100,
             wallTimeSeconds: 3600);
 
-        // Consume most steps to make them insufficient
         var consumedBudget = budget.WithConsumption(ResourceType.Steps, 4);
 
         var reservation = new TestReservation(
@@ -85,10 +94,8 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(10));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(consumedBudget, reservation);
 
-        // Assert
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Steps");
@@ -98,13 +105,20 @@ public sealed class BudgetGuardTests
         await Assert.That(result.Reason!).DoesNotContain("WallTime");
     }
 
+    // Arrange - Budget with very limited tokens
+    //
+    // Consume most tokens
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that when Tokens are insufficient, the result reports Tokens.
     /// </summary>
     [Test]
     public async Task CanAffordReservation_TokensInsufficient_ReportsTokens()
     {
-        // Arrange - Budget with very limited tokens
         var budget = WorkflowBudget.Create(
             workflowId: "tokens-limited",
             steps: 100,
@@ -113,7 +127,6 @@ public sealed class BudgetGuardTests
             toolCalls: 100,
             wallTimeSeconds: 3600);
 
-        // Consume most tokens
         var consumedBudget = budget.WithConsumption(ResourceType.Tokens, 90);
 
         var reservation = new TestReservation(
@@ -124,10 +137,8 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(10));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(consumedBudget, reservation);
 
-        // Assert
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Tokens");
@@ -137,13 +148,20 @@ public sealed class BudgetGuardTests
         await Assert.That(result.Reason!).DoesNotContain("WallTime");
     }
 
+    // Arrange - Budget with very limited executions
+    //
+    // Consume most executions
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that when Executions are insufficient, the result reports Executions.
     /// </summary>
     [Test]
     public async Task CanAffordReservation_ExecutionsInsufficient_ReportsExecutions()
     {
-        // Arrange - Budget with very limited executions
         var budget = WorkflowBudget.Create(
             workflowId: "executions-limited",
             steps: 100,
@@ -152,7 +170,6 @@ public sealed class BudgetGuardTests
             toolCalls: 100,
             wallTimeSeconds: 3600);
 
-        // Consume most executions
         var consumedBudget = budget.WithConsumption(ResourceType.Executions, 4);
 
         var reservation = new TestReservation(
@@ -163,10 +180,8 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(10));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(consumedBudget, reservation);
 
-        // Assert
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Executions");
@@ -176,13 +191,20 @@ public sealed class BudgetGuardTests
         await Assert.That(result.Reason!).DoesNotContain("WallTime");
     }
 
+    // Arrange - Budget with very limited tool calls
+    //
+    // Consume most tool calls
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that when ToolCalls are insufficient, the result reports ToolCalls.
     /// </summary>
     [Test]
     public async Task CanAffordReservation_ToolCallsInsufficient_ReportsToolCalls()
     {
-        // Arrange - Budget with very limited tool calls
         var budget = WorkflowBudget.Create(
             workflowId: "toolcalls-limited",
             steps: 100,
@@ -191,7 +213,6 @@ public sealed class BudgetGuardTests
             toolCalls: 5,
             wallTimeSeconds: 3600);
 
-        // Consume most tool calls
         var consumedBudget = budget.WithConsumption(ResourceType.ToolCalls, 4);
 
         var reservation = new TestReservation(
@@ -202,10 +223,8 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(10));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(consumedBudget, reservation);
 
-        // Assert
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("ToolCalls");
@@ -219,13 +238,20 @@ public sealed class BudgetGuardTests
     // B. Multiple Insufficiency Tests
     // =============================================================================
 
+    // Arrange - Budget with limited steps and tokens
+    //
+    // Consume most of both
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that when two resources are insufficient, both are reported.
     /// </summary>
     [Test]
     public async Task CanAffordReservation_TwoResourcesInsufficient_ReportsBoth()
     {
-        // Arrange - Budget with limited steps and tokens
         var budget = WorkflowBudget.Create(
             workflowId: "two-limited",
             steps: 10,
@@ -234,7 +260,6 @@ public sealed class BudgetGuardTests
             toolCalls: 100,
             wallTimeSeconds: 3600);
 
-        // Consume most of both
         var consumedBudget = budget
             .WithConsumption(ResourceType.Steps, 9)
             .WithConsumption(ResourceType.Tokens, 90);
@@ -247,10 +272,8 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(10));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(consumedBudget, reservation);
 
-        // Assert
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Steps");
@@ -260,13 +283,20 @@ public sealed class BudgetGuardTests
         await Assert.That(result.Reason!).DoesNotContain("WallTime");
     }
 
+    // Arrange - Budget with limited steps, tokens, and executions
+    //
+    // Consume most of all three
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that when three resources are insufficient, all three are reported.
     /// </summary>
     [Test]
     public async Task CanAffordReservation_ThreeResourcesInsufficient_ReportsAllThree()
     {
-        // Arrange - Budget with limited steps, tokens, and executions
         var budget = WorkflowBudget.Create(
             workflowId: "three-limited",
             steps: 10,
@@ -275,7 +305,6 @@ public sealed class BudgetGuardTests
             toolCalls: 100,
             wallTimeSeconds: 3600);
 
-        // Consume most of all three
         var consumedBudget = budget
             .WithConsumption(ResourceType.Steps, 9)
             .WithConsumption(ResourceType.Tokens, 90)
@@ -289,10 +318,8 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(10));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(consumedBudget, reservation);
 
-        // Assert
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Steps");
@@ -302,13 +329,20 @@ public sealed class BudgetGuardTests
         await Assert.That(result.Reason!).DoesNotContain("WallTime");
     }
 
+    // Arrange - Budget with all limited resources
+    //
+    // Consume most of all resources
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that when all five resources are insufficient, all five are reported.
     /// </summary>
     [Test]
     public async Task CanAffordReservation_AllFiveResourcesInsufficient_ReportsAllFive()
     {
-        // Arrange - Budget with all limited resources
         var budget = WorkflowBudget.Create(
             workflowId: "all-limited",
             steps: 10,
@@ -317,7 +351,6 @@ public sealed class BudgetGuardTests
             toolCalls: 10,
             wallTimeSeconds: 60);
 
-        // Consume most of all resources
         var consumedBudget = budget
             .WithConsumption(ResourceType.Steps, 9)
             .WithConsumption(ResourceType.Tokens, 90)
@@ -333,10 +366,8 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(60));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(consumedBudget, reservation);
 
-        // Assert
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Steps");
@@ -350,13 +381,18 @@ public sealed class BudgetGuardTests
     // C. Edge Cases
     // =============================================================================
 
+    // Arrange - Fully consumed budget
+    //
+    // Act
+    //
+    // Assert - Zero reservation should always succeed
+
     /// <summary>
     /// Verifies that zero reservation always succeeds regardless of budget state.
     /// </summary>
     [Test]
     public async Task CanAffordReservation_ZeroReservation_AlwaysSucceeds()
     {
-        // Arrange - Fully consumed budget
         var budget = WorkflowBudget.Create(
             workflowId: "consumed-workflow",
             steps: 10,
@@ -380,13 +416,19 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.Zero);
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(consumedBudget, zeroReservation);
 
-        // Assert - Zero reservation should always succeed
         await Assert.That(result.CanContinue).IsTrue();
         await Assert.That(result.Reason).IsNull();
     }
+
+    // Arrange - Budget with 10 steps remaining
+    //
+    // Reservation for exactly 10 steps (remaining amount)
+    //
+    // Act
+    //
+    // Assert - Exactly at limit should succeed
 
     /// <summary>
     /// Verifies that exactly at limit succeeds when checking for that amount.
@@ -394,7 +436,6 @@ public sealed class BudgetGuardTests
     [Test]
     public async Task CanAffordReservation_ExactlyAtLimit_Succeeds()
     {
-        // Arrange - Budget with 10 steps remaining
         var budget = WorkflowBudget.Create(
             workflowId: "exact-limit",
             steps: 10,
@@ -403,7 +444,6 @@ public sealed class BudgetGuardTests
             toolCalls: 10,
             wallTimeSeconds: 60);
 
-        // Reservation for exactly 10 steps (remaining amount)
         var exactReservation = new TestReservation(
             Steps: 10,
             Tokens: 100,
@@ -412,13 +452,19 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(10));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, exactReservation);
 
-        // Assert - Exactly at limit should succeed
         await Assert.That(result.CanContinue).IsTrue();
         await Assert.That(result.Reason).IsNull();
     }
+
+    // Arrange - Budget with 10 steps
+    //
+    // Reservation for 11 steps (one over limit)
+    //
+    // Act
+    //
+    // Assert - Just over limit should fail
 
     /// <summary>
     /// Verifies that just over limit fails.
@@ -426,7 +472,6 @@ public sealed class BudgetGuardTests
     [Test]
     public async Task CanAffordReservation_JustOverLimit_Fails()
     {
-        // Arrange - Budget with 10 steps
         var budget = WorkflowBudget.Create(
             workflowId: "over-limit",
             steps: 10,
@@ -435,7 +480,6 @@ public sealed class BudgetGuardTests
             toolCalls: 10,
             wallTimeSeconds: 60);
 
-        // Reservation for 11 steps (one over limit)
         var overReservation = new TestReservation(
             Steps: 11,
             Tokens: 100,
@@ -444,10 +488,8 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(10));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, overReservation);
 
-        // Assert - Just over limit should fail
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Steps");
@@ -457,13 +499,20 @@ public sealed class BudgetGuardTests
     // D. WallTime Specific Tests
     // =============================================================================
 
+    // Arrange - Budget with limited wall time
+    //
+    // Consume most wall time
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WallTime insufficiency is correctly detected.
     /// </summary>
     [Test]
     public async Task CanAffordReservation_WallTimeInsufficient_ReportsWallTime()
     {
-        // Arrange - Budget with limited wall time
         var budget = WorkflowBudget.Create(
             workflowId: "walltime-limited",
             steps: 100,
@@ -472,7 +521,6 @@ public sealed class BudgetGuardTests
             toolCalls: 100,
             wallTimeSeconds: 60);
 
-        // Consume most wall time
         var consumedBudget = budget.WithConsumption(ResourceType.WallTime, 55);
 
         var reservation = new TestReservation(
@@ -483,10 +531,8 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromSeconds(30));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(consumedBudget, reservation);
 
-        // Assert
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("WallTime");
@@ -496,13 +542,26 @@ public sealed class BudgetGuardTests
         await Assert.That(result.Reason!).DoesNotContain("ToolCalls");
     }
 
+    // Arrange - Budget with exactly 120 seconds (2 minutes) wall time
+    //
+    // Reservation for 2 minutes (should succeed - exactly at limit)
+    //
+    // Act
+    //
+    // Assert - 2 minutes = 120 seconds, should succeed
+    //
+    // Now test over limit - 2 minutes and 1 second
+    //
+    // Act
+    //
+    // Assert - 121 seconds should fail
+
     /// <summary>
     /// Verifies that WallTime TimeSpan conversion is accurate (uses TotalSeconds).
     /// </summary>
     [Test]
     public async Task CanAffordReservation_WallTimeTimeSpanConversion_IsAccurate()
     {
-        // Arrange - Budget with exactly 120 seconds (2 minutes) wall time
         var budget = WorkflowBudget.Create(
             workflowId: "walltime-conversion",
             steps: 100,
@@ -511,7 +570,6 @@ public sealed class BudgetGuardTests
             toolCalls: 100,
             wallTimeSeconds: 120);
 
-        // Reservation for 2 minutes (should succeed - exactly at limit)
         var exactReservation = new TestReservation(
             Steps: 1,
             Tokens: 100,
@@ -520,13 +578,10 @@ public sealed class BudgetGuardTests
             WallTime: TimeSpan.FromMinutes(2));
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, exactReservation);
 
-        // Assert - 2 minutes = 120 seconds, should succeed
         await Assert.That(result.CanContinue).IsTrue();
 
-        // Now test over limit - 2 minutes and 1 second
         var overReservation = new TestReservation(
             Steps: 1,
             Tokens: 100,
@@ -534,10 +589,8 @@ public sealed class BudgetGuardTests
             ToolCalls: 1,
             WallTime: TimeSpan.FromSeconds(121));
 
-        // Act
         var overResult = guard.CanAffordReservation(budget, overReservation);
 
-        // Assert - 121 seconds should fail
         await Assert.That(overResult.CanContinue).IsFalse();
         await Assert.That(overResult.Reason!).Contains("WallTime");
     }
@@ -546,23 +599,32 @@ public sealed class BudgetGuardTests
     // E. CanProceed Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that CanProceed returns success when budget is null.
     /// </summary>
     [Test]
     public async Task CanProceed_NullBudget_ReturnsSuccess()
     {
-        // Arrange
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanProceed(null);
 
-        // Assert
         await Assert.That(result.CanContinue).IsTrue();
         await Assert.That(result.HasWarning).IsFalse();
         await Assert.That(result.Reason).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that CanProceed returns success when resources are abundant.
@@ -570,7 +632,6 @@ public sealed class BudgetGuardTests
     [Test]
     public async Task CanProceed_AbundantResources_ReturnsSuccess()
     {
-        // Arrange
         var abundantBudget = Substitute.For<IResourceBudget>();
         abundantBudget.Scarcity.Returns(ScarcityLevel.Abundant);
 
@@ -585,14 +646,18 @@ public sealed class BudgetGuardTests
         };
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanProceed(budget);
 
-        // Assert
         await Assert.That(result.CanContinue).IsTrue();
         await Assert.That(result.HasWarning).IsFalse();
         await Assert.That(result.Reason).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that CanProceed returns warning when resources are scarce.
@@ -600,7 +665,6 @@ public sealed class BudgetGuardTests
     [Test]
     public async Task CanProceed_ScarceResources_ReturnsWarning()
     {
-        // Arrange
         var scarceBudget = Substitute.For<IResourceBudget>();
         scarceBudget.Scarcity.Returns(ScarcityLevel.Scarce);
 
@@ -615,15 +679,19 @@ public sealed class BudgetGuardTests
         };
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanProceed(budget);
 
-        // Assert
         await Assert.That(result.CanContinue).IsTrue();
         await Assert.That(result.HasWarning).IsTrue();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("running low");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that CanProceed returns blocked when resources are critical.
@@ -631,7 +699,6 @@ public sealed class BudgetGuardTests
     [Test]
     public async Task CanProceed_CriticalResources_ReturnsBlocked()
     {
-        // Arrange
         var criticalBudget = Substitute.For<IResourceBudget>();
         criticalBudget.Scarcity.Returns(ScarcityLevel.Critical);
 
@@ -646,15 +713,19 @@ public sealed class BudgetGuardTests
         };
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanProceed(budget);
 
-        // Assert
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.HasWarning).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Critical");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that CanProceed returns success when budget has empty resources.
@@ -662,7 +733,6 @@ public sealed class BudgetGuardTests
     [Test]
     public async Task CanProceed_EmptyResources_ReturnsSuccess()
     {
-        // Arrange
         var budget = new WorkflowBudget
         {
             BudgetId = "empty-budget",
@@ -671,10 +741,8 @@ public sealed class BudgetGuardTests
         };
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanProceed(budget);
 
-        // Assert
         await Assert.That(result.CanContinue).IsTrue();
         await Assert.That(result.HasWarning).IsFalse();
         await Assert.That(result.Reason).IsNull();
