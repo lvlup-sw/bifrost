@@ -79,6 +79,7 @@ internal sealed partial class LocalPool
 
     // All access to ordinary pool state goes through this scope. A caller that acquires
     // the pool gate closes the current grant window before observing any pending counts.
+    // Rotate back to the key where the next ticket would have started.
     private PoolScope EnterPool()
     {
         this.gate.Enter();
@@ -150,7 +151,6 @@ internal sealed partial class LocalPool
                     this.blocked -= totalClaims;
                 }
 
-                // Rebuild the rotation from the key the next ticket would have started on.
                 int next = (int)((ulong)Volatile.Read(ref window.NextTurn) % (uint)keyCount);
                 tenant.ReadyKeys.Clear();
                 for (int step = 0; step < keyCount; step++)
@@ -182,6 +182,9 @@ internal sealed partial class LocalPool
         }
     }
 
+    // In a multi-key window, the sole tenant owns every slot and the total fits under one key's cap.
+    // A key blocked only by that cap joins after the ready keys, where releasing its slot would place it.
+    // Any other pending key outside the rotation keeps the window closed.
     private void PublishWorkerGrants(WorkerReuse reuse)
     {
         if (this.stopped || this.active == 0 || this.active > this.concurrencyTarget ||
@@ -221,10 +224,6 @@ internal sealed partial class LocalPool
         int multiKeyLimit = limits.FairnessKey?.Concurrency ?? perTenantConcurrency;
         if (this.active > multiKeyLimit || (tenant.Active < perTenantConcurrency && this.active >= multiKeyLimit)) return;
 
-        // The sole tenant owns every active slot and active <= multiKeyLimit, so a reused slot that moves to
-        // any key keeps that key within its cap. A key held out of the rotation only by that cap may join
-        // the window after the ready keys, where releasing its slot would have placed it. Any other key
-        // with pending work outside the rotation keeps the window closed.
         List<KeyQueue>? capped = null;
         foreach (var candidate in tenant.Keys.Values)
         {
@@ -319,7 +318,8 @@ internal sealed partial class LocalPool
     }
 
     // The worker's full fence pairs with the writer's exchange of Window. Either the worker sees the
-    // closure or the writer waits for its flag.
+    // closure or the writer waits for its flag. Each ticket selects the starting key in a multi-key
+    // rotation. Exhausted keys pass the turn on so uneven key depths can drain without the gate.
     private QueuedAttempt? TryReuseSlot(WorkerGrant worker)
     {
         var reuse = this.workerReuse!;
@@ -342,8 +342,6 @@ internal sealed partial class LocalPool
             }
             else
             {
-                // The ticket picks the rotation's starting key. A spent key passes the turn to the next,
-                // so keys with uneven depths drain completely without the gate.
                 var lanes = window.Lanes!;
                 var grants = window.Grants!;
                 int count = lanes.Length;
