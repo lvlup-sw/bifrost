@@ -531,9 +531,10 @@ public static partial class JobHttpEndpoints
             }
         }
 
+        int maxRentBytes = (int)Math.Min((long)maxBytes + 1L, Array.MaxLength);
         int initialRent = request.ContentLength is { } knownLength
-            ? (int)Math.Clamp(knownLength + 1, 256, maxBytes + 1L)
-            : Math.Min(maxBytes + 1, DefaultPooledChunkBytes);
+            ? (int)Math.Clamp(knownLength + 1L, 256L, maxRentBytes)
+            : Math.Min(maxRentBytes, DefaultPooledChunkBytes);
 
         byte[] buffer = ArrayPool<byte>.Shared.Rent(initialRent);
         int total = 0;
@@ -541,7 +542,7 @@ public static partial class JobHttpEndpoints
         {
             while (true)
             {
-                int limitCapacity = Math.Min(buffer.Length, maxBytes + 1);
+                int limitCapacity = Math.Min(buffer.Length, maxRentBytes);
                 int space = limitCapacity - total;
                 if (space == 0)
                 {
@@ -551,12 +552,32 @@ public static partial class JobHttpEndpoints
                         return PooledRequestBody.TooLarge;
                     }
 
-                    int nextSize = (int)Math.Min(Math.Max((long)buffer.Length * 2, DefaultPooledChunkBytes), maxBytes + 1L);
+                    if (buffer.Length >= maxRentBytes)
+                    {
+                        byte[] probe = ArrayPool<byte>.Shared.Rent(1);
+                        try
+                        {
+                            int extra = await request.Body.ReadAsync(probe.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
+                            if (extra == 0)
+                            {
+                                break;
+                            }
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(probe, clearArray: true);
+                        }
+
+                        ClearAndReturn(buffer, total);
+                        return PooledRequestBody.TooLarge;
+                    }
+
+                    int nextSize = (int)Math.Min(Math.Max((long)buffer.Length * 2L, DefaultPooledChunkBytes), maxRentBytes);
                     byte[] grown = ArrayPool<byte>.Shared.Rent(nextSize);
                     buffer.AsSpan(0, total).CopyTo(grown);
                     ClearAndReturn(buffer, total);
                     buffer = grown;
-                    limitCapacity = Math.Min(buffer.Length, maxBytes + 1);
+                    limitCapacity = Math.Min(buffer.Length, maxRentBytes);
                     space = limitCapacity - total;
                 }
 

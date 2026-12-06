@@ -118,4 +118,88 @@ public sealed class ScheduleCalculatorAndJournalParityTests
         var allDiscovered = await journal.DiscoverAsync("svc", "tenant-a", null, null, 10);
         await Assert.That(allDiscovered.Count).IsEqualTo(2);
     }
+
+    [Test]
+    public async Task MonthRelativeWeekdayCrons_DoNotUseSevenDayFastForward_AndMatchExactCronosOccurrences()
+    {
+        var secondMondaySchedule = new WorkflowSchedule(
+            new ScheduleScope("svc", "tenant", "second-monday"),
+            new ScheduleDefinition("second-monday", 1, JobKey, CadenceDefinition.CronExpression("0 9 * * 1#2"), "UTC", MissedOccurrencePolicy.Coalesce, null, Binding),
+            Digest,
+            Anchor,
+            TimeSpan.Zero,
+            TimeSpan.FromMinutes(10));
+
+        var secondMondayInitial = ScheduleOccurrenceCalculator.Initialize(secondMondaySchedule);
+        var reconcileAt = Anchor.AddDays(180);
+        var secondMondayPlan = ScheduleOccurrenceCalculator.Reconcile(secondMondayInitial, reconcileAt);
+
+        await Assert.That(secondMondayPlan.NewlyMissed).IsEqualTo(6L);
+        await Assert.That(secondMondayPlan.Occurrences.Length).IsEqualTo(1);
+        await Assert.That(secondMondayPlan.Occurrences[0].NominalAt).IsEqualTo(new DateTimeOffset(2026, 6, 8, 9, 0, 0, TimeSpan.Zero));
+        await Assert.That(secondMondayPlan.State.NextAt).IsEqualTo(new DateTimeOffset(2026, 7, 13, 9, 0, 0, TimeSpan.Zero));
+
+        var lastFridaySchedule = new WorkflowSchedule(
+            new ScheduleScope("svc", "tenant", "last-friday"),
+            new ScheduleDefinition("last-friday", 1, JobKey, CadenceDefinition.CronExpression("0 9 * * 5L"), "UTC", MissedOccurrencePolicy.Coalesce, null, Binding),
+            Digest,
+            Anchor,
+            TimeSpan.Zero,
+            TimeSpan.FromMinutes(10));
+
+        var lastFridayInitial = ScheduleOccurrenceCalculator.Initialize(lastFridaySchedule);
+        var lastFridayPlan = ScheduleOccurrenceCalculator.Reconcile(lastFridayInitial, reconcileAt);
+
+        await Assert.That(lastFridayPlan.NewlyMissed).IsEqualTo(6L);
+        await Assert.That(lastFridayPlan.Occurrences.Length).IsEqualTo(1);
+        await Assert.That(lastFridayPlan.Occurrences[0].NominalAt).IsEqualTo(new DateTimeOffset(2026, 6, 26, 9, 0, 0, TimeSpan.Zero));
+        await Assert.That(lastFridayPlan.State.NextAt).IsEqualTo(new DateTimeOffset(2026, 7, 31, 9, 0, 0, TimeSpan.Zero));
+    }
+
+    [Test]
+    public async Task UnalignedScheduleStateNextAt_SnapsToExactCronGridWithoutDriftOrDoubleCount()
+    {
+        var janFirst = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var everyMinuteSchedule = new WorkflowSchedule(
+            new ScheduleScope("svc", "tenant", "unaligned-minute"),
+            new ScheduleDefinition("unaligned-minute", 1, JobKey, CadenceDefinition.CronExpression("* * * * *"), "UTC", MissedOccurrencePolicy.Coalesce, null, Binding),
+            Digest,
+            janFirst,
+            TimeSpan.Zero,
+            TimeSpan.FromMinutes(10));
+
+        var unalignedMinuteState = ScheduleOccurrenceCalculator.Initialize(everyMinuteSchedule) with
+        {
+            NextAt = new DateTimeOffset(2026, 1, 1, 0, 0, 30, TimeSpan.Zero),
+        };
+        var minutePlan = ScheduleOccurrenceCalculator.Reconcile(
+            unalignedMinuteState,
+            new DateTimeOffset(2026, 1, 1, 0, 10, 15, TimeSpan.Zero));
+
+        await Assert.That(minutePlan.NewlyMissed).IsEqualTo(11L);
+        await Assert.That(minutePlan.Occurrences.Length).IsEqualTo(1);
+        await Assert.That(minutePlan.Occurrences[0].NominalAt).IsEqualTo(new DateTimeOffset(2026, 1, 1, 0, 10, 0, TimeSpan.Zero));
+        await Assert.That(minutePlan.State.NextAt).IsEqualTo(new DateTimeOffset(2026, 1, 1, 0, 11, 0, TimeSpan.Zero));
+
+        var dailySchedule = new WorkflowSchedule(
+            new ScheduleScope("svc", "tenant", "unaligned-daily"),
+            new ScheduleDefinition("unaligned-daily", 1, JobKey, CadenceDefinition.CronExpression("0 9 * * *"), "UTC", MissedOccurrencePolicy.Coalesce, null, Binding),
+            Digest,
+            janFirst,
+            TimeSpan.Zero,
+            TimeSpan.FromMinutes(10));
+
+        var unalignedDailyState = ScheduleOccurrenceCalculator.Initialize(dailySchedule) with
+        {
+            NextAt = new DateTimeOffset(2026, 1, 1, 8, 0, 0, TimeSpan.Zero),
+        };
+        var dailyPlan = ScheduleOccurrenceCalculator.Reconcile(
+            unalignedDailyState,
+            new DateTimeOffset(2026, 1, 10, 10, 0, 0, TimeSpan.Zero));
+
+        await Assert.That(dailyPlan.NewlyMissed).IsEqualTo(11L);
+        await Assert.That(dailyPlan.Occurrences.Length).IsEqualTo(1);
+        await Assert.That(dailyPlan.Occurrences[0].NominalAt).IsEqualTo(new DateTimeOffset(2026, 1, 10, 9, 0, 0, TimeSpan.Zero));
+        await Assert.That(dailyPlan.State.NextAt).IsEqualTo(new DateTimeOffset(2026, 1, 11, 9, 0, 0, TimeSpan.Zero));
+    }
 }

@@ -109,6 +109,57 @@ public sealed partial class JobHttpIngressPooledBodyAndClaimsParityTests
     }
 
     [Test]
+    public async Task PooledRequestReader_MaxBodyBytesIntMaxValue_DoesNotOverflowOnChunkedOrSizedRequests()
+    {
+        var store = new EchoAdmissionStore(BaseInstant);
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Services.AddSingleton<IJobAdmissionStore>(store);
+        builder.Services.AddBifrostJobHttp();
+        builder.Services.AddBifrostHttpJob(
+            TestJob,
+            "ingress.import.v1",
+            IngressTestJsonContext.Default.ImportEnvelope,
+            static (_, _) => true);
+
+        await using var app = builder.Build();
+        app.MapBifrostJobHttp(maxBodyBytes: int.MaxValue);
+        var dataSource = ((IEndpointRouteBuilder)app).DataSources.Single();
+        var submitEndpoint = dataSource.Endpoints.OfType<RouteEndpoint>()
+            .Single(e => e.RoutePattern.RawText == "/bifrost/v1/jobs");
+
+        var validRequest = new JobRequestV1(
+            1,
+            TestJob,
+            "tenant-1",
+            "inv-intmax",
+            "op-intmax",
+            1,
+            "ingress.import.v1",
+            JsonSerializer.SerializeToElement(new ImportEnvelope("int-max-ok"), IngressTestJsonContext.Default.ImportEnvelope),
+            BaseInstant.AddMinutes(5));
+        byte[] validBytes = WireJson.Serialize(validRequest);
+        var principal = CreatePrincipal("tenant-1", "actor-1");
+
+        int chunkedStatus = await SendRawAsync(
+            submitEndpoint,
+            app.Services,
+            principal,
+            "op-intmax",
+            new DripStream(validBytes, maxReadSize: 64),
+            contentLength: null);
+        await Assert.That(chunkedStatus).IsEqualTo(StatusCodes.Status202Accepted);
+
+        int sizedStatus = await SendRawAsync(
+            submitEndpoint,
+            app.Services,
+            principal,
+            "op-intmax",
+            new DripStream(validBytes, maxReadSize: 64),
+            contentLength: validBytes.Length);
+        await Assert.That(sizedStatus).IsEqualTo(StatusCodes.Status202Accepted);
+    }
+
+    [Test]
     public async Task ClaimsResolver_PreservesStrictSingleIdentityAndDuplicateClaimRejection()
     {
         var resolver = new JobHttpClaimsResolver();

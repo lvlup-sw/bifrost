@@ -626,7 +626,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
 
             while (reader.Read())
             {
-                if (reader.TokenType == JsonTokenType.StartObject && reader.CurrentDepth > 1)
+                if (reader.TokenType == JsonTokenType.StartObject && reader.CurrentDepth > 0)
                 {
                     return false;
                 }

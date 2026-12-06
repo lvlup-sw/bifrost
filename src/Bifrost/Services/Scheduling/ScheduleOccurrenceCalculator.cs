@@ -258,7 +258,16 @@ public static class ScheduleOccurrenceCalculator
         ref long lateCount,
         ref int scanned)
     {
-        var firstLate = next!.Value;
+        var initialLate = next!.Value;
+        latestLate = initialLate;
+        lateCount++;
+        scanned++;
+        next = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, initialLate, preserveCronosTransitions: schedule.PortableCronTransitions);
+        if (next is not { } firstLate || firstLate >= lateBefore || scanned >= ScanLimit)
+        {
+            return;
+        }
+
         if (period.Ticks == TimeSpan.TicksPerMinute)
         {
             long steps = ((lateBefore - firstLate).Ticks - 1) / TimeSpan.TicksPerMinute;
@@ -689,13 +698,28 @@ public static class ScheduleOccurrenceCalculator
                     ? (minStar ? TimeSpan.FromMinutes(1) : TimeSpan.FromHours(1))
                     : TimeSpan.FromDays(1);
             }
-            else
+            else if (!HasMonthRelativeDowModifier(expression, f4Start, f4Len))
             {
                 utcPeriod = TimeSpan.FromDays(7);
             }
         }
 
         return true;
+    }
+
+    private static bool HasMonthRelativeDowModifier(string expression, int start, int length)
+    {
+        int end = start + length;
+        for (int i = start; i < end; i++)
+        {
+            char c = expression[i];
+            if (c is '#' or 'L' or 'l')
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsValidRegistration(RegisteredCadence registration)

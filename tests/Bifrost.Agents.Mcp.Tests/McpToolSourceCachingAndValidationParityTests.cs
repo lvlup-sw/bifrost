@@ -110,6 +110,22 @@ public sealed class McpToolSourceCachingAndValidationParityTests
         await Assert.That(observedQueryArg).IsEqualTo("raft-quorum");
         await Assert.That(callOutput.GetProperty("value").GetString()).IsEqualTo("ok");
 
+        rawResponseJson = "{\"value\":\"parent\",\"child\":{\"value\":\"nested\"}}";
+        var nestedSharedWithRoot = (JsonElement)(await updatedTools[0].InvokeAsync(new AIFunctionArguments()))!;
+        await Assert.That(nestedSharedWithRoot.GetProperty("child").GetProperty("value").GetString()).IsEqualTo("nested");
+
+        rawResponseJson = "{\"value\":\"siblings\",\"a\":{\"id\":1},\"b\":{\"id\":2}}";
+        var siblingNested = (JsonElement)(await updatedTools[0].InvokeAsync(new AIFunctionArguments()))!;
+        await Assert.That(siblingNested.GetProperty("b").GetProperty("id").GetInt32()).IsEqualTo(2);
+
+        rawResponseJson = "{\"value\":\"array-items\",\"items\":[{\"id\":1},{\"id\":2}]}";
+        var arrayNested = (JsonElement)(await updatedTools[0].InvokeAsync(new AIFunctionArguments()))!;
+        await Assert.That(arrayNested.GetProperty("items").GetArrayLength()).IsEqualTo(2);
+
+        rawResponseJson = "{\"value\":\"bad-array\",\"items\":[{\"id\":1,\"id\":2}]}";
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => updatedTools[0].InvokeAsync(new AIFunctionArguments()).AsTask());
+
         rawResponseJson = "{\"value\":\"first\",\"value\":\"duplicate\"}";
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => updatedTools[0].InvokeAsync(new AIFunctionArguments()).AsTask());
