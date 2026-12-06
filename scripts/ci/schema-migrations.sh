@@ -167,16 +167,18 @@ sql "$candidate_db" <<'SQL'
 SET search_path TO strategos_allocation;
 INSERT INTO generation VALUES ('t1','upgrade',1),('t2','upgrade',1);
 INSERT INTO pool(pool,workflow_capacity,workflow_tenant_capacity,fairness_pending,fairness_concurrency)
-VALUES ('p1',64,16,8,4),('p2',64,16,8,4);
+VALUES ('p1',64,16,8,4),('p2',64,16,8,4),('fifo',64,16,8,4);
+UPDATE pool SET virtual_policy='' WHERE pool='p2';
+UPDATE pool SET virtual_policy='fifo:1' WHERE pool='fifo';
 INSERT INTO intent(tenant,invocation_id,scope,generation,pool,operation_key,request_fingerprint,payload,deadline,fairness_key)
 SELECT tenant,gen_random_uuid(),'upgrade',1,pool,key || suffix,decode(repeat('ab',32),'hex'),'',now()+interval '1 hour',key
-FROM (VALUES ('t1','p1','hot'),('t1','p1','cold'),('t2','p1','hot'),('t1','p2','hot')) AS groups(tenant,pool,key)
+FROM (VALUES ('t1','p1','hot'),('t1','p1','cold'),('t2','p1','hot'),('t1','p2','hot'),('t1','fifo','hot')) AS groups(tenant,pool,key)
 CROSS JOIN (VALUES ('first'),('sibling'),('late')) AS ops(suffix);
 INSERT INTO workflow_pending(tenant,invocation_id,pool,priority)
 SELECT tenant,invocation_id,pool,0 FROM intent WHERE scope='upgrade' AND operation_key NOT LIKE '%late';
 WITH turns AS MATERIALIZED (
     SELECT groups.*, nextval(pg_get_serial_sequence('workflow_pending','position')) AS turn
-    FROM (SELECT DISTINCT pool,tenant,fairness_key FROM intent WHERE scope='upgrade' AND fairness_key='hot') AS groups
+    FROM (SELECT DISTINCT pool,tenant,fairness_key FROM intent WHERE scope='upgrade' AND fairness_key='hot' AND pool<>'fifo') AS groups
 )
 UPDATE workflow_pending p SET key_turn=t.turn FROM intent i JOIN turns t USING(pool,tenant,fairness_key)
 WHERE p.tenant=i.tenant AND p.invocation_id=i.invocation_id;
@@ -192,6 +194,7 @@ v19_scores=$(sql "$candidate_db" -c '
     LEFT JOIN strategos_allocation.workflow_key_turn t ON (t.pool,t.tenant,t.fairness_key)=(p.pool,p.tenant,i.fairness_key)
     ORDER BY p.position')
 [[ "$v18_scores" == "$v19_scores" ]]
+[[ $(sql "$candidate_db" -c "SELECT count(*) FROM strategos_allocation.workflow_key_turn WHERE pool='fifo'") == 0 ]]
 # An old writer cannot silently create a reservation without v19 turn accounting.
 sql "$candidate_db" <<'SQL'
 DO $$
