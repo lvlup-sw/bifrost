@@ -1748,9 +1748,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         node switch
         {
             ClassDeclarationSyntax { BaseList.Types.Count: > 0 } => true,
-            ObjectCreationExpressionSyntax objCreation =>
-                CouldBeActionDescriptorTypeSyntax(objCreation.Type)
-                && HasWorkflowBindingInitializer(objCreation.Initializer),
             BaseObjectCreationExpressionSyntax creation =>
                 HasWorkflowBindingInitializer(creation.Initializer),
             WithExpressionSyntax withExpr =>
@@ -1760,7 +1757,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         };
 
     private static bool IsBoundToWorkflowInvocation(InvocationExpressionSyntax invocation) =>
-        invocation.Expression switch
+        SyntaxHelper.StripTransparent(invocation.Expression) switch
         {
             MemberAccessExpressionSyntax memberAccess =>
                 string.Equals(memberAccess.Name.Identifier.ValueText, "BoundToWorkflow", StringComparison.Ordinal),
@@ -1769,19 +1766,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             SimpleNameSyntax simpleName =>
                 string.Equals(simpleName.Identifier.ValueText, "BoundToWorkflow", StringComparison.Ordinal),
             _ => false,
-        };
-
-    private static bool CouldBeActionDescriptorTypeSyntax(TypeSyntax typeSyntax) =>
-        typeSyntax switch
-        {
-            PredefinedTypeSyntax or ArrayTypeSyntax or PointerTypeSyntax or TupleTypeSyntax or NullableTypeSyntax => false,
-            QualifiedNameSyntax qualified =>
-                string.Equals(qualified.Right.Identifier.ValueText, "ActionDescriptor", StringComparison.Ordinal),
-            AliasQualifiedNameSyntax aliasQualified =>
-                string.Equals(aliasQualified.Name.Identifier.ValueText, "ActionDescriptor", StringComparison.Ordinal),
-            GenericNameSyntax => false,
-            IdentifierNameSyntax => true,
-            _ => true,
         };
 
     private static bool HasWorkflowBindingInitializer(InitializerExpressionSyntax? initializer)
@@ -2172,6 +2156,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 var hash = StringComparer.Ordinal.GetHashCode(Path);
                 hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(Text);
                 hash = (hash * 31) + (int)Failure;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(Detail);
                 return hash;
             }
         }

@@ -30,7 +30,16 @@ public sealed class TransitionAndPreflightRegressionTests
         var header = new RoleManifestHeader(1, 1, ServiceRole.Coordinator, "billing", new string('a', 64), [], []);
 
         var singleManifest = new CoordinatorManifest(header, [workflow], [], []);
+        Assert.Throws<ArgumentNullException>(() => RoleArtifacts.TransitionsFor(null!, key));
+        Assert.Throws<ArgumentNullException>(() => RoleArtifacts.TransitionsFor(singleManifest, null!));
         Assert.Throws<InvalidOperationException>(() => RoleArtifacts.TransitionsFor(singleManifest, otherKey));
+
+        var defaultWorkflowsManifest = new CoordinatorManifest(header, default, [], []);
+        Assert.Throws<InvalidOperationException>(() => RoleArtifacts.TransitionsFor(defaultWorkflowsManifest, key));
+
+        var nullEntryWorkflow = new WorkflowDefinition(key, "urn:test:state:v1", null, [endNode]);
+        var nullEntryManifest = new CoordinatorManifest(header, [nullEntryWorkflow], [], []);
+        Assert.Throws<InvalidOperationException>(() => RoleArtifacts.TransitionsFor(nullEntryManifest, key));
 
         var duplicateManifest = new CoordinatorManifest(header, [workflow, workflow], [], []);
         Assert.Throws<InvalidOperationException>(() => RoleArtifacts.TransitionsFor(duplicateManifest, key));
@@ -40,8 +49,8 @@ public sealed class TransitionAndPreflightRegressionTests
     }
 
     /// <summary>
-    /// Verifies that <see cref="WorkflowTransitionTable.SelectLoop"/> enforces single-match invariants on
-    /// <see cref="EdgeKind.Iterate"/> and <see cref="EdgeKind.Exit"/> edges.
+    /// Verifies that <see cref="WorkflowTransitionTable.SelectLoop"/> and <see cref="WorkflowTransitionTable.SelectBranch"/>
+    /// enforce single-match and non-null guard invariants on malformed unvalidated manifests.
     /// </summary>
     /// <returns>A task that completes after assertions run.</returns>
     [Test]
@@ -54,9 +63,9 @@ public sealed class TransitionAndPreflightRegressionTests
         var doneNode = new NodeDefinition("done", NodeKind.End, []);
         var header = new RoleManifestHeader(1, 1, ServiceRole.Coordinator, "billing", new string('b', 64), [], []);
 
-        WorkflowTransitionTable CreateLoopTable(ImmutableArray<EdgeDefinition> edges)
+        WorkflowTransitionTable CreateLoopTable(ImmutableArray<EdgeDefinition> edges, int? maxIterations = 3)
         {
-            var loopNode = new NodeDefinition("loop", NodeKind.Loop, edges, MaxIterations: 3);
+            var loopNode = new NodeDefinition("loop", NodeKind.Loop, edges, MaxIterations: maxIterations);
             var wf = new WorkflowDefinition(wfKey, "urn:test:state:v1", "loop", [loopNode, doneNode]);
             var manifest = new CoordinatorManifest(header, [wf], [], []);
             return RoleArtifacts.TransitionsFor(manifest, wfKey);
@@ -69,10 +78,33 @@ public sealed class TransitionAndPreflightRegressionTests
         Assert.Throws<InvalidOperationException>(() => duplicateIterate.SelectLoop("loop", 0, _ => true));
 
         var missingExit = CreateLoopTable([iterateEdge]);
+        Assert.Throws<InvalidOperationException>(() => missingExit.SelectLoop("loop", 0, _ => true));
         Assert.Throws<InvalidOperationException>(() => missingExit.SelectLoop("loop", 3, _ => true));
 
         var duplicateExit = CreateLoopTable([iterateEdge, exitEdge, exitEdge]);
+        Assert.Throws<InvalidOperationException>(() => duplicateExit.SelectLoop("loop", 0, _ => true));
         Assert.Throws<InvalidOperationException>(() => duplicateExit.SelectLoop("loop", 3, _ => true));
+
+        var nullGuardIterate = CreateLoopTable([new EdgeDefinition(EdgeKind.Iterate, "iter", "loop", Function: null), exitEdge]);
+        Assert.Throws<InvalidOperationException>(() => nullGuardIterate.SelectLoop("loop", 0, _ => true));
+
+        var zeroBudgetLoop = CreateLoopTable([iterateEdge, exitEdge], maxIterations: 0);
+        Assert.Throws<InvalidOperationException>(() => zeroBudgetLoop.SelectLoop("loop", 0, _ => true));
+
+        var nullGuardBranchNode = new NodeDefinition(
+            "branch",
+            NodeKind.Branch,
+            [
+                new EdgeDefinition(EdgeKind.Case, "case0", "done", Function: null),
+                new EdgeDefinition(EdgeKind.Otherwise, "default", "done"),
+            ]);
+        var branchManifest = new CoordinatorManifest(
+            header,
+            [new WorkflowDefinition(wfKey, "urn:test:state:v1", "branch", [nullGuardBranchNode, doneNode])],
+            [],
+            []);
+        var branchTable = RoleArtifacts.TransitionsFor(branchManifest, wfKey);
+        Assert.Throws<InvalidOperationException>(() => branchTable.SelectBranch("branch", _ => true));
 
         var valid = CreateLoopTable([iterateEdge, exitEdge]);
         await Assert.That(valid.SelectLoop("loop", 0, _ => true).Kind).IsEqualTo(EdgeKind.Iterate);

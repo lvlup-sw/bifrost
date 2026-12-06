@@ -258,6 +258,8 @@ internal readonly struct EquatableLocation : IEquatable<EquatableLocation>
         TextSpan sourceSpan,
         LinePositionSpan lineSpan)
     {
+        SyntaxTree? ordinalFallback = null;
+        SyntaxTree? lineSpanMatch = null;
         SyntaxTree? pathAndSpanFallback = null;
         var index = 0;
         foreach (var tree in compilation.SyntaxTrees)
@@ -265,26 +267,29 @@ internal readonly struct EquatableLocation : IEquatable<EquatableLocation>
             var samePath = string.Equals(tree.FilePath ?? string.Empty, filePath, StringComparison.Ordinal);
             if (samePath && sourceSpan.End <= tree.Length)
             {
+                var matchesLineSpan = tree.GetLineSpan(sourceSpan).Span == lineSpan;
                 if (index == treeOrdinal)
                 {
-                    return tree;
+                    if (matchesLineSpan)
+                    {
+                        return tree;
+                    }
+
+                    ordinalFallback = tree;
                 }
 
-                if (pathAndSpanFallback is null)
+                if (matchesLineSpan && lineSpanMatch is null)
                 {
-                    pathAndSpanFallback = tree;
+                    lineSpanMatch = tree;
                 }
 
-                if (tree.GetLineSpan(sourceSpan).Span == lineSpan)
-                {
-                    pathAndSpanFallback = tree;
-                }
+                pathAndSpanFallback ??= tree;
             }
 
             index++;
         }
 
-        return pathAndSpanFallback;
+        return lineSpanMatch ?? ordinalFallback ?? pathAndSpanFallback;
     }
 }
 

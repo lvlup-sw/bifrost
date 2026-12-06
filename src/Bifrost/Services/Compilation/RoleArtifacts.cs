@@ -26,7 +26,7 @@ public static class RoleArtifacts
 
     private static readonly Comparison<LogicalResource> CompareLogicalResources = static (left, right) =>
     {
-        var cmp = left.Kind.CompareTo(right.Kind);
+        var cmp = ((int)left.Kind).CompareTo((int)right.Kind);
         return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(left.Name, right.Name);
     };
 
@@ -82,13 +82,15 @@ public static class RoleArtifacts
     {
         PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
         var namedBindings = EnsureSortedUniqueBindings(manifest.Bindings);
-        var schemas = GraphValidator.CreateStringHashSet(manifest.Workflows.Length + (manifest.Jobs.Length * 2) + (namedBindings.Length * 2));
-        foreach (var workflow in manifest.Workflows)
+        var workflows = manifest.Workflows.IsDefault ? [] : manifest.Workflows;
+        var jobs = manifest.Jobs.IsDefault ? [] : manifest.Jobs;
+        var schemas = GraphValidator.CreateStringHashSet(workflows.Length + (jobs.Length * 2) + (namedBindings.Length * 2));
+        foreach (var workflow in workflows)
         {
             schemas.Add(workflow.StateSchema);
         }
 
-        foreach (var job in manifest.Jobs)
+        foreach (var job in jobs)
         {
             schemas.Add(job.InputSchema);
             schemas.Add(job.ResultSchema);
@@ -103,26 +105,29 @@ public static class RoleArtifacts
     {
         PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
         var namedBindings = EnsureSortedUniqueBindings(manifest.Bindings);
-        var schemas = GraphValidator.CreateStringHashSet(manifest.Jobs.Length + (namedBindings.Length * 2));
-        foreach (var job in manifest.Jobs)
+        var pools = manifest.Pools.IsDefault ? [] : manifest.Pools;
+        var schedules = manifest.Schedules.IsDefault ? [] : manifest.Schedules;
+        var jobs = manifest.Jobs.IsDefault ? [] : manifest.Jobs;
+        var schemas = GraphValidator.CreateStringHashSet(jobs.Length + (namedBindings.Length * 2));
+        foreach (var job in jobs)
         {
             schemas.Add(job.InputSchema);
         }
 
         AddBindingSchemas(schemas, namedBindings);
 
-        var resourceSet = GraphValidator.CreateHashSet<LogicalResource>(manifest.Pools.Length + manifest.Schedules.Length + manifest.Jobs.Length);
-        foreach (var pool in manifest.Pools)
+        var resourceSet = GraphValidator.CreateHashSet<LogicalResource>(pools.Length + schedules.Length + jobs.Length);
+        foreach (var pool in pools)
         {
             resourceSet.Add(new LogicalResource(LogicalResourceKind.Pool, pool.Key));
         }
 
-        foreach (var schedule in manifest.Schedules)
+        foreach (var schedule in schedules)
         {
             resourceSet.Add(new LogicalResource(LogicalResourceKind.Schedule, schedule.Key));
         }
 
-        foreach (var job in manifest.Jobs)
+        foreach (var job in jobs)
         {
             if (job.Dependency is { } dependency)
             {
@@ -150,9 +155,10 @@ public static class RoleArtifacts
     public static RoleRequirements Requirements(WorkerManifest manifest)
     {
         PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
-        var bindingMap = new Dictionary<string, BindingReference>(manifest.Jobs.Length, StringComparer.Ordinal);
-        var schemas = GraphValidator.CreateStringHashSet(manifest.Jobs.Length * 2);
-        foreach (var job in manifest.Jobs)
+        var jobs = manifest.Jobs.IsDefault ? [] : manifest.Jobs;
+        var bindingMap = new Dictionary<string, BindingReference>(jobs.Length, StringComparer.Ordinal);
+        var schemas = GraphValidator.CreateStringHashSet(jobs.Length * 2);
+        foreach (var job in jobs)
         {
             schemas.Add(job.InputSchema);
             schemas.Add(job.ResultSchema);
@@ -197,9 +203,20 @@ public static class RoleArtifacts
     public static WorkflowTransitionTable TransitionsFor(CoordinatorManifest manifest, VersionedKey workflow)
     {
         PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
+        PortablePlatform.ThrowIfNull(workflow, nameof(workflow));
+        if (manifest.Workflows.IsDefault)
+        {
+            throw new InvalidOperationException("The coordinator manifest workflows collection is uninitialized.");
+        }
+
         WorkflowDefinition? matched = null;
         foreach (var definition in manifest.Workflows)
         {
+            if (definition is null)
+            {
+                throw new InvalidOperationException("The coordinator manifest contains a null workflow definition.");
+            }
+
             if (definition.Key == workflow)
             {
                 if (matched is not null)
@@ -513,6 +530,30 @@ public static class RoleArtifacts
         return GraphValidator.WrapImmutable(array);
     }
 
+    private static ImmutableArray<string> EnsureSortedUniqueStrings(ImmutableArray<string> values)
+    {
+        if (values.IsDefault || values.IsEmpty)
+        {
+            return [];
+        }
+
+        for (var i = 1; i < values.Length; i++)
+        {
+            if (StringComparer.Ordinal.Compare(values[i - 1], values[i]) >= 0)
+            {
+                var set = GraphValidator.CreateStringHashSet(values.Length);
+                foreach (var item in values)
+                {
+                    set.Add(item);
+                }
+
+                return ToSortedImmutableStrings(set);
+            }
+        }
+
+        return values;
+    }
+
     private static RoleManifestHeader Header(ServiceDefinition graph, string digest, ServiceRole role)
     {
         RoleContractDefinition? contract = null;
@@ -529,11 +570,11 @@ public static class RoleArtifacts
         ImmutableArray<string> capabilities;
         if (contract is null || contract.RequiredCapabilities.IsDefaultOrEmpty)
         {
-            capabilities = graph.RequiredCapabilities;
+            capabilities = EnsureSortedUniqueStrings(graph.RequiredCapabilities);
         }
         else if (graph.RequiredCapabilities.IsDefaultOrEmpty)
         {
-            capabilities = contract.RequiredCapabilities;
+            capabilities = EnsureSortedUniqueStrings(contract.RequiredCapabilities);
         }
         else
         {

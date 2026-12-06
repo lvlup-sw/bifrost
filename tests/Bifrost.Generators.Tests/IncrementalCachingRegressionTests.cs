@@ -201,15 +201,34 @@ public sealed class IncrementalCachingRegressionTests
         driver = driver.RunGenerators(compilation3);
         var diag3 = driver.GetRunResult().Diagnostics.Single(d => d.Id == "AGWF001");
         await Assert.That(ReferenceEquals(diag3.Location.SourceTree, tree3)).IsTrue();
+
+        var unpathedPrepended = CSharpSyntaxTree.ParseText("namespace TestIncremental; public static class Prepended { }\n");
+        var unpathedBad = CSharpSyntaxTree.ParseText(initial);
+        var unpathedInitial = CSharpCompilation.Create(
+            "UnpathedOrdinalShiftAssembly",
+            [unpathedBad],
+            LoadManagedReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        GeneratorDriver unpathedDriver = CSharpGeneratorDriver.Create([new WorkflowIncrementalGenerator().AsSourceGenerator()]);
+        unpathedDriver = unpathedDriver.RunGenerators(unpathedInitial);
+        var unpathedShifted = CSharpCompilation.Create(
+            "UnpathedOrdinalShiftAssembly",
+            [unpathedPrepended, unpathedBad],
+            LoadManagedReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        unpathedDriver = unpathedDriver.RunGenerators(unpathedShifted);
+        var unpathedDiag = unpathedDriver.GetRunResult().Diagnostics.Single(d => d.Id == "AGWF001");
+        await Assert.That(ReferenceEquals(unpathedDiag.Location.SourceTree, unpathedBad)).IsTrue();
     }
 
     /// <summary>
-    /// Verifies that standalone null-conditional and verbatim <c>BoundToWorkflow</c> calls without
-    /// a local <c>DomainOntology</c> subclass still activate fail-closed proof analysis.
+    /// Verifies that standalone null-conditional, verbatim, parenthesized, and type-aliased
+    /// workflow bindings without a local <c>DomainOntology</c> subclass still activate fail-closed proof analysis.
     /// </summary>
     [Test]
     [Arguments("builder?.BoundToWorkflow(\"incremental-order-flow\")")]
     [Arguments("builder.@BoundToWorkflow(\"incremental-order-flow\")")]
+    [Arguments("(builder!.BoundToWorkflow)(\"incremental-order-flow\")")]
     public async Task ProofGate_StandaloneConditionalOrVerbatimBoundToWorkflow_FailsClosed(string callExpression)
     {
         var helperSource = $$"""
@@ -231,6 +250,50 @@ public sealed class IncrementalCachingRegressionTests
         var compilation = CSharpCompilation.Create(
             "StandaloneProofAssembly",
             [wfTree, helperTree],
+            LoadManagedReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create([new WorkflowIncrementalGenerator().AsSourceGenerator()]);
+        driver = driver.RunGenerators(compilation);
+        var errors = driver.GetRunResult().Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+        await Assert.That(errors).IsNotEmpty();
+    }
+
+    /// <summary>
+    /// Verifies that type-aliased unrooted <c>ActionDescriptor</c> constructions carrying workflow
+    /// binding initializers still activate fail-closed proof analysis.
+    /// </summary>
+    [Test]
+    public async Task ProofGate_TypeAliasedUnrootedActionDescriptor_FailsClosed()
+    {
+        const string aliasedDescriptorSource = """
+            using Strategos.Ontology.Descriptors;
+            using AliasedActionDescriptor = Strategos.Ontology.Descriptors.ActionDescriptor;
+
+            namespace TestIncremental;
+
+            public static class UnrootedAliasFactory
+            {
+                public static AliasedActionDescriptor Create() =>
+                    new global::TestIncremental.UnrootedAliasFactory_Alias(
+                        new ActionSubject("commerce", "Order"),
+                        "submit",
+                        "Submits order")
+                    {
+                        BindingType = ActionBindingType.Workflow,
+                        BoundWorkflow = new WorkflowBindingReference("incremental-order-flow"),
+                    };
+            }
+            """;
+
+        var aliasSource = aliasedDescriptorSource.Replace(
+            "global::TestIncremental.UnrootedAliasFactory_Alias",
+            "AliasedActionDescriptor");
+        var wfTree = CSharpSyntaxTree.ParseText(WorkflowSource, path: "Workflow.cs");
+        var aliasTree = CSharpSyntaxTree.ParseText(aliasSource, path: "Alias.cs");
+        var compilation = CSharpCompilation.Create(
+            "AliasedDescriptorProofAssembly",
+            [wfTree, aliasTree],
             LoadManagedReferences(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 

@@ -27,12 +27,26 @@ public sealed class WorkflowTransitionTable
 
     internal WorkflowTransitionTable(WorkflowDefinition workflow)
     {
+        if (workflow is null
+            || workflow.Key is null
+            || workflow.StateSchema is null
+            || workflow.Entry is null
+            || workflow.Nodes.IsDefault)
+        {
+            throw new InvalidOperationException("The workflow definition is incomplete.");
+        }
+
         this.Key = workflow.Key;
         this.StateSchema = workflow.StateSchema;
-        this.Entry = workflow.Entry!;
+        this.Entry = workflow.Entry;
         var map = new Dictionary<string, NodeDefinition>(workflow.Nodes.Length, StringComparer.Ordinal);
         foreach (var node in workflow.Nodes)
         {
+            if (node is null || node.Key is null)
+            {
+                throw new InvalidOperationException("The workflow contains an incomplete node definition.");
+            }
+
             map.Add(node.Key, node);
         }
 
@@ -85,14 +99,20 @@ public sealed class WorkflowTransitionTable
     /// <summary>Selects the edge for a committed dispatch disposition or approval decision.</summary>
     public EdgeDefinition? FindEdge(string node, EdgeKind disposition)
     {
+        PortablePlatform.ThrowIfNull(node, nameof(node));
         if (!this._nodeMap.TryGetValue(node, out var definition))
         {
             return null;
         }
 
+        if (definition.Edges.IsDefault)
+        {
+            throw new InvalidOperationException($"Node '{node}' has uninitialized edges.");
+        }
+
         foreach (var edge in definition.Edges)
         {
-            if (edge.Kind == disposition)
+            if (edge is not null && edge.Kind == disposition)
             {
                 return edge;
             }
@@ -106,9 +126,34 @@ public sealed class WorkflowTransitionTable
     {
         PortablePlatform.ThrowIfNull(evaluate, nameof(evaluate));
         var branch = this.RequireKind(node, NodeKind.Branch);
+        if (branch.Edges.IsDefault)
+        {
+            throw new InvalidOperationException($"Branch node '{node}' has uninitialized edges.");
+        }
+
         foreach (var edge in branch.Edges)
         {
-            if (edge.Kind == EdgeKind.Otherwise || evaluate(edge.Function!))
+            if (edge is null)
+            {
+                throw new InvalidOperationException($"Branch node '{node}' contains a null edge.");
+            }
+
+            if (edge.Kind == EdgeKind.Otherwise)
+            {
+                return edge;
+            }
+
+            if (edge.Kind != EdgeKind.Case)
+            {
+                throw new InvalidOperationException($"Branch node '{node}' contains unsupported edge kind '{edge.Kind}'.");
+            }
+
+            if (edge.Function is null)
+            {
+                throw new InvalidOperationException($"Branch case edge '{edge.Label}' is missing a guard binding.");
+            }
+
+            if (evaluate(edge.Function))
             {
                 return edge;
             }
@@ -123,29 +168,58 @@ public sealed class WorkflowTransitionTable
         PortablePlatform.ThrowIfNegative(completedIterations, nameof(completedIterations));
         PortablePlatform.ThrowIfNull(evaluate, nameof(evaluate));
         var loop = this.RequireKind(node, NodeKind.Loop);
-        var iterate = SingleEdge(loop.Edges, EdgeKind.Iterate);
-        return completedIterations < loop.MaxIterations!.Value && evaluate(iterate.Function!)
-            ? iterate
-            : SingleEdge(loop.Edges, EdgeKind.Exit);
-    }
-
-    private static EdgeDefinition SingleEdge(ImmutableArray<EdgeDefinition> edges, EdgeKind kind)
-    {
-        EdgeDefinition? matched = null;
-        foreach (var edge in edges)
+        if (loop.MaxIterations is not > 0)
         {
-            if (edge.Kind == kind)
+            throw new InvalidOperationException($"Loop node '{node}' requires a positive MaxIterations bound.");
+        }
+
+        if (loop.Edges.IsDefault)
+        {
+            throw new InvalidOperationException($"Loop node '{node}' has uninitialized edges.");
+        }
+
+        EdgeDefinition? iterate = null;
+        EdgeDefinition? exit = null;
+        foreach (var edge in loop.Edges)
+        {
+            if (edge is null)
             {
-                if (matched is not null)
+                throw new InvalidOperationException($"Loop node '{node}' contains a null edge.");
+            }
+
+            if (edge.Kind == EdgeKind.Iterate)
+            {
+                if (iterate is not null)
                 {
                     throw new InvalidOperationException("Sequence contains more than one matching element");
                 }
 
-                matched = edge;
+                iterate = edge;
+            }
+            else if (edge.Kind == EdgeKind.Exit)
+            {
+                if (exit is not null)
+                {
+                    throw new InvalidOperationException("Sequence contains more than one matching element");
+                }
+
+                exit = edge;
             }
         }
 
-        return matched ?? throw new InvalidOperationException("Sequence contains no matching element");
+        if (iterate is null || exit is null)
+        {
+            throw new InvalidOperationException("Sequence contains no matching element");
+        }
+
+        if (iterate.Function is null)
+        {
+            throw new InvalidOperationException($"Loop iterate edge '{iterate.Label}' is missing a guard binding.");
+        }
+
+        return completedIterations < loop.MaxIterations.Value && evaluate(iterate.Function)
+            ? iterate
+            : exit;
     }
 
     /// <summary>Gets the all-terminal join for this structured fork in declared arm order.</summary>
@@ -159,7 +233,13 @@ public sealed class WorkflowTransitionTable
 #endif
     {
         PortablePlatform.ThrowIfNull(arrivedFrom, nameof(arrivedFrom));
-        foreach (var source in this.RequireKind(node, NodeKind.Join).JoinSources)
+        var join = this.RequireKind(node, NodeKind.Join);
+        if (join.JoinSources.IsDefault)
+        {
+            throw new InvalidOperationException($"Join node '{node}' has uninitialized JoinSources.");
+        }
+
+        foreach (var source in join.JoinSources)
         {
             if (!arrivedFrom.Contains(source))
             {
@@ -173,16 +253,28 @@ public sealed class WorkflowTransitionTable
     /// <summary>Identifies the compiled compensation for a specific completed visit.</summary>
     public CompensationTransition? FindCompensation(string node, CompensationContext visit)
     {
+        PortablePlatform.ThrowIfNull(node, nameof(node));
         PortablePlatform.ThrowIfNull(visit, nameof(visit));
-        return this._nodeMap.TryGetValue(node, out var definition) && definition.Compensation is { } compensation
-            ? new(this.Key, node, compensation.Key, visit.InvocationId, visit.EffectId, compensation.Function)
-            : null;
+        if (!this._nodeMap.TryGetValue(node, out var definition) || definition.Compensation is not { } compensation)
+        {
+            return null;
+        }
+
+        if (compensation.Key is null || compensation.Function is null)
+        {
+            throw new InvalidOperationException($"Node '{node}' contains an incomplete compensation definition.");
+        }
+
+        return new(this.Key, node, compensation.Key, visit.InvocationId, visit.EffectId, compensation.Function);
     }
 
-    private NodeDefinition RequireKind(string node, NodeKind kind) =>
-        this._nodeMap.TryGetValue(node, out var definition) && definition.Kind == kind
+    private NodeDefinition RequireKind(string node, NodeKind kind)
+    {
+        PortablePlatform.ThrowIfNull(node, nameof(node));
+        return this._nodeMap.TryGetValue(node, out var definition) && definition.Kind == kind
             ? definition
             : throw new ArgumentException($"Node '{node}' is not a {kind} in this transition table.", nameof(node));
+    }
 }
 
 /// <summary>Portable compensation binding and the stable identity of the completed visit and effect.</summary>

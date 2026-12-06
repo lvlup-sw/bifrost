@@ -523,13 +523,8 @@ public static partial class HostPreflight
             if (i > 0)
             {
                 var prev = requiredResources[i - 1];
-                var kindCmp = prev.Kind.CompareTo(req.Kind);
+                var kindCmp = ((int)prev.Kind).CompareTo((int)req.Kind);
                 if (kindCmp > 0 || (kindCmp == 0 && StringComparer.Ordinal.Compare(prev.Name, req.Name) >= 0))
-                {
-                    return false;
-                }
-
-                if (StringComparer.Ordinal.Equals(prev.Name, req.Name))
                 {
                     return false;
                 }
