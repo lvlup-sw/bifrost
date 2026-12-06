@@ -1,12 +1,12 @@
 # Durable slot refill and SQL batches
 
-At 20,000 jobs, validating the indexed queue fronts and replacing completed work in the same commit delivered **469 completions/s**. Separate SQL batches reached **183/s** before the lookup change. Warp's default dispatcher reached **2,044/s**. The production change fixes how a completed workflow wakes its successor. The SQL and lease experiments are allocator prototypes.
+At 20,000 jobs, validating the indexed queue fronts and replacing completed work in the same commit delivered **469 completions/s**. Separate SQL batches reached **183/s** before the lookup change. Warp's default dispatcher reached **2,044/s**. The production change fixes how a completed workflow wakes its successor. The full production workflow host completed all 20,000 jobs at **15.22/s**. The SQL and lease experiments are allocator prototypes.
 
 Each test began with a backlog, four execution slots and an immediate handler. The allocator used one tenant, eight rotating keys, one live job per key, four priority stripes, and one shared generation. Warp used its default dispatcher on one native queue with four workers and zero extra prefetch. PostgreSQL 16.16 ran on the same i9-13900K with a two-CPU quota, 4 GiB of memory, fsync, synchronous commit and full-page writes. Each primary table cell used a fresh database and a 200-job warmup. The primary matrix reports single trials on a shared host. Separate repeated pairs below quantify the variance. Timing at depth 64 is particularly sensitive to startup and background load. The hosted control used an independent loopback database with the same settings.
 
 ## Throughput
 
-Completions per second span the first to last persisted terminal event. Warp assigns the event time in its worker before flushing. Bifrost assigns it in the outcome write. The CSVs also give whole-drain wall time, including waiting for all outcomes to become durable. Bifrost’s allocator starts with its connections open. Warp starts its worker host inside its wall-time window.
+All seven Bifrost rows below use the earlier indexed per-key turn prototype as their control. The production workflow measurements appear under “Three hosted gaps.” Completions per second span the first to last persisted terminal event. Warp assigns the event time in its worker before flushing. Bifrost assigns it in the outcome write. The CSVs also give whole-drain wall time, including waiting for all outcomes to become durable. Bifrost’s allocator starts with its connections open. Warp starts its worker host inside its wall-time window.
 
 | Path | 64 jobs | 2,048 jobs | 20,000 jobs | Whole drain at 20,000 |
 |---|---:|---:|---:|---:|
@@ -67,6 +67,15 @@ The full workflow host used the production allocator, one workflow scope and gen
 |---:|---:|---:|---:|
 | 64 | 46.59 | 1.82 s | 35.09 |
 | 2,048 | 33.42 | 61.88 s | 33.10 |
+| 20,000 | 15.22 | 1,314.74 s | 15.21 |
+
+At depth 20,000, the 99th percentile gap between database outcome timestamps was 399.5 ms. 617 gaps reached 250 ms. The longest was 1,460.1 ms. In that interval, the next completing job received its grant at 1,431.3 ms and its lease at 1,457.2 ms. This larger run used durable database timestamps and omitted the per-handler trace.
+
+Production query counters, including the 200-job warmup, show the cost of keeping turn order on every pending row. The winner query returned 34,278,680 candidate rows across 27,524 visits. Rotating keys updated 24,992,400 pending rows. Taking the pool-row lock averaged 423.4 ms with a 4,004.0 ms maximum under contention. The indexed prototype maintains one turn record per key and reads only the indexed fronts when they are valid.
+
+Later PR commits added opt-in run history and extended in-memory dispatch. A fresh build at `02031e54` replayed the same workload with the default history settings and reached 62.06/s at 64 jobs (largest commit gap 0.055 s) and 38.48/s at 2,048 jobs (largest commit gap 3.665 s).
+
+An independent 20,000-job run on the earlier integrated host lost its benchmark process after 15,967 completed workflows. A fresh consumer attached to the same durable queue and finished the remaining 4,033. The database contained exactly 20,000 distinct invocations, work IDs and outcomes, 20,000 initial lease attempts and zero pending reservations. There were 145.88 seconds between the last pre-interruption outcome and the first recovered outcome. That run is recovery evidence and is excluded from the throughput table.
 
 At depth 2,048, 13 inter-completion gaps exceeded 250 ms. The 99th percentile was 121 ms. The longest gap, 6.428 s, followed completion ten. Fourteen admission handlers started during that interval. The first entered at 0.770 s, the first receipt arrived at 6.403 s, and the next completing worker took its lease at 6.413 s. For this database, PostgreSQL recorded 3,217 pool-lock queries averaging 173 ms with a 6.441 s maximum, including warmup. These timings show a queue of concurrent admission attempts at the pool row. The 100 ms interval controls the idle listener poll. It cannot cap time spent selecting a winner or waiting for the database. The fixture also consumed the test producer’s initial backlog from its admission queue while release wakes used the standard production queue.
 
@@ -112,6 +121,6 @@ Four separate PostgreSQL hard-kill tests exercised the indexed native control, c
 
 Run `python3 verification/benchmarks/postgres-grant-next/compare.py <new-results-directory> --refill` with .NET 10, Git and Podman. Add `--hosted-depths` to measure the full workflow host at the two larger depths. The harness fixes Warp at `128ac1bbc9cf67f121446175766ab0557001d1e7`. Its optional worker observer changes only the comparison program and subscribes to Warp’s existing counters in a separate trial.
 
-The control allocator started at `325d72e0` with the isolated indexed overlay. Commit `40fedd27` contains the production wake fix. Commits `74f6b423` and `97346280` contain the benchmark arms and qualification fixtures. The full hosted qualification ran with the production allocator on the integrated branch. The allocator fixture installs the prototype SQL only in its own database.
+The control allocator started at `325d72e0` with the isolated indexed overlay. Commit `40fedd27` contains the production wake fix. Commits `74f6b423` and `97346280` contain the benchmark arms and qualification fixtures. The first 64- and 2,048-job full-host scores used the production allocator from `74f6b423`. The uninterrupted 20,000-job score used the integrated production code at `02031e54`. The deep runner loads the entire unclaimed backlog in a separate stage, warms the consumer on a separate pool, and starts timing when it opens the measured consumer. The allocator fixture installs the prototype SQL only in its own database. After concurrent authoring and in-memory changes landed, the integrated product suite at `43de5d33` passed 230 cases with 43 conditional skips and the independent recovery suite passed 36. A clean overlay at `02031e54` passed all 14 focused cases and all four hard restarts. Commit `8cda77a8` contains the staged benchmark runner, has identical durable product source, and passed the full product suite again (230 passed, 43 conditional skips). At `09610351`, after the public workflow DSL retirement, the durable product source still matched the timed build. The Release build, 230 product cases, 14 focused cases, all four crash cases and a hosted smoke test passed.
 
 [Bifrost counters](postgres-refill.csv) · [Warp counters and worker times](postgres-refill-warp.csv) · [Hosted gap traces](postgres-release-gaps.csv) · [Prior indexed and batched comparison](postgres-warp.md)
