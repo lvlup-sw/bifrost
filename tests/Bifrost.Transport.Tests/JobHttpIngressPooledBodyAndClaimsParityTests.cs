@@ -1,0 +1,267 @@
+// =============================================================================
+// <copyright file="JobHttpIngressPooledBodyAndClaimsParityTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Security.Claims;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Bifrost.AspNetCore;
+using Bifrost.Contracts;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Bifrost.Transport.Tests;
+
+/// <summary>
+/// Parity tests for bounded pooled <c>ArrayPool&lt;byte&gt;</c> HTTP body reading
+/// and zero-LINQ <see cref="JobHttpClaimsResolver"/> claim resolution.
+/// </summary>
+public sealed partial class JobHttpIngressPooledBodyAndClaimsParityTests
+{
+    private static readonly DateTimeOffset BaseInstant = new(2028, 4, 15, 0, 0, 0, TimeSpan.Zero);
+    private static readonly JobKeyV1 TestJob = new("ingress-svc", "import", 1);
+
+    [Test]
+    public async Task PooledRequestReader_EnforcesExactByteCapAcrossChunkedSizedAndLyingStreams()
+    {
+        const int maxBytes = 2048;
+        var store = new EchoAdmissionStore(BaseInstant);
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Services.AddSingleton<IJobAdmissionStore>(store);
+        builder.Services.AddBifrostJobHttp();
+        builder.Services.AddBifrostHttpJob(
+            TestJob,
+            "ingress.import.v1",
+            IngressTestJsonContext.Default.ImportEnvelope,
+            static (_, _) => true);
+
+        await using var app = builder.Build();
+        app.MapBifrostJobHttp(maxBodyBytes: maxBytes);
+        var dataSource = ((IEndpointRouteBuilder)app).DataSources.Single();
+        var submitEndpoint = dataSource.Endpoints.OfType<RouteEndpoint>()
+            .Single(e => e.RoutePattern.RawText == "/bifrost/v1/jobs");
+
+        var validRequest = new JobRequestV1(
+            1,
+            TestJob,
+            "tenant-1",
+            "inv-1",
+            "op-1",
+            1,
+            "ingress.import.v1",
+            JsonSerializer.SerializeToElement(new ImportEnvelope(new string('p', 900)), IngressTestJsonContext.Default.ImportEnvelope),
+            BaseInstant.AddMinutes(5));
+        byte[] validBytes = WireJson.Serialize(validRequest);
+
+        var principal = CreatePrincipal("tenant-1", "actor-1");
+
+        int irregularChunkStatus = await SendRawAsync(
+            submitEndpoint,
+            app.Services,
+            principal,
+            "op-1",
+            new DripStream(validBytes, maxReadSize: 37),
+            contentLength: null);
+        await Assert.That(irregularChunkStatus).IsEqualTo(StatusCodes.Status202Accepted);
+
+        byte[] oversizedBytes = new byte[maxBytes + 1];
+        oversizedBytes.AsSpan().Fill((byte)' ');
+
+        int sizedTooLargeStatus = await SendRawAsync(
+            submitEndpoint,
+            app.Services,
+            principal,
+            "op-1",
+            new DripStream(oversizedBytes, maxReadSize: 256),
+            contentLength: oversizedBytes.Length);
+        await Assert.That(sizedTooLargeStatus).IsEqualTo(StatusCodes.Status413PayloadTooLarge);
+
+        int chunkedTooLargeStatus = await SendRawAsync(
+            submitEndpoint,
+            app.Services,
+            principal,
+            "op-1",
+            new DripStream(oversizedBytes, maxReadSize: 113),
+            contentLength: null);
+        await Assert.That(chunkedTooLargeStatus).IsEqualTo(StatusCodes.Status413PayloadTooLarge);
+
+        int lyingContentLengthStatus = await SendRawAsync(
+            submitEndpoint,
+            app.Services,
+            principal,
+            "op-1",
+            new DripStream(oversizedBytes, maxReadSize: 512),
+            contentLength: 32);
+        await Assert.That(lyingContentLengthStatus).IsEqualTo(StatusCodes.Status413PayloadTooLarge);
+
+        int emptyBodyStatus = await SendRawAsync(
+            submitEndpoint,
+            app.Services,
+            principal,
+            "op-1",
+            new DripStream([], maxReadSize: 64),
+            contentLength: 0);
+        await Assert.That(emptyBodyStatus).IsEqualTo(StatusCodes.Status400BadRequest);
+    }
+
+    [Test]
+    public async Task ClaimsResolver_PreservesStrictSingleIdentityAndDuplicateClaimRejection()
+    {
+        var resolver = new JobHttpClaimsResolver();
+
+        var primaryAuth = new ClaimsIdentity(
+            [
+                new Claim(JobHttpClaimsResolver.TenantClaim, "t-1"),
+                new Claim(ClaimTypes.NameIdentifier, "u-1"),
+                new Claim("sub", "u-1"),
+            ],
+            authenticationType: "Bearer");
+        var unauthenticated = new ClaimsIdentity([new Claim("extra", "ignored")]);
+        var combinedValid = new ClaimsPrincipal([unauthenticated, primaryAuth]);
+        var resolved = resolver.Resolve(combinedValid);
+        await Assert.That(resolved).IsEqualTo(new JobHttpPrincipal("t-1", "u-1"));
+
+        var secondAuth = new ClaimsIdentity(
+            [new Claim(JobHttpClaimsResolver.TenantClaim, "t-1"), new Claim("sub", "u-1")],
+            authenticationType: "Cookie");
+        await Assert.That(resolver.Resolve(new ClaimsPrincipal([primaryAuth, secondAuth]))).IsNull();
+
+        var duplicateTenant = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim(JobHttpClaimsResolver.TenantClaim, "t-1"),
+                new Claim(JobHttpClaimsResolver.TenantClaim, "t-2"),
+                new Claim("sub", "u-1"),
+            ],
+            authenticationType: "Bearer"));
+        await Assert.That(resolver.Resolve(duplicateTenant)).IsNull();
+
+        var mismatchedSub = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim(JobHttpClaimsResolver.TenantClaim, "t-1"),
+                new Claim(ClaimTypes.NameIdentifier, "u-1"),
+                new Claim("sub", "u-2"),
+            ],
+            authenticationType: "Bearer"));
+        await Assert.That(resolver.Resolve(mismatchedSub)).IsNull();
+
+        var duplicateSub = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim(JobHttpClaimsResolver.TenantClaim, "t-1"),
+                new Claim("sub", "u-1"),
+                new Claim("sub", "u-1"),
+            ],
+            authenticationType: "Bearer"));
+        await Assert.That(resolver.Resolve(duplicateSub)).IsNull();
+    }
+
+    private static ClaimsPrincipal CreatePrincipal(string tenant, string actor) =>
+        new(new ClaimsIdentity(
+            [
+                new Claim(JobHttpClaimsResolver.TenantClaim, tenant),
+                new Claim("sub", actor),
+            ],
+            authenticationType: "Bearer"));
+
+    private static async Task<int> SendRawAsync(
+        RouteEndpoint endpoint,
+        IServiceProvider services,
+        ClaimsPrincipal user,
+        string operationKey,
+        Stream requestBody,
+        long? contentLength)
+    {
+        using var responseBody = new MemoryStream();
+        var context = new DefaultHttpContext
+        {
+            RequestServices = services,
+            User = user,
+        };
+        context.Request.Method = HttpMethods.Post;
+        context.Request.ContentType = "application/json";
+        context.Request.Headers["Idempotency-Key"] = operationKey;
+        context.Request.ContentLength = contentLength;
+        context.Request.Body = requestBody;
+        context.Response.Body = responseBody;
+
+        await endpoint.RequestDelegate!(context);
+        return context.Response.StatusCode;
+    }
+
+    internal sealed record ImportEnvelope(string Data);
+
+    [JsonSerializable(typeof(ImportEnvelope))]
+    internal sealed partial class IngressTestJsonContext : JsonSerializerContext;
+
+    private sealed class EchoAdmissionStore(DateTimeOffset now) : IJobAdmissionStore
+    {
+        public ValueTask<JobHttpAdmission> SubmitAsync(JobHttpPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken)
+        {
+            var receipt = new ReceiptV1(
+                1,
+                request.Job,
+                request.TenantId,
+                request.InvocationId,
+                request.OperationKey,
+                Guid.NewGuid().ToString("N"),
+                request.Generation,
+                now,
+                request.AdmissionDeadline);
+            return ValueTask.FromResult(new JobHttpAdmission(JobHttpAdmissionDisposition.Admitted, receipt));
+        }
+
+        public ValueTask<JobHttpAdmission> FindReceiptAsync(JobHttpPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(new JobHttpAdmission(JobHttpAdmissionDisposition.NotFound));
+    }
+
+    private sealed class DripStream(byte[] payload, int maxReadSize) : Stream
+    {
+        private int _pos;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            int rem = payload.Length - _pos;
+            if (rem <= 0)
+            {
+                return 0;
+            }
+
+            int take = Math.Min(Math.Min(buffer.Length, maxReadSize), rem);
+            payload.AsSpan(_pos, take).CopyTo(buffer);
+            _pos += take;
+            return take;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(Read(buffer.Span));
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}
