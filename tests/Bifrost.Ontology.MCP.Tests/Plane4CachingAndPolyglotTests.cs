@@ -1,7 +1,10 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using Strategos.Ontology.Builder;
 using Strategos.Ontology.Descriptors;
+using Strategos.Ontology.Events;
 using Strategos.Ontology.MCP.Internal;
 using Strategos.Ontology.ObjectSets;
+using Strategos.Ontology.Retrieval;
 
 namespace Strategos.Ontology.MCP.Tests;
 
@@ -148,6 +151,192 @@ public sealed class Plane4CachingAndPolyglotTests
         await Assert.That(filtered.Endpoints[0].DestinationId).IsEqualTo("sku-2");
         await Assert.That(filtered.Endpoints[0].EdgeAttributes["Channel"]).IsEqualTo("Partner");
         await Assert.That(filtered.Endpoints[0].EdgeAttributes["Units"]).IsEqualTo(12);
+    }
+
+    [Test]
+    public async Task HybridQueryCoordinator_DictionaryDerivedEntityWithClrId_PreservesDenseItemsAndRespectsGetterVisibility()
+    {
+        HybridQueryCoordinator.ResetWarnOnceLatch();
+        var graph = new OntologyGraphBuilder().AddDomain<DictDerivedEntityDomain>().Build();
+        var objectSetProvider = Substitute.For<IObjectSetProvider>();
+        var eventStreamProvider = Substitute.For<IEventStreamProvider>();
+        var keywordProvider = Substitute.For<IKeywordSearchProvider>();
+
+        var doc = new DictionaryDerivedDoc { Id = "dict-doc-1", Secret = "hidden" };
+        doc["Tag"] = "alpha";
+
+        await Assert.That(CompiledPropertyAccessorCache.ExtractStringProperty(doc, "Id")).IsEqualTo("dict-doc-1");
+        await Assert.That(CompiledPropertyAccessorCache.ExtractStringProperty(doc, "Tag")).IsEqualTo("alpha");
+        await Assert.That(CompiledPropertyAccessorCache.TryReadValue(doc, "Count", out _)).IsFalse();
+        await Assert.That(CompiledPropertyAccessorCache.TryReadValue(doc, "Secret", out _)).IsFalse();
+
+        var roDoc = new CustomReadOnlyDictDoc("ro-doc-1", new Dictionary<string, object?> { ["Kind"] = "memo" });
+        await Assert.That(CompiledPropertyAccessorCache.ExtractStringProperty(roDoc, "Id")).IsEqualTo("ro-doc-1");
+        await Assert.That(CompiledPropertyAccessorCache.ExtractStringProperty(roDoc, "Kind")).IsEqualTo("memo");
+        await Assert.That(CompiledPropertyAccessorCache.TryReadValue(roDoc, "Count", out _)).IsFalse();
+        await Assert.That(CompiledPropertyAccessorCache.TryReadValue(roDoc, "Keys", out _)).IsFalse();
+
+        objectSetProvider
+            .ExecuteSimilarityAsync<object>(Arg.Any<SimilarityExpression>(), Arg.Any<CancellationToken>())
+            .Returns(new ScoredObjectSetResult<object>([doc], 1, ObjectSetInclusion.Properties, [0.95]));
+        keywordProvider
+            .SearchAsync(Arg.Any<KeywordSearchRequest>(), Arg.Any<CancellationToken>())
+            .Returns([new KeywordSearchResult("dict-doc-1", Score: 4.2, Rank: 1)]);
+
+        var queryTool = new OntologyQueryTool(
+            graph,
+            objectSetProvider,
+            eventStreamProvider,
+            NullLogger<OntologyQueryTool>.Instance,
+            keywordProvider);
+
+        var union = await queryTool.QueryAsync(
+            objectType: "DictionaryDerivedDoc",
+            domain: "dict-domain",
+            semanticQuery: "alpha",
+            hybridOptions: new HybridQueryOptions { FusionMethod = FusionMethod.Reciprocal });
+
+        await Assert.That(union).IsTypeOf<SemanticQueryResult>();
+        var semantic = (SemanticQueryResult)union;
+        await Assert.That(semantic.Items).HasCount().EqualTo(1);
+        await Assert.That(ReferenceEquals(semantic.Items[0], doc)).IsTrue();
+    }
+
+    [Test]
+    public async Task OntologyTraverseTool_AbsentEdgePropertyFilterWithEmptyString_ReturnsZeroMatches()
+    {
+        const string domain = "polyglot-absent";
+        var orderProps = new List<PropertyDescriptor> { new("Id", typeof(string), IsRequired: true) };
+        var orderDescriptor = new ObjectTypeDescriptor
+        {
+            Name = "AbsOrder",
+            DomainName = domain,
+            SymbolKey = "ts://polyglot-absent/AbsOrder",
+            Source = DescriptorSource.HandAuthoredContract,
+            KeyProperty = orderProps[0],
+            IdAccessor = static o => ((IReadOnlyDictionary<string, object?>)o)["Id"],
+            Properties = orderProps,
+            Links =
+            [
+                new LinkDescriptor("Allocations", "AbsAllocation", LinkCardinality.OneToMany)
+                {
+                    TargetSymbolKey = "ts://polyglot-absent/AbsAllocation",
+                },
+            ],
+        };
+
+        var skuProps = new List<PropertyDescriptor> { new("Id", typeof(string), IsRequired: true) };
+        var skuDescriptor = new ObjectTypeDescriptor
+        {
+            Name = "AbsSku",
+            DomainName = domain,
+            SymbolKey = "ts://polyglot-absent/AbsSku",
+            Source = DescriptorSource.HandAuthoredContract,
+            KeyProperty = skuProps[0],
+            IdAccessor = static o => ((IReadOnlyDictionary<string, object?>)o)["Id"],
+            Properties = skuProps,
+        };
+
+        var edgeProps = new List<PropertyDescriptor>
+        {
+            new("Id", typeof(string), IsRequired: true),
+            new("OptionalNote", typeof(string)),
+        };
+        var edgeDescriptor = new ObjectTypeDescriptor
+        {
+            Name = "AbsAllocation",
+            DomainName = domain,
+            SymbolKey = "ts://polyglot-absent/AbsAllocation",
+            ClrType = typeof(Dictionary<string, object?>),
+            Source = DescriptorSource.HandAuthoredContract,
+            Kind = ObjectKind.Association,
+            KeyProperty = edgeProps[0],
+            IdAccessor = static o => ((IReadOnlyDictionary<string, object?>)o)["Id"],
+            Properties = edgeProps,
+            AssociationEndpoints =
+            [
+                new AssociationEndpoint("Order", "AbsOrder"),
+                new AssociationEndpoint("Sku", "AbsSku"),
+            ],
+        };
+
+        var source = new InMemoryPolyglotSource([orderDescriptor, skuDescriptor, edgeDescriptor]);
+        var graph = new OntologyGraphBuilder().AddSources([source]).Build();
+        var provider = new InMemoryObjectSetProvider(graph);
+
+        await provider.StoreAsync("AbsOrder", new Dictionary<string, object?> { ["Id"] = "ord-1" });
+        await provider.StoreAsync("AbsSku", new Dictionary<string, object?> { ["Id"] = "sku-1" });
+        await provider.RelateAsync(
+            "AbsOrder",
+            "ord-1",
+            "Allocations",
+            "AbsSku",
+            "sku-1",
+            "AbsAllocation",
+            new Dictionary<string, object?> { ["Id"] = "edge-1" });
+
+        var traverseTool = new OntologyTraverseTool(graph, provider);
+        var absentFilterResult = await traverseTool.TraverseAsync(new TraversalRequest(
+            ObjectType: "AbsOrder",
+            ObjectId: "ord-1",
+            LinkName: "Allocations",
+            Direction: TraversalDirection.ToDestination,
+            Depth: 1,
+            Domain: domain,
+            EdgeFilter: new Dictionary<string, string> { ["OptionalNote"] = string.Empty }));
+
+        await Assert.That(absentFilterResult.IsError).IsFalse();
+        await Assert.That(absentFilterResult.Endpoints).IsEmpty();
+
+        var unfiltered = await traverseTool.TraverseAsync(new TraversalRequest(
+            ObjectType: "AbsOrder",
+            ObjectId: "ord-1",
+            LinkName: "Allocations",
+            Direction: TraversalDirection.ToDestination,
+            Depth: 1,
+            Domain: domain));
+
+        await Assert.That(unfiltered.IsError).IsFalse();
+        await Assert.That(unfiltered.Endpoints).HasCount().EqualTo(1);
+        await Assert.That(unfiltered.Endpoints[0].EdgeAttributes["Id"]).IsEqualTo("edge-1");
+        await Assert.That(unfiltered.Endpoints[0].EdgeAttributes.ContainsKey("OptionalNote")).IsFalse();
+    }
+
+    private sealed class DictionaryDerivedDoc : Dictionary<string, object?>
+    {
+        public string Id { get; init; } = string.Empty;
+
+        public string Secret { private get; set; } = string.Empty;
+    }
+
+    private sealed class CustomReadOnlyDictDoc(string id, IReadOnlyDictionary<string, object?> bag)
+        : IReadOnlyDictionary<string, object?>
+    {
+        public string Id => id;
+
+        public IEnumerable<string> Keys => bag.Keys;
+
+        public IEnumerable<object?> Values => bag.Values;
+
+        public int Count => bag.Count;
+
+        public object? this[string key] => bag[key];
+
+        public bool ContainsKey(string key) => bag.ContainsKey(key);
+
+        public bool TryGetValue(string key, out object? value) => bag.TryGetValue(key, out value);
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() => bag.GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => bag.GetEnumerator();
+    }
+
+    private sealed class DictDerivedEntityDomain : DomainOntology
+    {
+        public override string DomainName => "dict-domain";
+
+        protected override void Define(IOntologyBuilder builder) =>
+            builder.Object<DictionaryDerivedDoc>(obj => obj.Key(x => x.Id));
     }
 
     private sealed class SampleEntity

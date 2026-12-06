@@ -76,10 +76,10 @@ public static partial class RankFusion
 
             for (int wi = 0; wi < weights.Count; wi++)
             {
-                if (weights[wi] < 0.0)
+                if (!double.IsFinite(weights[wi]) || weights[wi] < 0.0)
                 {
                     throw new ArgumentException(
-                        $"weights[{wi}] = {weights[wi]} must be ≥ 0.",
+                        $"weights[{wi}] = {weights[wi]} must be finite and ≥ 0.",
                         nameof(weights));
                 }
             }
@@ -170,7 +170,7 @@ public static partial class RankFusion
 
     internal static int EstimateUniqueCapacity<T>(IReadOnlyList<IReadOnlyList<T>> lists, IReadOnlyList<double>? weights)
     {
-        var totalLen = 0;
+        long totalLen = 0;
         for (int i = 0; i < lists.Count; i++)
         {
             var list = lists[i];
@@ -180,7 +180,7 @@ public static partial class RankFusion
             }
         }
 
-        return Math.Min(totalLen, 65_536);
+        return (int)Math.Min(totalLen, 65_536L);
     }
 
     private static FusedResult[] MaterializeTopResults(Dictionary<string, double> scores, int topK)
@@ -232,50 +232,28 @@ public static partial class RankFusion
         {
             var buf = rented.AsSpan(0, topK);
             var filled = 0;
-            var worstScore = double.NegativeInfinity;
+            var comparer = default(FusedCandidateComparer);
 
             foreach (var kv in scores)
             {
-                var candScore = kv.Value;
-                if (filled == topK && candScore < worstScore)
-                {
-                    continue;
-                }
-
-                var candId = kv.Key;
-                if (filled == topK
-                    && candScore == worstScore
-                    && string.CompareOrdinal(candId, buf[topK - 1].DocId) >= 0)
+                var candidate = (DocId: kv.Key, Score: kv.Value);
+                if (filled == topK && comparer.Compare(candidate, buf[topK - 1]) >= 0)
                 {
                     continue;
                 }
 
                 var limit = filled < topK ? filled : topK - 1;
                 var pos = limit;
-                while (pos > 0)
+                while (pos > 0 && comparer.Compare(candidate, buf[pos - 1]) < 0)
                 {
-                    var prev = buf[pos - 1];
-                    if (candScore > prev.Score
-                        || (candScore == prev.Score && string.CompareOrdinal(candId, prev.DocId) < 0))
-                    {
-                        buf[pos] = prev;
-                        pos--;
-                    }
-                    else
-                    {
-                        break;
-                    }
+                    buf[pos] = buf[pos - 1];
+                    pos--;
                 }
 
-                buf[pos] = (candId, candScore);
+                buf[pos] = candidate;
                 if (filled < topK)
                 {
                     filled++;
-                }
-
-                if (filled == topK)
-                {
-                    worstScore = buf[topK - 1].Score;
                 }
             }
 

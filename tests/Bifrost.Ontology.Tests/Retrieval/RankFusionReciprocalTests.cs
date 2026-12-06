@@ -156,6 +156,28 @@ public sealed class RankFusionReciprocalTests
             .Throws<ArgumentException>();
     }
 
+    [Test]
+    public async Task Reciprocal_NaNWeight_ThrowsArgumentException()
+    {
+        var lists = new IReadOnlyList<RankedCandidate>[]
+        {
+            new[] { new RankedCandidate("A", 1) },
+        };
+        await Assert.That(() => RankFusion.Reciprocal(lists, weights: new[] { double.NaN }, k: K, topK: 5))
+            .Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task Reciprocal_PositiveInfinityWeight_ThrowsArgumentException()
+    {
+        var lists = new IReadOnlyList<RankedCandidate>[]
+        {
+            new[] { new RankedCandidate("A", 1) },
+        };
+        await Assert.That(() => RankFusion.Reciprocal(lists, weights: new[] { double.PositiveInfinity }, k: K, topK: 5))
+            .Throws<ArgumentException>();
+    }
+
     // ---------------------------------------------------------------------
     // PR-B Task 15: edge cases
     // ---------------------------------------------------------------------

@@ -430,6 +430,30 @@ public class DetectPatternViolationsTests
 
         await Assert.That(violations).IsEmpty();
     }
+
+    [Test]
+    public async Task DetectPatternViolations_MultipleEqualKeyedViolations_PreservesDeterministicEmissionOrder()
+    {
+        var query = CreateQuery(new PvComputedOntology());
+        var subject = new OntologyNodeRef("trading", "PvTrade", "trade-1");
+        var actions = new List<ProposedAction>(40);
+        for (var i = 0; i < 40; i++)
+        {
+            actions.Add(new ProposedAction(
+                ActionName: $"Adjust_{i:D2}",
+                Subject: subject,
+                Arguments: new Dictionary<string, object?> { ["UnrealizedPnL"] = (decimal)i }));
+        }
+
+        var intent = new DesignIntent([subject], actions, null);
+        var violations = query.DetectPatternViolations([subject], intent);
+
+        await Assert.That(violations.Count).IsEqualTo(40);
+        for (var i = 0; i < 40; i++)
+        {
+            await Assert.That(violations[i].Description).Contains($"'Adjust_{i:D2}'");
+        }
+    }
 }
 
 // Fixture used only by the precondition-missing positive test. We need a

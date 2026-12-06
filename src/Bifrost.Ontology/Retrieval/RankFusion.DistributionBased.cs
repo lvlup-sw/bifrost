@@ -14,6 +14,7 @@ namespace Strategos.Ontology.Retrieval;
 public static partial class RankFusion
 {
     private const double ZeroVarianceEpsilon = 1e-9;
+    private const double RescaleThreshold = 1e100;
 
     // Single-element list: normalize to 0.5 (Qdrant convention).
     //
@@ -93,10 +94,10 @@ public static partial class RankFusion
 
             for (int wi = 0; wi < weights.Count; wi++)
             {
-                if (weights[wi] < 0.0)
+                if (!double.IsFinite(weights[wi]) || weights[wi] < 0.0)
                 {
                     throw new ArgumentException(
-                        $"weights[{wi}] = {weights[wi]} must be ≥ 0.",
+                        $"weights[{wi}] = {weights[wi]} must be finite and ≥ 0.",
                         nameof(weights));
                 }
             }
@@ -143,64 +144,143 @@ public static partial class RankFusion
                 continue;
             }
 
-            double sum = 0.0;
-            for (int ci = 0; ci < list.Count; ci++)
-            {
-                sum += list[ci].Score;
-            }
-
-            double mu = sum / list.Count;
-            double varSum = 0.0;
-            for (int ci = 0; ci < list.Count; ci++)
-            {
-                double d = list[ci].Score - mu;
-                varSum += d * d;
-            }
-
-            double sigma = Math.Sqrt(varSum / (list.Count - 1));
-
-            if (sigma < ZeroVarianceEpsilon)
-            {
-                var halfWeight = weight * 0.5;
-#if DEBUG
-                var seenZ = new HashSet<string>(list.Count, StringComparer.Ordinal);
-#endif
-                for (int ci = 0; ci < list.Count; ci++)
-                {
-                    var c = list[ci];
-#if DEBUG
-                    System.Diagnostics.Debug.Assert(
-                        seenZ.Add(c.DocumentId),
-                        $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{li}].");
-#endif
-                    ref var zRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
-                    zRef += halfWeight;
-                }
-
-                continue;
-            }
-
-            double low = mu - (3.0 * sigma);
-            double high = mu + (3.0 * sigma);
-            double invSpanWeight = weight / (high - low);
-
-#if DEBUG
-            var seen = new HashSet<string>(list.Count, StringComparer.Ordinal);
-#endif
-            for (int ci = 0; ci < list.Count; ci++)
-            {
-                var c = list[ci];
-#if DEBUG
-                System.Diagnostics.Debug.Assert(
-                    seen.Add(c.DocumentId),
-                    $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{li}].");
-#endif
-                ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
-                scoreRef += (c.Score - low) * invSpanWeight;
-            }
+            AccumulateDistributionList(fused, list, weight, li);
         }
 
         return MaterializeTopResults(fused, topK);
+    }
+
+    private static void AccumulateDistributionList(
+        Dictionary<string, double> fused,
+        IReadOnlyList<ScoredCandidate> list,
+        double weight,
+        int listIndex)
+    {
+        int count = list.Count;
+        double sum = 0.0;
+        double maxAbs = 0.0;
+        for (int ci = 0; ci < count; ci++)
+        {
+            double s = list[ci].Score;
+            sum += s;
+            double abs = Math.Abs(s);
+            if (abs > maxAbs)
+            {
+                maxAbs = abs;
+            }
+        }
+
+        if (maxAbs > RescaleThreshold)
+        {
+            AccumulateDistributionListScaled(fused, list, weight, listIndex, maxAbs);
+            return;
+        }
+
+        double mu = sum / count;
+        double varSum = 0.0;
+        for (int ci = 0; ci < count; ci++)
+        {
+            double d = list[ci].Score - mu;
+            varSum += d * d;
+        }
+
+        double sigma = Math.Sqrt(varSum / (count - 1));
+        if (sigma < ZeroVarianceEpsilon)
+        {
+            AccumulateZeroVarianceList(fused, list, weight, listIndex);
+            return;
+        }
+
+        double low = mu - (3.0 * sigma);
+        double high = mu + (3.0 * sigma);
+        double invSpanWeight = weight / (high - low);
+
+#if DEBUG
+        var seen = new HashSet<string>(count, StringComparer.Ordinal);
+#endif
+        for (int ci = 0; ci < count; ci++)
+        {
+            var c = list[ci];
+#if DEBUG
+            System.Diagnostics.Debug.Assert(
+                seen.Add(c.DocumentId),
+                $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{listIndex}].");
+#endif
+            ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
+            scoreRef += (c.Score - low) * invSpanWeight;
+        }
+    }
+
+    private static void AccumulateDistributionListScaled(
+        Dictionary<string, double> fused,
+        IReadOnlyList<ScoredCandidate> list,
+        double weight,
+        int listIndex,
+        double scale)
+    {
+        int count = list.Count;
+        double sumScaled = 0.0;
+        for (int ci = 0; ci < count; ci++)
+        {
+            sumScaled += list[ci].Score / scale;
+        }
+
+        double muScaled = sumScaled / count;
+        double varSumScaled = 0.0;
+        for (int ci = 0; ci < count; ci++)
+        {
+            double d = (list[ci].Score / scale) - muScaled;
+            varSumScaled += d * d;
+        }
+
+        double sigmaScaled = Math.Sqrt(varSumScaled / (count - 1));
+        if (sigmaScaled == 0.0 || sigmaScaled < ZeroVarianceEpsilon / scale)
+        {
+            AccumulateZeroVarianceList(fused, list, weight, listIndex);
+            return;
+        }
+
+        double lowScaled = muScaled - (3.0 * sigmaScaled);
+        double highScaled = muScaled + (3.0 * sigmaScaled);
+        double invSpanWeightScaled = weight / (highScaled - lowScaled);
+
+#if DEBUG
+        var seen = new HashSet<string>(count, StringComparer.Ordinal);
+#endif
+        for (int ci = 0; ci < count; ci++)
+        {
+            var c = list[ci];
+#if DEBUG
+            System.Diagnostics.Debug.Assert(
+                seen.Add(c.DocumentId),
+                $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{listIndex}].");
+#endif
+            ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
+            scoreRef += ((c.Score / scale) - lowScaled) * invSpanWeightScaled;
+        }
+    }
+
+    private static void AccumulateZeroVarianceList(
+        Dictionary<string, double> fused,
+        IReadOnlyList<ScoredCandidate> list,
+        double weight,
+        int listIndex)
+    {
+        var halfWeight = weight * 0.5;
+#if DEBUG
+        var seenZ = new HashSet<string>(list.Count, StringComparer.Ordinal);
+#endif
+        for (int ci = 0; ci < list.Count; ci++)
+        {
+            var c = list[ci];
+#if DEBUG
+            System.Diagnostics.Debug.Assert(
+                seenZ.Add(c.DocumentId),
+                $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{listIndex}].");
+#endif
+            ref var zRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
+            zRef += halfWeight;
+        }
     }
 
     private static void AccumulateDistributionSpan(
@@ -210,9 +290,22 @@ public static partial class RankFusion
         int listIndex)
     {
         double sum = 0.0;
+        double maxAbs = 0.0;
         for (int ci = 0; ci < listSpan.Length; ci++)
         {
-            sum += listSpan[ci].Score;
+            double s = listSpan[ci].Score;
+            sum += s;
+            double abs = Math.Abs(s);
+            if (abs > maxAbs)
+            {
+                maxAbs = abs;
+            }
+        }
+
+        if (maxAbs > RescaleThreshold)
+        {
+            AccumulateDistributionSpanScaled(fused, listSpan, weight, listIndex, maxAbs);
+            return;
         }
 
         double mu = sum / listSpan.Length;
@@ -226,22 +319,7 @@ public static partial class RankFusion
         double sigma = Math.Sqrt(varSum / (listSpan.Length - 1));
         if (sigma < ZeroVarianceEpsilon)
         {
-            var halfWeight = weight * 0.5;
-#if DEBUG
-            var seenZ = new HashSet<string>(listSpan.Length, StringComparer.Ordinal);
-#endif
-            for (int ci = 0; ci < listSpan.Length; ci++)
-            {
-                ref readonly var c = ref listSpan[ci];
-#if DEBUG
-                System.Diagnostics.Debug.Assert(
-                    seenZ.Add(c.DocumentId),
-                    $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{listIndex}].");
-#endif
-                ref var zRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
-                zRef += halfWeight;
-            }
-
+            AccumulateZeroVarianceSpan(fused, listSpan, weight, listIndex);
             return;
         }
 
@@ -262,6 +340,77 @@ public static partial class RankFusion
 #endif
             ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
             scoreRef += (c.Score - low) * invSpanWeight;
+        }
+    }
+
+    private static void AccumulateDistributionSpanScaled(
+        Dictionary<string, double> fused,
+        ReadOnlySpan<ScoredCandidate> listSpan,
+        double weight,
+        int listIndex,
+        double scale)
+    {
+        double sumScaled = 0.0;
+        for (int ci = 0; ci < listSpan.Length; ci++)
+        {
+            sumScaled += listSpan[ci].Score / scale;
+        }
+
+        double muScaled = sumScaled / listSpan.Length;
+        double varSumScaled = 0.0;
+        for (int ci = 0; ci < listSpan.Length; ci++)
+        {
+            double d = (listSpan[ci].Score / scale) - muScaled;
+            varSumScaled += d * d;
+        }
+
+        double sigmaScaled = Math.Sqrt(varSumScaled / (listSpan.Length - 1));
+        if (sigmaScaled == 0.0 || sigmaScaled < ZeroVarianceEpsilon / scale)
+        {
+            AccumulateZeroVarianceSpan(fused, listSpan, weight, listIndex);
+            return;
+        }
+
+        double lowScaled = muScaled - (3.0 * sigmaScaled);
+        double highScaled = muScaled + (3.0 * sigmaScaled);
+        double invSpanWeightScaled = weight / (highScaled - lowScaled);
+
+#if DEBUG
+        var seen = new HashSet<string>(listSpan.Length, StringComparer.Ordinal);
+#endif
+        for (int ci = 0; ci < listSpan.Length; ci++)
+        {
+            ref readonly var c = ref listSpan[ci];
+#if DEBUG
+            System.Diagnostics.Debug.Assert(
+                seen.Add(c.DocumentId),
+                $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{listIndex}].");
+#endif
+            ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
+            scoreRef += ((c.Score / scale) - lowScaled) * invSpanWeightScaled;
+        }
+    }
+
+    private static void AccumulateZeroVarianceSpan(
+        Dictionary<string, double> fused,
+        ReadOnlySpan<ScoredCandidate> listSpan,
+        double weight,
+        int listIndex)
+    {
+        var halfWeight = weight * 0.5;
+#if DEBUG
+        var seenZ = new HashSet<string>(listSpan.Length, StringComparer.Ordinal);
+#endif
+        for (int ci = 0; ci < listSpan.Length; ci++)
+        {
+            ref readonly var c = ref listSpan[ci];
+#if DEBUG
+            System.Diagnostics.Debug.Assert(
+                seenZ.Add(c.DocumentId),
+                $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{listIndex}].");
+#endif
+            ref var zRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
+            zRef += halfWeight;
         }
     }
 }

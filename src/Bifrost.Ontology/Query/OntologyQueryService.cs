@@ -1,3 +1,5 @@
+using System.Buffers;
+
 using Microsoft.Extensions.Logging;
 
 using Strategos.Ontology.Actions;
@@ -556,7 +558,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
 
         if (directlyOrdered.Length > 1)
         {
-            Array.Sort(directlyOrdered, default(NodeRefOrderComparer));
+            StableSort(directlyOrdered, default(NodeRefOrderComparer));
         }
 
         OntologyNodeRef[] transitivelyOrdered;
@@ -565,7 +567,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
             transitivelyOrdered = transitivelyAffected.ToArray();
             if (transitivelyOrdered.Length > 1)
             {
-                Array.Sort(transitivelyOrdered, default(NodeRefOrderComparer));
+                StableSort(transitivelyOrdered, default(NodeRefOrderComparer));
             }
         }
         else
@@ -579,7 +581,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
             crossHopsOrdered = crossHops.ToArray();
             if (crossHopsOrdered.Length > 1)
             {
-                Array.Sort(crossHopsOrdered, default(CrossDomainHopOrderComparer));
+                StableSort(crossHopsOrdered, default(CrossDomainHopOrderComparer));
             }
         }
         else
@@ -729,7 +731,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         var array = collected.ToArray();
         if (array.Length > 1)
         {
-            Array.Sort(array, default(PatternViolationOrderComparer));
+            StableSort(array, default(PatternViolationOrderComparer));
         }
 
         return array;
@@ -779,6 +781,66 @@ internal sealed class OntologyQueryService : IOntologyQuery
         }
 
         return BlastRadiusScope.Local;
+    }
+
+    private static void StableSort<T, TComparer>(T[] items, TComparer comparer)
+        where TComparer : struct, IComparer<T>
+    {
+        if (items.Length <= 1)
+        {
+            return;
+        }
+
+        if (items.Length <= 32)
+        {
+            for (var i = 1; i < items.Length; i++)
+            {
+                var current = items[i];
+                var j = i;
+                while (j > 0 && comparer.Compare(current, items[j - 1]) < 0)
+                {
+                    items[j] = items[j - 1];
+                    j--;
+                }
+
+                items[j] = current;
+            }
+
+            return;
+        }
+
+        var count = items.Length;
+        var rented = ArrayPool<(T Item, int Index)>.Shared.Rent(count);
+        try
+        {
+            var span = rented.AsSpan(0, count);
+            for (var i = 0; i < count; i++)
+            {
+                span[i] = (items[i], i);
+            }
+
+            span.Sort(new IndexedOrderComparer<T, TComparer>(comparer));
+            for (var i = 0; i < count; i++)
+            {
+                items[i] = span[i].Item;
+            }
+
+            span.Clear();
+        }
+        finally
+        {
+            ArrayPool<(T Item, int Index)>.Shared.Return(rented);
+        }
+    }
+
+    private readonly struct IndexedOrderComparer<T, TComparer>(TComparer inner) : IComparer<(T Item, int Index)>
+        where TComparer : struct, IComparer<T>
+    {
+        public int Compare((T Item, int Index) x, (T Item, int Index) y)
+        {
+            var cmp = inner.Compare(x.Item, y.Item);
+            return cmp != 0 ? cmp : x.Index.CompareTo(y.Index);
+        }
     }
 
     private readonly struct NodeRefOrderComparer : IComparer<OntologyNodeRef>

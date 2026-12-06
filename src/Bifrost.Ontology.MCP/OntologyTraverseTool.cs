@@ -420,25 +420,27 @@ public sealed class OntologyTraverseTool
     private static LambdaExpression BuildIdAnchorPredicate(Func<object, object?> idAccessor, string objectId) =>
         Predicate(o => string.Equals(ToIdString(idAccessor(o)), objectId, StringComparison.Ordinal));
 
+    internal delegate bool EdgeAttributeReader(object instance, out object? value);
+
     // `obj => all filter pairs equal`, reading each named edge attribute off the
     // association CLR type. Property reads for FILTERING (not identity) are
     // permitted; INV-8 governs identity only.
     [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type's properties.")]
     private static LambdaExpression BuildEdgeFilterPredicate(Type edgeClrType, IReadOnlyDictionary<string, string> filter)
     {
-        var pairs = new (Func<object, object?> Getter, string Expected)[filter.Count];
+        var pairs = new (EdgeAttributeReader Reader, string Expected)[filter.Count];
         var index = 0;
         foreach (var kvp in filter)
         {
-            pairs[index++] = (ResolveGetter(edgeClrType, kvp.Key), kvp.Value);
+            pairs[index++] = (ResolveEdgeReader(edgeClrType, kvp.Key), kvp.Value);
         }
 
         return Predicate(o =>
         {
             for (var i = 0; i < pairs.Length; i++)
             {
-                var (getter, expected) = pairs[i];
-                if (!string.Equals(ToIdString(getter(o)), expected, StringComparison.Ordinal))
+                var (reader, expected) = pairs[i];
+                if (!reader(o, out var raw) || !string.Equals(ToIdString(raw), expected, StringComparison.Ordinal))
                 {
                     return false;
                 }
@@ -448,19 +450,24 @@ public sealed class OntologyTraverseTool
         });
     }
 
-    [RequiresUnreferencedCode("Reflects over the association CLR type to resolve an edge-attribute getter.")]
-    private static Func<object, object?> ResolveGetter(Type edgeClrType, string propertyName)
+    [RequiresUnreferencedCode("Reflects over the association CLR type to resolve an edge-attribute reader.")]
+    private static EdgeAttributeReader ResolveEdgeReader(Type? edgeClrType, string propertyName)
     {
-        if (edgeClrType != typeof(object))
+        if (edgeClrType is not null && edgeClrType != typeof(object))
         {
             var clrGetter = CompiledPropertyAccessorCache.GetClrAccessor(edgeClrType, propertyName);
             if (clrGetter is not null)
             {
-                return clrGetter;
+                return (object instance, out object? value) =>
+                {
+                    value = clrGetter(instance);
+                    return true;
+                };
             }
         }
 
-        return instance => CompiledPropertyAccessorCache.TryReadValue(instance, propertyName, out var value) ? value : null;
+        return (object instance, out object? value) =>
+            CompiledPropertyAccessorCache.TryReadValue(instance, propertyName, out value);
     }
 
     // Canonical string form of an id/attribute value for closed-vocabulary equality.
@@ -471,7 +478,7 @@ public sealed class OntologyTraverseTool
         IReadOnlyList<object> edgeItems,
         string farDescriptorName,
         ObjectTypeDescriptor? farDescriptor,
-        (string Name, Func<object, object?> Getter)[] edgeAttributeReaders,
+        (string Name, EdgeAttributeReader Reader)[] edgeAttributeReaders,
         int offset,
         int limit)
     {
@@ -505,7 +512,7 @@ public sealed class OntologyTraverseTool
 
     private static IReadOnlyDictionary<string, object?> ReadEdgeAttributes(
         object associationObject,
-        (string Name, Func<object, object?> Getter)[] readers)
+        (string Name, EdgeAttributeReader Reader)[] readers)
     {
         if (readers.Length == 0)
         {
@@ -515,8 +522,11 @@ public sealed class OntologyTraverseTool
         var attributes = new Dictionary<string, object?>(readers.Length, StringComparer.Ordinal);
         for (var i = 0; i < readers.Length; i++)
         {
-            var (name, getter) = readers[i];
-            attributes[name] = getter(associationObject);
+            var (name, reader) = readers[i];
+            if (reader(associationObject, out var value))
+            {
+                attributes[name] = value;
+            }
         }
 
         return attributes;
@@ -528,7 +538,7 @@ public sealed class OntologyTraverseTool
         private readonly List<ObjectTypeDescriptor> _associations;
         private readonly ConcurrentDictionary<LinkDescriptor, (ObjectTypeDescriptor? Association, string? AmbiguityError)> _resolvedAssociations = new(ReferenceEqualityComparer.Instance);
         private readonly ConcurrentDictionary<ObjectTypeDescriptor, HashSet<string>> _associationPropertySets = new(ReferenceEqualityComparer.Instance);
-        private readonly ConcurrentDictionary<ObjectTypeDescriptor, (string Name, Func<object, object?> Getter)[]> _edgeReaders = new(ReferenceEqualityComparer.Instance);
+        private readonly ConcurrentDictionary<ObjectTypeDescriptor, (string Name, EdgeAttributeReader Reader)[]> _edgeReaders = new(ReferenceEqualityComparer.Instance);
 
         internal GraphTraversalCache(OntologyGraph graph)
         {
@@ -561,7 +571,7 @@ public sealed class OntologyTraverseTool
             });
 
         [RequiresUnreferencedCode("Reflects over the association CLR type to resolve edge-attribute getters.")]
-        internal (string Name, Func<object, object?> Getter)[] GetEdgeAttributeReaders(ObjectTypeDescriptor association) =>
+        internal (string Name, EdgeAttributeReader Reader)[] GetEdgeAttributeReaders(ObjectTypeDescriptor association) =>
             _edgeReaders.GetOrAdd(association, static assoc =>
             {
                 if (assoc.Properties.Count == 0)
@@ -570,30 +580,14 @@ public sealed class OntologyTraverseTool
                 }
 
                 var edgeClrType = assoc.ClrType;
-                if (edgeClrType is null)
-                {
-                    var polyglotReaders = new (string Name, Func<object, object?> Getter)[assoc.Properties.Count];
-                    for (var i = 0; i < assoc.Properties.Count; i++)
-                    {
-                        var propName = assoc.Properties[i].Name;
-                        polyglotReaders[i] = (propName, instance => CompiledPropertyAccessorCache.TryReadValue(instance, propName, out var val) ? val : null);
-                    }
-
-                    return polyglotReaders;
-                }
-
-                var readers = new List<(string, Func<object, object?>)>(assoc.Properties.Count);
+                var readers = new (string Name, EdgeAttributeReader Reader)[assoc.Properties.Count];
                 for (var i = 0; i < assoc.Properties.Count; i++)
                 {
                     var propName = assoc.Properties[i].Name;
-                    var clrGetter = CompiledPropertyAccessorCache.GetClrAccessor(edgeClrType, propName);
-                    if (clrGetter is not null)
-                    {
-                        readers.Add((propName, clrGetter));
-                    }
+                    readers[i] = (propName, ResolveEdgeReader(edgeClrType, propName));
                 }
 
-                return readers.ToArray();
+                return readers;
             });
 
         internal ObjectTypeDescriptor? ResolveAssociation(LinkDescriptor link, out string? ambiguityError)
