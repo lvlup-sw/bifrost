@@ -46,6 +46,8 @@ public class ActionCompositionProofBenchmarks
     private ActionDescriptor authoredInverseAction = null!;
     private ActionDescriptor refinementSpec = null!;
     private ActionDescriptor refinementImpl = null!;
+    private ActionDescriptor diamondUpstream = null!;
+    private ActionDescriptor diamondDownstream = null!;
 
     /// <summary>Gets or sets the number of constants that induce numeric domain cells.</summary>
     [Params(4, 16, 64)]
@@ -140,6 +142,10 @@ public class ActionCompositionProofBenchmarks
             requires: ActionPredicate.All(enclosingRange, Stage("draft")),
             ensures: ActionPredicate.All(producedValues, Stage("settled")),
             frame: scoreAndStageFrame);
+
+        var (builtDiamondUp, builtDiamondDown, _) = BuildDiamondContracts(branchCount: 2, routeWidth: Math.Max(2, Math.Min(ConstantCount / 2, 8)));
+        diamondUpstream = builtDiamondUp;
+        diamondDownstream = builtDiamondDown;
     }
 
     /// <summary>Proves a numeric disjunction implies its enclosing range.</summary>
@@ -172,6 +178,105 @@ public class ActionCompositionProofBenchmarks
     public ActionRefinementAnalysis ProveActionRefinement() =>
         ActionCalculus.AnalyzeRefinement(refinementSpec, refinementImpl, EmptyLattice);
 
+    /// <summary>Proves a combinatorial diamond seam with shared multi-path resource constraints.</summary>
+    [Benchmark]
+    public ActionCompositionAnalysis ProveDiamondSeam() =>
+        ActionCalculus.AnalyzeSequential(EmptyLattice, diamondUpstream, diamondDownstream);
+
+    private static (ActionDescriptor Upstream, ActionDescriptor Downstream, ActionDescriptor RefutedDownstream) BuildDiamondContracts(
+        int branchCount,
+        int routeWidth)
+    {
+        var clauses = new List<ActionPredicate>(branchCount + (routeWidth * 2) + 8);
+        var frame = new List<ActionResource>((branchCount * 2) + 4);
+        for (var i = 0; i < branchCount; i++)
+        {
+            var leftBranch = $"Branch{i:D2}A";
+            var rightBranch = $"Branch{i:D2}B";
+            var leftRef = new PredicatePropertyReference(leftBranch, PredicateScalarKind.Boolean);
+            var rightRef = new PredicatePropertyReference(rightBranch, PredicateScalarKind.Boolean);
+            frame.Add(ActionResource.Property(leftBranch));
+            frame.Add(ActionResource.Property(rightBranch));
+            clauses.Add(ActionPredicate.Any(
+                ActionPredicate.Property(leftRef, PredicateComparisonOperator.Equal, PredicateLiteral.Boolean(true)),
+                ActionPredicate.Property(rightRef, PredicateComparisonOperator.Equal, PredicateLiteral.Boolean(true))));
+        }
+
+        var quotaRef = new PredicatePropertyReference("Quota", PredicateScalarKind.Integer);
+        var routeRef = new PredicatePropertyReference("Route", PredicateScalarKind.Integer);
+        var stageProp = new PredicatePropertyReference("StageCode", PredicateScalarKind.Integer);
+        var tierRef = new PredicatePropertyReference("Tier", PredicateScalarKind.Integer);
+        frame.Add(ActionResource.Property("Quota"));
+        frame.Add(ActionResource.Property("Route"));
+        frame.Add(ActionResource.Property("StageCode"));
+        frame.Add(ActionResource.Property("Tier"));
+
+        clauses.Add(ActionPredicate.Any(
+            ActionPredicate.Property(stageProp, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(1)),
+            ActionPredicate.Property(stageProp, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(2))));
+        clauses.Add(ActionPredicate.Any(
+            ActionPredicate.Property(tierRef, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(1)),
+            ActionPredicate.Property(tierRef, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(2))));
+
+        var stage1Routes = new List<ActionPredicate>(routeWidth + 1)
+        {
+            ActionPredicate.Property(stageProp, PredicateComparisonOperator.NotEqual, PredicateLiteral.Integer(1)),
+        };
+        var stage2Routes = new List<ActionPredicate>(routeWidth + 1)
+        {
+            ActionPredicate.Property(stageProp, PredicateComparisonOperator.NotEqual, PredicateLiteral.Integer(2)),
+        };
+
+        for (var r = 0; r < routeWidth; r++)
+        {
+            var routeVal1 = 10 + r;
+            var routeVal2 = 10 + (routeWidth / 2) + r;
+            stage1Routes.Add(ActionPredicate.Property(routeRef, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(routeVal1)));
+            stage2Routes.Add(ActionPredicate.Property(routeRef, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(routeVal2)));
+
+            clauses.Add(ActionPredicate.Any(
+                ActionPredicate.Property(stageProp, PredicateComparisonOperator.NotEqual, PredicateLiteral.Integer(1)),
+                ActionPredicate.Property(routeRef, PredicateComparisonOperator.NotEqual, PredicateLiteral.Integer(routeVal1)),
+                ActionPredicate.Property(quotaRef, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(100 + r))));
+            clauses.Add(ActionPredicate.Any(
+                ActionPredicate.Property(stageProp, PredicateComparisonOperator.NotEqual, PredicateLiteral.Integer(2)),
+                ActionPredicate.Property(routeRef, PredicateComparisonOperator.NotEqual, PredicateLiteral.Integer(routeVal2)),
+                ActionPredicate.Property(quotaRef, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(200 + r))));
+        }
+
+        clauses.Add(ActionPredicate.Any(stage1Routes));
+        clauses.Add(ActionPredicate.Any(stage2Routes));
+
+        var upstreamAction = Action(
+            "diamond-upstream",
+            ensures: ActionPredicate.All(clauses),
+            frame: frame);
+
+        var validQuota = ActionPredicate.Property(quotaRef, PredicateComparisonOperator.GreaterThanOrEqual, PredicateLiteral.Integer(100));
+        var downstreamAction = Action(
+            "diamond-downstream",
+            requires: ActionPredicate.Any(
+                ActionPredicate.All(
+                    ActionPredicate.Property(tierRef, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(1)),
+                    validQuota),
+                ActionPredicate.All(
+                    ActionPredicate.Property(tierRef, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(2)),
+                    validQuota)));
+
+        var strictQuota = ActionPredicate.Property(quotaRef, PredicateComparisonOperator.LessThan, PredicateLiteral.Integer(200 + routeWidth - 1));
+        var refutedAction = Action(
+            "diamond-refuted",
+            requires: ActionPredicate.Any(
+                ActionPredicate.All(
+                    ActionPredicate.Property(tierRef, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(1)),
+                    strictQuota),
+                ActionPredicate.All(
+                    ActionPredicate.Property(tierRef, PredicateComparisonOperator.Equal, PredicateLiteral.Integer(2)),
+                    strictQuota)));
+
+        return (upstreamAction, downstreamAction, refutedAction);
+    }
+
     private static ActionDescriptor Action(
         string name,
         ActionPredicate? requires = null,
@@ -200,6 +305,40 @@ public class ActionCompositionProofBenchmarks
         new PredicatePropertyReference("Stage", PredicateScalarKind.String),
         PredicateComparisonOperator.Equal,
         PredicateLiteral.String(value));
+
+    /// <summary>
+    /// Measures deep combinatorial diamond branching (16 to 32 independent diamond branches
+    /// coupled with multi-path shared resource constraints) where naive DPLL suffers exponential
+    /// chronological backtracking while 2-watched-literal 1-UIP CDCL backjumps in O(1) conflicts.
+    /// </summary>
+    [MemoryDiagnoser]
+    public class CombinatorialDiamondProofs
+    {
+        private ActionDescriptor upstream = null!;
+        private ActionDescriptor provenDownstream = null!;
+        private ActionDescriptor refutedDownstream = null!;
+
+        /// <summary>Gets or sets the number of independent combinatorial diamond branches.</summary>
+        [Params(16, 24, 32)]
+        public int DiamondBranches { get; set; }
+
+        /// <summary>Builds the diamond upstream, valid downstream, and refuted downstream contracts.</summary>
+        [GlobalSetup]
+        public void Setup()
+        {
+            (upstream, provenDownstream, refutedDownstream) = BuildDiamondContracts(DiamondBranches, routeWidth: 8);
+        }
+
+        /// <summary>Proves a deep combinatorial diamond seam over shared resource constraints.</summary>
+        [Benchmark(Baseline = true)]
+        public ActionCompositionAnalysis ProveCombinatorialDiamond() =>
+            ActionCalculus.AnalyzeSequential(EmptyLattice, upstream, provenDownstream);
+
+        /// <summary>Finds and minimizes a counterexample in a deep combinatorial diamond seam.</summary>
+        [Benchmark]
+        public ActionCompositionAnalysis RefuteCombinatorialDiamond() =>
+            ActionCalculus.AnalyzeSequential(EmptyLattice, upstream, refutedDownstream);
+    }
 
     /// <summary>
     /// Measures Roslyn compile-time ontology and workflow-binding proof analyzers on both
