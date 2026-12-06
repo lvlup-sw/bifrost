@@ -46,6 +46,25 @@ public sealed class AssembledContext
     /// Converts all segments to a single prompt string.
     /// </summary>
     /// <returns>The combined prompt string with segments separated by double newlines.</returns>
-    public string ToPromptString() =>
-        string.Join("\n\n", Segments.Select(s => s.ToPromptString()));
+    public string ToPromptString()
+    {
+        int count = Segments.Count;
+        if (count == 0)
+        {
+            return string.Empty;
+        }
+
+        if (count == 1)
+        {
+            return Segments[0].ToPromptString();
+        }
+
+        var parts = new string[count];
+        for (int i = 0; i < count; i++)
+        {
+            parts[i] = Segments[i].ToPromptString();
+        }
+
+        return string.Join("\n\n", parts);
+    }
 }

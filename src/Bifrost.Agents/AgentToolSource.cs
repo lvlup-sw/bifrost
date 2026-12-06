@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Concurrent;
 using System.Reflection;
 using Microsoft.Extensions.AI;
 using Strategos.Agents.Abstractions;
@@ -24,8 +25,13 @@ namespace Strategos.Agents;
 /// </summary>
 public sealed class AgentToolSource : IToolSource
 {
+    private static readonly ConcurrentDictionary<Type, AnnotatedMethod[]> ReflectedMethodCache = new();
+    private static readonly Task<IReadOnlyList<AIFunction>> EmptyToolsTask =
+        Task.FromResult<IReadOnlyList<AIFunction>>(Array.Empty<AIFunction>());
+
     private readonly Func<IReadOnlyList<AIFunction>> _build;
     private readonly string _sourceType;
+    private Task<IReadOnlyList<AIFunction>>? _cachedToolsTask;
 
     private AgentToolSource(string sourceType, Func<IReadOnlyList<AIFunction>> build)
     {
@@ -48,20 +54,17 @@ public sealed class AgentToolSource : IToolSource
         var type = instance.GetType();
         return new AgentToolSource(type.FullName ?? type.Name, () =>
         {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-            var tools = new List<AIFunction>();
-            foreach (var method in type.GetMethods(flags))
+            var descriptors = ReflectedMethodCache.GetOrAdd(type, ReflectAnnotatedMethods);
+            if (descriptors.Length == 0)
             {
-                var attribute = method.GetCustomAttribute<AgentToolAttribute>(inherit: false);
-                if (attribute is null)
-                {
-                    continue;
-                }
+                return Array.Empty<AIFunction>();
+            }
 
-                tools.Add(AIFunctionFactory.Create(
-                    method,
-                    instance,
-                    new AIFunctionFactoryOptions { Name = attribute.Name }));
+            var tools = new AIFunction[descriptors.Length];
+            for (int i = 0; i < descriptors.Length; i++)
+            {
+                var descriptor = descriptors[i];
+                tools[i] = AIFunctionFactory.Create(descriptor.Method, instance, descriptor.Options);
             }
 
             return tools;
@@ -80,11 +83,17 @@ public sealed class AgentToolSource : IToolSource
 
         return new AgentToolSource(nameof(AgentToolSource), () =>
         {
-            var tools = new List<AIFunction>(delegates.Length);
-            foreach (var d in delegates)
+            if (delegates.Length == 0)
             {
+                return Array.Empty<AIFunction>();
+            }
+
+            var tools = new AIFunction[delegates.Length];
+            for (int i = 0; i < delegates.Length; i++)
+            {
+                var d = delegates[i];
                 ArgumentNullException.ThrowIfNull(d, nameof(delegates));
-                tools.Add(AIFunctionFactory.Create(d));
+                tools[i] = AIFunctionFactory.Create(d);
             }
 
             return tools;
@@ -96,9 +105,18 @@ public sealed class AgentToolSource : IToolSource
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        var cached = Volatile.Read(ref _cachedToolsTask);
+        if (cached is not null)
+        {
+            return cached;
+        }
+
         try
         {
-            return Task.FromResult(_build());
+            var built = _build();
+            var task = built.Count == 0 ? EmptyToolsTask : Task.FromResult(built);
+            Volatile.Write(ref _cachedToolsTask, task);
+            return task;
         }
         catch (OperationCanceledException)
         {
@@ -112,4 +130,27 @@ public sealed class AgentToolSource : IToolSource
                 ex);
         }
     }
+
+    private static AnnotatedMethod[] ReflectAnnotatedMethods(Type type)
+    {
+        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        var methods = type.GetMethods(flags);
+        List<AnnotatedMethod>? discovered = null;
+        for (int i = 0; i < methods.Length; i++)
+        {
+            var method = methods[i];
+            var attribute = method.GetCustomAttribute<AgentToolAttribute>(inherit: false);
+            if (attribute is null)
+            {
+                continue;
+            }
+
+            discovered ??= new List<AnnotatedMethod>(4);
+            discovered.Add(new AnnotatedMethod(method, new AIFunctionFactoryOptions { Name = attribute.Name }));
+        }
+
+        return discovered is null ? [] : discovered.ToArray();
+    }
+
+    private readonly record struct AnnotatedMethod(MethodInfo Method, AIFunctionFactoryOptions Options);
 }

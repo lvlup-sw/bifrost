@@ -50,9 +50,13 @@ namespace Strategos.Agents.Configuration;
 /// </remarks>
 internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
 {
+    private const int SmallHostToolsThreshold = 8;
+
     private readonly IReadOnlyList<IToolSource> _toolSources;
+#pragma warning disable CA2213 // SemaphoreSlim without AvailableWaitHandle holds no unmanaged handle
     private readonly SemaphoreSlim _resolveLock = new(1, 1);
-    private IReadOnlyList<AIFunction>? _resolvedSourceTools;
+#pragma warning restore CA2213
+    private AITool[]? _cachedMergedTools;
 
     /// <summary>Initializes a new instance of the <see cref="StrategosFunctionsChatClient"/> class.</summary>
     /// <param name="innerClient">The wrapped inner chat client.</param>
@@ -68,6 +72,11 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
         ArgumentNullException.ThrowIfNull(toolSources);
         Tools = tools;
         _toolSources = toolSources;
+
+        if (toolSources.Count == 0)
+        {
+            _cachedMergedTools = BuildDeduplicatedMergedArray(tools, Array.Empty<AIFunction>());
+        }
     }
 
     /// <summary>Gets the Strategos-registered AIFunction tools carried by this chain step.</summary>
@@ -87,105 +96,196 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
     }
 
     /// <inheritdoc/>
-    public override async Task<ChatResponse> GetResponseAsync(
+    public override Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        var merged = await MergeToolsAsync(options, cancellationToken);
-        return await base.GetResponseAsync(messages, merged, cancellationToken);
+        var cached = Volatile.Read(ref _cachedMergedTools);
+        if (cached is not null)
+        {
+            var merged = MergeWithCachedTools(options, cached);
+            return base.GetResponseAsync(messages, merged, cancellationToken);
+        }
+
+        return GetResponseSlowAsync(messages, options, cancellationToken);
     }
 
     /// <inheritdoc/>
-    public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+    public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages,
         ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var cached = Volatile.Read(ref _cachedMergedTools);
+        if (cached is not null)
+        {
+            var merged = MergeWithCachedTools(options, cached);
+            return base.GetStreamingResponseAsync(messages, merged, cancellationToken);
+        }
+
+        return GetStreamingResponseSlowAsync(messages, options, cancellationToken);
+    }
+
+    private async Task<ChatResponse> GetResponseSlowAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options,
+        CancellationToken cancellationToken)
+    {
+        var cached = await ResolveMergedToolsAsync(cancellationToken).ConfigureAwait(false);
+        var merged = MergeWithCachedTools(options, cached);
+        return await base.GetResponseAsync(messages, merged, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseSlowAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var merged = await MergeToolsAsync(options, cancellationToken);
-        await foreach (var update in base.GetStreamingResponseAsync(messages, merged, cancellationToken))
+        var cached = await ResolveMergedToolsAsync(cancellationToken).ConfigureAwait(false);
+        var merged = MergeWithCachedTools(options, cached);
+        await foreach (var update in base.GetStreamingResponseAsync(messages, merged, cancellationToken).ConfigureAwait(false))
         {
             yield return update;
         }
     }
 
-    // Clone so we never mutate caller state — MEAI 10.5 exposes Clone() on ChatOptions.
-    //
-    // Source 2: Strategos-registered tools (wins over tool-sources, loses to host).
-    //
-    // Source 3: tool-source-discovered tools (lowest precedence, registration order).
+    // Clone so we never mutate caller state — MEAI exposes Clone() on ChatOptions.
+    // Fast-paths empty host options with a single pre-deduplicated array copy, and
+    // avoids HashSet allocations when host options carry a small number of tools.
 
     /// <summary>
-    /// Produces a per-request <see cref="ChatOptions"/> that merges three tool
-    /// sources into the caller-supplied <paramref name="options"/> without
-    /// mutating the original: (1) host-supplied tools already on
-    /// <see cref="ChatOptions.Tools"/>, (2) Strategos-registered <see cref="Tools"/>,
-    /// and (3) tool-source-discovered tools (resolved lazily on first call and
-    /// cached). Merge order is [host, Strategos, sources]; tools whose
-    /// <see cref="AITool.Name"/> is already present are skipped (host wins, then
-    /// Strategos, then sources in registration order).
+    /// Produces a per-request <see cref="ChatOptions"/> that merges host-supplied tools
+    /// with the cached pre-deduplicated <c>[Strategos, sources]</c> array without mutating
+    /// the caller-supplied <paramref name="options"/>.
     /// </summary>
-    private async Task<ChatOptions> MergeToolsAsync(ChatOptions? options, CancellationToken cancellationToken)
+    private static ChatOptions MergeWithCachedTools(ChatOptions? options, AITool[] mergedStrategosAndSourceTools)
     {
         var clone = options?.Clone() ?? new ChatOptions();
-
-        var sourceTools = await ResolveToolsAsync(cancellationToken);
-
-        if (Tools.Count == 0 && sourceTools.Count == 0)
+        if (mergedStrategosAndSourceTools.Length == 0)
         {
             return clone;
         }
 
-        clone.Tools ??= new List<AITool>();
-        var (existingRefs, existingNames) = BuildExistingToolSet(clone.Tools);
-
-        AppendIfAbsent(clone.Tools, Tools, existingRefs, existingNames);
-
-        AppendIfAbsent(clone.Tools, sourceTools, existingRefs, existingNames);
-
-        return clone;
-    }
-
-    private static (HashSet<AITool> Refs, HashSet<string> Names) BuildExistingToolSet(IList<AITool> tools)
-    {
-        var refs = new HashSet<AITool>(ReferenceEqualityComparer.Instance);
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var t in tools)
+        var target = clone.Tools;
+        if (target is null || target.Count == 0)
         {
-            refs.Add(t);
-            if (!string.IsNullOrEmpty(t.Name))
+            clone.Tools = new List<AITool>(mergedStrategosAndSourceTools);
+            return clone;
+        }
+
+        int hostCount = target.Count;
+        if (target is List<AITool> list)
+        {
+            list.EnsureCapacity(hostCount + mergedStrategosAndSourceTools.Length);
+        }
+
+        if (hostCount <= SmallHostToolsThreshold)
+        {
+            for (int i = 0; i < mergedStrategosAndSourceTools.Length; i++)
             {
-                names.Add(t.Name);
+                var candidate = mergedStrategosAndSourceTools[i];
+                if (!ContainsInPrefix(target, hostCount, candidate))
+                {
+                    target.Add(candidate);
+                }
+            }
+
+            return clone;
+        }
+
+        var existingRefs = new HashSet<AITool>(hostCount, ReferenceEqualityComparer.Instance);
+        var existingNames = new HashSet<string>(hostCount, StringComparer.Ordinal);
+        for (int i = 0; i < hostCount; i++)
+        {
+            var hostTool = target[i];
+            existingRefs.Add(hostTool);
+            if (!string.IsNullOrEmpty(hostTool.Name))
+            {
+                existingNames.Add(hostTool.Name);
             }
         }
 
-        return (refs, names);
-    }
-
-    private static void AppendIfAbsent(
-        IList<AITool> target,
-        IReadOnlyList<AIFunction> source,
-        HashSet<AITool> existingRefs,
-        HashSet<string> existingNames)
-    {
-        foreach (var tool in source)
+        for (int i = 0; i < mergedStrategosAndSourceTools.Length; i++)
         {
-            if (existingRefs.Contains(tool))
+            var candidate = mergedStrategosAndSourceTools[i];
+            if (existingRefs.Contains(candidate))
             {
                 continue;
             }
 
-            if (!string.IsNullOrEmpty(tool.Name) && existingNames.Contains(tool.Name))
+            if (!string.IsNullOrEmpty(candidate.Name) && existingNames.Contains(candidate.Name))
+            {
+                continue;
+            }
+
+            target.Add(candidate);
+        }
+
+        return clone;
+    }
+
+    private static bool ContainsInPrefix(IList<AITool> hostTools, int hostCount, AITool candidate)
+    {
+        var candidateName = candidate.Name;
+        bool hasName = !string.IsNullOrEmpty(candidateName);
+        for (int i = 0; i < hostCount; i++)
+        {
+            var existing = hostTools[i];
+            if (ReferenceEquals(existing, candidate))
+            {
+                return true;
+            }
+
+            if (hasName && string.Equals(existing.Name, candidateName, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static AITool[] BuildDeduplicatedMergedArray(
+        IReadOnlyList<AIFunction> strategosTools,
+        IReadOnlyList<AIFunction> sourceTools)
+    {
+        int totalUpperBound = strategosTools.Count + sourceTools.Count;
+        if (totalUpperBound == 0)
+        {
+            return [];
+        }
+
+        var merged = new List<AITool>(totalUpperBound);
+        var existingRefs = new HashSet<AITool>(totalUpperBound, ReferenceEqualityComparer.Instance);
+        var existingNames = new HashSet<string>(totalUpperBound, StringComparer.Ordinal);
+
+        AppendDeduplicated(merged, strategosTools, existingRefs, existingNames);
+        AppendDeduplicated(merged, sourceTools, existingRefs, existingNames);
+
+        return merged.Count == 0 ? [] : merged.ToArray();
+    }
+
+    private static void AppendDeduplicated(
+        List<AITool> target,
+        IReadOnlyList<AIFunction> source,
+        HashSet<AITool> existingRefs,
+        HashSet<string> existingNames)
+    {
+        for (int i = 0; i < source.Count; i++)
+        {
+            var tool = source[i];
+            if (!existingRefs.Add(tool))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(tool.Name) && !existingNames.Add(tool.Name))
             {
                 continue;
             }
 
             target.Add(tool);
-            existingRefs.Add(tool);
-            if (!string.IsNullOrEmpty(tool.Name))
-            {
-                existingNames.Add(tool.Name);
-            }
         }
     }
 
@@ -197,57 +297,35 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
 
     /// <summary>
     /// Resolves every registered tool source lazily on first call, each at most once,
-    /// aggregating their <see cref="AIFunction"/>s in registration order. Subsequent
-    /// successful calls reuse the cached list. On failure the cache stays empty so the
-    /// next call retries.
+    /// aggregating their <see cref="AIFunction"/>s in registration order and pre-computing
+    /// the deduplicated <c>[Strategos, sources]</c> array. On failure the cache stays empty
+    /// so the next call retries.
     /// </summary>
-    /// <remarks>
-    /// Exception-propagation contract at this boundary (catch order is significant):
-    /// <list type="number">
-    /// <item><description>
-    /// <see cref="OperationCanceledException"/> — propagated unwrapped. Cancellation is not a
-    /// domain failure and must never be classified as <see cref="AgentToolSourceException"/>.
-    /// </description></item>
-    /// <item><description>
-    /// <see cref="AgentException"/> subtypes — propagated unchanged. Conforming adapters
-    /// (e.g. <see cref="AgentMcpException"/> AGAG004, <see cref="AgentToolSourceException"/>
-    /// AGAG007) have already applied their own redaction; re-wrapping them would produce
-    /// nested AGAG007 payloads.
-    /// </description></item>
-    /// <item><description>
-    /// Any other exception — wrapped in <see cref="AgentToolSourceException"/> (AGAG007) with
-    /// <see cref="UriRedaction.RedactUserInfo"/> applied to the message. This guards against
-    /// third-party adapters that embed raw credentials in exception messages (DR-10 / #85).
-    /// </description></item>
-    /// </list>
-    /// </remarks>
-    private async Task<IReadOnlyList<AIFunction>> ResolveToolsAsync(CancellationToken cancellationToken)
+    private async Task<AITool[]> ResolveMergedToolsAsync(CancellationToken cancellationToken)
     {
-        if (_toolSources.Count == 0)
+        var existing = Volatile.Read(ref _cachedMergedTools);
+        if (existing is not null)
         {
-            return Array.Empty<AIFunction>();
+            return existing;
         }
 
-        if (_resolvedSourceTools is not null)
-        {
-            return _resolvedSourceTools;
-        }
-
-        await _resolveLock.WaitAsync(cancellationToken);
+        await _resolveLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_resolvedSourceTools is not null)
+            existing = _cachedMergedTools;
+            if (existing is not null)
             {
-                return _resolvedSourceTools;
+                return existing;
             }
 
             var aggregated = new List<AIFunction>();
-            foreach (var source in _toolSources)
+            for (int i = 0; i < _toolSources.Count; i++)
             {
+                var source = _toolSources[i];
                 IReadOnlyList<AIFunction>? resolved;
                 try
                 {
-                    resolved = await source.GetToolsAsync(cancellationToken);
+                    resolved = await source.GetToolsAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -266,12 +344,16 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
 
                 if (resolved is not null)
                 {
-                    aggregated.AddRange(resolved);
+                    for (int j = 0; j < resolved.Count; j++)
+                    {
+                        aggregated.Add(resolved[j]);
+                    }
                 }
             }
 
-            _resolvedSourceTools = aggregated;
-            return _resolvedSourceTools;
+            var merged = BuildDeduplicatedMergedArray(Tools, aggregated);
+            Volatile.Write(ref _cachedMergedTools, merged);
+            return merged;
         }
         finally
         {

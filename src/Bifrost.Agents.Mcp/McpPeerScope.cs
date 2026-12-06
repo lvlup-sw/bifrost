@@ -1,3 +1,9 @@
+// =============================================================================
+// <copyright file="McpPeerScope.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
 using System.Collections.Frozen;
 
 namespace Strategos.Agents.Mcp;
@@ -17,11 +23,16 @@ public sealed class McpPeerScope
 
         TenantId = tenantId;
         ActorId = actorId;
-        Grants = grants.ToFrozenSet(StringComparer.Ordinal);
-        if (Grants.Any(string.IsNullOrWhiteSpace))
+        var frozen = grants.ToFrozenSet(StringComparer.Ordinal);
+        foreach (var grant in frozen)
         {
-            throw new ArgumentException("Grant identifiers must be nonempty.", nameof(grants));
+            if (string.IsNullOrWhiteSpace(grant))
+            {
+                throw new ArgumentException("Grant identifiers must be nonempty.", nameof(grants));
+            }
         }
+
+        FrozenGrants = frozen;
     }
 
     /// <summary>Gets the authenticated tenant.</summary>
@@ -31,5 +42,7 @@ public sealed class McpPeerScope
     public string ActorId { get; }
 
     /// <summary>Gets the actor's grants for the tenant.</summary>
-    public IReadOnlySet<string> Grants { get; }
+    public IReadOnlySet<string> Grants => FrozenGrants;
+
+    internal FrozenSet<string> FrozenGrants { get; }
 }
