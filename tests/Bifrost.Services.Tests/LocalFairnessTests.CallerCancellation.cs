@@ -17,11 +17,16 @@ public sealed partial class LocalFairnessTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int startCount = 0;
+        // The combined race also exercises persistent workers after they have
+        // successfully claimed, executed and settled several earlier turns.
+        int successesBeforeRace = cancelCaller && abortPool ? 64 : 0;
         var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority, count, workers);
         var bindings = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "keyed.worker", async (_, item, token) =>
         {
             Interlocked.Increment(ref starts[item.Number]);
-            if (Interlocked.Increment(ref startCount) == workers) entered.TrySetResult();
+            int turn = Interlocked.Increment(ref startCount);
+            if (turn <= successesBeforeRace) return item.Number;
+            if (turn == successesBeforeRace + workers) entered.TrySetResult();
             await resume.Task.WaitAsync(token);
             return item.Number;
         }).Build();
@@ -75,7 +80,15 @@ public sealed partial class LocalFairnessTests
             }
         }
 
-        if (cancelCaller != abortPool) await Assert.That(cancelled).IsEqualTo(count);
+        if (cancelCaller != abortPool)
+        {
+            await Assert.That(cancelled).IsEqualTo(count);
+        }
+        else
+        {
+            await Assert.That(cancelled).IsGreaterThan(0);
+            await Assert.That(count - cancelled).IsGreaterThanOrEqualTo(successesBeforeRace);
+        }
         await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(0);
         await Assert.That(dispatcher.ReadPoolConcurrency("documents").Active).IsEqualTo(0);
     }
