@@ -4,15 +4,19 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Configuration;
-using Strategos.Orchestration.Ledgers;
-using Strategos.Orchestration.LoopDetection;
+using System.Collections;
+using System.Runtime.CompilerServices;
 
 using CommunityToolkit.HighPerformance.Buffers;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+
+using Strategos.Abstractions;
+using Strategos.Configuration;
+using Strategos.Infrastructure.Ledgers;
+using Strategos.Orchestration.Ledgers;
+using Strategos.Orchestration.LoopDetection;
 
 namespace Strategos.Infrastructure.LoopDetection;
 
@@ -22,9 +26,9 @@ namespace Strategos.Infrastructure.LoopDetection;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The detector analyzes a sliding window of recent progress entries and computes
-/// a confidence score using weighted components. When confidence exceeds the
-/// recovery threshold, a loop is detected with an appropriate recovery strategy.
+/// Indexes directly into the trailing window <c>[count - windowSize .. count)</c> of
+/// the progress ledger and computes repetition, no-progress, oscillation, and frustration
+/// scores in a zero-allocation pass before invoking semantic similarity when needed.
 /// </para>
 /// </remarks>
 public sealed class LoopDetector : ILoopDetector
@@ -56,81 +60,362 @@ public sealed class LoopDetector : ILoopDetector
         _similarityCalculator = similarityCalculator;
     }
 
-    // Handle empty/insufficient data
-    //
-    // Calculate repetition score
-    //
-    // Early return: Skip expensive semantic similarity when exact repetition detected
-    //
-    // Calculate no-progress score
-    //
-    // Early return: Skip expensive semantic similarity when perfect no-progress detected
-    //
-    // Calculate oscillation score
-    //
-    // Only compute semantic similarity if no high-confidence signal detected
-    // Pass IEnumerable directly to avoid List allocation - the calculator
-    // is responsible for materialization if needed
-    //
-    // Calculate frustration score
-    //
-    // Calculate weighted confidence
-    // repetition (0.4) + semantic (0.3) + time/no-progress (0.2) + frustration (0.1)
-    //
-    // Detect Oscillation patterns (A-B-A-B or A-B-C-A-B-C)
-    //
-    // Detect SemanticRepetition when outputs are highly similar
-    //
-    // Return result with current confidence (may or may not exceed threshold)
-    //
-    // Determine loop type based on dominant signal
-
     /// <inheritdoc/>
-    public async Task<LoopDetectionResult> DetectAsync(
+    public Task<LoopDetectionResult> DetectAsync(
         IProgressLedger ledger,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(ledger, nameof(ledger));
 
-        var recentEntries = ledger.GetRecentEntries(_options.WindowSize);
-
-        if (recentEntries.Count < _options.WindowSize)
+        var windowSize = _options.WindowSize;
+        if (!TryResolveWindow(ledger, windowSize, out var entries, out var startOffset, out var availableCount))
         {
-            return LoopDetectionResult.NoLoop(
+            return Task.FromResult(LoopDetectionResult.NoLoop(
                 confidence: 0.0,
-                diagnosticMessage: $"Insufficient entries: {recentEntries.Count} < {_options.WindowSize}");
+                diagnosticMessage: $"Insufficient entries: {availableCount} < {windowSize}"));
         }
 
-        var repetitionScore = CalculateRepetitionScore(recentEntries);
-
-        if (repetitionScore >= 1.0 - double.Epsilon)
+        if (windowSize > 0 && IsExactActionRepetition(entries, startOffset, windowSize))
         {
-            var earlyConfidence = _options.RepetitionScoreWeight * repetitionScore;
-            return LoopDetectionResult.Detected(
+            var earlyConfidence = _options.RepetitionScoreWeight;
+            return Task.FromResult(LoopDetectionResult.Detected(
                 loopType: LoopType.ExactRepetition,
                 confidence: Math.Max(earlyConfidence, _options.RecoveryThreshold),
                 strategy: LoopRecoveryStrategy.InjectVariation,
-                diagnosticMessage: $"All {recentEntries.Count} entries have identical action");
+                diagnosticMessage: $"All {windowSize} entries have identical action"));
         }
 
-        var noProgressScore = CalculateNoProgressScore(recentEntries);
+        ComputeWindowScores(
+            entries,
+            startOffset,
+            windowSize,
+            out var repetitionScore,
+            out var noProgressScore,
+            out var oscillationScore,
+            out var frustrationScore,
+            out var allNoProgress);
 
-        if (noProgressScore >= 1.0 - double.Epsilon)
+        if (allNoProgress)
         {
-            var earlyConfidence = _options.TimeScoreWeight * noProgressScore;
-            return LoopDetectionResult.Detected(
+            var earlyConfidence = _options.TimeScoreWeight;
+            return Task.FromResult(LoopDetectionResult.Detected(
                 loopType: LoopType.NoProgress,
                 confidence: Math.Max(earlyConfidence, _options.RecoveryThreshold),
                 strategy: LoopRecoveryStrategy.Decompose,
-                diagnosticMessage: $"All {recentEntries.Count} entries show no progress");
+                diagnosticMessage: $"All {windowSize} entries show no progress"));
         }
 
-        var oscillationScore = CalculateOscillationScore(recentEntries);
+        return DetectWithSimilarityAsync(
+            entries,
+            startOffset,
+            windowSize,
+            repetitionScore,
+            noProgressScore,
+            oscillationScore,
+            frustrationScore,
+            cancellationToken);
+    }
 
+    private static bool TryResolveWindow(
+        IProgressLedger ledger,
+        int windowSize,
+        out IReadOnlyList<ProgressEntry> entries,
+        out int startOffset,
+        out int availableCount)
+    {
+        if (ledger is ProgressLedger progressLedger)
+        {
+            entries = progressLedger.Entries;
+            availableCount = entries.Count;
+            if (availableCount < windowSize)
+            {
+                startOffset = 0;
+                return false;
+            }
+
+            startOffset = availableCount - windowSize;
+            return true;
+        }
+
+        var directEntries = ledger.Entries;
+        if (directEntries is not null)
+        {
+            entries = directEntries;
+            availableCount = directEntries.Count;
+            if (availableCount < windowSize)
+            {
+                startOffset = 0;
+                return false;
+            }
+
+            startOffset = availableCount - windowSize;
+            return true;
+        }
+
+        var recentEntries = ledger.GetRecentEntries(windowSize);
+        entries = recentEntries;
+        availableCount = recentEntries.Count;
+        startOffset = 0;
+        return availableCount >= windowSize;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsExactActionRepetition(
+        IReadOnlyList<ProgressEntry> entries,
+        int startOffset,
+        int windowSize)
+    {
+        var firstAction = entries[startOffset].Action;
+        for (var i = 1; i < windowSize; i++)
+        {
+            if (!string.Equals(entries[startOffset + i].Action, firstAction, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void ComputeWindowScores(
+        IReadOnlyList<ProgressEntry> entries,
+        int startOffset,
+        int windowSize,
+        out double repetitionScore,
+        out double noProgressScore,
+        out double oscillationScore,
+        out double frustrationScore,
+        out bool allNoProgress)
+    {
+        if (windowSize <= 0)
+        {
+            repetitionScore = 0.0;
+            noProgressScore = 0.0;
+            oscillationScore = 0.0;
+            frustrationScore = 0.0;
+            allNoProgress = false;
+            return;
+        }
+
+        using var actionsOwner = SpanOwner<string>.Allocate(windowSize);
+        var actions = actionsOwner.Span;
+        var noProgressCount = 0;
+        var frustrationCount = 0;
+
+        for (var i = 0; i < windowSize; i++)
+        {
+            var entry = entries[startOffset + i];
+            actions[i] = entry.Action;
+
+            if (!entry.ProgressMade)
+            {
+                noProgressCount++;
+            }
+
+            var signal = entry.Signal;
+            if (signal is not null
+                && (signal.Type == SignalType.HelpNeeded || signal.Type == SignalType.Failure))
+            {
+                frustrationCount++;
+            }
+        }
+
+        if (noProgressCount == windowSize)
+        {
+            repetitionScore = 0.0;
+            noProgressScore = 1.0;
+            oscillationScore = 0.0;
+            frustrationScore = 0.0;
+            allNoProgress = true;
+            return;
+        }
+
+        allNoProgress = false;
+        var invWindow = 1.0 / windowSize;
+        noProgressScore = noProgressCount * invWindow;
+        frustrationScore = frustrationCount * invWindow;
+        repetitionScore = CalculateMaxActionFrequency(actions) * invWindow;
+        oscillationScore = CalculateOscillationScore(actions);
+    }
+
+    private static int CalculateMaxActionFrequency(ReadOnlySpan<string> actions)
+    {
+        var length = actions.Length;
+        if (length <= 1)
+        {
+            return length;
+        }
+
+        if (length <= 64)
+        {
+            var maxCount = 1;
+            var visitedMask = 0UL;
+
+            for (var i = 0; i < length; i++)
+            {
+                if ((visitedMask & (1UL << i)) != 0)
+                {
+                    continue;
+                }
+
+                if (length - i <= maxCount)
+                {
+                    break;
+                }
+
+                var candidate = actions[i];
+                var count = 1;
+                for (var j = i + 1; j < length; j++)
+                {
+                    if ((visitedMask & (1UL << j)) == 0
+                        && string.Equals(candidate, actions[j], StringComparison.Ordinal))
+                    {
+                        visitedMask |= 1UL << j;
+                        count++;
+                    }
+                }
+
+                if (count > maxCount)
+                {
+                    maxCount = count;
+                }
+            }
+
+            return maxCount;
+        }
+
+        return CalculateMaxActionFrequencyLarge(actions);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CalculateMaxActionFrequencyLarge(ReadOnlySpan<string> actions)
+    {
+        var length = actions.Length;
+        using var visitedOwner = SpanOwner<byte>.Allocate(length, AllocationMode.Clear);
+        var visited = visitedOwner.Span;
+        var maxCount = 1;
+
+        for (var i = 0; i < length; i++)
+        {
+            if (visited[i] != 0)
+            {
+                continue;
+            }
+
+            if (length - i <= maxCount)
+            {
+                break;
+            }
+
+            var candidate = actions[i];
+            var count = 1;
+            for (var j = i + 1; j < length; j++)
+            {
+                if (visited[j] == 0 && string.Equals(candidate, actions[j], StringComparison.Ordinal))
+                {
+                    visited[j] = 1;
+                    count++;
+                }
+            }
+
+            if (count > maxCount)
+            {
+                maxCount = count;
+            }
+        }
+
+        return maxCount;
+    }
+
+    private static double CalculateOscillationScore(ReadOnlySpan<string> actions)
+    {
+        if (actions.Length < 3)
+        {
+            return 0.0;
+        }
+
+        var maxScore = 0.0;
+        var maxPeriod = actions.Length >> 1;
+
+        for (var period = 2; period <= maxPeriod; period++)
+        {
+            var score = CalculatePeriodScore(actions, period);
+            if (score > maxScore)
+            {
+                maxScore = score;
+                if (maxScore >= 1.0 - double.Epsilon)
+                {
+                    return 1.0;
+                }
+            }
+        }
+
+        return maxScore;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double CalculatePeriodScore(ReadOnlySpan<string> actions, int period)
+    {
+        if (actions.Length < period * 2)
+        {
+            return 0.0;
+        }
+
+        var matches = 0;
+        var comparisons = actions.Length - period;
+        var patternIndex = 0;
+
+        for (var i = period; i < actions.Length; i++)
+        {
+            if (string.Equals(actions[i], actions[patternIndex], StringComparison.Ordinal))
+            {
+                matches++;
+            }
+
+            patternIndex++;
+            if (patternIndex == period)
+            {
+                patternIndex = 0;
+            }
+        }
+
+        return (double)matches / comparisons;
+    }
+
+    private static LoopType DetermineLoopType(
+        double repetitionScore,
+        double noProgressScore,
+        double semanticScore)
+    {
+        var max = Math.Max(Math.Max(repetitionScore, noProgressScore), semanticScore);
+
+        if (Math.Abs(max - semanticScore) < double.Epsilon)
+        {
+            return LoopType.SemanticRepetition;
+        }
+
+        if (Math.Abs(max - noProgressScore) < double.Epsilon)
+        {
+            return LoopType.NoProgress;
+        }
+
+        return LoopType.ExactRepetition;
+    }
+
+    private async Task<LoopDetectionResult> DetectWithSimilarityAsync(
+        IReadOnlyList<ProgressEntry> entries,
+        int startOffset,
+        int windowSize,
+        double repetitionScore,
+        double noProgressScore,
+        double oscillationScore,
+        double frustrationScore,
+        CancellationToken cancellationToken)
+    {
+        var outputsView = new WindowOutputsView(entries, startOffset, windowSize);
         var semanticScore = await _similarityCalculator
-            .CalculateMaxSimilarityAsync(recentEntries.Select(e => e.Output), cancellationToken);
-
-        var frustrationScore = CalculateFrustrationScore(recentEntries);
+            .CalculateMaxSimilarityAsync(outputsView, cancellationToken)
+            .ConfigureAwait(false);
 
         var confidence = (_options.RepetitionScoreWeight * repetitionScore)
             + (_options.SemanticScoreWeight * semanticScore)
@@ -139,7 +424,7 @@ public sealed class LoopDetector : ILoopDetector
 
         if (oscillationScore >= 0.8)
         {
-            var oscillationConfidence = Math.Max(confidence + oscillationScore * 0.5, _options.RecoveryThreshold);
+            var oscillationConfidence = Math.Max(confidence + (oscillationScore * 0.5), _options.RecoveryThreshold);
             return LoopDetectionResult.Detected(
                 loopType: LoopType.Oscillation,
                 confidence: oscillationConfidence,
@@ -174,151 +459,75 @@ public sealed class LoopDetector : ILoopDetector
             diagnosticMessage: $"Repetition: {repetitionScore:P0}, semantic: {semanticScore:P0}, no-progress: {noProgressScore:P0}, oscillation: {oscillationScore:P0}");
     }
 
-    /// <summary>
-    /// Determines the loop type based on the dominant score component.
-    /// </summary>
-    private static LoopType DetermineLoopType(double repetitionScore, double noProgressScore, double semanticScore)
+    private sealed class WindowOutputsView(
+        IReadOnlyList<ProgressEntry> entries,
+        int startOffset,
+        int count) : IReadOnlyList<string?>
     {
-        var max = Math.Max(Math.Max(repetitionScore, noProgressScore), semanticScore);
+        public int Count => count;
 
-        if (Math.Abs(max - semanticScore) < double.Epsilon)
+        public string? this[int index]
         {
-            return LoopType.SemanticRepetition;
-        }
-
-        if (Math.Abs(max - noProgressScore) < double.Epsilon)
-        {
-            return LoopType.NoProgress;
-        }
-
-        return LoopType.ExactRepetition;
-    }
-
-    // Group by action and find the most frequent - avoid intermediate list allocation
-
-    /// <summary>
-    /// Calculates the repetition score based on duplicate actions in the window.
-    /// </summary>
-    /// <param name="entries">Recent progress entries to analyze.</param>
-    /// <returns>
-    /// Score between 0.0 and 1.0 where 1.0 means all actions are identical.
-    /// </returns>
-    private static double CalculateRepetitionScore(IReadOnlyList<ProgressEntry> entries)
-    {
-        if (entries.Count == 0)
-        {
-            return 0.0;
-        }
-
-        var maxCount = entries.GroupBy(e => e.Action).Max(g => g.Count());
-        return (double)maxCount / entries.Count;
-    }
-
-    /// <summary>
-    /// Calculates the no-progress score based on entries with ProgressMade = false.
-    /// </summary>
-    /// <param name="entries">Recent progress entries to analyze.</param>
-    /// <returns>
-    /// Score between 0.0 and 1.0 where 1.0 means all entries show no progress.
-    /// </returns>
-    private static double CalculateNoProgressScore(IReadOnlyList<ProgressEntry> entries)
-    {
-        if (entries.Count == 0)
-        {
-            return 0.0;
-        }
-
-        var noProgressCount = entries.Count(e => !e.ProgressMade);
-        return (double)noProgressCount / entries.Count;
-    }
-
-    // Use SpanOwner to avoid heap allocation in hot path
-    //
-    // Try different period lengths (2 to half of window size)
-
-    /// <summary>
-    /// Calculates the oscillation score by detecting repeating patterns (A-B-A-B or A-B-C-A-B-C).
-    /// </summary>
-    /// <param name="entries">Recent progress entries to analyze.</param>
-    /// <returns>
-    /// Score between 0.0 and 1.0 where 1.0 means a perfect repeating pattern.
-    /// </returns>
-    private static double CalculateOscillationScore(IReadOnlyList<ProgressEntry> entries)
-    {
-        if (entries.Count < 3)
-        {
-            return 0.0;
-        }
-
-        using var actionsOwner = SpanOwner<string>.Allocate(entries.Count);
-        var actions = actionsOwner.Span;
-        for (var i = 0; i < entries.Count; i++)
-        {
-            actions[i] = entries[i].Action;
-        }
-
-        var maxScore = 0.0;
-
-        var maxPeriod = entries.Count / 2;
-        for (var period = 2; period <= maxPeriod; period++)
-        {
-            var score = CalculatePeriodScore(actions, period);
-            maxScore = Math.Max(maxScore, score);
-        }
-
-        return maxScore;
-    }
-
-    // Check if each action matches its corresponding position in the previous period
-
-    /// <summary>
-    /// Calculates how well the actions match a repeating pattern of the given period.
-    /// </summary>
-    /// <param name="actions">The action sequence to analyze.</param>
-    /// <param name="period">The period length to check.</param>
-    /// <returns>Score between 0.0 and 1.0.</returns>
-    private static double CalculatePeriodScore(ReadOnlySpan<string> actions, int period)
-    {
-        if (actions.Length < period * 2)
-        {
-            return 0.0;
-        }
-
-        var matches = 0;
-        var comparisons = 0;
-
-        for (var i = period; i < actions.Length; i++)
-        {
-            comparisons++;
-            if (string.Equals(actions[i], actions[i % period], StringComparison.Ordinal))
+            get
             {
-                matches++;
+                if ((uint)index >= (uint)count)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(index));
+                }
+
+                return entries[startOffset + index].Output;
             }
         }
 
-        return comparisons > 0 ? (double)matches / comparisons : 0.0;
-    }
+        public Enumerator GetEnumerator() => new(entries, startOffset, count);
 
-    // Count entries with HelpNeeded or Failure signals
+        IEnumerator<string?> IEnumerable<string?>.GetEnumerator() => new Enumerator(entries, startOffset, count);
 
-    /// <summary>
-    /// Calculates the frustration score based on HelpNeeded and Failure signals.
-    /// </summary>
-    /// <param name="entries">Recent progress entries to analyze.</param>
-    /// <returns>
-    /// Score between 0.0 and 1.0 where 1.0 means all entries have frustration signals.
-    /// </returns>
-    private static double CalculateFrustrationScore(IReadOnlyList<ProgressEntry> entries)
-    {
-        if (entries.Count == 0)
+        IEnumerator IEnumerable.GetEnumerator() => new Enumerator(entries, startOffset, count);
+
+        public struct Enumerator : IEnumerator<string?>
         {
-            return 0.0;
+            private readonly IReadOnlyList<ProgressEntry> _entries;
+            private readonly int _startOffset;
+            private readonly int _count;
+            private int _index;
+            private string? _current;
+
+            internal Enumerator(IReadOnlyList<ProgressEntry> entries, int startOffset, int count)
+            {
+                _entries = entries;
+                _startOffset = startOffset;
+                _count = count;
+                _index = -1;
+                _current = null;
+            }
+
+            public string? Current => _current;
+
+            object? IEnumerator.Current => _current;
+
+            public bool MoveNext()
+            {
+                var next = _index + 1;
+                if ((uint)next >= (uint)_count)
+                {
+                    return false;
+                }
+
+                _index = next;
+                _current = _entries[_startOffset + next].Output;
+                return true;
+            }
+
+            public void Reset()
+            {
+                _index = -1;
+                _current = null;
+            }
+
+            public void Dispose()
+            {
+            }
         }
-
-        var frustrationCount = entries.Count(e =>
-            e.Signal is not null
-            && (e.Signal.Type == SignalType.HelpNeeded || e.Signal.Type == SignalType.Failure));
-
-        return (double)frustrationCount / entries.Count;
     }
 }
