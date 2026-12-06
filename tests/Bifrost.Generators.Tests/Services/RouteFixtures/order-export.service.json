@@ -1,0 +1,437 @@
+{
+  "serviceKey": "order-export",
+  "formatVersion": 1,
+  "pools": [
+    {
+      "key": "exports",
+      "ordering": "TenantRotation",
+      "capacity": 64,
+      "perTenantConcurrency": 2,
+      "minimumCapacity": 1,
+      "maximumCapacity": 256
+    }
+  ],
+  "jobs": [
+    {
+      "key": {
+        "name": "export-orders",
+        "version": 1
+      },
+      "pool": "exports",
+      "inputSchema": "orders.request.v1",
+      "resultSchema": "orders.file.v1",
+      "recovery": "Idempotent",
+      "handler": {
+        "id": "orders.export.write",
+        "inputSchemas": [
+          "orders.request.v1"
+        ],
+        "outputSchema": "orders.file.v1"
+      }
+    },
+    {
+      "key": {
+        "name": "preview-orders",
+        "version": 1
+      },
+      "pool": "exports",
+      "inputSchema": "orders.request.v1",
+      "resultSchema": "orders.preview.v1",
+      "recovery": "Reconcile",
+      "handler": {
+        "id": "orders.export.preview",
+        "inputSchemas": [
+          "orders.request.v1"
+        ],
+        "outputSchema": "orders.preview.v1"
+      }
+    }
+  ],
+  "workflows": [
+    {
+      "key": {
+        "name": "group-orders",
+        "version": 1
+      },
+      "stateSchema": "orders.grouping-state.v1",
+      "entry": "grouping-done",
+      "nodes": [
+        {
+          "key": "grouping-done",
+          "kind": "End",
+          "edges": [],
+          "joinSources": []
+        }
+      ]
+    },
+    {
+      "key": {
+        "name": "prepare-export",
+        "version": 2
+      },
+      "stateSchema": "orders.state.v1",
+      "entry": "load-metadata",
+      "nodes": [
+        {
+          "key": "closed",
+          "kind": "End",
+          "edges": [],
+          "joinSources": []
+        },
+        {
+          "key": "consume-page",
+          "kind": "Step",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next",
+              "target": "page-orders"
+            }
+          ],
+          "function": {
+            "id": "orders.export.consume-page",
+            "inputSchemas": [
+              "orders.state.v1"
+            ],
+            "outputSchema": "orders.state.v1"
+          },
+          "joinSources": []
+        },
+        {
+          "key": "group-orders",
+          "kind": "Subworkflow",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next",
+              "target": "page-orders"
+            }
+          ],
+          "subworkflow": {
+            "workflow": {
+              "name": "group-orders",
+              "version": 1
+            },
+            "input": {
+              "id": "orders.export.start-group",
+              "inputSchemas": [
+                "orders.state.v1"
+              ],
+              "outputSchema": "orders.grouping-state.v1"
+            },
+            "completion": {
+              "id": "orders.export.finish-group",
+              "inputSchemas": [
+                "orders.state.v1",
+                "orders.grouping-state.v1"
+              ],
+              "outputSchema": "orders.state.v1"
+            }
+          },
+          "joinSources": []
+        },
+        {
+          "key": "load-columns",
+          "kind": "Step",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next",
+              "target": "metadata-ready"
+            }
+          ],
+          "function": {
+            "id": "orders.export.load-columns",
+            "inputSchemas": [
+              "orders.state.v1"
+            ],
+            "outputSchema": "orders.state.v1"
+          },
+          "joinSources": []
+        },
+        {
+          "key": "load-metadata",
+          "kind": "Fork",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "load-window",
+              "target": "load-window"
+            },
+            {
+              "kind": "Next",
+              "label": "load-columns",
+              "target": "load-columns"
+            }
+          ],
+          "joinSources": []
+        },
+        {
+          "key": "load-window",
+          "kind": "Step",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next",
+              "target": "metadata-ready"
+            }
+          ],
+          "function": {
+            "id": "orders.export.load-window",
+            "inputSchemas": [
+              "orders.state.v1"
+            ],
+            "outputSchema": "orders.state.v1"
+          },
+          "joinSources": []
+        },
+        {
+          "key": "metadata-ready",
+          "kind": "Join",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next",
+              "target": "group-orders"
+            }
+          ],
+          "joinSources": [
+            "load-columns",
+            "load-window"
+          ]
+        },
+        {
+          "key": "page-orders",
+          "kind": "Loop",
+          "edges": [
+            {
+              "kind": "Iterate",
+              "label": "iterate",
+              "target": "consume-page",
+              "function": {
+                "id": "orders.export.more-pages",
+                "inputSchemas": [
+                  "orders.state.v1"
+                ],
+                "outputSchema": "bifrost.boolean.v1"
+              }
+            },
+            {
+              "kind": "Exit",
+              "label": "exit",
+              "target": "preview-policy"
+            }
+          ],
+          "maxIterations": 5,
+          "joinSources": []
+        },
+        {
+          "key": "preview",
+          "kind": "Dispatch",
+          "edges": [
+            {
+              "kind": "Success",
+              "label": "success",
+              "target": "preview-approval",
+              "function": {
+                "id": "orders.export.attach-preview",
+                "inputSchemas": [
+                  "orders.state.v1",
+                  "orders.preview.v1"
+                ],
+                "outputSchema": "orders.state.v1"
+              }
+            },
+            {
+              "kind": "Failure",
+              "label": "failure"
+            },
+            {
+              "kind": "Cancelled",
+              "label": "cancelled"
+            },
+            {
+              "kind": "Superseded",
+              "label": "superseded"
+            },
+            {
+              "kind": "ReviewRequired",
+              "label": "review-required"
+            }
+          ],
+          "dispatch": {
+            "job": {
+              "name": "preview-orders",
+              "version": 1
+            },
+            "request": {
+              "id": "orders.export.request",
+              "inputSchemas": [
+                "orders.state.v1"
+              ],
+              "outputSchema": "orders.request.v1"
+            },
+            "operation": {
+              "id": "orders.export.preview-operation",
+              "inputSchemas": [
+                "orders.state.v1"
+              ],
+              "outputSchema": "bifrost.operation-key.v1"
+            },
+            "deadline": {
+              "id": "orders.export.deadline",
+              "inputSchemas": [
+                "orders.state.v1"
+              ],
+              "outputSchema": "bifrost.instant.v1"
+            }
+          },
+          "compensation": {
+            "key": "release-preview",
+            "function": {
+              "id": "orders.export.release-preview",
+              "inputSchemas": [
+                "orders.state.v1",
+                "bifrost.compensation.v1"
+              ],
+              "outputSchema": "orders.state.v1"
+            }
+          },
+          "joinSources": []
+        },
+        {
+          "key": "preview-approval",
+          "kind": "Approval",
+          "edges": [
+            {
+              "kind": "Approved",
+              "label": "approved",
+              "target": "write"
+            },
+            {
+              "kind": "Rejected",
+              "label": "rejected",
+              "target": "closed"
+            }
+          ],
+          "approvalGrant": "orders.export.approve",
+          "joinSources": []
+        },
+        {
+          "key": "preview-policy",
+          "kind": "Branch",
+          "edges": [
+            {
+              "kind": "Case",
+              "label": "preview",
+              "target": "preview",
+              "function": {
+                "id": "orders.export.preview-required",
+                "inputSchemas": [
+                  "orders.state.v1"
+                ],
+                "outputSchema": "bifrost.boolean.v1"
+              }
+            },
+            {
+              "kind": "Otherwise",
+              "label": "otherwise",
+              "target": "write"
+            }
+          ],
+          "joinSources": []
+        },
+        {
+          "key": "write",
+          "kind": "Dispatch",
+          "edges": [
+            {
+              "kind": "Success",
+              "label": "success",
+              "target": "closed",
+              "function": {
+                "id": "orders.export.attach-file",
+                "inputSchemas": [
+                  "orders.state.v1",
+                  "orders.file.v1"
+                ],
+                "outputSchema": "orders.state.v1"
+              }
+            },
+            {
+              "kind": "Failure",
+              "label": "failure"
+            },
+            {
+              "kind": "Cancelled",
+              "label": "cancelled"
+            },
+            {
+              "kind": "Superseded",
+              "label": "superseded"
+            },
+            {
+              "kind": "ReviewRequired",
+              "label": "review-required"
+            }
+          ],
+          "dispatch": {
+            "job": {
+              "name": "export-orders",
+              "version": 1
+            },
+            "request": {
+              "id": "orders.export.request",
+              "inputSchemas": [
+                "orders.state.v1"
+              ],
+              "outputSchema": "orders.request.v1"
+            },
+            "operation": {
+              "id": "orders.export.write-operation",
+              "inputSchemas": [
+                "orders.state.v1"
+              ],
+              "outputSchema": "bifrost.operation-key.v1"
+            },
+            "deadline": {
+              "id": "orders.export.deadline",
+              "inputSchemas": [
+                "orders.state.v1"
+              ],
+              "outputSchema": "bifrost.instant.v1"
+            }
+          },
+          "joinSources": []
+        }
+      ]
+    }
+  ],
+  "schedules": [
+    {
+      "key": "overnight",
+      "generation": 3,
+      "job": {
+        "name": "export-orders",
+        "version": 1
+      },
+      "cadence": {
+        "kind": "Cron",
+        "cron": "30 2 * * *"
+      },
+      "timeZone": "America/Los_Angeles",
+      "missed": "Replay",
+      "replayLimit": 2,
+      "input": {
+        "id": "orders.export.scheduled-request",
+        "inputSchemas": [
+          "bifrost.occurrence.v1"
+        ],
+        "outputSchema": "orders.request.v1"
+      }
+    }
+  ],
+  "requiredCapabilities": [],
+  "roleContracts": [],
+  "imports": []
+}

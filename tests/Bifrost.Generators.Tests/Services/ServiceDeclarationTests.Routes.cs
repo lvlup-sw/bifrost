@@ -177,5 +177,5 @@ public sealed partial class ServiceDeclarationTests
         result.GeneratedTrees.Single(t => Path.GetFileName(t.FilePath).StartsWith("StrategosHandles_", StringComparison.Ordinal))
             .GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>()
             .Single(call => call.Expression.ToString().EndsWith(".CompileJson", StringComparison.Ordinal))
-            .ArgumentList.Arguments.Single().Expression.GetFirstToken().ValueText;
+            .ArgumentList.Arguments.First().Expression.GetFirstToken().ValueText;
 }

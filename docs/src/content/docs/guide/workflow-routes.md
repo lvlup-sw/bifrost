@@ -1,6 +1,6 @@
 ---
 title: "Declare a service workflow with named routes"
-description: "Use C# properties for approval and dispatch nodes and a typed route for their transitions."
+description: "Use C# properties to declare a portable service, then connect its nodes with typed routes."
 ---
 
 A property-authored workflow has two parts. The node properties describe the work. One `Define` method connects them. The Bifrost service generator compiles both into the versioned service graph used by the existing `ServiceBuilder`, local execution and durable hosts.
@@ -110,9 +110,44 @@ Implement `Strategos.Execution.IJobHandler<RepairRequest, Patch>` with `ValueTas
 
 ## Migrate and verify
 
+The full Order Export fixture has a parent workflow, a typed child, two jobs sharing the same CLR request and result types, and a schedule. Its parent route reads as follows.
+
+```csharp
+public override void Define(WorkflowRoute<ExportState> flow)
+{
+    flow.StartWith(LoadMetadata).ForkTo(LoadWindow, LoadColumns);
+    flow.From(LoadWindow).Then(MetadataReady);
+    flow.From(LoadColumns).Then(MetadataReady);
+    flow.From(MetadataReady).WaitFor(LoadWindow, LoadColumns).Then(Group);
+    flow.From(Group).Then(PageOrders);
+
+    flow.From(PageOrders).Iterate(ConsumePage).ExitTo(PreviewPolicy);
+    flow.From(ConsumePage).Then(PageOrders);
+
+    flow.From(PreviewPolicy)
+        .When("preview", ExportFlow.NeedsPreview, Preview)
+        .Otherwise(Write);
+    flow.From(Preview).Then(PreviewApproval);
+    flow.From(PreviewApproval).IfRejectedOrTimedOut(Closed).Then(Write);
+    flow.From(Write).FinishWith(Closed);
+}
+```
+
+The join waits for both metadata steps. The bounded loop processes up to five pages. If the preview is required, the preview job must succeed and a human must approve before the write runs. A separate catalog schedule dispatches the export job directly at 02:30 in Los Angeles with a replay limit of two. Each job declares its handler key and its own result schema.
+
+The [complete C# fixture](https://github.com/lvlup-sw/bifrost/blob/main/tests/Bifrost.Generators.Tests/Services/RouteFixtures/OrderExportRoutes.cs.txt) includes every node, both versioned workflows, the schedule and all projection and reducer implementations. The [fluent fixture](https://github.com/lvlup-sw/bifrost/blob/main/tests/Bifrost.Services.Tests/OrderExportDeclaration.cs) and [portable JSON](https://github.com/lvlup-sw/bifrost/blob/main/tests/Bifrost.Generators.Tests/Services/RouteFixtures/order-export.service.json) declare the same service.
+
 1. Keep the service, workflow, job, node, schema and binding keys from the fluent declaration. Keep grants, deadlines, pool options, recovery and timeout policies identical.
 2. Declare get-only properties and map outgoing edges in `Define`. Each required rejection route is explicit. Moving a property or renaming a C# member preserves its portable key.
-3. Compare `CompiledService.PortableJson`, `Digest`, the coordinator, dispatcher and worker `RoleArtifacts.Write(...)`, and role requirements. Keep the original activation and readers available while their runs drain.
+3. Compare `CompiledService.PortableJson` and `Digest` against the accepted JSON fixture. Build for coordinator, dispatcher and worker and compare each role's manifest, requirements and job catalog. Keep the original activation and readers available while their runs drain.
+
+Run the generator's service tests to check the pinned Order Export bytes and the fixtures for policies, schedules, modules and terminal messages.
+
+```shell
+dotnet run -c Release --project tests/Bifrost.Generators.Tests -- --treenode-filter '/*/Strategos.Generators.Tests.Services/*/*'
+```
+
+When extending the portable model, add a non-default use of each new field and every new enum member to a three-input fixture. The inventory test discovers the public model recursively. Extend the corresponding fluent and property declarations and verify the canonical JSON and each role output against the reviewed fixture.
 
 The runnable Assurance sample checks the combined review and repair graph against fluent C# and checked-in JSON. It also verifies the original review-only definition. From the repository root, run:
 

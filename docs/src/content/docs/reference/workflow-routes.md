@@ -1,54 +1,58 @@
 ---
 title: "Workflow route syntax"
-description: "Catalog declarations, node options, transition semantics, generated artifacts and diagnostics."
+description: "Author the portable service model in C# with catalog properties, typed nodes and named transitions."
 ---
 
-Property routes produce portable service graphs. A graph with an emitting end uses format 2. Plain definitions use format 1. Use them for linear success paths with human approvals and typed job dispatches. The fluent service builder supports additional graph shapes, including guarded branches, loops, joins, subworkflows, schedules, custom dispatch outcomes and compensation. The older step-based `Workflow<T>.Create()` DSL uses a separate generator.
+A top-level static partial class marked with `[Service(key)]` declares a portable service. Its static properties describe the catalog. Include each workflow with `[IncludesWorkflow(typeof(TWorkflow))]`. A service can contain jobs and schedules without any workflows, or consist entirely of module pins. The older step-based `Workflow<T>.Create()` API has a separate generator.
 
-## Declarations
+## Catalog properties
 
-| Construct | Meaning |
+| Declaration | Configuration |
 |---|---|
-| `[Service(key)]` and `[IncludesWorkflow(typeof(TFlow))]` | Select property authoring on a top-level, non-generic static partial catalog. Include each workflow/version once. A catalog with inclusions and a static service `Define` is ambiguous. |
-| `Pool(key)` | Optional positive per-tenant concurrency. `PendingCapacity(default, minimum, maximum)` uses the existing builder bounds. |
-| `Job<TRequest,TResult>(key, version, inputSchema, resultSchema)` | Requires a pool property from this catalog and a stable handler key. Optional `Recovery` selects the existing job recovery policy. |
-| `[Workflow(key, version, stateSchema)]` | Marks a non-generic class deriving directly from `Routes.WorkflowDefinition<TState>` in the same compilation. |
-| `[Node(key)]` | Identifies an instance node property on that workflow. The CLR name supports navigation and the explicit key identifies the persisted node. |
-| `[Binding(id)]` | Names a static application method with a compatible delegate signature. Reusing an ID in one role requires the same method. |
-| `End<TState>` | Completes a named route with empty outgoing edges. |
-| `End<TState,TMessage>(messageSchema, messageVersion)` | Requires a named static `Emit(TState, CompletionReceipt)` projection returning the application message. Use a stable schema ID and a positive version. |
+| `ServiceOptions` | One optional property. Set `NormalizationVersion`, `RequiredCapabilities`, `RoleContracts` and `Imports`. Each role contract specifies the role, schema version and capabilities. Each module reference specifies a versioned key and its pinned digest. |
+| `Pool(key)` | Set `Ordering` to a `PoolOrdering` value, `PerTenantConcurrency`, and `PendingCapacity(default, minimum, maximum)`. Use `Tenant` and `FairnessKey` for optional dispatcher bindings. Each takes a `new PoolKeySelector<TInput>(inputSchema, select)` with a named static method returning a string. |
+| `Job<TRequest,TResult>(key, version, inputSchema, resultSchema)` | Set `Pool` and `HandlerKey`. Optional settings are `Recovery`, `Dependency`, `ReceiptRetention`, and `StandaloneRetry = new(maxAttempts, delay)`. The worker host supplies the implementation for the handler key. |
+| `Schedule<TRequest>(key, generation)` | Set `Job`, `Cadence` and `Input`. The job accepts the request returned by `Input(ScheduleOccurrence)`. `TimeZone` defaults to UTC. Set `Missed` to `Skip`, `Coalesce`, or `Replay`. Supply a positive `ReplayLimit` for replay. |
 
-Use get-only auto-properties with direct object initializers. Catalog pools and jobs are static. Workflow nodes are instance properties. Declare their values in the initializers and omit explicit constructors on the catalog and workflow types. Values may use C# constants, catalog references, supported constant duration factories or named static method groups as appropriate. The generator inspects source symbols without invoking application getters, delegates or constructors.
+`CadenceDefinition` supplies `CronExpression(expression)`, `Every(interval)`, `Every(interval, jitter, minimumSpacing)`, `Once(instant)` and `Custom(id, version, payloadJson, minimumSpacing)`. The payload text is part of a custom calendar's identity. Use the existing schedule compiler to validate a cadence and time zone.
 
-## Route grammar
+Use literal collections and descriptor constructors for nested options. For example, a worker can require `RoleContracts = [new(ServiceRole.Worker, 1, ["orders.write"])]`. For `Imports = [new(new("common", 3), digest)]`, pass the matching module JSON as an MSBuild `AdditionalFiles` item with `StrategosServiceModuleVersion="3"`. Supply transitive modules as well. The generated catalog resolves the same module versions when a host reads `CompiledService`.
 
-`Define` takes one `WorkflowRoute<TState>`. Write a single chained expression, either expression-bodied or as the sole statement inside braces. Start at an approval or dispatch, then finish at a named end. All declared nodes must be reachable. Multiple edges may reference the same end. Each nonterminal occurs once on the success path.
+## Workflow declarations
 
-| From | Call | Generated edge |
+Declare a non-generic class deriving directly from `Routes.WorkflowDefinition<TState>` in the catalog's compilation. Mark it with `[Routes.Workflow(key, version, stateSchema)]`. Mark each workflow node with `[Node(key)]` and each application method with `[Binding(id)]`. The explicit keys and schema IDs carry portable identity across CLR renames. A binding ID reused in the same role must keep its method and portable signature.
+
+Use get-only auto-properties with direct initializers. Catalog properties are static and workflow nodes are instance properties. Omit explicit constructors on declaration types. The generator reads Roslyn symbols and operations. It can resolve forward references without running constructors, getters or application bindings. Each catalog uses either property declarations or a fluent service `Define(ServiceBuilder)`.
+
+## Nodes and transitions
+
+In the workflow's `Define(WorkflowRoute<TState> flow)`, select one entry with `StartWith(node)`. Continue a chain or start another statement with `flow.From(source)`. An end can itself be the entry. Sources and destinations are properties on the same workflow instance.
+
+| Node | Configuration | Outgoing route |
 |---|---|---|
-| Route parameter | `StartWith(node)` | Workflow entry. |
-| Approval | `IfRejectedOrTimedOut(end)` | Rejected edge. Expiry preserves its own receipt. Required before continuing. |
-| Approved path | `Then(dispatchOrApproval)` or `FinishWith(end)` | Approved edge. |
-| Dispatch | `Then(dispatchOrApproval)` or `FinishWith(end)` | Success edge with the node's reducer. |
+| `Step<TState>` | `Run(state)` returns the next state. | `Then(target)` or `Complete()`. |
+| `Dispatch<TState,TRequest,TResult>` | `Job`, `Request`, `AdmissionDeadline`, `OnSuccess`. Optional `OperationKey`, `OnFailure`, `OnCancelled`, `OnSuperseded`, `OnReviewRequired`. | From the dispatch, use optional `IfFailed`, `IfCancelled`, `IfSuperseded`, `IfReviewRequired`, then declare the success destination. |
+| `Branch` | Guards are named static predicates. | One or more `When(label, guard, target)` in first-match order, then `Otherwise(target)`. |
+| `Fork` | Arm order is significant. | `ForkTo(first, second)` uses the target keys as labels. Use `ForkTo(new Routes.ForkArm("files", first), new Routes.ForkArm("schema", second))` for independent labels. |
+| `Join`, `Join<TState>` | Set `Merge` on the typed join for an all-terminal merge of the original state and ordered `ImmutableArray<JoinedWorkflowArm<TState>>`. | `WaitFor(firstPredecessor, secondPredecessor).Then(target)`. Declare the incoming edges on their source nodes. |
+| `Loop<TState>` | `While(state)` and positive `MaxIterations`. | `Iterate(body).ExitTo(exit)`. Declare the body's return to the loop explicitly. |
+| `Approval` | `RequiredGrant`. Optional visit timeout bounds the decision window. | `IfRejectedOrTimedOut(rejected).Then(approved)`. Expiry uses the rejected edge and retains its own receipt. |
+| `Subworkflow<TState,TChild,TWorkflow>` | Include the child declaration. Set `Input(TState) → TChild` and `OnCompleted(TState, TChild) → TState`. | `Then(target)` or `Complete()`. |
+| `End<TState>`, `End<TState,TMessage>(schema, version)` | An emitting end requires `Emit(TState, CompletionReceipt) → TMessage`. | An explicit terminal has zero outgoing edges. |
 
-## Node options
+`FinishWith(end)` enters a named end. `Complete()` writes an edge with a null target. A null target on a review-required outcome parks the visit for reconciliation. A review-required destination must be an approval. Non-success outcomes can route without a state reducer or apply a reducer without a successor. To configure these outcomes on an entry dispatch, declare `flow.StartWith(jobNode);` and its outgoing routes in `flow.From(jobNode)`.
 
-| Node | Required properties | Optional properties |
-|---|---|---|
-| Approval | `RequiredGrant` | `Timeout`; omission declares an unbounded approval. |
-| Dispatch | `Job`, `Request: TState → TRequest`, `AdmissionDeadline: TState → DateTimeOffset`, `OnSuccess: (TState, TResult) → TState` | `OperationKey: TState → OperationKey`; omission preserves the existing dispatch default. |
-| Plain End | None | None |
-| Emitting End | `Emit` | None |
+Pass a label to preserve a non-default edge identity, for example `IfCancelled(closed, "abandoned")`, `Then(target, "copied")` or `Complete("finished")`. The fluent equivalents include `ForkArms(key, ...)`, `WithEdgeLabel(node, kind, label)` for a single edge of a given kind, and `RouteOutcome(disposition, target)` for a state-preserving dispatch outcome.
 
-The admission deadline bounds how long work may wait for admission. Approval timeout bounds time for a human decision. Failure, cancellation and supersession do not take the success edge. An unresolved review-required outcome parks for reconciliation.
+All node kinds support `Retry = new(maxAttempts, delay)`, `Timeout`, `Context` and `Diagnostic`. Set `Compensation = new(key, reducer)` on a state-typed node. Use `Approval<TState>`, `Fork<TState>`, `Branch<TState>` or `Join<TState>` when one of those nodes needs compensation. The fluent equivalent is `WithPolicy(node, p => ...)`. Visit retry and timeout govern node execution. A dispatch's admission deadline governs queue admission, and a job's standalone retry governs durable standalone attempts.
 
-## Compilation and roles
+## Compilation and compatibility
 
-Set the MSBuild property `StrategosServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` when generating a role-specific artifact. Use the generated job or workflow handle to name a contract and `<Catalog>.CompiledService` to access the normalized graph. Both C# syntaxes and JSON imports pass through the same normalization, validation, digest, role and activation machinery. Package and CLR identities are unchanged.
+Both C# authoring forms and portable JSON feed the same graph validator and role compiler. Normalization 1 is the historical default. Normalization 2 retains declared join-source order and fills omitted default dispatch outcomes in JSON. Branch guard and fork arm order are significant under both versions. Workflows with plain ends use graph format 1. Emitting ends select format 2.
 
-C# diagnoses incompatible request/result types and invalid call ordering. The generator rejects captured bindings, application getters, foreign catalog members, node properties without a stable key and incomplete routes with authoring diagnostics. Existing service diagnostics cover invalid IDs, duplicate keys, mismatched bindings and graph validity. Correct the reported initializer or route; assigning a key from a CLR type name can break durable identity.
+Set `StrategosServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` for a role-specific build. Each role has its own manifest, requirements, and job catalog. The coordinator owns workflow bindings, the dispatcher owns pool selectors and schedule inputs, and the worker owns handler contracts. `<Catalog>.CompiledService` exposes the normalized graph and digest. Generated job and workflow handles preserve their typed wire contracts.
 
-See [Declare a service workflow with named routes](../../guide/workflow-routes/) for a two-approval example.
+The [authoring guide](../../guide/workflow-routes/) shows a complete route and a migration check. When migrating, compare canonical graph bytes, the digest, and each role artifact. Keep IDs, versions, normalization, policy values and ordered edges intact.
 
 
 ## Terminal delivery

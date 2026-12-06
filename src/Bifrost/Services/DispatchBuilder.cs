@@ -81,6 +81,14 @@ public sealed class DispatchBuilder<TState, TRequest, TResult>
         return new(key, NodeKind.Dispatch, allEdges, Dispatch: new(this.job.Key, this.request, this.operation, this.deadline));
     }
 
+    /// <summary>Routes a non-success outcome without changing workflow state.</summary>
+    public DispatchBuilder<TState, TRequest, TResult> RouteOutcome(EdgeKind disposition, string? target)
+    {
+        var edge = DispatchOutcomeDefaults.For(disposition);
+        this.edges.Add(WorkflowBuilder<TState>.Edge(disposition, edge.Label, target));
+        return this;
+    }
+
     private DispatchBuilder<TState, TRequest, TResult> Outcome(
         EdgeKind kind, string label, string binding, Delegate reducer, string inputSchema, string? target)
     {
@@ -92,14 +100,17 @@ public sealed class DispatchBuilder<TState, TRequest, TResult>
 
 internal static class DispatchOutcomeDefaults
 {
+    private static readonly EdgeDefinition[] Defaults = [
+        new(EdgeKind.Failure, "failure"),
+        new(EdgeKind.Cancelled, "cancelled"),
+        new(EdgeKind.Superseded, "superseded"),
+        new(EdgeKind.ReviewRequired, "review-required"),
+    ];
+
+    internal static EdgeDefinition For(EdgeKind disposition) =>
+        Array.Find(Defaults, edge => edge.Kind == disposition)
+        ?? throw new ArgumentOutOfRangeException(nameof(disposition), "Select a non-success dispatch outcome.");
+
     internal static IEnumerable<EdgeDefinition> Fill(IReadOnlyCollection<EdgeDefinition> edges)
-    {
-        EdgeDefinition[] defaults = [
-            new(EdgeKind.Failure, "failure"),
-            new(EdgeKind.Cancelled, "cancelled"),
-            new(EdgeKind.Superseded, "superseded"),
-            new(EdgeKind.ReviewRequired, "review-required"),
-        ];
-        return edges.Concat(defaults.Where(fallback => !edges.Any(edge => edge?.Kind == fallback.Kind)));
-    }
+        => edges.Concat(Defaults.Where(fallback => !edges.Any(edge => edge?.Kind == fallback.Kind)));
 }

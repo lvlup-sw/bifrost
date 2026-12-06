@@ -198,6 +198,17 @@ internal sealed partial class DeclarationInterpreter
             return new DateTimeOffset(args.Int(0), args.Int(1), args.Int(2), args.Int(3), args.Int(4), args.Int(5), args.At<TimeSpan>(6));
         }
 
+        if (this.IsType(ctor.ContainingType, "System.DateTimeOffset") && creation.Initializer is null &&
+            ctor.Parameters.Length == 2 && ctor.Parameters[0].Type.SpecialType == SpecialType.System_Int64)
+        {
+            return new DateTimeOffset(args.Integer(0), args.At<TimeSpan>(1));
+        }
+
+        if (this.IsType(ctor.ContainingType, "Strategos.Services.ForkArm") && creation.Initializer is null)
+        {
+            return new ForkArm(args.At<string>(0), args.At<string>(1));
+        }
+
         throw Unsupported(creation, "The declaration cannot construct application objects.");
     }
 

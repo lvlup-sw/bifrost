@@ -51,6 +51,12 @@ public sealed class Pool(string key)
     /// <summary>Gets the portable pool key.</summary>
     public string Key { get; } = key;
 
+    /// <summary>Gets the ordering used to admit work from this pool.</summary>
+    public PoolOrdering Ordering { get; init; }
+    /// <summary>Gets the optional tenant projection for ingress without a tenant identity.</summary>
+    public PoolKeySelector? Tenant { get; init; }
+    /// <summary>Gets the optional fairness projection in addition to tenant identity.</summary>
+    public PoolKeySelector? FairnessKey { get; init; }
     /// <summary>Gets the optional concurrency limit per tenant.</summary>
     public int? PerTenantConcurrency { get; init; }
     /// <summary>Gets the optional queue capacity bounds.</summary>
@@ -59,6 +65,7 @@ public sealed class Pool(string key)
 
 /// <summary>Describes a job with explicit wire schemas, including contracts from other assemblies.</summary>
 public sealed class Job<TRequest, TResult>(string key, int version, string inputSchema, string resultSchema)
+    : IScheduledJob<TRequest>
 {
     /// <summary>Gets the portable job key.</summary>
     public string Key { get; } = key;
@@ -75,6 +82,12 @@ public sealed class Job<TRequest, TResult>(string key, int version, string input
     public required string HandlerKey { get; init; }
     /// <summary>Gets the recovery policy for this job.</summary>
     public JobRecovery Recovery { get; init; }
+    /// <summary>Gets the logical dependency that deployment supplies.</summary>
+    public string? Dependency { get; init; }
+    /// <summary>Gets the minimum retention for job receipts.</summary>
+    public TimeSpan? ReceiptRetention { get; init; }
+    /// <summary>Gets the attempt budget for a durable standalone invocation.</summary>
+    public RetryPolicy? StandaloneRetry { get; init; }
 }
 
 /// <summary>Defines the entry and edges between the workflow's named properties.</summary>
@@ -85,16 +98,14 @@ public abstract class WorkflowDefinition<TState>
 }
 
 /// <summary>Suspends until a principal with the required grant decides or the gate expires.</summary>
-public sealed class Approval
+public class Approval : WorkflowNode
 {
     /// <summary>Gets the required grant.</summary>
     public required string RequiredGrant { get; init; }
-    /// <summary>Gets the optional time limit.</summary>
-    public TimeSpan? Timeout { get; init; }
 }
 
 /// <summary>Identifies a terminal node.</summary>
-public class End<TState>;
+public class End<TState> : WorkflowNode<TState>;
 
 /// <summary>Ends a route with a named application message projected from its final state and receipt.</summary>
 public sealed class End<TState, TMessage>(string messageSchema, int messageVersion) : End<TState>
@@ -108,7 +119,7 @@ public sealed class End<TState, TMessage>(string messageSchema, int messageVersi
 }
 
 /// <summary>Describes a typed job invocation.</summary>
-public sealed class Dispatch<TState, TRequest, TResult>
+public sealed partial class Dispatch<TState, TRequest, TResult> : WorkflowNode<TState>
 {
     /// <summary>Gets the service's job reference.</summary>
     public required Job<TRequest, TResult> Job { get; init; }
@@ -123,7 +134,7 @@ public sealed class Dispatch<TState, TRequest, TResult>
 }
 
 /// <summary>Starts a route at one named node.</summary>
-public abstract class WorkflowRoute<TState>
+public abstract partial class WorkflowRoute<TState>
 {
     /// <summary>Starts at an approval.</summary>
     public abstract ApprovalRoute<TState> StartWith(Approval approval);
@@ -132,14 +143,14 @@ public abstract class WorkflowRoute<TState>
 }
 
 /// <summary>Requires a closed path for a rejected or expired decision.</summary>
-public abstract class ApprovalRoute<TState>
+public abstract partial class ApprovalRoute<TState>
 {
     /// <summary>Declares the non-approval destination and continues the approved path.</summary>
     public abstract SuccessRoute<TState> IfRejectedOrTimedOut(End<TState> end);
 }
 
 /// <summary>Continues from a successful dispatch or an approved gate.</summary>
-public abstract class SuccessRoute<TState>
+public abstract partial class SuccessRoute<TState>
 {
     /// <summary>Continues to a dispatch.</summary>
     public abstract SuccessRoute<TState> Then<TRequest, TResult>(Dispatch<TState, TRequest, TResult> dispatch);

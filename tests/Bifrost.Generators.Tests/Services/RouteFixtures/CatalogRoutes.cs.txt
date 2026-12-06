@@ -1,0 +1,81 @@
+using System;
+using Strategos.Services;
+using Strategos.Services.Routes;
+
+[Service("portable-catalog")]
+internal static partial class Catalog
+{
+    public static ServiceOptions Options { get; } = new()
+    {
+        NormalizationVersion = 2,
+        RequiredCapabilities = ["shared"],
+        RoleContracts =
+        [
+            new(ServiceRole.Coordinator, 1, ["coord"]),
+            new(ServiceRole.Dispatcher, 1, ["dispatch"]),
+            new(ServiceRole.Worker, 1, ["worker"]),
+        ],
+        Imports = [new(new("catalog-shared", 7), "4e58197c05482eee93320f025403189b8ae5e1891c91f0702bde9a0cbf57276c")],
+    };
+
+    public static Pool Work { get; } = new("work")
+    {
+        Ordering = PoolOrdering.TenantRotationRelaxedPriority,
+        PendingCapacity = new(12, 2, 32),
+        PerTenantConcurrency = 4,
+        Tenant = new PoolKeySelector<int>("catalog.request", CatalogBindings.Tenant),
+        FairnessKey = new PoolKeySelector<string>("catalog.scope", CatalogBindings.Group),
+    };
+
+    public static Pool Fifo { get; } = new("fifo") { Ordering = PoolOrdering.FirstInFirstOut };
+    public static Pool Priority { get; } = new("priority") { Ordering = PoolOrdering.PoolWidePriority };
+
+    public static Job<int, string> Send { get; } = new("send", 3, "catalog.request", "catalog.result")
+    {
+        Pool = Work,
+        HandlerKey = "catalog.send",
+        Recovery = JobRecovery.Idempotent,
+        Dependency = "upstream",
+        ReceiptRetention = TimeSpan.FromDays(5),
+        StandaloneRetry = new(4, TimeSpan.FromSeconds(3)),
+    };
+
+    public static Schedule<int> Calendar { get; } = new("calendar", 1)
+    {
+        Job = Send,
+        Cadence = CadenceDefinition.CronExpression("30 2 * * *"),
+        TimeZone = "America/Los_Angeles",
+        Missed = MissedOccurrencePolicy.Replay,
+        ReplayLimit = 12,
+        Input = CatalogBindings.Input,
+    };
+
+    public static Schedule<int> Fixed { get; } = new("fixed", 9007199254740991)
+    {
+        Job = Send,
+        Cadence = CadenceDefinition.Once(new DateTimeOffset(621355968000000001L, TimeSpan.Zero)),
+        Input = CatalogBindings.Input,
+    };
+
+    public static Schedule<int> Interval { get; } = new("interval", 2)
+    {
+        Job = Send,
+        Cadence = CadenceDefinition.Every(TimeSpan.FromSeconds(20)),
+        Missed = MissedOccurrencePolicy.Coalesce,
+        Input = CatalogBindings.Input,
+    };
+
+    public static Schedule<int> Spread { get; } = new("interval", 3)
+    {
+        Job = Send,
+        Cadence = CadenceDefinition.Every(TimeSpan.FromSeconds(30), 0.25, TimeSpan.FromSeconds(12)),
+        Input = CatalogBindings.Input,
+    };
+
+    public static Schedule<int> Custom { get; } = new("custom", 4)
+    {
+        Job = Send,
+        Cadence = CadenceDefinition.Custom("business-days", 2, "{\"region\":\"us\"}", TimeSpan.FromHours(2)),
+        Input = CatalogBindings.Input,
+    };
+}

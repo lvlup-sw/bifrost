@@ -57,6 +57,14 @@ internal static partial class ServiceDeclarationPipeline
 
         var modules = ReadModules(output, options, additionalFiles);
         var includesAttribute = SemanticDeclarationBinder.GetAuthoringType(compilation, "Strategos.Services.Routes.IncludesWorkflowAttribute");
+        var catalogTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var name in new[] { "ServiceOptions", "Pool", "Job`2", "Schedule`1" })
+        {
+            if (SemanticDeclarationBinder.GetAuthoringType(compilation, "Strategos.Services.Routes." + name) is { } type)
+            {
+                catalogTypes.Add(type);
+            }
+        }
         var processed = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         var emitted = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (var declaration in declarations)
@@ -72,7 +80,8 @@ internal static partial class ServiceDeclarationPipeline
             var catalog = declaration as INamedTypeSymbol ?? declaration.ContainingType;
             var includes = catalog.GetAttributes().Where(attribute => SemanticDeclarationBinder.Is(attribute.AttributeClass, includesAttribute)).ToArray();
             CompiledService? service;
-            if (includes.Length > 0)
+            if (includes.Length > 0 || declaration is INamedTypeSymbol && (methods.Length == 0 ||
+                catalog.GetMembers().OfType<IPropertySymbol>().Any(p => p.Type is INamedTypeSymbol n && catalogTypes.Contains(n.OriginalDefinition))))
             {
                 service = CompileRoutes(output, compilation, catalog, includes, modules, out handleTypes);
             }

@@ -140,6 +140,10 @@ public sealed partial class ServiceDeclarationTests
     }
 
     private static GeneratorDriverRunResult RunWithOptions(RoleOptions options, (string Path, string Source)[] sources, params AdditionalText[] additionalFiles)
+        => GenerateWithOutput(options, sources, out _, additionalFiles);
+
+    private static GeneratorDriverRunResult GenerateWithOutput(RoleOptions options, (string Path, string Source)[] sources,
+        out Compilation output, params AdditionalText[] additionalFiles)
     {
         var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
@@ -155,7 +159,7 @@ public sealed partial class ServiceDeclarationTests
             additionalFiles,
             parse,
             options);
-        var result = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics)
+        var result = driver.RunGeneratorsAndUpdateCompilation(compilation, out output, out var diagnostics)
             .GetRunResult();
         if (diagnostics.IsEmpty)
         {
@@ -169,11 +173,16 @@ public sealed partial class ServiceDeclarationTests
         return result;
     }
 
-    private sealed class TestFile(string path, string content) : AdditionalText
+    private class TestFile(string path, string content) : AdditionalText
     {
         public override string Path => path;
 
         public override SourceText GetText(CancellationToken cancellationToken = default) => SourceText.From(content, Encoding.UTF8);
+    }
+
+    private sealed class ModuleFile(string path, string content, int version) : TestFile(path, content)
+    {
+        public int Version { get; } = version;
     }
 
     private sealed class RoleOptions(string role, string? schema = null) : AnalyzerConfigOptionsProvider
@@ -182,12 +191,19 @@ public sealed partial class ServiceDeclarationTests
 
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options(null);
 
-        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options(null);
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) =>
+            new Options(null, moduleVersion: (textFile as ModuleFile)?.Version);
 
-        private sealed class Options(string? selectedRole, string? schema = null) : AnalyzerConfigOptions
+        private sealed class Options(string? selectedRole, string? schema = null, int? moduleVersion = null) : AnalyzerConfigOptions
         {
             public override bool TryGetValue(string key, out string value)
             {
+                if (key == "build_metadata.AdditionalFiles.StrategosServiceModuleVersion" && moduleVersion is { } version)
+                {
+                    value = version.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    return true;
+                }
+
                 if (key == "build_property.StrategosServiceSchemaVersion" && schema is not null)
                 {
                     value = schema;

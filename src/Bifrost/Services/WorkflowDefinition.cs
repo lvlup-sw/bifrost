@@ -74,6 +74,9 @@ public enum NodeKind
 /// <remarks>A null target terminates the selected path unless it represents a suspended review.</remarks>
 public sealed record EdgeDefinition(EdgeKind Kind, string Label, string? Target = null, BindingReference? Function = null);
 
+/// <summary>A fork arm whose stable label can differ from its entry node.</summary>
+public sealed record ForkArm(string Label, string Target);
+
 /// <summary>Portable dispatch results, control-flow edges, and approval dispositions.</summary>
 public enum EdgeKind
 {
