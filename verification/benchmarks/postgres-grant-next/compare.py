@@ -143,12 +143,15 @@ def main():
                                        env={**env, "WARP_WORKER_TIMES": "1"}, stdout=log, stderr=subprocess.STDOUT, check=True)
             for size in ((64, 2048, 20000) if args.hosted_depths else (64,)):
                 name = f"hosted{size}"
-                with (out / (name + ".log")).open("w") as log:
-                    subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
-                                   stdout=log, stderr=subprocess.STDOUT, check=True, env={**env,
-                                   "STRATEGOS_ALLOCATION_TEST_CONN": create(name), "BENCH_JOBS": str(size),
-                                   "BIFROST_PG_DISPATCH_CSV": str(out / (name + ".csv"))})
-                require_passes(out / (name + ".log"), 1)
+                config = {**env, "STRATEGOS_ALLOCATION_TEST_CONN": create(name), "BENCH_JOBS": str(size),
+                          "BIFROST_PG_DISPATCH_CSV": str(out / (name + ".csv"))}
+                for stage in (("seed", "drain") if size > 64 else (None,)):
+                    log_path = out / (name + (".seed.log" if stage == "seed" else ".log"))
+                    with log_path.open("w") as log:
+                        subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
+                                       stdout=log, stderr=subprocess.STDOUT, check=True,
+                                       env={**config, "BENCH_HOST_STAGE": stage} if stage else config)
+                    require_passes(log_path, 1)
             if args.refill:
                 with (out / "hosted-gaps.csv").open("w") as log:
                     subprocess.run([sys.executable, HERE / "release_trace.py", out / "hosted64.csv"], stdout=log, check=True)
