@@ -144,13 +144,14 @@ public sealed partial class PostgresAllocator
         // A key starts at its oldest reservation and moves behind waiting keys after a grant.
         // Keep the existing global ordering for FIFO and pool-wide priority.
         bool rotateKeys = limits.RotatesFairnessKeys;
-        string turn = rotateKeys
-            ? tenantTurn + ", min(greatest(p.position, marker.last_turn)) OVER (PARTITION BY p.tenant, i.fairness_key)"
-            : tenantTurn;
-        string joinMarker = rotateKeys ? """
-            JOIN strategos_allocation.workflow_key_turn AS marker
-                ON marker.pool = p.pool AND marker.tenant = p.tenant AND marker.fairness_key = i.fairness_key
-            """ : string.Empty;
+        // Look up the marker after eligibility is established. Joining on pool and tenant first
+        // lets the planner expand each reservation across every key before it finds its intent.
+        const string keyTurn = """
+            , greatest(min(p.position) OVER (PARTITION BY p.tenant, i.fairness_key),
+                (SELECT m.last_turn FROM strategos_allocation.workflow_key_turn m
+                 WHERE m.pool = p.pool AND m.tenant = p.tenant AND m.fairness_key = i.fairness_key))
+            """;
+        string turn = rotateKeys ? tenantTurn + keyTurn : tenantTurn;
         string orderBy = topology is not null ? turn : limits switch
         {
             { FirstInFirstOut: true } => "p.position",
@@ -175,7 +176,6 @@ public sealed partial class PostgresAllocator
             JOIN strategos_allocation.generation AS g
                 ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
             JOIN strategos_allocation.pool AS pool ON pool.pool = p.pool
-            {joinMarker}
             LEFT JOIN activity ON activity.tenant = p.tenant AND activity.fairness_key IS NOT DISTINCT FROM i.fairness_key
             WHERE p.pool = $1 AND i.work_id IS NULL AND i.deadline > clock_timestamp()
                 AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = p.tenant AND busy.tenant_active >= $2)
