@@ -12,11 +12,19 @@ Understanding these fundamental concepts will help you design effective workflow
 A **workflow** is the top-level container for a process. It defines the complete sequence of steps required to accomplish a goal, from start to finish.
 
 ```csharp
-var workflow = Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ProcessPayment>()
-    .Finally<SendConfirmation>();
+[Workflow("process-order")]
+public static partial class ProcessOrderWorkflow
+{
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrder>(),
+            new RunStep<OrderState, ProcessPayment>(),
+            new RunStep<OrderState, SendConfirmation>(),
+        ],
+    };
+}
 ```
 
 Workflows have:

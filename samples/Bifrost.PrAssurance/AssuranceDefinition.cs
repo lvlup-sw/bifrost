@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-using Strategos.Builders;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 using Bifrost.Contracts;
@@ -49,60 +48,11 @@ internal static partial class AssuranceDefinition
         new("prepare-patch", 1, RepairFinding.InputSchema, RepairFinding.ResultSchema)
         { Pool = Repairs, HandlerKey = "assurance.repair.run" };
 
-    // The original fluent declaration remains an independent compatibility fixture.
-    private static void DefineFluentBaseline(ServiceBuilder service, bool emit)
-    {
-        var reviews = service.Pool(Pool).PerTenantConcurrency(1).PendingCapacity(16, 1, 64);
-        var review = service.Job(Job, 1, new Schema<ReviewRequest>(InputSchema), new Schema<ArtifactRefV1>(ResultSchema))
-            .In(reviews).Handler(Handler).Recovery(JobRecovery.Idempotent);
-        var workflow = service.Workflow(Flow, 1, new Schema<ReviewState>(StateSchema))
-            .Dispatch("review", review, step => step
-                .Request("assurance.request", Request)
-                .Operation("assurance.operation", Operation)
-                .Deadline("assurance.deadline", Deadline)
-                .OnSuccess("assurance.select-evidence", SelectEvidence, "done"));
-        if (emit)
-        {
-            workflow.End("done", "assurance.emit-review-assessed", new Schema<ReviewAssessed>(AssuranceCaseHandler.Assessed), 1, ReviewGeneration.Assess);
-        }
-        else
-        {
-            workflow.End("done");
-        }
-    }
-
-    private static CompiledService CompileFluentBaseline()
-    {
-        var builder = Service.Create(ServiceKey);
-        DefineFluentBaseline(builder, emit: false);
-        var original = Require(ServiceCompiler.Compile(builder.Build()));
-        var reviewOnly = Require(ServiceCompiler.CompileJson(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "review-only.bifrost.json"))));
-        if (original.PortableJson != reviewOnly.PortableJson)
-        {
-            throw new InvalidOperationException("The original review workflow changed.");
-        }
-
-        builder = Service.Create(ServiceKey);
-        DefineFluentBaseline(builder, emit: true);
-        var repairs = builder.Pool("repairs").PerTenantConcurrency(1).PendingCapacity(8, 1, 32);
-        var patch = builder.Job("prepare-patch", 1, new Schema<RepairRequest>(RepairFinding.InputSchema), new Schema<Patch>(RepairFinding.ResultSchema))
-            .In(repairs).Handler("assurance.repair.run");
-        builder.Workflow("repair-finding", 1, new Schema<RepairState>(RepairFinding.StateSchema))
-            .Approval("authorize-repair", RepairFinding.SpendGrant, "prepare-patch", "closed-without-change", p => p.Timeout(TimeSpan.FromHours(24)))
-            .Dispatch("prepare-patch", patch, d => d.Request("repair.request", RepairFinding.BuildRequest)
-                .Operation("repair.operation", RepairFinding.Operation).Deadline("repair.deadline", RepairFinding.Deadline)
-                .OnSuccess("repair.attach-patch", RepairFinding.AttachPatch, "approve-patch"))
-            .Approval("approve-patch", RepairFinding.ApplyGrant, "publication-authorized", "closed-without-change", p => p.Timeout(TimeSpan.FromHours(24)))
-            .End("publication-authorized", "assurance.emit-patch-authorized", new Schema<PatchAuthorized>(AssuranceCaseHandler.Authorized), 1, RepairFinding.AuthorizePatch)
-            .End("closed-without-change", "assurance.emit-repair-closed", new Schema<RepairClosed>(AssuranceCaseHandler.Closed), 1, RepairFinding.Close);
-        return Require(ServiceCompiler.Compile(builder.Build()));
-    }
-
     internal static CompiledService CheckDefinition()
     {
-        var csharp = CompileFluentBaseline();
+        var csharp = CompiledService;
         var portable = Require(ServiceCompiler.CompileJson(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "assurance.bifrost.json"))));
-        if (CompiledService.PortableJson != csharp.PortableJson || csharp.Digest != portable.Digest || RoleArtifacts.Write(csharp.Coordinator) != RoleArtifacts.Write(portable.Coordinator) ||
+        if (csharp.PortableJson != portable.PortableJson || csharp.Digest != portable.Digest || RoleArtifacts.Write(csharp.Coordinator) != RoleArtifacts.Write(portable.Coordinator) ||
             RoleArtifacts.Write(csharp.Dispatcher) != RoleArtifacts.Write(portable.Dispatcher) ||
             RoleArtifacts.Write(csharp.Worker) != RoleArtifacts.Write(portable.Worker))
         {
@@ -115,6 +65,21 @@ internal static partial class AssuranceDefinition
             generated.RequirementsJson != RoleArtifacts.Write(RoleArtifacts.Requirements(csharp.Coordinator)))
         {
             throw new InvalidOperationException("The source analyzer and portable PR Assurance declaration differ.");
+        }
+
+        var original = Require(ServiceCompiler.CompileJson(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "review-only.bifrost.json"))));
+        var review = csharp.Graph.Workflows.Single(flow => flow.Key.Name == Flow);
+        var reviewOnly = csharp.Graph with
+        {
+            FormatVersion = 1,
+            Pools = [csharp.Graph.Pools.Single(pool => pool.Key == Pool)],
+            Jobs = [csharp.Graph.Jobs.Single(job => job.Key.Name == Job)],
+            Workflows = [review with { Nodes = [.. review.Nodes.Select(node => node with { Emit = null })] }],
+            RoleContracts = [],
+        };
+        if (Require(ServiceCompiler.Compile(reviewOnly)).PortableJson != original.PortableJson)
+        {
+            throw new InvalidOperationException("The original format-1 review contract changed.");
         }
 
         return CompiledService;

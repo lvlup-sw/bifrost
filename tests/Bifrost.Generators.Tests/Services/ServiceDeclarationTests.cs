@@ -20,36 +20,44 @@ public sealed partial class ServiceDeclarationTests
 {
     private const string Declaration = """
         using Strategos.Services;
+        using Strategos.Services.Routes;
+        using R = Strategos.Services.Routes;
 
-        [Service("exports")]
-        internal static class ExportDeclaration
+        [Service("exports"), IncludesWorkflow(typeof(Export))]
+        internal static partial class ExportDeclaration
         {
-            internal static void Define(ServiceBuilder service)
+            public static Pool Local { get; } = new("local");
+            public static Job<int, int> Write { get; } = new("write", 1, "exports.request.v1", "exports.result.v1")
+                { Pool = Local, HandlerKey = "exports.write" };
+            public static Job<int, int> Copy { get; } = new("copy", 1, "exports.request.v1", "exports.result.v1")
+                { Pool = Local, HandlerKey = "exports.copy" };
+            public static Schedule<int> Daily { get; } = new("daily", 1)
             {
-                var state = new Schema<int>("exports.state.v1");
-                var input = new Schema<int>("exports.request.v1");
-                var result = new Schema<int>("exports.result.v1");
-                var pool = service.Pool("local");
-                var write = service.Job("write", 1, input, result).In(pool).Handler("exports.write");
-                service.Job("copy", 1, input, result).In(pool).Handler("exports.copy");
-                service.Schedule("daily", 1, write, CadenceDefinition.Every(System.TimeSpan.FromSeconds(30), 0.2, System.TimeSpan.FromSeconds(15)))
-                    .Input("exports.schedule.input", ScheduledRequest);
-                service.Schedule("registered", 1, write,
-                    CadenceDefinition.Custom("agenda", 2, "{\"minute\":20}", System.TimeSpan.FromSeconds(10)))
-                    .Input("exports.schedule.input", ScheduledRequest);
-                service.Workflow("export", 1, state).Dispatch("dispatch", write, dispatch => dispatch
-                    .Request("exports.project", Request)
-                    .Deadline("exports.deadline", Deadline)
-                    .OnSuccess("exports.apply", Apply));
-            }
-
-            private static int Request(int state) => state;
-
+                Job = Write, Input = ScheduledRequest,
+                Cadence = CadenceDefinition.Every(System.TimeSpan.FromSeconds(30), 0.2, System.TimeSpan.FromSeconds(15)),
+            };
+            public static Schedule<int> Registered { get; } = new("registered", 1)
+            {
+                Job = Write, Input = ScheduledRequest,
+                Cadence = CadenceDefinition.Custom("agenda", 2, "{\"minute\":20}", System.TimeSpan.FromSeconds(10)),
+            };
+            [Binding("exports.schedule.input")]
             private static int ScheduledRequest(ScheduleOccurrence occurrence) => 1;
+        }
 
-            private static System.DateTimeOffset Deadline(int state) => System.DateTimeOffset.UnixEpoch;
+        [R.Workflow("export", 1, "exports.state.v1")]
+        internal sealed class Export : R.WorkflowDefinition<int>
+        {
+            public override void Define(WorkflowRoute<int> route) => route.StartWith(Send).Complete();
+            [Node("dispatch")]
+            public Dispatch<int, int, int> Send { get; } = new()
+            {
+                Job = ExportDeclaration.Write, Request = Request, AdmissionDeadline = Deadline, OnSuccess = Apply,
+            };
 
-            private static int Apply(int state, int result) => state + result;
+            [Binding("exports.project")] private static int Request(int state) => state;
+            [Binding("exports.deadline")] private static System.DateTimeOffset Deadline(int state) => System.DateTimeOffset.UnixEpoch;
+            [Binding("exports.apply")] private static int Apply(int state, int result) => state + result;
         }
         """;
 
@@ -82,13 +90,36 @@ public sealed partial class ServiceDeclarationTests
 
         await Assert.That(authored.Diagnostics).IsEmpty();
         await Assert.That(imported.Diagnostics).IsEmpty();
-        var emitted = Artifacts(authored);
-        await Assert.That(emitted).IsEqualTo(Artifacts(imported));
+        var emitted = RoleArtifact(authored);
+        await Assert.That(emitted).IsEqualTo(RoleArtifact(imported));
         await Assert.That(emitted).Contains(compiled.Digest);
         await Assert.That(emitted).Contains("exports.copy");
         await Assert.That(emitted).Contains("exports.write");
         await Assert.That(emitted).DoesNotContain("exports.project");
         await Assert.That(emitted).DoesNotContain("exports.apply");
+    }
+
+    [Test]
+    public async Task FormerServiceFactoriesAndMarkedMethodsAreUnavailableToPackageConsumers()
+    {
+        const string legacy = """
+            using Strategos.Services;
+
+            [Service("legacy")]
+            internal static partial class Legacy
+            {
+                internal static void Define(ServiceBuilder service) { }
+                internal static object Create() => Strategos.Builders.Service.Create("legacy");
+                [Service("method")] internal static void Marked() { }
+            }
+            """;
+        var result = GenerateWithOutput(new RoleOptions("Worker"), [("Legacy.cs", legacy)], out var consumer);
+        await Assert.That(result.Diagnostics.Single().Id).IsEqualTo("BF002");
+        await Assert.That(result.GeneratedTrees).IsEmpty();
+        var errors = consumer.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
+        await Assert.That(errors.Any(d => d.Id == "CS0122" && d.GetMessage().Contains("ServiceBuilder", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(errors.Any(d => d.Id == "CS0122" && d.GetMessage().Contains("'Service'", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(errors.Any(d => d.Id == "CS0592")).IsTrue();
     }
 
     /// <summary>Checks source locations for service files with malformed JSON.</summary>
@@ -108,8 +139,7 @@ public sealed partial class ServiceDeclarationTests
     [Test]
     public async Task CapturedReducerIsRejected()
     {
-        var source = Declaration.Replace("var state", "var increment = 2; var state", StringComparison.Ordinal)
-            .Replace("Apply));", "(s, r) => s + r + increment));", StringComparison.Ordinal);
+        var source = Declaration.Replace("OnSuccess = Apply", "OnSuccess = (state, result) => Apply(state, result)", StringComparison.Ordinal);
         var output = Run(source);
         await Assert.That(output.Diagnostics.Single().Id).IsEqualTo("BF002");
         await Assert.That(output.GeneratedTrees).IsEmpty();
@@ -147,7 +177,7 @@ public sealed partial class ServiceDeclarationTests
     {
         var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Append(typeof(Service).Assembly.Location)
+            .Append(typeof(ServiceDefinition).Assembly.Location)
             .Distinct(StringComparer.Ordinal);
         var compilation = CSharpCompilation.Create(
             "Strategos.ServiceFixture",

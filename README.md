@@ -21,7 +21,7 @@ The default queue runs in your app’s memory. Use the PostgreSQL-backed service
 
 If the PDF needs sign-off, make rendering one step in a durable workflow. After rendering, the workflow waits for a reviewer. Approval sends the PDF to publication. Rejection sends it back for revision. If the host restarts while the reviewer is away, the workflow resumes from its saved state. [Document approval walkthrough](docs/src/content/docs/guide/approvals.md)
 
-Start new workflows with C# properties. For a portable job service, declare pools, jobs and approval gates as properties and connect their outcomes in one method. For a typed Wolverine saga, declare a `StepPlan<TState>` with the steps in execution order. Existing fluent workflows can migrate individually. [Portable workflow routes](docs/src/content/docs/guide/workflow-routes.md) · [Typed step plans](docs/src/content/docs/guide/typed-step-plans.md)
+Start new workflows with C# properties. For a portable job service, declare pools, jobs and approval gates as properties and connect their outcomes in one method. For a typed Wolverine saga, declare a `StepPlan<TState>` with the steps in execution order. Version 4.0 removes both public workflow builders. Migrate fluent declarations before upgrading. [Portable workflow routes](docs/src/content/docs/guide/workflow-routes.md) · [Typed step plans](docs/src/content/docs/guide/typed-step-plans.md)
 
 ## Design
 

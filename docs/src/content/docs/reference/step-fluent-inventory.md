@@ -3,7 +3,7 @@ title: Step workflow fluent API inventory
 description: Migration obligations for the in-process step workflow API.
 ---
 
-The compiled step-authoring surface includes the root factory, the continuation returned at each point in a workflow, the branch-case constructors used in those continuations, diagnostic-fork extensions, and publicly constructible approval builders. The signatures below include each overload; the public API regression test reads this page and compares it to the assembly.
+The former step-authoring surface included the root factory, the continuation returned at each point in a workflow, the branch-case constructors used in those continuations, diagnostic-fork extensions, and publicly constructible approval builders. The signatures below include each overload; they identify the APIs removed in 4.0.
 
 | Authoring surface | Observable migration contract |
 |---|---|
@@ -13,11 +13,11 @@ The compiled step-authoring surface includes the root factory, the continuation 
 | Context and retrieval | Preserve ordered literal/state/retrieval sources, collection type, query text or state delegate, relevance threshold, top K, and ordered constant and state-bound filters. |
 | Approval | Preserve approver identity, prompt/context, metadata, option order and defaults. Exercise approval, terminal and rejoining rejection, expiration, and nested escalation separately. |
 | Failure and diagnostic forks | Preserve handler scope, compensating and terminal behavior, allowed anchors, trigger kinds, required evidence, compensation seed and fork limit. |
-| Standalone builders | Use `StepReview<TState,TApprover>.Compile(precedingStepId)` when the caller supplies the occurrence ID. `StepRejectionPath<TState>.Compile()` and `StepEscalationPath<TState>.Compile()` expose built step occurrences, nested approvals and terminal flags independently. Existing binaries still reference the concrete fluent builders. |
+| Standalone builders | Use `StepReview<TState,TApprover>.Compile(precedingStepId)` when the caller supplies the occurrence ID. `StepRejectionPath<TState>.Compile()` and `StepEscalationPath<TState>.Compile()` expose built step occurrences, nested approvals and terminal flags independently. |
 
-The fluent step compiler has two observable outputs. The runtime builder populates a typed definition; the generator analyzes C# syntax and emits Wolverine handlers. For example, the approval builder stores a dynamic metadata factory's delegate description, whereas the generator models the rejection and escalation paths independently. Both authoring styles currently emit a first approval request with the stock prompt, four-hour timeout and empty options. Nested escalation requests use their stock escalation prompt. The typed definition retains configured timeout, context, options and metadata. A host that renders these from the definition needs to distinguish them from the generated request payload. Comparing only exported JSON misses handler behavior. The JSON importer deliberately rejects some C#-only carriers, including inline delegates and discriminator expressions. A retirement decision therefore requires a packed consumer that builds and executes the migrated source and checks generated commands, history and final state alongside the typed definition.
+The fluent step compiler has two observable outputs. The runtime builder populates a typed definition; the generator analyzes C# syntax and emits Wolverine handlers. For example, the approval builder stores a dynamic metadata factory's delegate description, whereas the generator models the rejection and escalation paths independently. The migrated plan and frozen baseline emit a first approval request with the stock prompt, four-hour timeout and empty options. Nested escalation requests use their stock escalation prompt. The typed definition retains configured timeout, context, options and metadata. A host that renders these from the definition needs to distinguish them from the generated request payload. Comparing only exported JSON misses handler behavior. The JSON importer deliberately rejects some C#-only carriers, including inline delegates and discriminator expressions. A retirement decision therefore requires a packed consumer that builds and executes the migrated source and checks generated commands, history and final state alongside the typed definition.
 
-## Consumer-visible signatures
+## Historical signatures removed in 4.0
 
 ```csharp
 Strategos.Builders.ApprovalBuilder<TState, TApprover>.ApprovalBuilder(string precedingStepId)

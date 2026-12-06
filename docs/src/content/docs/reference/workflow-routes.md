@@ -39,7 +39,7 @@ Compile the catalog with an explicit anchor. Persist that anchor with the instal
 
 Declare a non-generic class deriving directly from `Routes.WorkflowDefinition<TState>` in the catalog's compilation. Mark it with `[Routes.Workflow(key, version, stateSchema)]`. Mark each workflow node with `[Node(key)]` and each application method with `[Binding(id)]`. The explicit keys and schema IDs carry portable identity across CLR renames. A binding ID reused in the same role must keep its method and portable signature.
 
-Use get-only auto-properties with direct initializers. Catalog properties are static and workflow nodes are instance properties. Omit explicit constructors on declaration types. The generator reads Roslyn symbols and operations. It can resolve forward references without running constructors, getters or application bindings. Each catalog uses either property declarations or a fluent service `Define(ServiceBuilder)`.
+Use get-only auto-properties with direct initializers. Catalog properties are static and workflow nodes are instance properties. Omit explicit constructors on declaration types. The generator reads Roslyn symbols and operations. It can resolve forward references without running constructors, getters or application bindings.
 
 ## Nodes and transitions
 
@@ -59,9 +59,9 @@ In the workflow's `Define(WorkflowRoute<TState> flow)`, select one entry with `S
 
 `FinishWith(end)` enters a named end. `Complete()` writes an edge with a null target. A null target on a review-required outcome parks the visit for reconciliation. A review-required destination must be an approval. Non-success outcomes can route without a state reducer or apply a reducer without a successor. To configure these outcomes on an entry dispatch, declare `flow.StartWith(jobNode);` and its outgoing routes in `flow.From(jobNode)`.
 
-Pass a label to preserve a non-default edge identity, for example `IfCancelled(closed, "abandoned")`, `Then(target, "copied")` or `Complete("finished")`. The fluent equivalents include `ForkArms(key, ...)`, `WithEdgeLabel(node, kind, label)` for a single edge of a given kind, and `RouteOutcome(disposition, target)` for a state-preserving dispatch outcome.
+Pass a label to preserve a non-default edge identity, for example `IfCancelled(closed, "abandoned")`, `Then(target, "copied")` or `Complete("finished")`.
 
-All node kinds support `Retry = new(maxAttempts, delay)`, `Timeout`, `Context` and `Diagnostic`. Set `Compensation = new(key, reducer)` on a state-typed node. Use `Approval<TState>`, `Fork<TState>`, `Branch<TState>` or `Join<TState>` when one of those nodes needs compensation. The fluent equivalent is `WithPolicy(node, p => ...)`. Visit retry and timeout govern node execution. A dispatch's admission deadline governs queue admission, and a job's standalone retry governs durable standalone attempts.
+All node kinds support `Retry = new(maxAttempts, delay)`, `Timeout`, `Context` and `Diagnostic`. Set `Compensation = new(key, reducer)` on a state-typed node. Use `Approval<TState>`, `Fork<TState>`, `Branch<TState>` or `Join<TState>` when one of those nodes needs compensation. Visit retry and timeout govern node execution. A dispatch's admission deadline governs queue admission, and a job's standalone retry governs durable standalone attempts.
 
 ### Typed approval reviews
 
@@ -101,7 +101,7 @@ The [authoring guide](../../guide/workflow-routes/) shows a complete route and a
 
 Set `StrategosServiceSchemaVersion` to 2 for a format-2 coordinator. Dispatcher and worker role manifests use schema 1 and the new graph digest. The coordinator owns the projection, both input schemas, the output codec and the `bifrost.terminal-emission.postgresql.v1` capability. Workflow versions, normalization versions and message versions are independent.
 
-In the fluent builder the equivalent call is `flow.End("done", "assurance.emit-review-assessed", new Schema<ReviewAssessed>("assurance.review-assessed.v1"), 1, ReviewGeneration.Assess)`. In portable JSON the End has zero edges and carries the following descriptor.
+In portable JSON the End has zero edges and carries the following descriptor.
 
 ```json
 "emit": {
@@ -118,7 +118,7 @@ Register the projection in the activation's coordinator bindings. Call `AddWorkf
 
 The coordinator stages the final run, the Marten receipt and the outgoing message together. Approval provenance includes the winning grant, actor and decision. Dispatch provenance includes the invocation, work ID and outcome revision. Use `WorkflowEmissionReceipt.Key(run, revision, end)` to locate the committed bytes after a lost reply. A case handler calls `ReadCurrentAsync` inside its inbox transaction, then records its effect under the stable emission ID. A stale generation returns null. Retain the receipt, case key, codec and referenced artifacts through the recovery horizon.
 
-The [portable fluent API inventory](../portable-fluent-inventory/) maps the published builder methods to properties and routes and explains how to migrate runtime-composed catalogs.
+The [portable fluent API inventory](../portable-fluent-inventory/) maps the former builder methods to properties and routes and explains how to migrate runtime-composed catalogs.
 
 For a Wolverine saga built from CLR step types, see [Declare a typed Wolverine workflow](../../guide/typed-step-plans/).
 

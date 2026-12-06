@@ -164,28 +164,41 @@ public enum FileChangeType { Added, Modified, Deleted, Renamed }
 ## Workflow Definition
 
 ```csharp
-public class CodeReviewWorkflow
+[Workflow("code-review")]
+public static partial class CodeReviewWorkflow
 {
-    public static Workflow<CodeReviewState> Create() =>
-        Workflow<CodeReviewState>
-            .Create("code-review")
-            .StartWith<FetchPullRequestDetails>()
-            .Fork(
-                flow => flow.Then<SecurityAnalysisStep>(),
-                flow => flow.Then<StyleAnalysisStep>(),
-                flow => flow.Then<ComplexityAnalysisStep>())
-            .Join<SynthesizeReview>()
-            .Branch(state => DetermineOutcome(state),
-                when: ReviewOutcome.Approve, then: flow => flow
-                    .Then<AutoApprove>(),
-                when: ReviewOutcome.RequestChanges, then: flow => flow
-                    .AwaitApproval<SeniorDeveloper>(options => options
-                        .WithTimeout(TimeSpan.FromDays(2))
-                        .OnTimeout(flow => flow.Then<EscalateToTeamLead>()))
-                    .Then<ProcessHumanDecision>(),
-                when: ReviewOutcome.Block, then: flow => flow
-                    .Then<BlockPullRequest>())
-            .Finally<PostReviewComment>();
+    public static StepPlan<CodeReviewState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<CodeReviewState, FetchPullRequestDetails>(),
+            new ParallelPaths<CodeReviewState, SynthesizeReview>
+            {
+                Paths = [
+                    [new RunStep<CodeReviewState, SecurityAnalysisStep>()],
+                    [new RunStep<CodeReviewState, StyleAnalysisStep>()],
+                    [new RunStep<CodeReviewState, ComplexityAnalysisStep>()],
+                ],
+            },
+            new Choose<CodeReviewState, ReviewOutcome>
+            {
+                Select = state => DetermineOutcome(state),
+                Cases = [
+                    new() { Value = ReviewOutcome.Approve, Steps = [new RunStep<CodeReviewState, AutoApprove>()] },
+                    new() { Value = ReviewOutcome.RequestChanges, Steps = [
+                        new StepReview<CodeReviewState, SeniorDeveloper>
+                        {
+                            Timeout = TimeSpan.FromDays(2),
+                            OnTimeout = [new RunStep<CodeReviewState, EscalateToTeamLead>()],
+                        },
+                        new RunStep<CodeReviewState, ProcessHumanDecision>(),
+                    ] },
+                    new() { Value = ReviewOutcome.Block, Steps = [new RunStep<CodeReviewState, BlockPullRequest>()] },
+                ],
+            },
+            new RunStep<CodeReviewState, PostReviewComment>(),
+        ],
+    };
 
     private static ReviewOutcome DetermineOutcome(CodeReviewState state)
     {

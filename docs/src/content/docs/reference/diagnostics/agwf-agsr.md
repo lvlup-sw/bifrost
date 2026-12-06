@@ -148,63 +148,21 @@ The `[Workflow]` attribute requires a non-empty workflow name.
 
 ---
 
-### AGWF002: No Steps Found
+### AGWF002 and AGWF003: Missing or duplicate steps
 
-| Property | Value |
-|----------|-------|
-| Severity | Warning |
-| Category | DSL Completeness |
+Declare an entry and a terminal `RunStep` in the plan's `Steps` collection. When the same step type recurs, assign distinct occurrence names. Names become part of generated phase identities.
 
-The workflow definition doesn't contain any recognizable step methods.
-
-**Trigger:**
 ```csharp
-[Workflow("empty-workflow")]
-public static partial class EmptyWorkflow
+public static StepPlan<State> Plan => new()
 {
-    public static WorkflowDefinition<State> Definition =>
-        Workflow<State>.Create("empty-workflow");  // Warning: No steps
-}
+    Steps =
+    [
+        new RunStep<State, ValidateStep>(),
+        new RunStep<State, ProcessStep>(),
+        new RunStep<State, ValidateStep> { InstanceName = "FinalValidation" },
+    ],
+};
 ```
-
-**Resolution:**
-```csharp
-Workflow<State>.Create("my-workflow")
-    .StartWith<FirstStep>()
-    .Then<SecondStep>()
-    .Finally<LastStep>();
-```
-
----
-
-### AGWF003: Duplicate Step Name
-
-| Property | Value |
-|----------|-------|
-| Severity | Error |
-| Category | Structural Validation |
-
-The same step type appears multiple times where each step must be unique (linear flow, fork paths).
-
-**Invalid:**
-```csharp
-.StartWith<ValidateStep>()
-.Then<ProcessStep>()
-.Then<ValidateStep>()  // Error: Duplicate
-```
-
-**Resolution:** Use instance names to disambiguate:
-```csharp
-.StartWith<ValidateStep>()
-.Then<ProcessStep>()
-.Then<ValidateStep>("FinalValidation")  // OK: Different instance
-```
-
-::: info
-Duplicates in mutually exclusive branch paths are allowed since only one path executes.
-:::
-
----
 
 ### AGWF004: Invalid Namespace
 
@@ -232,143 +190,17 @@ public static partial class MyWorkflow { }
 
 ---
 
-### AGWF009: Missing StartWith
+### AGWF009, AGWF010 and AGWF012: Entry, termination and joins
 
-| Property | Value |
-|----------|-------|
-| Severity | Error |
-| Category | DSL Completeness |
+The first and last items in a typed plan identify its entry and terminal steps. A `ParallelPaths<TState,TJoin>` node declares the join step in its type and each arm in the `Paths` collection.
 
-Every workflow must begin with `StartWith<T>()` to define the entry point.
+### AGWF014: Empty loop body
 
-**Invalid:**
-```csharp
-Workflow<State>.Create("bad-workflow")
-    .Then<FirstStep>()  // Error: Should be StartWith
-    .Finally<LastStep>();
-```
+Supply at least one step in `Repeat<TState>.Body` and a positive iteration bound.
 
-**Valid:**
-```csharp
-Workflow<State>.Create("good-workflow")
-    .StartWith<FirstStep>()
-    .Finally<LastStep>();
-```
+### AGWF051: Invalid step or loop identifier
 
----
-
-### AGWF010: Missing Finally
-
-| Property | Value |
-|----------|-------|
-| Severity | Warning |
-| Category | DSL Completeness |
-
-Workflows should end with `Finally<T>()` to mark completion.
-
-**Trigger:**
-```csharp
-Workflow<State>.Create("incomplete-workflow")
-    .StartWith<FirstStep>()
-    .Then<SecondStep>();  // Warning: No Finally
-```
-
-**Resolution:**
-```csharp
-Workflow<State>.Create("complete-workflow")
-    .StartWith<FirstStep>()
-    .Then<SecondStep>()
-    .Finally<CompletionStep>();
-```
-
-::: info Why Warning (not Error)
-Some patterns intentionally short-circuit via `Complete()` in branches. The DSL allows this, so we warn rather than block.
-:::
-
----
-
-### AGWF012: Fork without Join
-
-| Property | Value |
-|----------|-------|
-| Severity | Error |
-| Category | Structural Validation |
-
-Every `Fork()` construct must be followed by `Join<T>()` to merge parallel paths.
-
-**Invalid:**
-```csharp
-.StartWith<PrepareStep>()
-.Fork(
-    path => path.Then<PathA>(),
-    path => path.Then<PathB>())
-.Then<NextStep>()  // Error: Fork not followed by Join
-.Finally<EndStep>();
-```
-
-**Valid:**
-```csharp
-.StartWith<PrepareStep>()
-.Fork(
-    path => path.Then<PathA>(),
-    path => path.Then<PathB>())
-.Join<MergeResultsStep>()  // Correct: Join after Fork
-.Finally<EndStep>();
-```
-
----
-
-### AGWF014: Loop without Body
-
-| Property | Value |
-|----------|-------|
-| Severity | Error |
-| Category | Structural Validation |
-
-`RepeatUntil` loops must contain at least one step in their body.
-
-**Invalid:**
-```csharp
-.StartWith<InitStep>()
-.RepeatUntil(s => s.Done, "process", loop => { })  // Error: Empty body
-.Finally<EndStep>();
-```
-
-**Valid:**
-```csharp
-.StartWith<InitStep>()
-.RepeatUntil(s => s.Done, "process", loop => loop
-    .Then<ProcessItemStep>()
-    .Then<CheckProgressStep>())
-.Finally<EndStep>();
-```
-
----
-
-### AGWF051: Invalid Step Identifier
-
-| Property | Value |
-|----------|-------|
-| Severity | Error |
-| Category | Structural Validation |
-
-A step instance name or a `RepeatUntil` loop name becomes part of generated phase, command, and event names, so it must be a valid C# identifier. The check applies to C# definitions and to the `instanceName` of every step in an imported `*.workflow.json`. A workflow that declares an invalid name generates no saga. Other workflows in the project still generate.
-
-**Invalid:**
-```csharp
-.StartWith<ValidateStep>()
-.Then<ValidateStep>("final-validation")  // Error: hyphen
-.RepeatUntil(s => s.Done, "9th pass", loop => loop.Then<ProcessStep>())  // Error: space, leading digit
-```
-
-**Valid:**
-```csharp
-.StartWith<ValidateStep>()
-.Then<ValidateStep>("FinalValidation")
-.RepeatUntil(s => s.Done, "NinthPass", loop => loop.Then<ProcessStep>())
-```
-
----
+Use a C# identifier for a step's `InstanceName` and a loop's `Name`. These names participate in generated identifiers.
 
 ## State Reducer Diagnostics (AGSR)
 

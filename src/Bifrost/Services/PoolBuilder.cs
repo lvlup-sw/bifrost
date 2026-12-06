@@ -11,15 +11,13 @@ namespace Strategos.Services;
 #endif
 
 /// <summary>Configures portable policy and bounds for a declared pool.</summary>
-public sealed class PoolBuilder
+internal sealed class PoolBuilder
 {
     private PoolOrdering ordering;
     private int capacity = 64;
     private int concurrency = 1;
     private int minimumCapacity = 1;
     private int maximumCapacity = 64;
-    private BindingReference? tenant;
-    private BindingReference? fairnessKey;
 
     internal PoolBuilder(ServiceBuilder service, string key)
     {
@@ -28,6 +26,10 @@ public sealed class PoolBuilder
     }
 
     internal ServiceBuilder Service { get; }
+
+    internal BindingReference? TenantSelector { get; set; }
+
+    internal BindingReference? FairnessSelector { get; set; }
 
     /// <summary>The stable pool key.</summary>
     public string Key { get; }
@@ -63,7 +65,7 @@ public sealed class PoolBuilder
     public PoolBuilder Tenant<T>(string binding, Schema<T> input, Func<T, string> selector)
     {
         PortablePlatform.ThrowIfNull(input, nameof(input));
-        this.tenant = ServiceBuilder.Bind(binding, selector, PlatformSchemas.Tenant, input.Id);
+        this.TenantSelector = ServiceBuilder.Bind(binding, selector, PlatformSchemas.Tenant, input.Id);
         return this;
     }
 
@@ -71,10 +73,10 @@ public sealed class PoolBuilder
     public PoolBuilder FairnessKey<T>(string binding, Schema<T> input, Func<T, string> selector)
     {
         PortablePlatform.ThrowIfNull(input, nameof(input));
-        this.fairnessKey = ServiceBuilder.Bind(binding, selector, PlatformSchemas.FairnessKey, input.Id);
+        this.FairnessSelector = ServiceBuilder.Bind(binding, selector, PlatformSchemas.FairnessKey, input.Id);
         return this;
     }
 
     internal PoolDefinition Build() => new(
-        this.Key, this.ordering, this.capacity, this.concurrency, this.minimumCapacity, this.maximumCapacity, this.tenant, this.fairnessKey);
+        this.Key, this.ordering, this.capacity, this.concurrency, this.minimumCapacity, this.maximumCapacity, this.TenantSelector, this.FairnessSelector);
 }

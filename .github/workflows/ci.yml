@@ -136,6 +136,9 @@ jobs:
         # contract rather than merely present in the nupkg.
         run: bash scripts/verify-generator-consumer-build.sh ./packages
 
+      - name: Compare 4.0 property consumers with frozen fluent packages
+        run: bash scripts/verify-step-plan-consumer.sh ./packages
+
   basileus-smoke:
     # DR-11 / T-022 release-readiness gate.
     #

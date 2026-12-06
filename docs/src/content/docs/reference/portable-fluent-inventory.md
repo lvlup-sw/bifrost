@@ -21,15 +21,15 @@ A fixed catalog is a static partial class marked with `[Service]`. The generator
 | `WithPolicy`, retry, timeout, compensation, context, diagnostic | Properties on the node, with `Compensation<TState>` for the visit reducer |
 | `WithEdgeLabel` | The label argument of the transition, including ordered fork arms and branch cases |
 
-Both forms accept the same public cadence factories (cron, fixed interval, jittered interval, one-shot, and custom), role and recovery enums, schema IDs, retry policy values, and module pins. Their behavior is covered by the catalog and Order Export fixtures.
+The property API accepts the same public cadence factories (cron, fixed interval, jittered interval, one-shot, and custom), role and recovery enums, schema IDs, retry policy values, and module pins. Their behavior is covered by the catalog and Order Export fixtures.
 
-The reflection-backed signature list below guards overloads, argument types, defaults, generic constraints, return types and public properties. The generator's three-input fixtures independently compare normalized graph bytes, digests and role artifacts from property C#, fluent C#, and portable JSON. The package consumer builds the Order Export fixtures separately under each role and checks the artifacts against its checked-in graph.
+The historical signature list below records overloads, argument types, defaults, generic constraints, return types and public properties. The packed migration test compares Order Export’s property catalog with the fluent declaration built against the frozen package. The generator tests separately compare the property and JSON outputs under each role. Both checks cover the normalized graph, digest and role artifacts.
 
 ## Catalogs composed at runtime
 
-A program can call `Service.Create` repeatedly using values read after compilation. A static property catalog has a build-time shape. Runtime code can construct the public immutable `ServiceDefinition` model and pass it to `ServiceCompiler.Compile`; it supplies explicit identities and bindings, and the compiler validates the resulting graph. The dynamic migration test varies the configured resources and checks all three sets of role artifacts. This runtime route remains relevant to consumers who assemble their own catalogs or reference builder types in public APIs.
+Earlier releases supported calling `Service.Create` repeatedly using values read after compilation. A static property catalog has a build-time shape. Runtime code can construct the public immutable `ServiceDefinition` model and pass it to `ServiceCompiler.Compile`; it supplies explicit identities and bindings, and the compiler validates the resulting graph. The dynamic migration test varies the configured resources and checks all three sets of role artifacts. This runtime route remains relevant to consumers who assemble their own catalogs from configuration supplied after deployment.
 
-## Published signatures
+## Historical signatures removed in 4.0
 
 ```csharp
 Strategos.Services.BranchBuilder<TState> Strategos.Services.BranchBuilder<TState>.Otherwise(string target)

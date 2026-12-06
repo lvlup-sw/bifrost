@@ -218,16 +218,25 @@ public record RefinementAttempt(
 ### The Workflow Definition
 
 ```csharp
-var workflow = Workflow<RefinementState>
-    .Create("iterative-refinement")
-    .StartWith<GenerateDraft>()
-    .RepeatUntil(
-        condition: state => state.QualityScore >= 0.9m,
-        maxIterations: 5,
-        body: flow => flow
-            .Then<Critique>()
-            .Then<Refine>())
-    .Finally<Publish>();
+[Workflow("iterative-refinement")]
+public static partial class IterativeRefinementWorkflow
+{
+    public static StepPlan<RefinementState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<RefinementState, GenerateDraft>(),
+            new Repeat<RefinementState>
+            {
+                Name = "CritiqueLoop",
+                Until = state => state.QualityScore >= 0.9m,
+                MaxIterations = 5,
+                Body = [new RunStep<RefinementState, Critique>(), new RunStep<RefinementState, Refine>()],
+            },
+            new RunStep<RefinementState, Publish>(),
+        ],
+    };
+}
 ```
 
 **Reading this definition**:
@@ -241,32 +250,35 @@ Different termination strategies for different use cases:
 
 **Quality Threshold**:
 ```csharp
-.RepeatUntil(
-    condition: state => state.QualityScore >= 0.9m,
-    maxIterations: 10,
-    body: flow => flow
-        .Then<Evaluate>()
-        .Then<Improve>())
+new Repeat<RefinementState>
+{
+    Name = "EvaluateLoop",
+    Until = state => state.QualityScore >= 0.9m,
+    MaxIterations = 10,
+    Body = [new RunStep<RefinementState, Evaluate>(), new RunStep<RefinementState, Improve>()],
+}
 ```
 
 **Convergence Detection** (stop when improvement stalls):
 ```csharp
-.RepeatUntil(
-    condition: state => state.ImprovementDelta < 0.01m,
-    maxIterations: 20,
-    body: flow => flow
-        .Then<Iterate>()
-        .Then<MeasureDelta>())
+new Repeat<RefinementState>
+{
+    Name = "IterateLoop",
+    Until = state => state.ImprovementDelta < 0.01m,
+    MaxIterations = 20,
+    Body = [new RunStep<RefinementState, Iterate>(), new RunStep<RefinementState, MeasureDelta>()],
+}
 ```
 
 **Error Correction**:
 ```csharp
-.RepeatUntil(
-    condition: state => state.Errors.Count == 0,
-    maxIterations: 3,
-    body: flow => flow
-        .Then<Validate>()
-        .Then<FixErrors>())
+new Repeat<RefinementState>
+{
+    Name = "ValidateLoop",
+    Until = state => state.Errors.Count == 0,
+    MaxIterations = 3,
+    Body = [new RunStep<RefinementState, Validate>(), new RunStep<RefinementState, FixErrors>()],
+}
 ```
 
 ### The Key Step: Critique
@@ -392,17 +404,25 @@ public async Task<object> Handle(
 Loops can be nested for complex refinement patterns:
 
 ```csharp
-.RepeatUntil(
-    condition: state => state.ChapterCount >= 5,
-    maxIterations: 10,
-    body: flow => flow
-        .Then<GenerateChapter>()
-        .RepeatUntil(
-            condition: state => state.ChapterQuality >= 0.8m,
-            maxIterations: 3,
-            body: inner => inner
-                .Then<CritiqueChapter>()
-                .Then<RefineChapter>()))
+new Repeat<RefinementState>
+{
+    Name = "GenerateChapterLoop",
+    Until = state => state.ChapterCount >= 5,
+    MaxIterations = 10,
+    Body = [
+        new RunStep<RefinementState, GenerateChapter>(),
+        new Repeat<RefinementState>
+        {
+            Name = "CritiqueChapterLoop",
+            Until = state => state.ChapterQuality >= 0.8m,
+            MaxIterations = 3,
+            Body = [
+                new RunStep<RefinementState, CritiqueChapter>(),
+                new RunStep<RefinementState, RefineChapter>(),
+            ],
+        },
+    ],
+}
 ```
 
 Phase names preserve the hierarchy:

@@ -26,7 +26,7 @@ namespace Strategos.Builders;
 /// </list>
 /// </para>
 /// </remarks>
-public sealed class ApprovalBuilder<TState, TApprover> : IApprovalBuilder<TState, TApprover>
+internal sealed class ApprovalBuilder<TState, TApprover> : IApprovalBuilder<TState, TApprover>
     where TState : class, IWorkflowState
     where TApprover : class
 {

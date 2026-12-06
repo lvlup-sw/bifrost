@@ -9,7 +9,7 @@ namespace Strategos.PrAssurance;
 
 internal static partial class AssuranceVerification
 {
-    private static async Task VerifyRepairAsync(AssuranceHost host, ReviewSnapshot snapshot, PrivateEvidence evidence,
+    private static async Task VerifyRepairAsync(AssuranceHost host, string database, ReviewSnapshot snapshot, PrivateEvidence evidence,
         LocalIsolatedLauncher runner, bool authorizeSpend, bool authorizePatch, CancellationToken ct)
     {
         var repair = new AssuranceRepair(host);
@@ -31,7 +31,7 @@ internal static partial class AssuranceVerification
         Require(started == replayedStart && started.FirstInvocation is null && spend.NextNode == "authorize-repair" &&
             spend.CursorId.HasValue && runner.Starts == previousStarts, "The repair must park before launching a worker.");
 
-        await using var viewer = await ViewerProof.OpenAsync(host.DataSource.ConnectionString, snapshot, ct);
+        await using var viewer = await ViewerProof.OpenAsync(database, snapshot, ct);
         await viewer.ObserveAsync("ApprovalOpened", "authorize-repair", ct);
 
         var spendCursor = spend.CursorId!.Value;

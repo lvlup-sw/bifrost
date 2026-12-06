@@ -481,7 +481,7 @@ public sealed class StepExtractorActionReferenceTests
                 new WorkflowActionReference("orders", "Order", "dynamic");
         }
 
-        public static class ConfigurationHelpers
+        internal static class ConfigurationHelpers
         {
             public static void Configure(IStepConfiguration<FlowState> step) =>
                 step.WithRetry(2);

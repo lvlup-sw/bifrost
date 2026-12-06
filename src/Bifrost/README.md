@@ -31,7 +31,7 @@ public static partial class ProcessOrderWorkflowDefinition
 }
 ```
 
-The package includes the source generator. Existing fluent definitions and helpers can continue using the public builders. See [typed step plans](../../docs/src/content/docs/guide/typed-step-plans.md) for branches, loops, parallel paths, human review and migration checks.
+The package includes the source generator. Version 4.0 uses property declarations for both typed plans and portable catalogs. See [typed step plans](../../docs/src/content/docs/guide/typed-step-plans.md) for branches, loops, parallel paths, human review and migration checks.
 
 ## Documentation
 

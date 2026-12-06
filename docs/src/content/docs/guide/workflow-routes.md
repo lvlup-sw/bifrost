@@ -3,7 +3,7 @@ title: "Declare a service workflow with named routes"
 description: "Use C# properties to declare a portable service, then connect its nodes with typed routes."
 ---
 
-Start a new portable workflow with a property-authored catalog. Existing `ServiceBuilder` catalogs can run alongside migrated catalogs. A property-authored workflow has two parts. The node properties describe the work. One `Define` method connects them. The Bifrost service generator compiles both into the versioned service graph used by the existing `ServiceBuilder`, local execution and durable hosts.
+Start a new portable workflow with a property-authored catalog. Version 4.0 compiles fixed catalogs from properties. A property-authored workflow has two parts. The node properties describe the work. One `Define` method connects them. The Bifrost service generator compiles both into the versioned service graph used by both local execution and durable hosts.
 
 ## Read a repair route
 
@@ -147,9 +147,9 @@ Run the generator's service tests to check the pinned Order Export bytes and the
 dotnet run -c Release --project tests/Bifrost.Generators.Tests -- --treenode-filter '/*/Strategos.Generators.Tests.Services/*/*'
 ```
 
-When extending the portable model, add a non-default use of each new field and every new enum member to a three-input fixture. The inventory test discovers the public model recursively. Extend the corresponding fluent and property declarations and verify the canonical JSON and each role output against the reviewed fixture.
+When extending the portable model, add a non-default use of each new field and every new enum member to the property and JSON fixtures. The inventory test discovers the public model recursively. Extend the property declaration and verify the canonical JSON and each role output against the reviewed fixture.
 
-The runnable Assurance sample checks the combined review and repair graph against fluent C# and checked-in JSON. It also verifies the original review-only definition. From the repository root, run:
+The runnable Assurance sample checks the combined review and repair graph against checked-in JSON and the generated coordinator manifest. It also verifies the original review-only definition. From the repository root, run:
 
 ```shell
 dotnet run -c Release --project samples/Bifrost.PrAssurance -- --check-definition

@@ -24,8 +24,8 @@ namespace Strategos.Abstractions;
 /// </list>
 /// </para>
 /// <para>
-/// The registry should be registered as a singleton in the DI container and populated
-/// during workflow builder setup via the fluent DSL.
+/// Register the registry as a singleton. Compiling the workflow definition registers
+/// the conditions used by its generated saga.
 /// </para>
 /// </remarks>
 public interface IWorkflowRegistry

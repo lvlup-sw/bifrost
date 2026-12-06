@@ -232,7 +232,7 @@ The generated `ProcessOrderSaga` handles the command and dispatches the first st
 
 ## Next Steps
 
-For property examples of branching, parallel paths, loops and approvals, see [typed step plans](../typed-step-plans/). These tutorials explain the corresponding fluent operations:
+For property examples of branching, parallel paths, loops and approvals, see [typed step plans](../typed-step-plans/). These tutorials show each control-flow pattern in context.
 
 - [Branching](./branching) - Route to different paths based on conditions
 - [Parallel Execution](./parallel) - Run independent steps concurrently

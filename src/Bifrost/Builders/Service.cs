@@ -9,7 +9,7 @@ using Strategos.Services;
 namespace Strategos.Builders;
 
 /// <summary>Starts a Strategos service declaration.</summary>
-public static class Service
+internal static class Service
 {
     /// <summary>Creates an authoring builder for the specified stable service key.</summary>
     /// <param name="serviceKey">The stable service key.</param>

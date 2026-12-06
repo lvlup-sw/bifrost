@@ -18,7 +18,7 @@ dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll
 dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
 ```
 
-The definition check compares the combined property and fluent declarations with the portable JSON and generated coordinator manifest. It also checks the original review-only graph against its saved definition. The fixture covers intake replay, isolated launch response loss, new generations under saturation, admission and publication pauses, stale head and base, and one neutral advisory check after a lost publication response.
+The definition check compares the property declarations for both workflows with the portable JSON and generated coordinator manifest. It also checks the original review-only graph against its saved definition. The fixture covers intake replay, isolated launch response loss, new generations under saturation, admission and publication pauses, stale head and base, and one neutral advisory check after a lost publication response.
 
 The verification waits for the case handler to commit, then checks the delivered message, original receipt, winning decision and publication intent.
 

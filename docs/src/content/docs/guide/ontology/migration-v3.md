@@ -796,13 +796,28 @@ domain, object type, and action names; `.Performs(...)` attaches it to one use
 of a step, not to the CLR step type:
 
 ```csharp
-Workflow<PublishState>.Create("publish-position")
-    .StartWith<ValidatePositionStep>(step => step.Performs(
-        new WorkflowActionReference("Trading", "Position", "Validate")))
-    .Then<WritePositionStep>(step => step.Performs(
-        new WorkflowActionReference("Trading", "Position", "Write")))
-    .Finally<NotifyPublicationStep>(step => step.Performs(
-        new WorkflowActionReference("Trading", "Position", "Notify")));
+[Workflow("publish-position")]
+public static partial class PublishPositionWorkflow
+{
+    public static StepPlan<PublishState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<PublishState, ValidatePositionStep>
+            {
+                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Validate") },
+            },
+            new RunStep<PublishState, WritePositionStep>
+            {
+                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Write") },
+            },
+            new RunStep<PublishState, NotifyPublicationStep>
+            {
+                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Notify") },
+            },
+        ],
+    };
+}
 ```
 
 The same CLR step type may therefore name different actions at different
@@ -879,11 +894,7 @@ The generator catalogs a binding only when the whole fluent chain from
 `DomainOntology.Define`. A `Define` body factored into helper methods, a
 binding applied to a builder held in a local, or a chain routed through an
 extension method fails closed as `AGWF042`. Inline the chain before upgrading.
-The same closure rule applies to the workflow side: a bound workflow's
-`Definition` must be one direct `Workflow<TState>.Create(...)...Finally<TStep>()`
-chain. A `Definition` that delegates to a helper method still generates the
-same saga it did before the binding proof existed, but it cannot be proved and
-reports `AGWF042` while bound.
+For a 4.0 workflow, declare the `StepPlan<TState>` on the attributed class and assign explicit action identities to its step occurrences. The generator must resolve the plan and the bound identities at compile time.
 
 Every proof diagnostic carries the `NotConfigurable` tag — `AGWF039` (bound
 workflow not found), `AGWF040` (action reference invalid), `AGWF041` (refuted),
@@ -928,13 +939,13 @@ for the complete proof rules.
 
 ## 19. Replace authored rollback lists with typed inverse actions
 
-The no-argument compensation overload remains available for legacy,
-runtime-only workflows — that is, for a workflow no `BoundToWorkflow` action
-names:
+An unbound workflow can attach runtime compensation to a step occurrence.
 
 ```csharp
-.Then<CapturePaymentStep>(step => step
-    .Compensate<RefundPaymentStep>())
+new RunStep<OrderState, CapturePaymentStep>
+{
+    Options = new() { Compensation = new StepCompensation<OrderState, RefundPaymentStep>() },
+}
 ```
 
 It names executable code but says nothing about the ontology contract that code
@@ -950,17 +961,20 @@ For a proved workflow, give the forward occurrence a typed action and give the
 compensation step its typed inverse action:
 
 ```csharp
-.Then<CapturePaymentStep>(step => step
-    .Performs(new WorkflowActionReference(
-        "Orders", "Order", "CapturePayment"))
-    .Compensate<RefundPaymentStep>(new WorkflowActionReference(
-        "Orders", "Order", "RefundPayment")))
+new RunStep<OrderState, CapturePaymentStep>
+{
+    Options = new()
+    {
+        Action = new WorkflowActionReference("Orders", "Order", "CapturePayment"),
+        Compensation = new StepCompensation<OrderState, RefundPaymentStep>
+        {
+            InverseAction = new WorkflowActionReference("Orders", "Order", "RefundPayment"),
+        },
+    },
+}
 ```
 
-`IStepConfiguration<TState>` therefore has a new abstract typed overload;
-external implementations and API mirrors must add it. Each occurrence accepts
-exactly one compensation declaration. A second call to either overload now
-throws `InvalidOperationException` instead of replacing the first declaration.
+Each step occurrence has a single compensation descriptor.
 
 Strategos mechanically derives the inverse of forward action `A`:
 

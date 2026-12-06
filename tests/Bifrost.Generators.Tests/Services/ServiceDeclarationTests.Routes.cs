@@ -19,13 +19,9 @@ public sealed partial class ServiceDeclarationTests
     [Arguments("Worker", true)]
     public async Task ReviewAndRepairEmitIdenticalArtifacts(string role, bool emit)
     {
-        var fluent = RunForRole(role, TerminalSource("AssuranceFluent", emit));
         var routes = RunForRole(role, TerminalSource("AssuranceRoutes", emit));
-        await Assert.That(fluent.Diagnostics).IsEmpty();
         await Assert.That(routes.Diagnostics).IsEmpty();
-        await Assert.That(Artifacts(routes)).IsEqualTo(Artifacts(fluent));
-        var canonical = PortableJson(fluent);
-        await Assert.That(PortableJson(routes)).IsEqualTo(canonical);
+        var canonical = PortableJson(routes);
         var golden = Fixture(emit ? "emitting.service.json" : "assurance.service.json");
         await Assert.That(ServiceCompiler.CompileJson(golden).Service!.PortableJson).IsEqualTo(canonical);
         var imported = RunForRole(role, string.Empty, new TestFile("assurance.service.json", golden));
@@ -88,18 +84,17 @@ public sealed partial class ServiceDeclarationTests
             return source;
         }
 
-        foreach (var (end, state, property, contract) in new[]
+        foreach (var (state, property, contract) in new[]
         {
-            ("done", "ReviewState", "Assessed", "review-assessed"),
-            ("publication-authorized", "RepairState", "Authorized", "patch-authorized"),
-            ("closed-without-change", "RepairState", "Closed", "repair-closed"),
+            ("ReviewState", "Assessed", "review-assessed"),
+            ("RepairState", "Authorized", "patch-authorized"),
+            ("RepairState", "Closed", "repair-closed"),
         })
         {
             var schema = $"\"assurance.{contract}.v1\"";
             var binding = $"\"assurance.emit-{contract}\"";
             source = source.Replace($"End<{state}> {property} {{ get; }} = new();",
-                $"End<{state}, string> {property} {{ get; }} = new({schema}, 1) {{ Emit = Emit{property}.Project }};", StringComparison.Ordinal)
-                .Replace($".End(\"{end}\")", $".End(\"{end}\", {binding}, new Schema<string>({schema}), 1, Emit{property}.Project)", StringComparison.Ordinal);
+                $"End<{state}, string> {property} {{ get; }} = new({schema}, 1) {{ Emit = Emit{property}.Project }};", StringComparison.Ordinal);
             source += $"\ninternal static class Emit{property} {{ [Strategos.Services.Routes.Binding({binding})] " +
                 $"public static string Project({state} state, CompletionReceipt receipt) => receipt.End; }}";
         }
@@ -178,7 +173,7 @@ public sealed partial class ServiceDeclarationTests
     [Arguments("[Node(\"approve-patch\")]", "[Node]")]
     [Arguments("repair-finding\", 1,", "repair-finding\", MissingVersion,")]
     [Arguments("Routes.Binding(\"repair.attach-patch\")", "Routes.Binding(null)")]
-    [Arguments("class Assurance\n{", "class Assurance\n{\n    [Service(\"other\")] static void Configure(ServiceBuilder service) { }")]
+    [Arguments("class Assurance\n{", "class Assurance\n{\n    public static void Define() { }")]
     public async Task InvalidRoutesReportAuthoringErrors(string before, string after)
     {
         var source = Source("AssuranceRoutes");

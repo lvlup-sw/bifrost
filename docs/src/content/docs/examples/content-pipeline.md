@@ -117,26 +117,31 @@ public enum TaskCategory { Creative, Technical, Marketing, Educational }
 ## Workflow Definition
 
 ```csharp
-public class ContentPipelineWorkflow
+[Workflow("content-pipeline")]
+public static partial class ContentPipelineWorkflow
 {
-    public static Workflow<ContentState> Create() =>
-        Workflow<ContentState>
-            .Create("content-pipeline")
-            .StartWith<SelectModel>()
-            .Then<GenerateDraft>()
-            .RepeatUntil(
-                condition: state => state.QualityScore >= 0.85m,
-                maxIterations: 5,
-                body: flow => flow
-                    .Then<AssessQuality>()
-                    .Then<RefineContent>())
-            .AwaitApproval<ContentEditor>(options => options
-                .WithTimeout(TimeSpan.FromDays(3))
-                .OnTimeout(flow => flow.Then<EscalateToLeadEditor>())
-                .OnRejection(flow => flow
-                    .Then<ApplyEditorFeedback>()
-                    .Then<AssessQuality>()))
-            .Finally<PublishContent>();
+    public static StepPlan<ContentState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<ContentState, SelectModel>(),
+            new RunStep<ContentState, GenerateDraft>(),
+            new Repeat<ContentState>
+            {
+                Name = "AssessQualityLoop",
+                Until = state => state.QualityScore >= 0.85m,
+                MaxIterations = 5,
+                Body = [new RunStep<ContentState, AssessQuality>(), new RunStep<ContentState, RefineContent>()],
+            },
+            new StepReview<ContentState, ContentEditor>
+            {
+                Timeout = TimeSpan.FromDays(3),
+                OnTimeout = [new RunStep<ContentState, EscalateToLeadEditor>()],
+                OnRejection = [new RunStep<ContentState, ApplyEditorFeedback>(), new RunStep<ContentState, AssessQuality>()],
+            },
+            new RunStep<ContentState, PublishContent>(),
+        ],
+    };
 }
 ```
 

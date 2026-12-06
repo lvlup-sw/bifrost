@@ -23,7 +23,7 @@ namespace Strategos.Builders;
 /// </code>
 /// </para>
 /// </remarks>
-public interface IForkJoinBuilder<TState>
+internal interface IForkJoinBuilder<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

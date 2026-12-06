@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime;
 using Bifrost.Concurrency;
-using Strategos.Builders;
 using Strategos.Execution;
 using Strategos.Services;
 using Strategos.Services.Compilation;
@@ -73,11 +72,13 @@ static async Task<Timing> Dispatch(string mode, int workers, bool profileGc)
     var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
     var input = Enumerable.Range(0, count).Select(i => new LocalDispatchRequest<int>("hot", Guid.NewGuid(),
         new($"op-{i}"), deadline, i, ClassFor(i))).ToArray();
-    var svc = Service.Create("cancellation-drain");
-    var pool = svc.Pool("work").PendingCapacity(count, 1, count).PerTenantConcurrency(workers).OrderBy(PoolOrdering.TenantRotationRelaxedPriority);
-    var job = TypedJob<int, int>.From(svc.Job("dispatch", 1, new Schema<int>("bench.int"), new Schema<int>("bench.result"))
-        .In(pool).Handler("bench.worker"));
-    var compiled = ServiceCompiler.Compile(svc.Build()).Service!;
+    var schema = new Schema<int>("bench.int");
+    var job = new TypedJob<int, int>(new("dispatch", 1), schema, new("bench.result"));
+    var pool = new PoolDefinition("work", PoolOrdering.TenantRotationRelaxedPriority, count, workers, 1, count);
+    var definition = new ServiceDefinition("cancellation-drain", 1, [pool],
+        [new(job.Key, pool.Key, schema.Id, job.Result.Id, JobRecovery.Reconcile, null, null,
+            new("bench.worker", [schema.Id], job.Result.Id))], [], [], [], [], []);
+    var compiled = ServiceCompiler.Compile(definition).Service!;
     var bindings = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "bench.worker", static (_, i, _) => ValueTask.FromResult(i + 17)).Build();
     var limits = new Dictionary<string, LocalPoolLimits>
     {

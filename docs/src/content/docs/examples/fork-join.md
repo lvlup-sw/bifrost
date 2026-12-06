@@ -104,22 +104,7 @@ What happens if one fork path fails?
 | **Continue** (default) | Other paths complete, join receives partial state | Resilient workflows |
 | **Fail-fast** | All paths canceled on first failure | All-or-nothing workflows |
 
-```csharp
-// Default: continue on error
-.Fork(
-    flow => flow.Then<Analysis1>(),
-    flow => flow.Then<Analysis2>(),
-    flow => flow.Then<Analysis3>())
-.Join<Synthesize>()
-
-// Fail-fast: stop all on first failure
-.Fork(
-    options => options.FailFast(),
-    flow => flow.Then<Analysis1>(),
-    flow => flow.Then<Analysis2>(),
-    flow => flow.Then<Analysis3>())
-.Join<Synthesize>()
-```
+Place an `OnFailure<TState>` node inside an arm to declare its failure path. Applications that cancel sibling work must implement cancellation in the host.
 
 ---
 
@@ -250,15 +235,26 @@ public record SynthesizedReport(
 ### The Workflow Definition
 
 ```csharp
-var workflow = Workflow<AnalysisState>
-    .Create("comprehensive-analysis")
-    .StartWith<GatherData>()
-    .Fork(
-        flow => flow.Then<FinancialAnalysisStep>(),
-        flow => flow.Then<TechnicalAnalysisStep>(),
-        flow => flow.Then<MarketAnalysisStep>())
-    .Join<SynthesizeResults>()
-    .Finally<GenerateReport>();
+[Workflow("comprehensive-analysis")]
+public static partial class ComprehensiveAnalysisWorkflow
+{
+    public static StepPlan<AnalysisState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<AnalysisState, GatherData>(),
+            new ParallelPaths<AnalysisState, SynthesizeResults>
+            {
+                Paths = [
+                    [new RunStep<AnalysisState, FinancialAnalysisStep>()],
+                    [new RunStep<AnalysisState, TechnicalAnalysisStep>()],
+                    [new RunStep<AnalysisState, MarketAnalysisStep>()],
+                ],
+            },
+            new RunStep<AnalysisState, GenerateReport>(),
+        ],
+    };
+}
 ```
 
 **Reading this definition**:
@@ -404,10 +400,23 @@ After join, `Warnings` contains both: `["High debt ratio", "Downtrend detected"]
 If you need the same step type in multiple fork paths:
 
 ```csharp
-.Fork(
-    flow => flow.Then<AnalyzeStep>("Historical"),    // Instance name
-    flow => flow.Then<AnalyzeStep>("Current"))      // Instance name
-.Join<CompareResults>()
+new ParallelPaths<AnalysisState, CompareResults>
+{
+    Paths = [
+        [
+            new RunStep<AnalysisState, AnalyzeStep>
+            {
+                InstanceName = "Historical",
+            },
+        ],
+        [
+            new RunStep<AnalysisState, AnalyzeStep>
+            {
+                InstanceName = "Current",
+            },
+        ],
+    ],
+}
 ```
 
 This generates distinct phases (`Historical`, `Current`) while sharing the step implementation.
@@ -463,11 +472,14 @@ public async Task<object[]> Handle(
 ### Default: Continue on Error
 
 ```csharp
-.Fork(
-    flow => flow.Then<Analysis1>(),  // Fails
-    flow => flow.Then<Analysis2>(),  // Succeeds
-    flow => flow.Then<Analysis3>())  // Succeeds
-.Join<Synthesize>()  // Receives partial state (Analysis2 + Analysis3)
+new ParallelPaths<AnalysisState, Synthesize>
+{
+    Paths = [
+        [new RunStep<AnalysisState, Analysis1>()],
+        [new RunStep<AnalysisState, Analysis2>()],
+        [new RunStep<AnalysisState, Analysis3>()],
+    ],
+}
 ```
 
 The Join step must handle missing data:
@@ -489,14 +501,7 @@ public async Task<StepResult<AnalysisState>> ExecuteAsync(...)
 
 ### Fail-Fast Mode
 
-```csharp
-.Fork(
-    options => options.FailFast(),
-    flow => flow.Then<Analysis1>(),
-    flow => flow.Then<Analysis2>(),
-    flow => flow.Then<Analysis3>())
-.Join<Synthesize>()
-```
+Place an `OnFailure<TState>` node inside an arm to declare its failure path. Applications that cancel sibling work must implement cancellation in the host.
 
 If any path fails, all others are canceled and the workflow fails.
 

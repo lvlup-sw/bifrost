@@ -691,6 +691,18 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         var semanticModel = context.SemanticModel;
         StepPlanSource? planSource = null;
         var plans = symbol!.GetMembers().OfType<IPropertySymbol>().Where(StepPlanLowerer.IsPlan).ToArray();
+        // The retired builder syntax remains accessible to internal regression fixtures.
+        // Public workflow declarations must supply a plan before the extractor interprets
+        // any expression as topology, even when user code defines its own builder types.
+        if (plans.Length == 0
+            && semanticModel.Compilation.GetTypeByMetadataName("Strategos.Abstractions.IWorkflowState")
+                ?.ContainingAssembly.GivesAccessTo(symbol.ContainingAssembly) != true)
+        {
+            diagnostics.Add(Diagnostic.Create(InvalidStepPlan, GetAttributeLocation(context),
+                "Declare the workflow with a static StepPlan<TState> property."));
+            return new WorkflowGeneratorResult(null, diagnostics);
+        }
+
         if (plans.Length > 0)
         {
             try

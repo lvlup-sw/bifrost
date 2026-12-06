@@ -22,7 +22,7 @@ namespace Strategos.Builders;
 /// </list>
 /// </para>
 /// </remarks>
-public sealed class ApprovalEscalationBuilder<TState> : IApprovalEscalationBuilder<TState>
+internal sealed class ApprovalEscalationBuilder<TState> : IApprovalEscalationBuilder<TState>
     where TState : class, IWorkflowState
 {
     private readonly List<StepDefinition> _steps = [];

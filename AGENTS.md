@@ -32,7 +32,7 @@ When creating or updating a pull request, follow [the repository PR writing inst
 ```
 bifrost.slnx, Directory.Build.props, Directory.Build.targets, Directory.Packages.props, global.json
 src/
-├── Bifrost/                   # Core fluent DSL: Abstractions, Builders, Definitions, Steps, Orchestration, Selection, Contracts (wire projection)
+├── Bifrost/                   # Core workflow declarations: Abstractions, Builders, Definitions, Steps, Orchestration, Selection, Contracts (wire projection)
 ├── Bifrost.Generators/        # Roslyn source generator (saga / extensions / state-reducer emitters, .workflow.json import)
 ├── Bifrost.Platform.Contracts/         # TypeSpec sources, Generated/*.g.cs, schemas/, fixture corpus — the shared IR spine
 ├── Bifrost.Contracts.Codegen/ # TypeSpec -> C# / JSON Schema / docs emitter

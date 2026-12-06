@@ -4,13 +4,10 @@ using System.Threading.Tasks;
 
 using Strategos.Abstractions;
 using Strategos.Attributes;
-using Strategos.Builders;
 using Strategos.Definitions;
 using Strategos.Steps;
 using ForkTrigger = Strategos.Contracts.Generated.ForkTrigger;
-#if !FLUENT
 using Strategos.Steps.Declarations;
-#endif
 
 namespace StepMigration;
 
@@ -36,21 +33,6 @@ public sealed class SupervisorApprover;
 [Workflow("claim-review")]
 public static partial class ClaimReviewWorkflowDefinition
 {
-#if FLUENT
-    public static WorkflowDefinition<ClaimState> Definition => Workflow<ClaimState>
-        .Create("claim-review")
-        .StartWith<OpenClaim>()
-        .AwaitApproval<OfficerApprover>(review => review
-            .WithContextFrom(state => $"Review {state.Amount}")
-            .WithTimeout(TimeSpan.FromHours(3))
-            .WithOption("pay", "Pay", "Release the payment.", isDefault: true)
-            .WithOption("deny", "Deny", "Close the claim.")
-            .WithMetadata("region", "west")
-            .WithMetadataFrom("amount", state => state.Amount)
-            .OnRejection(path => path.Then<DenyClaim>().Complete())
-            .OnTimeout(path => path.EscalateTo<SupervisorApprover>(review => review.WithContext("Second review"))))
-        .Finally<PayClaim>();
-#else
     public static StepPlan<ClaimState> Plan { get; } = new()
     {
         Steps =
@@ -76,7 +58,6 @@ public static partial class ClaimReviewWorkflowDefinition
             new RunStep<ClaimState, PayClaim>(),
         ],
     };
-#endif
 }
 
 public sealed class AcceptOrder : ClaimStep;
@@ -97,26 +78,6 @@ public sealed class UndoOrder : ClaimStep;
 [Workflow("order-routing")]
 public static partial class OrderRoutingWorkflowDefinition
 {
-#if FLUENT
-    public static WorkflowDefinition<ClaimState> Definition => Workflow<ClaimState>
-        .Create("order-routing")
-        .StartWith<AcceptOrder>(step => step.WithRetry(3, TimeSpan.FromSeconds(2)).Compensate<UndoOrder>())
-        .RepeatUntil(state => state.Amount > 0, "amend", loop => loop.Then<AmendOrder>("FirstAmend")
-            .RepeatUntil(state => state.Amount > 5, "verify", inner => inner.Then<VerifyAmendment>(), maxIterations: 2), maxIterations: 4)
-        .Then("AddFees", (state, context, ct) => Task.FromResult(StepResult<ClaimState>.FromState(state with { Amount = state.Amount + 2 })))
-        .Then<SelectOrder>()
-        .Branch(state => state.Amount,
-            BranchCase<ClaimState, int>.When(10, path => path.Then<RouteLarge>().Complete()),
-            BranchCase<ClaimState, int>.Otherwise(path => path.Then<RouteSmall>().RejoinMainFlow()))
-        .Then<RouteDone>()
-        .Fork(path => path.Then<PackOrder>().OnFailure(failure => failure.Then<RepackOrder>().Complete()), path => path.Then<InvoiceOrder>())
-        .Join<ReleaseOrder>(step => step.WithTimeout(TimeSpan.FromSeconds(30)))
-        .OnFailure(path => path.Then<CancelOrder>().Complete())
-        .AllowDiagnosticFork(fork => fork.Anchor("AcceptOrder")
-            .PermitTrigger(ForkTrigger.RatificationFailure, "provisionalStampEventId")
-            .WithCompensationSeed("AcceptOrder").MaxForks(1))
-        .Finally<CloseOrder>();
-#else
     public static StepPlan<ClaimState> Plan { get; } = new()
     {
         Steps =
@@ -177,5 +138,4 @@ public static partial class OrderRoutingWorkflowDefinition
             new RunStep<ClaimState, CloseOrder>(),
         ],
     };
-#endif
 }

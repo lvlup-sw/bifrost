@@ -6,26 +6,9 @@ title: "Workflow API"
 
 Core types for defining and executing workflows in `Strategos`.
 
-## Workflow\<TState\>
+## Typed workflow plans
 
-Entry point for fluent workflow definitions. Creates a workflow builder for the specified state type.
-
-### Methods
-
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `Create(string name)` | `IWorkflowBuilder<TState>` | Creates a new workflow with the given name |
-
-### Example
-
-```csharp
-Workflow<OrderState>.Create("process-order")
-    .StartWith<ValidateOrderStep>()
-    .Then<ProcessPaymentStep>()
-    .Finally<FulfillOrderStep>();
-```
-
----
+Declare a `StepPlan<TState> Plan` on a static partial class marked with `[Workflow(name)]`. The generator supplies the compiled `Definition` property, Wolverine saga, commands and handlers. For a plan assembled from runtime input, call `plan.Compile(name)`.
 
 ## IWorkflowStep\<TState\>
 
@@ -72,12 +55,13 @@ Interface for workflow definition classes. Implemented by generated partial clas
 
 ```csharp
 [Workflow("process-order")]
-public static partial class ProcessOrderWorkflow : IWorkflowDefinition<OrderState>
+public static partial class ProcessOrderWorkflow
 {
-    public static WorkflowDefinition<OrderState> Definition =>
-        Workflow<OrderState>.Create("process-order")
-            .StartWith<ValidateOrderStep>()
-            .Finally<CompleteOrderStep>();
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [new RunStep<OrderState, ValidateOrderStep>(), new RunStep<OrderState, CompleteOrderStep>()],
+    };
 }
 ```
 
@@ -102,46 +86,19 @@ otherwise preserves each ordinal string as supplied. It carries no CLR type,
 so the identity can cross the workflow contract boundary without coupling a
 consumer to the producer's runtime type system.
 
-### Performs
+### Step action
 
-Use `IStepConfiguration<TState>.Performs(WorkflowActionReference)` on a
-class-based generic step occurrence:
-
-```csharp
-Workflow<OrderState>.Create("process-order")
-    .StartWith<ValidateOrderStep>(step => step
-        .Performs(new WorkflowActionReference(
-            "Orders",
-            "Order",
-            "Validate")))
-    .Then<ProcessPaymentStep>(step => step
-        .Performs(new WorkflowActionReference(
-            "Orders",
-            "Order",
-            "CapturePayment"))
-        .WithRetry(3))
-    .Finally<FulfillOrderStep>(step => step
-        .Performs(new WorkflowActionReference(
-            "Orders",
-            "Order",
-            "Fulfill")));
-```
-
-`Performs` returns the same configuration builder, so it chains with retry,
-timeout, compensation, and confidence configuration. A step occurrence may
-declare it only once; a null reference throws `ArgumentNullException` and a
-second declaration throws `InvalidOperationException`.
-
-Configured overloads are available wherever a class-based structural or
-handler step needs an occurrence identity, including top-level and loop fork
-joins plus approval rejection and timeout paths:
+Set `Options.Action` on the step occurrence. A parallel join has its own `Options` property.
 
 ```csharp
-.Fork(
-    path => path.Then<ReserveInventoryStep>(),
-    path => path.Then<AuthorizePaymentStep>())
-.Join<MergeOrderStep>(step => step.Performs(
-    new WorkflowActionReference("Orders", "Order", "Merge")))
+new RunStep<OrderState, ProcessPaymentStep>
+{
+    Options = new()
+    {
+        Action = new WorkflowActionReference("Orders", "Order", "CapturePayment"),
+        Retry = new() { MaxAttempts = 3 },
+    },
+}
 ```
 
 The identity is occurrence-scoped. Reusing the same CLR step type in two fork,
@@ -149,14 +106,14 @@ branch, loop, failure, or confidence-handler positions does not imply that both
 occurrences perform the same ontology action. The proof graph is keyed by the
 effective phase name, so occurrences that collapse to one phase identity cannot
 carry different references. Use distinct CLR step types, or distinct instance
-names where the builder exposes a combined name-and-configuration overload.
+names on steps that share an implementation.
 There is no type-level/default action attribute.
 
 `StepDefinition.Action` exposes the resulting nullable reference. Ordinary
 unbound workflows may leave it null. When an ontology action is bound to the
 workflow, however, every reachable named step occurrence must supply one closed
 reference so the generator can prove the workflow implementation against the
-action contract. Lambda/delegate steps do not expose `Performs` and therefore
+action contract. Lambda/delegate steps do not expose an action reference and therefore
 cannot serve as a proved leaf in a bound workflow.
 
 For compile-time proof, use a direct
@@ -200,15 +157,21 @@ for the proof obligations and `AGWF039`–`AGWF043`.
 
 ### Typed compensation
 
-Use the typed `Compensate` overload to identify the ontology action implemented
+Use the compensation descriptor’s `InverseAction` property to identify the ontology action implemented
 by an inverse step:
 
 ```csharp
-.Then<CapturePaymentStep>(step => step
-    .Performs(new WorkflowActionReference(
-        "Orders", "Order", "CapturePayment"))
-    .Compensate<RefundPaymentStep>(new WorkflowActionReference(
-        "Orders", "Order", "RefundPayment")))
+new RunStep<OrderState, CapturePaymentStep>
+{
+    Options = new()
+    {
+        Action = new WorkflowActionReference("Orders", "Order", "CapturePayment"),
+        Compensation = new StepCompensation<OrderState, RefundPaymentStep>
+        {
+            InverseAction = new WorkflowActionReference("Orders", "Order", "RefundPayment"),
+        },
+    },
+}
 ```
 
 The generator derives the required inverse contract from the forward action and
@@ -223,9 +186,7 @@ with a non-empty frame but no proved inverse. Typed compensation also rejects
 `RequiredOnFailure = false`; completed-prefix rollback is mandatory once the
 typed program claims rollback safety.
 
-The existing no-argument `.Compensate<T>()` overload remains available for
-legacy runtime-only workflows. It carries no inverse action identity and cannot
-participate in static rollback proof. Contracts 0.12.0 projects the typed value
+Omitting `InverseAction` declares runtime compensation without a provable inverse identity. Contracts 0.12.0 projects the typed value
 as the optional `compensation.inverseAction` object using the same
 `ActionReferenceV1` shape. Legacy JSON continues to omit the field.
 Each step occurrence accepts one compensation declaration; a second call to
@@ -396,62 +357,6 @@ public record OrderState
 
 ---
 
-## Fluent Builder Methods
+## Branches, parallel paths and approvals
 
-Methods available on the workflow builder for constructing workflow definitions.
-
-### Flow Control
-
-| Method | Description |
-|--------|-------------|
-| `StartWith<TStep>()` | First step in workflow (required) |
-| `Then<TStep>()` | Sequential step |
-| `Finally<TStep>()` | Terminal step (recommended) |
-
-### Branching
-
-| Method | Description |
-|--------|-------------|
-| `Branch(selector, cases...)` | Route based on state value |
-| `BranchCase<TValue>(value, builder)` | Define branch case |
-| `Otherwise(builder)` | Default branch case |
-
-### Parallel Execution
-
-| Method | Description |
-|--------|-------------|
-| `Fork(paths...)` | Execute paths in parallel |
-| `Join<TStep>()` | Merge parallel results |
-| `Join<TStep>(configure)` | Merge parallel results and configure the join occurrence |
-
-### Loops
-
-| Method | Description |
-|--------|-------------|
-| `RepeatUntil(condition, name, builder)` | Loop until condition is true |
-
-### Human-in-the-Loop
-
-| Method | Description |
-|--------|-------------|
-| `AwaitApproval<TStep>()` | Pause for human approval |
-
-### Example
-
-```csharp
-Workflow<OrderState>.Create("process-order")
-    .StartWith<ValidateOrderStep>()
-    .Branch(s => s.OrderType,
-        BranchCase<OrderType>(OrderType.Standard, path => path
-            .Then<ProcessStandardStep>()),
-        BranchCase<OrderType>(OrderType.Express, path => path
-            .Then<ProcessExpressStep>()),
-        Otherwise(path => path
-            .Then<ProcessCustomStep>()))
-    .Fork(
-        path => path.Then<NotifyCustomerStep>(),
-        path => path.Then<UpdateInventoryStep>())
-    .Join<AggregateResultsStep>()
-    .AwaitApproval<ShipmentApprovalStep>()
-    .Finally<FulfillOrderStep>();
-```
+The [typed plan guide](../../../guide/typed-step-plans/) covers node types, policies, nested paths and reviews.

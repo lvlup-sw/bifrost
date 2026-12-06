@@ -13,7 +13,7 @@ namespace Strategos.Services;
 #endif
 
 /// <summary>Declares named nodes and edges for one workflow's typed state.</summary>
-public sealed class WorkflowBuilder<TState>
+internal sealed class WorkflowBuilder<TState>
 {
     private readonly List<NodeDefinition> nodes = [];
     private string? entry;

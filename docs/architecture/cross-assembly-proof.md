@@ -108,7 +108,7 @@ Their meaning narrows to match. A local binding whose workflow is absent here is
 **deferred** when that action's contract was exported, and **reported** when it was not.
 
 This removed the suppression matrix's only configurable generator-produced control.
-`scripts/verify-generator-consumer-build.sh` now uses **AGWF010** — a configurable
+`scripts/verify-generator-consumer-build.sh` now uses **AGWF019** — a configurable
 warning from the same generator, promoted to an error by `-warnaserror`. A control has to
 be configurable *and* generator-produced: `csc` reports generator errors and then skips
 analyzer execution entirely, so no analyzer diagnostic can control a generator arm.

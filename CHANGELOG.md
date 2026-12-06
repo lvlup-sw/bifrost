@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Cross-product breaking changes
+
+- **4.0 workflow authoring.** Replace `Workflow<TState>.Create(...)` with a `StepPlan<TState>` and `Service.Create(...)` with a property catalog. The public workflow builders and their interfaces are retired.
+- Runtime composition uses `StepPlan<TState>.Compile(name)` for typed workflows and `ServiceCompiler.Compile(ServiceDefinition)` for portable services. Keep the original keys, versions, schemas, and ordered routes when migrating persisted runs.
+
 ### Bifrost 0.7.3 migration
 
 The unified producer APIs use a versioned job, tenant and work ID for operations.

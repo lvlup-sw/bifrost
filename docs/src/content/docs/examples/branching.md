@@ -66,14 +66,19 @@ switch (claimType)
 Workflow branching is declarative:
 
 ```csharp
-// Declarative - separate paths, automatic rejoining
-.Branch(state => state.ClaimType,
-    when: ClaimType.Auto, then: flow => flow.Then<AutoClaimProcessor>(),
-    when: ClaimType.Property, then: flow => flow
-        .Then<PropertyInspection>()
-        .Then<PropertyClaimProcessor>(),
-    otherwise: flow => flow.Then<ManualReview>())
-.Finally<NotifyClaimant>()  // All paths rejoin here
+new Choose<ClaimState, ClaimType>
+{
+    Select = state => state.ClaimType,
+    Cases = [
+        new() { Value = ClaimType.Auto, Steps = [new RunStep<ClaimState, AutoClaimProcessor>()] },
+        new() { Value = ClaimType.Property, Steps = [
+            new RunStep<ClaimState, PropertyInspection>(),
+            new RunStep<ClaimState, PropertyClaimProcessor>(),
+        ] },
+        new() { Steps = [new RunStep<ClaimState, ManualReview>()] },
+    ],
+},
+new RunStep<ClaimState, NotifyClaimant>()
 ```
 
 **Why declarative branching?**
@@ -89,12 +94,7 @@ Workflow branching is declarative:
 
 The branch selector extracts a value from state to determine routing:
 
-```csharp
-.Branch(state => state.ClaimType,  // Selector extracts ClaimType
-    when: ClaimType.Auto, then: ...,
-    when: ClaimType.Property, then: ...,
-    otherwise: ...)
-```
+The `Select` property reads the discriminator. Each case names a matching `Value` and its ordered `Steps`. Omit `Value` for the default path.
 
 The selector can return:
 - **Enum values** (most common)
@@ -107,10 +107,15 @@ The selector can return:
 Always include an `otherwise` clause:
 
 ```csharp
-.Branch(state => state.ClaimType,
-    when: ClaimType.Auto, then: flow => flow.Then<AutoProcessor>(),
-    when: ClaimType.Property, then: flow => flow.Then<PropertyProcessor>(),
-    otherwise: flow => flow.Then<ManualReview>())  // Catches unexpected values
+new Choose<ClaimState, ClaimType>
+{
+    Select = state => state.ClaimType,
+    Cases = [
+        new() { Value = ClaimType.Auto, Steps = [new RunStep<ClaimState, AutoProcessor>()] },
+        new() { Value = ClaimType.Property, Steps = [new RunStep<ClaimState, PropertyProcessor>()] },
+        new() { Steps = [new RunStep<ClaimState, ManualReview>()] },
+    ],
+}
 ```
 
 **Why?**
@@ -239,18 +244,30 @@ public enum ClaimType { Auto, Property, Health, Other }
 ### The Workflow Definition
 
 ```csharp
-var workflow = Workflow<ClaimState>
-    .Create("process-claim")
-    .StartWith<AssessClaim>()
-    .Branch(state => state.ClaimType,
-        when: ClaimType.Auto, then: flow => flow
-            .Then<AutoClaimProcessor>(),
-        when: ClaimType.Property, then: flow => flow
-            .Then<PropertyInspection>()
-            .Then<PropertyClaimProcessor>(),
-        otherwise: flow => flow
-            .Then<ManualReview>())
-    .Finally<NotifyClaimant>();
+[Workflow("process-claim")]
+public static partial class ProcessClaimWorkflow
+{
+    public static StepPlan<ClaimState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<ClaimState, AssessClaim>(),
+            new Choose<ClaimState, ClaimType>
+            {
+                Select = state => state.ClaimType,
+                Cases = [
+                    new() { Value = ClaimType.Auto, Steps = [new RunStep<ClaimState, AutoClaimProcessor>()] },
+                    new() { Value = ClaimType.Property, Steps = [
+                        new RunStep<ClaimState, PropertyInspection>(),
+                        new RunStep<ClaimState, PropertyClaimProcessor>(),
+                    ] },
+                    new() { Steps = [new RunStep<ClaimState, ManualReview>()] },
+                ],
+            },
+            new RunStep<ClaimState, NotifyClaimant>(),
+        ],
+    };
+}
 ```
 
 **Reading this definition**:
@@ -265,31 +282,41 @@ var workflow = Workflow<ClaimState>
 
 **Simple value matching**:
 ```csharp
-.Branch(state => state.ClaimType,
-    when: ClaimType.Auto, then: flow => flow.Then<AutoProcessor>(),
-    when: ClaimType.Property, then: flow => flow.Then<PropertyProcessor>(),
-    otherwise: flow => flow.Then<DefaultProcessor>())
+new Choose<ClaimState, ClaimType>
+{
+    Select = state => state.ClaimType,
+    Cases = [
+        new() { Value = ClaimType.Auto, Steps = [new RunStep<ClaimState, AutoProcessor>()] },
+        new() { Value = ClaimType.Property, Steps = [new RunStep<ClaimState, PropertyProcessor>()] },
+        new() { Steps = [new RunStep<ClaimState, DefaultProcessor>()] },
+    ],
+}
 ```
 
 **Boolean branching** (true/false decisions):
 ```csharp
-.Branch(state => state.Amount > 10000m,
-    whenTrue: flow => flow
-        .AwaitApproval<SeniorAdjuster>()
-        .Then<HighValueProcessor>(),
-    whenFalse: flow => flow
-        .Then<StandardProcessor>())
+new Choose<ClaimState, bool>
+{
+    Select = state => state.Amount > 10000m,
+    Cases = [
+        new() { Value = true, Steps = [new StepReview<ClaimState, SeniorAdjuster>(), new RunStep<ClaimState, HighValueProcessor>()] },
+        new() { Value = false, Steps = [new RunStep<ClaimState, StandardProcessor>()] },
+    ],
+}
 ```
 
 **Complex routing logic** (using a helper method):
 ```csharp
-.Branch(state => ClassifyRisk(state),
-    when: RiskLevel.Low, then: flow => flow.Then<AutoApprove>(),
-    when: RiskLevel.Medium, then: flow => flow.Then<StandardReview>(),
-    when: RiskLevel.High, then: flow => flow
-        .Then<DetailedAnalysis>()
-        .AwaitApproval<RiskCommittee>(),
-    otherwise: flow => flow.Then<EscalateToManagement>())
+new Choose<ClaimState, RiskLevel>
+{
+    Select = state => ClassifyRisk(state),
+    Cases = [
+        new() { Value = RiskLevel.Low, Steps = [new RunStep<ClaimState, AutoApprove>()] },
+        new() { Value = RiskLevel.Medium, Steps = [new RunStep<ClaimState, StandardReview>()] },
+        new() { Value = RiskLevel.High, Steps = [new RunStep<ClaimState, DetailedAnalysis>(), new StepReview<ClaimState, RiskCommittee>()] },
+        new() { Steps = [new RunStep<ClaimState, EscalateToManagement>()] },
+    ],
+}
 
 private static RiskLevel ClassifyRisk(ClaimState state)
 {

@@ -25,7 +25,7 @@ namespace Strategos.Builders;
 /// </code>
 /// </para>
 /// </remarks>
-public interface ILoopForkJoinBuilder<TState>
+internal interface ILoopForkJoinBuilder<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

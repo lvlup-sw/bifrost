@@ -30,7 +30,7 @@ dotnet add package WolverineFx
 dotnet add package WolverineFx.Marten
 ```
 
-Use versions compatible with your host. The [package-consumer project](https://github.com/lvlup-sw/bifrost/blob/main/tests/package-consumers/step-migration/Consumer.csproj) shows the references used in this repository. Its [workflow declarations](https://github.com/lvlup-sw/bifrost/blob/main/tests/package-consumers/step-migration/Workflow.cs) include both property and fluent versions of a claim approval.
+Use versions compatible with your host. The [package-consumer project](https://github.com/lvlup-sw/bifrost/blob/main/tests/package-consumers/step-migration/Consumer.csproj) shows the references used in this repository. Its [workflow declarations](https://github.com/lvlup-sw/bifrost/blob/main/tests/package-consumers/step-migration/Workflow.cs) compare the property declaration of a claim approval with its pre-4.0 counterpart.
 
 ## PostgreSQL Setup
 

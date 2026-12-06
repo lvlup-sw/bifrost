@@ -25,8 +25,8 @@ internal static partial class ServiceDeclarationPipeline
     {
         var declarations = context.SyntaxProvider.ForAttributeWithMetadataName(
             "Strategos.Services.ServiceAttribute",
-            static (node, _) => node is ClassDeclarationSyntax or MethodDeclarationSyntax,
-            static (candidate, _) => candidate.TargetSymbol);
+            static (node, _) => node is ClassDeclarationSyntax,
+            static (candidate, _) => (INamedTypeSymbol)candidate.TargetSymbol);
 
         var inputs = context.CompilationProvider.Combine(declarations.Collect());
         var configuration = context.AnalyzerConfigOptionsProvider.Combine(context.AdditionalTextsProvider.Collect());
@@ -37,7 +37,7 @@ internal static partial class ServiceDeclarationPipeline
     private static void Generate(
         SourceProductionContext output,
         Compilation compilation,
-        ImmutableArray<ISymbol> declarations,
+        ImmutableArray<INamedTypeSymbol> declarations,
         AnalyzerConfigOptionsProvider options,
         ImmutableArray<AdditionalText> additionalFiles)
     {
@@ -56,61 +56,14 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         var modules = ReadModules(output, options, additionalFiles);
-        var includesAttribute = SemanticDeclarationBinder.GetAuthoringType(compilation, "Strategos.Services.Routes.IncludesWorkflowAttribute");
-        var catalogTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var name in new[] { "ServiceOptions", "Pool", "Job`2", "Schedule`1", "InstallRelativeSchedule`1", "CatalogSchedule`1" })
-        {
-            if (SemanticDeclarationBinder.GetAuthoringType(compilation, "Strategos.Services.Routes." + name) is { } type)
-            {
-                catalogTypes.Add(type);
-            }
-        }
-        var processed = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var includesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Strategos.Services.Routes.IncludesWorkflowAttribute");
         var declaredKeys = new HashSet<string>(StringComparer.Ordinal);
         var emitted = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        foreach (var declaration in declarations)
+        foreach (var catalog in declarations)
         {
-            var methods = declaration switch
-            {
-                IMethodSymbol method => [method],
-                INamedTypeSymbol type => type.GetMembers("Define").OfType<IMethodSymbol>().ToArray(),
-                _ => Array.Empty<IMethodSymbol>(),
-            };
-            var location = declaration.Locations.FirstOrDefault() ?? Location.None;
-            var handleTypes = new Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>>();
-            var catalog = declaration as INamedTypeSymbol ?? declaration.ContainingType;
-            var includes = catalog.GetAttributes().Where(attribute => SemanticDeclarationBinder.Is(attribute.AttributeClass, includesAttribute)).ToArray();
-            Dictionary<(string Key, long Generation), TimeSpan> offsets = [];
-            IReadOnlyList<ApprovalReviewContract> reviews = [];
-            CompiledService? service;
-            if (includes.Length > 0 || declaration is INamedTypeSymbol && (methods.Length == 0 ||
-                catalog.GetMembers().OfType<IPropertySymbol>().Any(p => p.Type is INamedTypeSymbol n && catalogTypes.Contains(n.OriginalDefinition))))
-            {
-                service = CompileRoutes(output, compilation, catalog, includes, modules, out handleTypes, out offsets, out reviews);
-            }
-            else
-            {
-                if (methods.Length != 1)
-                {
-                    Report(output, location, new("BF002", declaration.Name, "A marked class requires one static Define method."));
-                    continue;
-                }
-
-                if (!processed.Add(methods[0]))
-                {
-                    continue;
-                }
-
-                var result = SemanticDeclarationBinder.Compile(compilation, methods[0], modules, cancellationToken: output.CancellationToken,
-                    handleTypes: handleTypes);
-                foreach (var diagnostic in result.Diagnostics)
-                {
-                    var declarationTree = methods[0].DeclaringSyntaxReferences.FirstOrDefault()?.SyntaxTree;
-                    Report(output, SourceLocation(declarationTree, diagnostic.Source, location), diagnostic);
-                }
-
-                service = result.Service;
-            }
+            var location = catalog.Locations.FirstOrDefault() ?? Location.None;
+            var includes = catalog.GetAttributes().Where(attribute => AuthoringSymbols.Is(attribute.AttributeClass, includesAttribute)).ToArray();
+            var service = CompileRoutes(output, compilation, catalog, includes, modules, out var handleTypes, out var offsets, out var reviews);
 
             if (service is not null && EmitCompiled(output, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0) &&
                 compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null)
@@ -356,24 +309,6 @@ internal static partial class ServiceDeclarationPipeline
         source.Append("    internal const string ").Append(name).Append(" = ").Append(Quoted(value)).Append(";\n");
 
     private static string Quoted(string value) => SymbolDisplay.FormatLiteral(value, quote: true);
-
-    private static Location SourceLocation(SyntaxTree? tree, DeclarationSourceLocation? source, Location fallback)
-    {
-        if (tree is null || source is not { Line: > 0, Column: > 0 })
-        {
-            return fallback;
-        }
-
-        var lines = tree.GetText().Lines;
-        var line = source.Line.Value - 1;
-        var column = source.Column.Value - 1;
-        if (line >= lines.Count || column > lines[line].Span.Length)
-        {
-            return fallback;
-        }
-
-        return Location.Create(tree, new TextSpan(lines[line].Start + column, 0));
-    }
 
     private static void Report(SourceProductionContext output, Location location, CompilerDiagnostic diagnostic)
     {

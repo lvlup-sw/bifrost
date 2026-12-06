@@ -6,6 +6,8 @@ title: "Platform Architecture: Basileus"
 
 A consolidated reference for the Basileus agentic workflows platform -- covering the three-tier runtime, the Strategos workflow library, event sourcing, security model, deployment topology, and resource management.
 
+This document records the 3.0 architecture and its authoring examples. For 4.0 declarations, see [typed step plans](../../guide/typed-step-plans/) and [portable workflow routes](../../guide/workflow-routes/).
+
 Version 3.0 | Phronesis Orchestration Pattern | Replaces Magentic-One
 
 ---

@@ -16,26 +16,12 @@ name: Public API drift (cross-repo notify)
 
 # Gated surface boundary (#106)
 # -----------------------------
-# This gate tracks the SEVEN top-level Strategos.Builders entrypoint interfaces
-# declared in PublicAPI.Shipped.txt:
-#   IApprovalBuilder, IBranchBuilder, IFailureBuilder, IForkJoinBuilder,
-#   ILoopBuilder, IStepConfiguration, IWorkflowBuilder.
+# The seven historical Strategos.Builders entrypoints and their continuations
+# are internal in 4.0. PublicAPI.Unshipped.txt records the removed signatures.
+# The local analyzer allowlist also guards WorkflowActionReference, StepDefinition,
+# CompensationConfiguration, and StepContext. The drift issue gives downstream
+# mirrors the previous signatures and the breaking change.
 #
-# The FIVE continuation interfaces reachable THROUGH those entrypoints are
-#   IForkPathBuilder, ILoopForkJoinBuilder, IApprovalEscalationBuilder,
-#   IApprovalRejectionBuilder, IContextBuilder.
-# The downstream exarchos strategos-api-mirror still parses only the seven
-# historical entrypoint *signatures*, not the transitive type graph. The
-# local analyzer allowlist additionally guards the three continuation interfaces
-# changed by #167 (ILoopForkJoinBuilder, IApprovalEscalationBuilder, and
-# IApprovalRejectionBuilder) plus WorkflowActionReference, the StepDefinition
-# carrier property, CompensationConfiguration, and StepContext's rollback-
-# identity seam. IForkPathBuilder and IContextBuilder remain transitively
-# represented by the historical entrypoints.
-#
-# Downstream mirror scope is the seven entrypoints; the local baseline is the
-# reviewed allowlist documented in src/Bifrost/.editorconfig.
-
 # The Buildkite PR check retains the pre-merge advisory diff.
 
 on:

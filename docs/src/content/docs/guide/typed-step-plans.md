@@ -39,7 +39,7 @@ public static partial class ClaimReviewWorkflowDefinition
 }
 ```
 
-Place the class in the workflow's namespace. The generator supplies the public static `Definition` property. Reading `Definition` compiles the plan into a fresh `WorkflowDefinition<TState>`. The runtime compiler reads descriptors directly. Both authoring forms share the code that connects graph edges. At build time Roslyn binds the descriptor expressions against private analysis signatures and uses the same saga, handler, diagram and proof emitters as fluent workflows. The entry and terminal elements each name a typed step. A step reused at multiple positions can have a distinct `InstanceName` wherever the fluent API accepts one.
+Place the class in the workflow's namespace. The generator supplies the public static `Definition` property. Reading `Definition` compiles the plan into a fresh `WorkflowDefinition<TState>`. The runtime compiler reads descriptors directly. At build time Roslyn binds the descriptor expressions against private analysis signatures and uses the same saga, handler, diagram and proof emitters as the previous release. The entry and terminal elements each name a typed step. Use `InstanceName` to distinguish occurrences that reuse a step type.
 
 | To express | Use |
 |---|---|
@@ -63,12 +63,12 @@ The legacy definition records the configured timeout, labels, defaults and metad
 
 ### Check a migration
 
-1. Build the original and migrated consumers with the same workflow identity and package versions. Compare the exported typed definitions, accounting for occurrence IDs allocated anew on each compilation.
+1. Build the original and migrated consumers with the same workflow identity, using the frozen fluent package and the candidate property package. Compare the exported typed definitions, accounting for occurrence IDs allocated anew on each compilation.
 2. Compare the generated saga sources, handlers, commands, events and diagrams. Execute the approved, rejected and timed-out paths, including stale request IDs. For persistence-sensitive changes run the original host tests against the migrated declarations.
 3. For portable services compare canonical graph bytes, digest, manifest, requirements and job catalog for each role. Use the historical JSON fixture as a third input.
 
-Use properties for new workflows. Existing code can continue calling `Workflow<TState>.Create` and passing its builder interfaces to application helpers. Existing portable catalogs can continue using `ServiceBuilder`. Both public surfaces remain available to applications compiled against earlier packages. The API inventories list the signatures covered by compatibility checks. [Typed step inventory](../../reference/step-fluent-inventory/) · [Portable service inventory](../../reference/portable-fluent-inventory/)
+Version 4.0 removes both public fluent factories and their builder interfaces. Rebuild typed definitions as step plans and fixed service declarations as property catalogs. Code that chooses portable resources at runtime can construct a `ServiceDefinition` and call `ServiceCompiler.Compile`. Code that composes typed steps at runtime can call `StepPlan<TState>.Compile(name)`.
 
-To check an already compiled application, build the baseline and candidate core NuGet packages. Place the baseline contracts package beside its core package. Run `scripts/verify-fluent-binary-compatibility.sh BASELINE_CORE.nupkg CANDIDATE_CORE.nupkg`. The probe builds its consumer once, replaces its core assembly, then runs calls through both public factories again.
+The migration inventories map historical operations to the property API. [Typed step inventory](../../reference/step-fluent-inventory/) · [Portable service inventory](../../reference/portable-fluent-inventory/)
 
-To compare a migration across releases, run `scripts/verify-step-plan-consumer.sh CANDIDATE_FEED EXTERNAL_PACKAGE_SOURCE BASELINE_FEED`. It builds the fluent fixture from the baseline feed and the property fixture from the candidate feed, runs both, then compares their exported graphs and generated files. Omit the baseline feed to test both authoring forms in a single release.
+Run `bash scripts/verify-step-plan-consumer.sh CANDIDATE_FEED` from the repository root to compare separately restored NuGet consumers. The script builds the historical package from commit `7446dc6`. It compares both typed graphs, generated handlers and saga behavior, plus Order Export’s portable graph, role manifests, requirements, job catalogs and worker execution.

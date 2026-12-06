@@ -4,7 +4,7 @@ title: "Source Generators"
 
 # Source Generators
 
-The `Strategos.Generators` package transforms fluent DSL definitions into type-safe artifacts at compile time.
+The `Strategos.Generators` package transforms property declarations into type-safe artifacts at compile time.
 
 ## Generated Artifacts Overview
 
@@ -257,18 +257,18 @@ Generation is triggered by the `[Workflow]` attribute on a class containing a wo
 ### Required Pattern
 
 ```csharp
-using Strategos;
-
-namespace MyApp.Workflows;
-
 [Workflow("process-order")]
 public static partial class ProcessOrderWorkflow
 {
-    public static WorkflowDefinition<OrderState> Definition =>
-        Workflow<OrderState>.Create("process-order")
-            .StartWith<ValidateOrderStep>()
-            .Then<ProcessPaymentStep>()
-            .Finally<FulfillOrderStep>();
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrderStep>(),
+            new RunStep<OrderState, ProcessPaymentStep>(),
+            new RunStep<OrderState, FulfillOrderStep>(),
+        ],
+    };
 }
 ```
 

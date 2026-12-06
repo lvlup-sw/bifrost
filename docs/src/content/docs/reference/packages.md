@@ -4,13 +4,13 @@ title: "Package Ecosystem"
 
 # Package Ecosystem
 
-Strategos is distributed as fourteen NuGet packages, allowing you to include only what you need. Every package listed here ships to nuget.org under the `LevelUp.` prefix.
+Version 4.0 ships step plans, portable catalogs, and the source generator in `LevelUp.Bifrost`. See the [4.0 installation guide](../../guide/installation/) for the packages used in a runnable Wolverine host. The component descriptions below use the historical Strategos assembly names.
 
 ## Workflow packages
 
 | Package | Purpose | Install |
 |---------|---------|---------|
-| `Strategos` | Core fluent DSL, abstractions, and type definitions | Yes |
+| `Strategos` | Property workflow syntax, abstractions, and type definitions | Yes |
 | `Strategos.Generators` | Roslyn source generators for compile-time code generation | Yes |
 | `Strategos.Identity.Abstractions` | Workflow and agent identity records, header constants, and the saga ports | Arrives with `Strategos` |
 | `Strategos.Contracts` | TypeSpec-canonical event, workflow-IR, and invariant contracts | Arrives with `Strategos` |
@@ -39,13 +39,13 @@ Strategos is distributed as fourteen NuGet packages, allowing you to include onl
 
 ## Strategos
 
-The core package containing the fluent DSL for defining workflows and all foundational abstractions.
+The core package containing the property declarations for workflows and all foundational abstractions.
 
 ### Key Types
 
 | Type | Purpose |
 |------|---------|
-| `Workflow<TState>` | Entry point for fluent workflow definitions |
+| `StepPlan<TState>` | Ordered typed workflow declaration |
 | `IWorkflowStep<TState>` | Interface for implementing workflow steps |
 | `IWorkflowDefinition<TState>` | Interface for workflow definition classes |
 | `StepResult<TState>` | Result type returned from step execution |
@@ -72,14 +72,14 @@ The core package containing the fluent DSL for defining workflows and all founda
 ### Installation
 
 ```bash
-dotnet add package LevelUp.Strategos
+dotnet add package LevelUp.Bifrost
 ```
 
 ---
 
 ## Strategos.Generators
 
-Roslyn source generators that transform fluent DSL definitions into type-safe artifacts at compile time.
+Roslyn source generators that transform property declarations into type-safe artifacts at compile time.
 
 ### Generated Artifacts
 
@@ -108,7 +108,7 @@ The generator reports errors and warnings at compile time. See [Diagnostics Refe
 ### Installation
 
 ```bash
-dotnet add package LevelUp.Strategos.Generators
+dotnet add package LevelUp.Bifrost
 ```
 
 :::note[Development dependency]
@@ -423,8 +423,7 @@ dotnet add package LevelUp.Strategos.Rag
 For workflows that don't involve LLM agents:
 
 ```bash
-dotnet add package LevelUp.Strategos
-dotnet add package LevelUp.Strategos.Generators
+dotnet add package LevelUp.Bifrost
 ```
 
 ### Standard (LLM-Powered Workflows)
@@ -432,8 +431,7 @@ dotnet add package LevelUp.Strategos.Generators
 Most common setup for AI agent workflows:
 
 ```bash
-dotnet add package LevelUp.Strategos
-dotnet add package LevelUp.Strategos.Generators
+dotnet add package LevelUp.Bifrost
 dotnet add package LevelUp.Strategos.Agents
 dotnet add package LevelUp.Strategos.Infrastructure
 ```

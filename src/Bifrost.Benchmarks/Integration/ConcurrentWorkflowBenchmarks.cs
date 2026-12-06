@@ -5,7 +5,7 @@
 // =============================================================================
 
 using Strategos.Abstractions;
-using Strategos.Builders;
+using Strategos.Steps.Declarations;
 using Strategos.Definitions;
 using Strategos.Steps;
 
@@ -42,11 +42,15 @@ public class ConcurrentWorkflowBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _workflow = Workflow<ConcurrentWorkflowState>
-            .Create("concurrent-workflow")
-            .StartWith<FastStep>()
-            .Then<FastStep>("step2")
-            .Finally<FastStep>();
+        _workflow = new StepPlan<ConcurrentWorkflowState>
+        {
+            Steps =
+            [
+                new RunStep<ConcurrentWorkflowState, FastStep>(),
+                new RunStep<ConcurrentWorkflowState, FastStep> { InstanceName = "step2" },
+                new RunStep<ConcurrentWorkflowState, FastStep>(),
+            ],
+        }.Compile("concurrent-workflow");
     }
 
     /// <summary>

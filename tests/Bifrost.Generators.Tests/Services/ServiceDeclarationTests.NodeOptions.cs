@@ -32,18 +32,6 @@ public sealed partial class ServiceDeclarationTests
         cancelled["target"] = "closed";
         cancelled["label"] = "abandoned";
 
-        var policies = string.Concat(nodes.Keys.Select(key => $$"""
-            .WithPolicy("{{key}}", p => p.Context("export.context").Diagnostic("export.diagnostic")
-                .Timeout(TimeSpan.FromMinutes(1)).Retry(3, TimeSpan.FromSeconds(2))
-                .Compensate("release-preview", "orders.export.release-preview", ExportFlow.ReleasePreview))
-            """));
-        var fluent = "global using System;\n" + Fixture("OrderExportFluent.cs.txt")
-            .Replace(".End(\"closed\");", ".End(\"closed\")" + policies +
-                ".WithEdgeLabel(\"write\", EdgeKind.Success, \"file-ready\").WithEdgeLabel(\"preview\", EdgeKind.Cancelled, \"abandoned\");", StringComparison.Ordinal)
-            .Replace(".Fork(\"load-metadata\", \"load-window\", \"load-columns\")",
-                ".ForkArms(\"load-metadata\", new ForkArm(\"window-arm\", \"load-window\"), new ForkArm(\"load-columns\", \"load-columns\"))", StringComparison.Ordinal)
-            .Replace(".OnSuccess(\"orders.export.attach-preview\"", ".RouteOutcome(EdgeKind.Cancelled, \"closed\").OnSuccess(\"orders.export.attach-preview\"", StringComparison.Ordinal);
-
         var routes = AddVisitPolicies(Fixture("OrderExportRoutes.cs.txt")
             .Replace(".ForkTo(LoadWindow, LoadColumns)", ".ForkTo(new Routes.ForkArm(\"window-arm\", LoadWindow), new Routes.ForkArm(\"load-columns\", LoadColumns))", StringComparison.Ordinal)
             .Replace("From(Write).FinishWith(Closed)", "From(Write).FinishWith(Closed, \"file-ready\")", StringComparison.Ordinal)
@@ -52,13 +40,10 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(expected.Diagnostics).IsEmpty();
         var imported = RunForRole(role, "", new TestFile("visit-policies.service.json", golden.ToJsonString()));
         await Assert.That(imported.Diagnostics).IsEmpty();
-        foreach (var source in new[] { fluent, routes })
-        {
-            var result = RunForRole(role, source);
-            await Assert.That(result.Diagnostics).IsEmpty();
-            await Assert.That(PortableJson(result)).IsEqualTo(expected.Service!.PortableJson);
-            await Assert.That(RoleArtifact(result)).IsEqualTo(RoleArtifact(imported));
-        }
+        var result = RunForRole(role, routes);
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(PortableJson(result)).IsEqualTo(expected.Service!.PortableJson);
+        await Assert.That(RoleArtifact(result)).IsEqualTo(RoleArtifact(imported));
     }
 
     private static string AddVisitPolicies(string source)
@@ -110,15 +95,11 @@ public sealed partial class ServiceDeclarationTests
         var expected = ServiceCompiler.CompileJson(json.ToJsonString()).Service!;
         var imported = RunForRole(role, string.Empty, new TestFile("sparse.service.json", json.ToJsonString()));
         await Assert.That(imported.Diagnostics).IsEmpty();
-        var fluent = Source("AssuranceFluent").Replace("var reviews =", "service.NormalizeWith(2); var reviews =", StringComparison.Ordinal);
         var routes = Source("AssuranceRoutes").Replace("public static Pool Reviews",
             "public static ServiceOptions Options { get; } = new() { NormalizationVersion = 2 }; public static Pool Reviews", StringComparison.Ordinal);
-        foreach (var source in new[] { fluent, routes })
-        {
-            var result = RunForRole(role, source);
-            await Assert.That(result.Diagnostics).IsEmpty();
-            await Assert.That(PortableJson(result)).IsEqualTo(expected.PortableJson);
-            await Assert.That(RoleArtifact(result)).IsEqualTo(RoleArtifact(imported));
-        }
+        var result = RunForRole(role, routes);
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(PortableJson(result)).IsEqualTo(expected.PortableJson);
+        await Assert.That(RoleArtifact(result)).IsEqualTo(RoleArtifact(imported));
     }
 }

@@ -40,7 +40,7 @@ namespace Strategos.Builders;
 /// </list>
 /// </para>
 /// </remarks>
-public interface IApprovalBuilder<TState, TApprover>
+internal interface IApprovalBuilder<TState, TApprover>
     where TState : class, IWorkflowState
     where TApprover : class
 {

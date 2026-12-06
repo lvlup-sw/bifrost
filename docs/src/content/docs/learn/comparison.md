@@ -217,15 +217,21 @@ One area that deserves special attention is how each framework handles compensat
 
 **Strategos compensation:**
 ```csharp
-Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ChargePayment>()
-        .Compensate<RefundPayment>()     // Automatic rollback
-    .Then<ReserveInventory>()
-        .Compensate<ReleaseInventory>()  // Runs in reverse order
-    .Then<ShipOrder>()
-    .Finally<Confirm>();
+[Workflow("process-order")]
+public static partial class ProcessOrderWorkflow
+{
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrder>(),
+            new RunStep<OrderState, ChargePayment> { Options = new() { Compensation = new StepCompensation<OrderState, RefundPayment>() } },
+            new RunStep<OrderState, ReserveInventory> { Options = new() { Compensation = new StepCompensation<OrderState, ReleaseInventory>() } },
+            new RunStep<OrderState, ShipOrder>(),
+            new RunStep<OrderState, Confirm>(),
+        ],
+    };
+}
 ```
 
 On failure, compensations run automatically in reverse order: `ReleaseInventory` → `RefundPayment`.
@@ -305,11 +311,14 @@ If your workflow has structural problems, you see them as build errors—not run
 AI agents don't always produce high-confidence outputs. Route decisions based on confidence:
 
 ```csharp
-.Then<ClassifyDocument>()
-    .OnConfidence(c => c
-        .When(conf => conf >= 0.9m, b => b.Then<AutoProcess>())
-        .When(conf => conf >= 0.5m, b => b.Then<HumanReview>())
-        .Otherwise(b => b.Then<ManualClassification>()))
+new RunStep<DocumentState, ClassifyDocument>
+{
+    Options = new()
+    {
+        RequiredConfidence = 0.9,
+        OnLowConfidence = [new RunStep<DocumentState, RequestManualClassification>()],
+    },
+}
 ```
 
 Low-confidence decisions automatically route to human review without custom conditional logic.

@@ -338,7 +338,7 @@ public sealed class SagaApprovalConstructTests
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
         var compilation = CSharpCompilation.Create(
-            "TestAssembly",
+            "Strategos.Generators.Tests",
             [syntaxTree],
             [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));

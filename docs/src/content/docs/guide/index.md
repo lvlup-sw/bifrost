@@ -38,7 +38,7 @@ The generator supplies the `Definition` property and emits the Wolverine saga an
 
 ## Guide Contents
 
-The first-workflow tutorial introduces the property syntax. The branching, parallel, loop and approval tutorials also illustrate the fluent API for existing applications.
+The first-workflow tutorial introduces the property syntax. The branching, parallel, loop and approval tutorials show how to compose typed plans.
 
 | Tutorial | Description |
 |----------|-------------|
@@ -47,7 +47,7 @@ The first-workflow tutorial introduces the property syntax. The branching, paral
 | [Branching](./branching) | Conditional routing with Branch DSL |
 | [Parallel Execution](./parallel) | Fork/Join for concurrent execution |
 | [Loops](./loops) | RepeatUntil for iterative refinement |
-| [Approvals](./approvals) | Human-in-the-loop with AwaitApproval |
+| [Approvals](./approvals) | Human-in-the-loop with a review gate |
 | [Agent Selection](./agents) | Thompson Sampling for agent routing |
 
 ## Next Steps

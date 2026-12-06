@@ -38,6 +38,7 @@ public sealed class SingleLoweringPathGuardTests
         using System.Threading.Tasks;
         using Strategos.Abstractions;
         using Strategos.Attributes;
+        using Strategos.Steps;
 
         namespace GuardNs;
 
@@ -65,7 +66,8 @@ public sealed class SingleLoweringPathGuardTests
         using System.Threading.Tasks;
         using Strategos.Abstractions;
         using Strategos.Attributes;
-        using Strategos.Builders;
+        using Strategos.Steps;
+        using Strategos.Steps.Declarations;
         using Strategos.Definitions;
 
         namespace GuardNs;
@@ -89,12 +91,16 @@ public sealed class SingleLoweringPathGuardTests
         }
 
         [Workflow("guard-linear")]
-        public static partial class GuardLinearWorkflow
+        public static partial class GuardLinearWorkflowDefinition
         {
-            public static WorkflowDefinition<GuardState> Definition => Workflow<GuardState>
-                .Create("guard-linear")
-                .StartWith<GuardStepA>()
-                .Finally<GuardStepB>();
+            public static StepPlan<GuardState> Plan => new()
+            {
+                Steps =
+                [
+                    new RunStep<GuardState, GuardStepA>(),
+                    new RunStep<GuardState, GuardStepB>(),
+                ],
+            };
         }
         """;
 
@@ -125,6 +131,7 @@ public sealed class SingleLoweringPathGuardTests
         using System.Threading.Tasks;
         using Strategos.Abstractions;
         using Strategos.Attributes;
+        using Strategos.Steps;
 
         namespace GuardNs;
 
@@ -164,7 +171,8 @@ public sealed class SingleLoweringPathGuardTests
         using System.Threading.Tasks;
         using Strategos.Abstractions;
         using Strategos.Attributes;
-        using Strategos.Builders;
+        using Strategos.Steps;
+        using Strategos.Steps.Declarations;
         using Strategos.Definitions;
 
         namespace GuardNs;
@@ -200,15 +208,20 @@ public sealed class SingleLoweringPathGuardTests
         }
 
         [Workflow("guard-confidence")]
-        public static partial class GuardConfidenceWorkflow
+        public static partial class GuardConfidenceWorkflowDefinition
         {
-            public static WorkflowDefinition<ConfState> Definition => Workflow<ConfState>
-                .Create("guard-confidence")
-                .StartWith<ConfPrepare>()
-                .Then<ConfClassify>(step => step
-                    .RequireConfidence(0.85)
-                    .OnLowConfidence(alt => alt.Then<ConfReview>()))
-                .Finally<ConfFinish>();
+            public static StepPlan<ConfState> Plan => new()
+            {
+                Steps =
+                [
+                    new RunStep<ConfState, ConfPrepare>(),
+                    new RunStep<ConfState, ConfClassify>
+                    {
+                        Options = new() { RequiredConfidence = 0.85, OnLowConfidence = [new RunStep<ConfState, ConfReview>()] },
+                    },
+                    new RunStep<ConfState, ConfFinish>(),
+                ],
+            };
         }
         """;
 
@@ -248,6 +261,7 @@ public sealed class SingleLoweringPathGuardTests
         using System.Threading.Tasks;
         using Strategos.Abstractions;
         using Strategos.Attributes;
+        using Strategos.Steps;
 
         namespace GuardNs;
 
@@ -293,7 +307,8 @@ public sealed class SingleLoweringPathGuardTests
         using System.Threading.Tasks;
         using Strategos.Abstractions;
         using Strategos.Attributes;
-        using Strategos.Builders;
+        using Strategos.Steps;
+        using Strategos.Steps.Declarations;
         using Strategos.Definitions;
 
         namespace GuardNs;
@@ -335,16 +350,20 @@ public sealed class SingleLoweringPathGuardTests
         }
 
         [Workflow("guard-fork")]
-        public static partial class GuardForkWorkflow
+        public static partial class GuardForkWorkflowDefinition
         {
-            public static WorkflowDefinition<ForkState> Definition => Workflow<ForkState>
-                .Create("guard-fork")
-                .StartWith<ForkIntake>()
-                .Fork(
-                    path => path.Then<ForkAssess>(),
-                    path => path.Then<ForkReview>())
-                .Join<ForkAggregate>()
-                .Finally<ForkSettle>();
+            public static StepPlan<ForkState> Plan => new()
+            {
+                Steps =
+                [
+                    new RunStep<ForkState, ForkIntake>(),
+                    new ParallelPaths<ForkState, ForkAggregate>
+                    {
+                        Paths = [[new RunStep<ForkState, ForkAssess>()], [new RunStep<ForkState, ForkReview>()]],
+                    },
+                    new RunStep<ForkState, ForkSettle>(),
+                ],
+            };
         }
         """;
 
@@ -386,6 +405,7 @@ public sealed class SingleLoweringPathGuardTests
         using System.Threading.Tasks;
         using Strategos.Abstractions;
         using Strategos.Attributes;
+        using Strategos.Steps;
 
         namespace GuardNs;
 
@@ -490,7 +510,7 @@ public sealed class SingleLoweringPathGuardTests
     /// The generated artifacts whose byte-identity proves the single lowering path. The DI
     /// extension is deliberately excluded: a JSON import legitimately omits the one
     /// <c>_ = {Pascal}WorkflowDefinition.Definition;</c> line (it has no fluent definition class),
-    /// which is asserted separately in <see cref="ImportExtension_MatchesCSharpTwin_ModuloFluentDefinitionLine"/>.
+    /// which is asserted separately in <see cref="ImportExtension_MatchesCSharpTwin_ModuloPlanDefinitionLine"/>.
     /// </summary>
     private static readonly string[] LoweredArtifacts =
     [
@@ -594,18 +614,18 @@ public sealed class SingleLoweringPathGuardTests
         }
     }
 
-    // After stripping only the fluent-definition-evaluation line + its comment, the two
+    // After stripping only the plan-definition-evaluation line + its comment, the two
     // extensions are byte-identical — the DI registration itself is one lowering path.
 
     /// <summary>
     /// The imported workflow's DI extension registers the same step types + worker handlers as its
-    /// C# twin's, differing ONLY by the fluent-definition-evaluation line the C# twin emits (a JSON
+    /// C# twin's, differing ONLY by the plan-definition-evaluation line the C# twin emits (a JSON
     /// import has no <c>{Pascal}WorkflowDefinition</c> class to reference, DR-12). Removing that one
     /// line from the C# twin's extension yields the byte-identical import extension.
     /// </summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
-    public async Task ImportExtension_MatchesCSharpTwin_ModuloFluentDefinitionLine()
+    public async Task ImportExtension_MatchesCSharpTwin_ModuloPlanDefinitionLine()
     {
         var csharp = RunGenerator(LinearCSharpWorkflow);
         var imported = RunGenerator(LinearStepTypes, ("guard-linear.workflow.json", LinearJson));
@@ -616,9 +636,9 @@ public sealed class SingleLoweringPathGuardTests
         await Assert.That(importedExt).IsNotEmpty()
             .Because("the import must still generate its DI extension.");
         await Assert.That(importedExt).DoesNotContain("WorkflowDefinition.Definition")
-            .Because("a JSON import has no fluent definition class, so the extension must omit the definition-evaluation line.");
+            .Because("a JSON import has no C# definition class, so the extension must omit the definition-evaluation line.");
         await Assert.That(csharpExt).Contains("GuardLinearWorkflowDefinition.Definition")
-            .Because("the C# twin's extension does force fluent-definition evaluation.");
+            .Because("the C# twin's extension does force plan-definition evaluation.");
 
         var csharpExtStripped = string.Join(
             "\n",
@@ -627,7 +647,7 @@ public sealed class SingleLoweringPathGuardTests
                 && !l.Contains("// Force evaluation of workflow definition to register loop conditions")));
 
         await Assert.That(NormalizeBlankRuns(importedExt)).IsEqualTo(NormalizeBlankRuns(csharpExtStripped))
-            .Because("the import's DI registration must be byte-identical to the C# twin's modulo the fluent-definition line.");
+            .Because("the import's DI registration must be byte-identical to the C# twin's modulo the plan-definition line.");
     }
 
     /// <summary>

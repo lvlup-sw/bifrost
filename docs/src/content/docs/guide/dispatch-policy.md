@@ -23,9 +23,14 @@ Use `FairnessKey` to give each session, customer, or other group its own turn wi
 For relaxed ranking, use the same key projection and select relaxed ordering.
 
 ```csharp
-var pool = service.Pool("exports")
-    .OrderBy(PoolOrdering.TenantRotationRelaxedPriority)
-    .FairnessKey("exports.session", requestSchema, ReadSessionKey);
+internal static Pool Exports { get; } = new("exports")
+{
+    Ordering = PoolOrdering.TenantRotationRelaxedPriority,
+    FairnessKey = new PoolKeySelector<ExportRequest>("exports.request.v1", ReadSessionKey),
+};
+
+[Binding("exports.session")]
+internal static string ReadSessionKey(ExportRequest request) => request.SessionKey;
 ```
 
 On a key’s turn, relaxed ranking samples two stripes and takes the better eligible head. If both samples miss, it searches for a ready stripe. A lower-ranked job can start while a higher-ranked job waits in another stripe of the same key. Other keys keep their turns, and per-key pending and concurrency limits still apply. When several workers hold slots, handler entry and completion can occur in a different order from ticket selection.

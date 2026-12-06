@@ -18,7 +18,7 @@
     <!-- NuGet Package Configuration -->
     <IsPackable>false</IsPackable>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Description>Roslyn source generators for Strategos. Generates Wolverine sagas, phase enums, commands, events, worker handlers, and DI extensions from fluent workflow definitions.</Description>
+    <Description>Roslyn source generators for Strategos. Generates Wolverine sagas, phase enums, commands, events, worker handlers, and DI extensions from typed workflow plans.</Description>
     <DevelopmentDependency>true</DevelopmentDependency>
     <!-- Source generators don't have lib/ content, so no symbol package -->
     <IncludeSymbols>false</IncludeSymbols>

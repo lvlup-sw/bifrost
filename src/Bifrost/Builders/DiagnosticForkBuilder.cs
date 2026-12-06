@@ -24,7 +24,7 @@ namespace Strategos.Builders;
 /// <see cref="IForkPathBuilder{TState}"/> it is intentionally outside the seven gated
 /// builder entrypoints (#51 INV-1).
 /// </remarks>
-public interface IDiagnosticForkAnchorStage<TState>
+internal interface IDiagnosticForkAnchorStage<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>
@@ -46,7 +46,7 @@ public interface IDiagnosticForkAnchorStage<TState>
 /// permitting a trigger (DR-7: the construct is inexpressible without a trigger).
 /// </summary>
 /// <typeparam name="TState">The workflow state type.</typeparam>
-public interface IDiagnosticForkTriggerStage<TState>
+internal interface IDiagnosticForkTriggerStage<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>
@@ -78,7 +78,7 @@ public interface IDiagnosticForkTriggerStage<TState>
 /// rollback).
 /// </summary>
 /// <typeparam name="TState">The workflow state type.</typeparam>
-public interface IDiagnosticForkClosure<TState>
+internal interface IDiagnosticForkClosure<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>
@@ -226,7 +226,7 @@ internal sealed class DiagnosticForkBuilder<TState> :
 /// <summary>
 /// Fluent entrypoint for declaring a diagnostic-fork edge on a workflow (DR-7, #151).
 /// </summary>
-public static class DiagnosticForkWorkflowBuilderExtensions
+internal static class DiagnosticForkWorkflowBuilderExtensions
 {
     /// <summary>
     /// Declares a diagnostic-fork edge: where the workflow may fork a diagnostic

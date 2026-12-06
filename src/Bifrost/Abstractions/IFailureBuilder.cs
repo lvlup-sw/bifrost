@@ -25,7 +25,7 @@ namespace Strategos.Builders;
 /// Use <see cref="Complete"/> to terminate a failure path without rejoining.
 /// </para>
 /// </remarks>
-public interface IFailureBuilder<TState>
+internal interface IFailureBuilder<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

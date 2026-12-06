@@ -13,7 +13,7 @@ namespace Strategos.Services;
 #endif
 
 /// <summary>Supplies typed named projections and disposition reducers for one visit to a dispatch.</summary>
-public sealed class DispatchBuilder<TState, TRequest, TResult>
+internal sealed class DispatchBuilder<TState, TRequest, TResult>
 {
     private readonly Schema<TState> state;
     private readonly JobBuilder<TRequest, TResult> job;

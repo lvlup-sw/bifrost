@@ -112,7 +112,7 @@ Both provide strong durability guarantees. The difference is operational: MAF is
 
 | Dimension | MAF Workflows | Strategos |
 |-----------|---------------|------------------|
-| **Definition Style** | Declarative graph (nodes/edges) | Fluent DSL (prose-like) |
+| **Definition Style** | Declarative graph (nodes/edges) | Typed property declarations |
 | **Vocabulary** | Executors, Edges, Conditions | Steps, Branch, Fork/Join, Loop |
 | **Compile-Time Validation** | None (runtime errors) | 8 diagnostics via source generator |
 | **Generated Artifacts** | None | Phase enum, commands, events, saga, transitions |
@@ -138,13 +138,26 @@ builder.AddNode<TriageExecutor>("triage");
 builder.AddConditionalEdge("triage", "billing", msg => msg.Type == "billing");
 builder.AddConditionalEdge("triage", "support", msg => msg.Type == "support");
 
-// Strategos (fluent DSL)
-Workflow<ClaimState>.Create("process-claim")
-    .StartWith<Triage>()
-    .Branch(state => state.ClaimType,
-        when: ClaimType.Billing, then: flow => flow.Then<BillingProcess>(),
-        when: ClaimType.Support, then: flow => flow.Then<SupportProcess>())
-    .Finally<Notify>();
+[Workflow("process-claim")]
+public static partial class ProcessClaimWorkflow
+{
+    public static StepPlan<ClaimState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<ClaimState, Triage>(),
+            new Choose<ClaimState, ClaimType>
+            {
+                Select = state => state.ClaimType,
+                Cases = [
+                    new() { Value = ClaimType.Billing, Steps = [new RunStep<ClaimState, BillingProcess>()] },
+                    new() { Value = ClaimType.Support, Steps = [new RunStep<ClaimState, SupportProcess>()] },
+                ],
+            },
+            new RunStep<ClaimState, Notify>(),
+        ],
+    };
+}
 ```
 
 ### 5. Multi-Agent Orchestration
@@ -221,10 +234,12 @@ response = await ctx.request_info(
 
 **Strategos AwaitApproval:**
 ```csharp
-.AwaitApproval<LegalTeam>(options => options
-    .WithTimeout(TimeSpan.FromDays(2))
-    .OnTimeout(flow => flow.Then<EscalateToManager>())
-    .OnRejection(flow => flow.Then<HandleRejection>()))
+new StepReview<DocumentState, LegalTeam>
+{
+    Timeout = TimeSpan.FromDays(2),
+    OnTimeout = [new RunStep<DocumentState, EscalateToManager>()],
+    OnRejection = [new RunStep<DocumentState, HandleRejection>()],
+}
 ```
 
 Both handle long-running human workflows well. MAF's serverless model provides true $0 wait cost.
@@ -273,16 +288,20 @@ Prevents runaway agent costs—critical for production deployments.
 | Dimension | MAF Workflows | Strategos |
 |-----------|---------------|------------------|
 | **Retry Policy** | Configurable in DTS | Wolverine retry policies |
-| **Compensation** | Manual (reverse event application) | `.Compensate<T>()` DSL with automatic ordering |
-| **Step-Level Handlers** | Not built-in | `.OnFailure(f => f.When<Exception>().Then<Handler>())` |
-| **Workflow-Level Fallback** | Via error edges | `.OnFailure(flow => flow.Then<Fallback>())` |
+| **Compensation** | Manual (reverse event application) | Typed compensation descriptors with automatic ordering |
+| **Step-Level Handlers** | Not built-in | Fork-arm failure paths |
+| **Workflow-Level Fallback** | Via error edges | `OnFailure<TState>.Steps` |
 
 **Strategos Compensation:**
 ```csharp
-.Then<ChargePayment>()
-    .Compensate<RefundPayment>()
-.Then<ReserveInventory>()
-    .Compensate<ReleaseInventory>()
+new RunStep<OrderState, ChargePayment>
+{
+    Options = new() { Compensation = new StepCompensation<OrderState, RefundPayment>() },
+},
+new RunStep<OrderState, ReserveInventory>
+{
+    Options = new() { Compensation = new StepCompensation<OrderState, ReleaseInventory>() },
+}
 ```
 On failure, compensations run in reverse order automatically.
 
@@ -322,7 +341,7 @@ On failure, compensations run in reverse order automatically.
 | **Budget Governance** | Resource control prevents runaway costs. Essential for enterprise. |
 | **Cloud-Agnostic** | Freedom from Azure lock-in. Deploy anywhere with PostgreSQL. |
 | **Confidence Routing** | Route low-confidence decisions to humans automatically. |
-| **Fluent DSL** | Reads like prose. Lower cognitive load than graph APIs. |
+| **Typed plans** | Ordered C# properties describe workflow steps and their policies. |
 | **Compensation Handlers** | Automatic reverse-order execution for rollback. |
 
 ---
