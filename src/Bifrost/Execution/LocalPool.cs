@@ -216,7 +216,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             this.UpdateTurn(tenant, key);
             Action cancel = () => this.CancelQueued(tenant, key, attempt);
             this.queuedStops?.Add(attempt.WorkId, cancel);
-            attempt.Watch(cancel, cancellationToken);
+            attempt.CallerRelay = this.RentCallerRelay(cancellationToken, sequence);
+            attempt.Watch(cancel, attempt.CallerRelay?.Token ?? cancellationToken);
             this.SelectWork();
             return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
         }
@@ -561,6 +562,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             ExecutionTelemetry.Finish(this.aborting ? ExecutionTelemetry.Terminal.Abandoned : ExecutionTelemetry.Terminal.Canceled);
             this.Transition(attempt, this.aborting ? LocalWorkState.Abandoned : LocalWorkState.Cancelled);
             attempt.Cancel();
+            attempt.CallerRelay?.Release();
             this.SignalDrained();
         }
     }
@@ -764,6 +766,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     {
         if (this.active == 0 && this.pending == 0)
         {
+            this.ClearCallerRelays();
             this.idle?.TrySetResult();
             this.idle = null;
             if (this.stopped)
@@ -947,6 +950,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         private CancellationTokenRegistration cancellation;
         private bool queued = true;
 
+        internal CallerRelay? CallerRelay { get; set; }
+
         internal LocalWorkNotification? Notice { get; set; }
 
         internal LocalDependency? Dependency { get; init; }
@@ -983,7 +988,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal abstract void Cancel();
 
-        internal abstract ValueTask RunAsync(CancellationToken abort, Action<LocalWorkState>? finish);
+        internal abstract ValueTask RunAsync(CancellationToken abort, Action<LocalWorkState>? finish, CancellationToken workerShutdown = default);
     }
 
     private sealed class TypedAttempt<TRequest, TResult>(DispatchRank rank, LocalDispatchRequest<TRequest> request,
@@ -997,7 +1002,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal override void Cancel() => this.completion.TrySetCanceled(cancellationToken);
 
-        internal override async ValueTask RunAsync(CancellationToken abort, Action<LocalWorkState>? finish)
+        internal override async ValueTask RunAsync(CancellationToken abort, Action<LocalWorkState>? finish, CancellationToken workerShutdown = default)
         {
             long? started = null;
             CancellationTokenSource? timeout = null;
@@ -1016,9 +1021,11 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 started = clock.GetTimestamp();
                 ExecutionTelemetry.StartHandler(request.Class, clock.GetElapsedTime(queuedAt, started.Value));
                 timeout = request.AttemptTimeout is { } duration ? new CancellationTokenSource(duration, clock) : null;
+                var callerSignal = this.CallerRelay?.Token ?? cancellationToken;
+                var shutdownSignal = workerShutdown.CanBeCanceled ? workerShutdown : abort;
                 using var signal = timeout is not null
-                    ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, abort, timeout.Token)
-                    : cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, abort) : null;
+                    ? CancellationTokenSource.CreateLinkedTokenSource(callerSignal, shutdownSignal, timeout.Token)
+                    : cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(callerSignal, shutdownSignal) : null;
                 var result = await this.ExecuteAsync(context, signal?.Token ?? abort, abort, timeout?.Token ?? default).ConfigureAwait(false);
                 abort.ThrowIfCancellationRequested();
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1048,6 +1055,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             finally
             {
                 timeout?.Dispose();
+                this.CallerRelay?.Release();
             }
         }
 

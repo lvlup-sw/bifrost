@@ -10,6 +10,9 @@ internal sealed partial class LocalPool
 
     private async Task DequeueAndRunAsync(TenantQueue tenant, KeyQueue key, DequeueLane lane, ConcurrentPriorityQueue<long, DispatchRank> queue)
     {
+        var abort = this.abortSignal.Token;
+        using var shutdown = this.workerReuse is null ? null : CancellationTokenSource.CreateLinkedTokenSource(abort);
+        var workerShutdown = shutdown?.Token ?? abort;
         WorkerGrant? worker;
         QueuedAttempt? attempt;
         while (true)
@@ -29,7 +32,7 @@ internal sealed partial class LocalPool
             bool completed = false;
             try
             {
-                await attempt.RunAsync(this.abortSignal.Token, null).ConfigureAwait(false);
+                await attempt.RunAsync(abort, null, workerShutdown).ConfigureAwait(false);
                 completed = true;
             }
             finally
@@ -48,7 +51,7 @@ internal sealed partial class LocalPool
         {
             do
             {
-                await attempt.RunAsync(this.abortSignal.Token, null).ConfigureAwait(false);
+                await attempt.RunAsync(abort, null, workerShutdown).ConfigureAwait(false);
             }
             while ((attempt = this.TryReuseSlot(lane, worker) ?? this.RevalidateWorkerSlot(lane, worker)) is not null);
         }
