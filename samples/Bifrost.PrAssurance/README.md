@@ -4,6 +4,8 @@ The ingress validates the installation and repository grant, normalizes the cont
 
 The PR Assurance sample accepts trusted pull request generations, dispatches a typed static review, and verifies the worker's private content-addressed report. A separate publisher checks the active generation and live pull request head and base before writing a neutral GitHub check. It verifies the check and live revision again after publication.
 
+The review route in [ReviewGeneration.cs](ReviewGeneration.cs) uses named node properties. The definition check compares the compiled graph with its original fluent declaration and portable JSON.
+
 ## Verify locally
 
 Set `STRATEGOS_ALLOCATION_TEST_CONN` to a PostgreSQL test server and an account with permission to create databases. The fixture creates and removes its own database and evidence directory. It uses an in-process worker runner and a controlled GitHub HTTP endpoint.

@@ -1,0 +1,33 @@
+internal sealed record ReviewRequest(string Head);
+internal sealed record Report(string Digest);
+internal sealed record ReviewState(string Head, System.DateTimeOffset Deadline, Report? Evidence);
+internal sealed record RepairRequest(string Finding);
+internal sealed record Patch(string Digest);
+internal sealed record RepairState(string Finding, System.DateTimeOffset Deadline, Patch? Candidate);
+
+internal static class Bindings
+{
+    [Strategos.Services.Routes.Binding("assurance.request")]
+    public static ReviewRequest ReviewRequest(ReviewState s) => new(s.Head);
+
+    [Strategos.Services.Routes.Binding("assurance.operation")]
+    public static Strategos.Services.OperationKey ReviewKey(ReviewState s) => new(s.Head);
+
+    [Strategos.Services.Routes.Binding("assurance.deadline")]
+    public static System.DateTimeOffset ReviewDeadline(ReviewState s) => s.Deadline;
+
+    [Strategos.Services.Routes.Binding("assurance.select-evidence")]
+    public static ReviewState AttachReport(ReviewState s, Report r) => s with { Evidence = r };
+
+    [Strategos.Services.Routes.Binding("repair.request")]
+    public static RepairRequest RepairRequest(RepairState s) => new(s.Finding);
+
+    [Strategos.Services.Routes.Binding("repair.operation")]
+    public static Strategos.Services.OperationKey RepairKey(RepairState s) => new(s.Finding);
+
+    [Strategos.Services.Routes.Binding("repair.deadline")]
+    public static System.DateTimeOffset RepairDeadline(RepairState s) => s.Deadline;
+
+    [Strategos.Services.Routes.Binding("repair.attach-patch")]
+    public static RepairState AttachPatch(RepairState s, Patch p) => s with { Candidate = p };
+}

@@ -56,6 +56,7 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         var modules = ReadModules(output, options, additionalFiles);
+        var includesAttribute = SemanticDeclarationBinder.GetAuthoringType(compilation, "Strategos.Services.Routes.IncludesWorkflowAttribute");
         var processed = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         var emitted = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (var declaration in declarations)
@@ -67,32 +68,44 @@ internal static partial class ServiceDeclarationPipeline
                 _ => Array.Empty<IMethodSymbol>(),
             };
             var location = declaration.Locations.FirstOrDefault() ?? Location.None;
-            if (methods.Length != 1)
-            {
-                Report(output, location, new("BF002", declaration.Name, "A marked class requires one static Define method."));
-                continue;
-            }
-
-            if (!processed.Add(methods[0]))
-            {
-                continue;
-            }
-
             var handleTypes = new Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>>();
-            var result = SemanticDeclarationBinder.Compile(compilation, methods[0], modules, cancellationToken: output.CancellationToken,
-                handleTypes: handleTypes);
-            foreach (var diagnostic in result.Diagnostics)
+            var catalog = declaration as INamedTypeSymbol ?? declaration.ContainingType;
+            var includes = catalog.GetAttributes().Where(attribute => SemanticDeclarationBinder.Is(attribute.AttributeClass, includesAttribute)).ToArray();
+            CompiledService? service;
+            if (includes.Length > 0)
             {
-                var declarationTree = methods[0].DeclaringSyntaxReferences.FirstOrDefault()?.SyntaxTree;
-                Report(output, SourceLocation(declarationTree, diagnostic.Source, location), diagnostic);
+                service = CompileRoutes(output, compilation, catalog, includes, modules, out handleTypes);
+            }
+            else
+            {
+                if (methods.Length != 1)
+                {
+                    Report(output, location, new("BF002", declaration.Name, "A marked class requires one static Define method."));
+                    continue;
+                }
+
+                if (!processed.Add(methods[0]))
+                {
+                    continue;
+                }
+
+                var result = SemanticDeclarationBinder.Compile(compilation, methods[0], modules, cancellationToken: output.CancellationToken,
+                    handleTypes: handleTypes);
+                foreach (var diagnostic in result.Diagnostics)
+                {
+                    var declarationTree = methods[0].DeclaringSyntaxReferences.FirstOrDefault()?.SyntaxTree;
+                    Report(output, SourceLocation(declarationTree, diagnostic.Source, location), diagnostic);
+                }
+
+                service = result.Service;
             }
 
-            if (result.Service is { } service)
+            if (service is not null)
             {
                 if (!emitted.ContainsKey(service.Graph.ServiceKey) &&
                     compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null)
                 {
-                    EmitTypedHandles(output, methods[0], service, handleTypes);
+                    EmitTypedHandles(output, catalog, service, handleTypes);
                 }
 
                 EmitCompiled(output, emitted, service, role, location);
@@ -131,6 +144,35 @@ internal static partial class ServiceDeclarationPipeline
         {
             GeneratedCodeStamper.AddStampedSource(output, "StrategosServiceCatalog.g.cs", EmitCatalog(emitted, role));
         }
+    }
+
+    private static CompiledService? CompileRoutes(SourceProductionContext output, Compilation compilation, INamedTypeSymbol catalog, AttributeData[] includes,
+        IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules,
+        out Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> handleTypes)
+    {
+        var binder = new DeclarationInterpreter(compilation, null, output.CancellationToken);
+        handleTypes = binder.HandleTypes;
+        var location = catalog.Locations[0];
+        try
+        {
+            var result = binder.CompileRoutes(catalog, includes, modules);
+            foreach (var diagnostic in result.Diagnostics)
+            {
+                Report(output, binder.Locate(diagnostic.Path) ?? location, diagnostic);
+            }
+
+            return result.Service;
+        }
+        catch (DeclarationException error)
+        {
+            Report(output, error.Location ?? location, error.Diagnostic);
+        }
+        catch (Exception error) when (error is ArgumentException or OverflowException)
+        {
+            Report(output, binder.LastInvocation ?? location, new("BF103", catalog.Name, error.Message));
+        }
+
+        return null;
     }
 
     private static bool IsRootService(AdditionalText text) =>

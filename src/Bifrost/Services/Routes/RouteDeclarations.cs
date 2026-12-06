@@ -1,0 +1,139 @@
+// =============================================================================
+// <copyright file="RouteDeclarations.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+namespace Strategos.Services.Routes;
+
+/// <summary>Includes a property-authored workflow in a service catalog.</summary>
+[AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+public sealed class IncludesWorkflowAttribute(Type workflow) : Attribute
+{
+    /// <summary>Gets the workflow declaration type.</summary>
+    public Type Workflow { get; } = workflow;
+}
+
+/// <summary>Identifies a workflow version and its portable state schema.</summary>
+[AttributeUsage(AttributeTargets.Class)]
+public sealed class WorkflowAttribute(string key, int version, string stateSchema) : Attribute
+{
+    /// <summary>Gets the workflow key.</summary>
+    public string Key { get; } = key;
+    /// <summary>Gets the workflow version.</summary>
+    public int Version { get; } = version;
+    /// <summary>Gets the state schema ID.</summary>
+    public string StateSchema { get; } = stateSchema;
+}
+
+/// <summary>Identifies a durable node independently of its C# property name.</summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class NodeAttribute(string key) : Attribute
+{
+    /// <summary>Gets the node key.</summary>
+    public string Key { get; } = key;
+}
+
+/// <summary>Identifies a named portable binding independently of its implementation name.</summary>
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class BindingAttribute(string id) : Attribute
+{
+    /// <summary>Gets the binding ID.</summary>
+    public string Id { get; } = id;
+}
+
+/// <summary>Declares pending capacity and deployment limits.</summary>
+public sealed record PendingCapacity(int Default, int Minimum, int Maximum);
+
+/// <summary>Describes a pool using the existing service builder defaults.</summary>
+public sealed class Pool(string key)
+{
+    /// <summary>Gets the portable pool key.</summary>
+    public string Key { get; } = key;
+
+    /// <summary>Gets the optional concurrency limit per tenant.</summary>
+    public int? PerTenantConcurrency { get; init; }
+    /// <summary>Gets the optional queue capacity bounds.</summary>
+    public PendingCapacity? PendingCapacity { get; init; }
+}
+
+/// <summary>Describes a job with explicit wire schemas, including contracts from other assemblies.</summary>
+public sealed class Job<TRequest, TResult>(string key, int version, string inputSchema, string resultSchema)
+{
+    /// <summary>Gets the portable job key.</summary>
+    public string Key { get; } = key;
+    /// <summary>Gets the job version.</summary>
+    public int Version { get; } = version;
+    /// <summary>Gets the request schema ID.</summary>
+    public string InputSchema { get; } = inputSchema;
+    /// <summary>Gets the result schema ID.</summary>
+    public string ResultSchema { get; } = resultSchema;
+
+    /// <summary>Gets the pool that admits this job.</summary>
+    public required Pool Pool { get; init; }
+    /// <summary>Gets the worker binding ID.</summary>
+    public required string HandlerKey { get; init; }
+    /// <summary>Gets the recovery policy for this job.</summary>
+    public JobRecovery Recovery { get; init; }
+}
+
+/// <summary>Defines the entry and edges between the workflow's named properties.</summary>
+public abstract class WorkflowDefinition<TState>
+{
+    /// <summary>Declares the route inspected by the service generator.</summary>
+    public abstract void Define(WorkflowRoute<TState> flow);
+}
+
+/// <summary>Suspends until a principal with the required grant decides or the gate expires.</summary>
+public sealed class Approval
+{
+    /// <summary>Gets the required grant.</summary>
+    public required string RequiredGrant { get; init; }
+    /// <summary>Gets the optional time limit.</summary>
+    public TimeSpan? Timeout { get; init; }
+}
+
+/// <summary>Identifies a terminal node.</summary>
+public sealed class End<TState>;
+
+/// <summary>Describes a typed job invocation.</summary>
+public sealed class Dispatch<TState, TRequest, TResult>
+{
+    /// <summary>Gets the service's job reference.</summary>
+    public required Job<TRequest, TResult> Job { get; init; }
+    /// <summary>Gets the request projection.</summary>
+    public required Func<TState, TRequest> Request { get; init; }
+    /// <summary>Gets the optional operation key selector.</summary>
+    public Func<TState, OperationKey>? OperationKey { get; init; }
+    /// <summary>Gets the admission deadline selector.</summary>
+    public required Func<TState, DateTimeOffset> AdmissionDeadline { get; init; }
+    /// <summary>Gets the state reducer for a successful job.</summary>
+    public required Func<TState, TResult, TState> OnSuccess { get; init; }
+}
+
+/// <summary>Starts a route at one named node.</summary>
+public abstract class WorkflowRoute<TState>
+{
+    /// <summary>Starts at an approval.</summary>
+    public abstract ApprovalRoute<TState> StartWith(Approval approval);
+    /// <summary>Starts at a dispatch.</summary>
+    public abstract SuccessRoute<TState> StartWith<TRequest, TResult>(Dispatch<TState, TRequest, TResult> dispatch);
+}
+
+/// <summary>Requires a closed path for a rejected or expired decision.</summary>
+public abstract class ApprovalRoute<TState>
+{
+    /// <summary>Declares the non-approval destination and continues the approved path.</summary>
+    public abstract SuccessRoute<TState> IfRejectedOrTimedOut(End<TState> end);
+}
+
+/// <summary>Continues from a successful dispatch or an approved gate.</summary>
+public abstract class SuccessRoute<TState>
+{
+    /// <summary>Continues to a dispatch.</summary>
+    public abstract SuccessRoute<TState> Then<TRequest, TResult>(Dispatch<TState, TRequest, TResult> dispatch);
+    /// <summary>Continues to an approval.</summary>
+    public abstract ApprovalRoute<TState> Then(Approval approval);
+    /// <summary>Ends the successful path.</summary>
+    public abstract void FinishWith(End<TState> end);
+}

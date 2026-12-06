@@ -16,6 +16,8 @@ Welcome to Strategos! This guide walks you through building deterministic, audit
 - **Approvals** - Pause workflows for human review
 - **Agent Selection** - Choose the best agent for each task
 
+For versioned Bifrost services, see [Declare a service workflow with named routes](./workflow-routes/).
+
 ## Prerequisites
 
 Before starting, ensure you have:

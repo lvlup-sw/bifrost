@@ -7,10 +7,9 @@ namespace Strategos.Generators.Services;
 internal static partial class ServiceDeclarationPipeline
 {
     // The compiler's normalized portable graph includes resolved modules and the same bindings used for role emission.
-    private static void EmitTypedHandles(SourceProductionContext output, IMethodSymbol declarationMethod, CompiledService service,
+    private static void EmitTypedHandles(SourceProductionContext output, INamedTypeSymbol type, CompiledService service,
         Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> types)
     {
-        var type = declarationMethod.ContainingType;
         if (!type.IsStatic || type.ContainingType is not null || type.Arity != 0 ||
             !type.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is ClassDeclarationSyntax declaration &&
                 declaration.Modifiers.Any(SyntaxKind.PartialKeyword)))

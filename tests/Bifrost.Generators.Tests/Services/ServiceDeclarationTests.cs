@@ -16,7 +16,7 @@ using Strategos.Services.Compilation;
 namespace Strategos.Generators.Tests.Services;
 
 /// <summary>Tests service input convergence through the normal workflow generator.</summary>
-public sealed class ServiceDeclarationTests
+public sealed partial class ServiceDeclarationTests
 {
     private const string Declaration = """
         using Strategos.Services;
@@ -127,6 +127,14 @@ public sealed class ServiceDeclarationTests
         result.GeneratedTrees.OrderBy(tree => tree.FilePath, StringComparer.Ordinal).Select(tree => tree.ToString()));
 
     private static GeneratorDriverRunResult Run(string source, params AdditionalText[] additionalFiles)
+        => RunForRole("Worker", source, additionalFiles);
+
+    private static GeneratorDriverRunResult RunForRole(string role, string source, params AdditionalText[] additionalFiles)
+    {
+        return RunWithSources(role, [("AuthoredService.cs", source)], additionalFiles);
+    }
+
+    private static GeneratorDriverRunResult RunWithSources(string role, (string Path, string Source)[] sources, params AdditionalText[] additionalFiles)
     {
         var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
@@ -134,14 +142,14 @@ public sealed class ServiceDeclarationTests
             .Distinct(StringComparer.Ordinal);
         var compilation = CSharpCompilation.Create(
             "Strategos.ServiceFixture",
-            [CSharpSyntaxTree.ParseText(source, parse, "AuthoredService.cs")],
+            sources.Select(file => CSharpSyntaxTree.ParseText(file.Source, parse, file.Path)),
             files.Select(path => MetadataReference.CreateFromFile(path)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var driver = CSharpGeneratorDriver.Create(
             [new WorkflowIncrementalGenerator().AsSourceGenerator()],
             additionalFiles,
             parse,
-            new WorkerOptions());
+            new RoleOptions(role));
         var result = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics)
             .GetRunResult();
         if (diagnostics.IsEmpty)
@@ -163,20 +171,20 @@ public sealed class ServiceDeclarationTests
         public override SourceText GetText(CancellationToken cancellationToken = default) => SourceText.From(content, Encoding.UTF8);
     }
 
-    private sealed class WorkerOptions : AnalyzerConfigOptionsProvider
+    private sealed class RoleOptions(string role) : AnalyzerConfigOptionsProvider
     {
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(true);
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(role);
 
-        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options(false);
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options(null);
 
-        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options(false);
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options(null);
 
-        private sealed class Options(bool includeRole) : AnalyzerConfigOptions
+        private sealed class Options(string? selectedRole) : AnalyzerConfigOptions
         {
             public override bool TryGetValue(string key, out string value)
             {
-                var match = includeRole && key == "build_property.StrategosServiceRole";
-                value = match ? "Worker" : string.Empty;
+                var match = selectedRole is not null && key == "build_property.StrategosServiceRole";
+                value = match ? selectedRole! : string.Empty;
                 return match;
             }
         }

@@ -21,6 +21,8 @@ The default queue runs in your app’s memory. Use the PostgreSQL-backed service
 
 If the PDF needs sign-off, make rendering one step in a durable workflow. After rendering, the workflow waits for a reviewer. Approval sends the PDF to publication. Rejection sends it back for revision. If the host restarts while the reviewer is away, the workflow resumes from its saved state. [Document approval walkthrough](docs/src/content/docs/guide/approvals.md)
 
+Use [named workflow routes](docs/src/content/docs/guide/workflow-routes.md) to declare jobs and approval gates as C# properties and connect their outcomes in one method.
+
 ## Design
 
 ![Bifrost dispatches on-demand and scheduled jobs to typed handlers in bounded worker pools. Callers track work by receipt. Durable workflows coordinate steps and resume from PostgreSQL after a restart.](docs/images/execution-ownership.svg)

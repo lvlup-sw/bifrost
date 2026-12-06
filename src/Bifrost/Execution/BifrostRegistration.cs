@@ -103,6 +103,10 @@ public sealed class BifrostServiceBuilder
         return this;
     }
 
+    /// <summary>Selects the typed job for a scoped worker implementation.</summary>
+    public ScopedJobBinding<TRequest, TResult> For<TRequest, TResult>(JobHandle<TRequest, TResult> job) =>
+        new(this, job ?? throw new ArgumentNullException(nameof(job)));
+
     /// <summary>Resolves dependencies in a fresh scope for each handler invocation.</summary>
     public BifrostServiceBuilder Bind<TRequest, TResult>(JobHandle<TRequest, TResult> job,
         Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler, Func<TRequest, bool>? validate = null)
