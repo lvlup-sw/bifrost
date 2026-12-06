@@ -82,12 +82,10 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [service.Dispatcher],
-                    [
-                        new(service.Digest, service.Worker.Jobs.Single().Key, AssuranceDefinition.Pool, new(poolCapacity, 1))
-                        {
-                            Pending = new(16, 4),
-                        },
-                    ]));
+                    service.Dispatcher.Jobs.Select(job => new DurableJobRoute(service.Digest, job.Key, job.Pool, new(poolCapacity, 1))
+                    {
+                        Pending = new(service.Dispatcher.Pools.Single(pool => pool.Key == job.Pool).Capacity, 4),
+                    })));
 
                 if (role.HasFlag(AssuranceRole.Coordinator))
                 {
@@ -280,6 +278,14 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentS
     {
         var row = await this.LoadRunAsync(run, cancellationToken).ConfigureAwait(false);
         return row is null ? null : AssuranceJson.Read<ReviewState>(row.State).Snapshot;
+    }
+
+    internal async Task<WorkflowRunDocument?> ReadRepairAsync(ReviewSnapshot snapshot, CancellationToken ct)
+    {
+        var handle = AssuranceDefinition.Workflows.RepairFindingV1;
+        var run = new WorkflowRunIdentity(snapshot.Tenant, snapshot.Scope, snapshot.Generation, new(handle.Workflow, handle.Version), graphDigest);
+        var row = await this.LoadRunAsync(run, ct).ConfigureAwait(false);
+        return row is not null && AssuranceJson.Read<RepairState>(row.State).Snapshot == snapshot ? row : null;
     }
 
     private async Task<WorkflowRunDocument?> LoadRunAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)

@@ -12,6 +12,6 @@
     <ProjectReference Include="../../src/Bifrost/Strategos.csproj" />
     <ProjectReference Include="../../src/Bifrost.Durable/Strategos.Durable.csproj" />
     <ProjectReference Include="../../src/Bifrost.Generators/Strategos.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-    <None Update="assurance.bifrost.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="*.bifrost.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

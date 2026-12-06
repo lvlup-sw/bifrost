@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -57,7 +58,7 @@ internal static partial class AssuranceVerification
         var ct = deadline.Token;
         var controls = new AssuranceControls { PublicationPaused = true };
         var evidence = new PrivateEvidence(scratch);
-        var runner = new LocalIsolatedLauncher(new AssuranceWorker(evidence));
+        var runner = new LocalIsolatedLauncher(scratch);
         var limits = new SupervisorLimits("fixture-advisory", 1, 1, 10, 2, 1,
             TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
         var publisher = new AssuranceAuthority(Tenant, Installation, [Repository], [AdvisoryPublisher.Grant]);
@@ -169,8 +170,15 @@ internal static partial class AssuranceVerification
             endpoint.Writes == 1, "An old head still had publication authority after the delayed creation settled.");
         var originalCheck = endpoint.Checks.Single();
         controls.AdmissionsPaused = false;
+        var priorReview = newest.Snapshot;
+        var repairs = new AssuranceRepair(host);
+        await repairs.StartAsync(priorReview, submitter, "reviewer", ct);
+        var parked = await repairs.StatusAsync(priorReview, submitter, ct);
         newest = await ingress.AcceptAsync(submitter, newestEvent with { Generation = 3, Policy = "review-v2" }, ct).ConfigureAwait(false);
         await WaitForAsync(() => EvidenceAsync(reads, newest.Snapshot, ct), "same-head successor evidence", ct).ConfigureAwait(false);
+        var stale = await repairs.DecideAsync(priorReview, new(Tenant, Installation, [Repository], [RepairFinding.SpendGrant]),
+            RepairFinding.SpendGrant, "budget-owner", parked.CursorId!.Value, Guid.NewGuid(), true, ct);
+        Require(stale.Receipt is null && stale.NextIntent is null && runner.Starts == 4, "A newer review must fence the old spend cursor.");
         endpoint.HeadSha = CurrentHead;
         Require(await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Published &&
             await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Published,
@@ -203,6 +211,16 @@ internal static partial class AssuranceVerification
             endpoint.Writes == 2, "Multiple authoritative check matches allowed another write.");
         endpoint.Checks.RemoveAt(1);
         Console.WriteLine($"PR Assurance verified {compiled.Digest}. Generations=3. Launches={runner.Starts}. Advisory checks={endpoint.Checks.Count}. Writes={endpoint.Writes}.");
+
+        await VerifyRepairAsync(host, newest.Snapshot, evidence, runner, authorizeSpend: true, authorizePatch: true, ct);
+        foreach (var (pull, spend) in new[] { (142, false), (143, true) })
+        {
+            var review = await ingress.AcceptAsync(submitter, newestEvent with { Pull = pull }, ct);
+            await WaitForAsync(() => EvidenceAsync(reads, review.Snapshot, ct), "committed review before repair", ct);
+            await VerifyRepairAsync(host, review.Snapshot, evidence, runner, authorizeSpend: spend, authorizePatch: false, ct);
+        }
+
+        Require(endpoint.Writes == 2, "The repair workflow made an external publication.");
     }
 
     private static async Task<Guid?> ReadWorkAsync(AssuranceStateReader reader, Guid invocation, CancellationToken ct) =>
@@ -264,7 +282,7 @@ internal static partial class AssuranceVerification
         }
     }
 
-    private sealed class LocalIsolatedLauncher(AssuranceWorker worker) : IIsolatedWorkerLauncher
+    private sealed class LocalIsolatedLauncher(string evidenceDirectory) : IIsolatedWorkerLauncher
     {
         private readonly Dictionary<Guid, IsolatedWorkerObservation> launches = [];
 
@@ -291,7 +309,7 @@ internal static partial class AssuranceVerification
             }
 
             this.Starts++;
-            var complete = await worker.RunAsync(request, cancellationToken).ConfigureAwait(false);
+            var complete = await this.RunWorkerAsync(request, cancellationToken).ConfigureAwait(false);
             this.launches.Add(request.LaunchId, complete);
             if (this.Starts == 1)
             {
@@ -299,6 +317,44 @@ internal static partial class AssuranceVerification
             }
 
             return complete;
+        }
+
+        private async Task<IsolatedWorkerObservation> RunWorkerAsync(IsolatedWorkerRequest assignment, CancellationToken ct)
+        {
+            var path = Path.Combine(evidenceDirectory, $"{assignment.LaunchId:N}.assignment.json");
+            try
+            {
+                await File.WriteAllTextAsync(path, JsonSerializer.Serialize(assignment, AssuranceJson.WorkerWire), ct);
+                var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true };
+                start.ArgumentList.Add(typeof(AssuranceWorker).Assembly.Location);
+                start.ArgumentList.Add("--worker");
+                start.ArgumentList.Add(path);
+                start.Environment.Clear();
+                start.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH");
+                start.Environment["DOTNET_ROOT"] = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+                start.Environment["STRATEGOS_ASSURANCE_EVIDENCE"] = evidenceDirectory;
+                using var child = Process.Start(start) ?? throw new InvalidOperationException("Could not start the Assurance worker.");
+                try
+                {
+                    var stdout = child.StandardOutput.ReadToEndAsync(ct);
+                    await child.WaitForExitAsync(ct);
+                    var observation = JsonSerializer.Deserialize<IsolatedWorkerObservation>(await stdout, AssuranceJson.WorkerWire);
+                    return observation is not null && child.ExitCode == (observation.State == IsolatedWorkerState.Succeeded ? 0 : 1)
+                        ? observation : throw new InvalidDataException("The worker returned an invalid observation or exit code.");
+                }
+                finally
+                {
+                    if (!child.HasExited)
+                    {
+                        child.Kill(entireProcessTree: true);
+                        await child.WaitForExitAsync(CancellationToken.None);
+                    }
+                }
+            }
+            finally
+            {
+                File.Delete(path);
+            }
         }
 
         public ValueTask<IsolatedWorkerObservation> StopAsync(

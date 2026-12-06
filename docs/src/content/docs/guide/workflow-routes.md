@@ -100,7 +100,7 @@ var jobs = services.AddBifrost(Assurance.CompiledService, serializers).UseLocalE
 jobs.For(Assurance.Jobs.PreparePatchV1).Use<RepairWorker>();
 ```
 
-Implement `Strategos.Execution.IJobHandler<RepairRequest, Patch>` with `ValueTask<Patch> HandleAsync(RepairRequest request, JobAttemptContext context, CancellationToken cancellationToken)`. The existing scoped binding pipeline resolves the implementation for each attempt. Register the application's start policy and all declared local jobs when starting the host. In an isolated durable deployment, continue to bind the worker executable to the existing worker manifest, schema and activation digests.
+Implement `Strategos.Execution.IJobHandler<RepairRequest, Patch>` with `ValueTask<Patch> HandleAsync(RepairRequest request, JobAttemptContext context, CancellationToken cancellationToken)`. The existing scoped binding pipeline resolves the implementation for each attempt. Register the application's start policy and all declared local jobs when starting the host. For an isolated worker registered by `AddBifrostDurableWorker`, the same `jobs.For(handle).Use<TWorker>()` syntax binds the implementation inside the issued launch’s DI scope. The worker checks the pinned activation, executable, and schema readers before calling the handler.
 
 ## Migrate and verify
 
@@ -108,10 +108,12 @@ Implement `Strategos.Execution.IJobHandler<RepairRequest, Patch>` with `ValueTas
 2. Declare get-only properties and map outgoing edges in `Define`. Each required rejection route is explicit. Moving a property or renaming a C# member preserves its portable key.
 3. Compare `CompiledService.PortableJson`, `Digest`, the coordinator, dispatcher and worker `RoleArtifacts.Write(...)`, and role requirements. Keep the original activation and readers available while their runs drain.
 
-The runnable Assurance sample checks its property-authored review against the original fluent graph and checked-in JSON. From the repository root, run:
+The runnable Assurance sample checks the combined review and repair graph against fluent C# and checked-in JSON. It also verifies the original review-only definition. From the repository root, run:
 
 ```shell
 dotnet run -c Release --project samples/Bifrost.PrAssurance -- --check-definition
 ```
+
+With `STRATEGOS_ALLOCATION_TEST_CONN` set to a disposable PostgreSQL server, run the same command with `--verify` to exercise both repair gates and the bound worker.
 
 See the [route syntax reference](../../reference/workflow-routes/) for the complete supported grammar and the [two-workflow regression fixture](https://github.com/lvlup-sw/bifrost/tree/main/tests/Bifrost.Generators.Tests/Services/RouteFixtures) for the equivalent review and repair definitions.
