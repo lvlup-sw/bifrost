@@ -7,19 +7,76 @@ using Strategos.Services;
 using Strategos.Services.Compilation;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-int block = int.Parse(args[0]);
+int block = int.Parse(args[0], CultureInfo.InvariantCulture);
 string mode = args.Length > 2 ? args[2] : "deep";
-if (mode is not ("deep" or "shallow" or "matched" or "coordination" or "hot"))
-    throw new ArgumentException("Use deep, shallow, matched, coordination or hot.", nameof(args));
+if (mode is not ("deep" or "shallow" or "matched" or "coordination" or "hot" or "multitenant" or "saturation"))
+    throw new ArgumentException("Use deep, shallow, matched, coordination, hot, multitenant or saturation.", nameof(args));
 bool shallow = mode == "shallow";
 bool matched = mode == "matched";
 bool coordination = mode == "coordination";
+bool multitenant = mode == "multitenant";
+bool saturation = mode == "saturation";
 if (GCSettings.IsServerGC || GCSettings.LatencyMode == GCLatencyMode.NoGCRegion)
     throw new InvalidOperationException("Use normal workstation GC");
-int depth = shallow && args.Length == 4 ? int.Parse(args[3]) : 4;
+int rounds = int.Parse(Environment.GetEnvironmentVariable("BIFROST_BENCH_ROUNDS") ?? "7", CultureInfo.InvariantCulture);
+ArgumentOutOfRangeException.ThrowIfLessThan(rounds, 1);
+using var output = new StreamWriter(args[1]);
+if (multitenant)
+{
+    const int mtCount = 65_536;
+    output.WriteLine("block,round,workers,tenants,keys,policy,count,drain_ms,total_ms,submit_ms,submit_bytes,drain_bytes,completed_work_items,gc_pause_ms,gen0,gen1,gen2");
+    var mtCells = from workers in new[] { 4, 16 }
+                  from tenants in new[] { 1, 2, 8 }
+                  from policy in new[] { Policy.Relaxed, Policy.KeyedRelaxed }
+                  let keys = policy == Policy.KeyedRelaxed ? 8 : 0
+                  select (workers, tenants, policy, keys);
+    for (int round = 0; round < rounds; ++round)
+    {
+        var random = new Random(block * 1009 + round * 997);
+        foreach (var (workers, tenants, policy, keys) in mtCells.OrderBy(_ => random.Next()))
+        {
+            var r = await Trial.Run(mtCount, workers, keys, policy, (11 * block + round * 7) & 63, false, 0, true, tenants).ConfigureAwait(false);
+            output.WriteLine($"{block},{round},{workers},{tenants},{keys},{policy},{mtCount},{r.Drain:F6},{r.Total:F6},{r.Submit:F6},{r.SubmitBytes},{r.DrainBytes},{r.CompletedWorkItems},{r.Pause:F6},{r.Gen0},{r.Gen1},{r.Gen2}");
+        }
+
+        output.Flush();
+    }
+
+    return;
+}
+
+if (saturation)
+{
+    output.WriteLine("block,round,scenario,threads,ops,elapsed_ms,ops_per_sec,allocated_bytes,bytes_per_op,completed_work_items");
+    var scenarios = new[]
+    {
+        "reject-keyed-ref-1t",
+        "reject-keyed-struct-1t",
+        "reject-keyed-ref-16t",
+        "reject-keyed-struct-16t",
+        "reject-watermark-1t",
+        "wait-on-full-w8",
+        "wait-on-full-w32",
+        "wait-on-full-w64",
+    };
+    for (int round = 0; round < rounds; ++round)
+    {
+        var random = new Random(block * 1009 + round * 997);
+        foreach (var scenario in scenarios.OrderBy(_ => random.Next()))
+        {
+            var s = await SaturationTrial.Run(scenario).ConfigureAwait(false);
+            output.WriteLine($"{block},{round},{scenario},{s.Threads},{s.Ops},{s.ElapsedMs:F6},{s.OpsPerSec:F2},{s.AllocatedBytes},{s.BytesPerOp:F2},{s.CompletedWorkItems}");
+        }
+
+        output.Flush();
+    }
+
+    return;
+}
+
+int depth = shallow && args.Length == 4 ? int.Parse(args[3], CultureInfo.InvariantCulture) : 4;
 ArgumentOutOfRangeException.ThrowIfLessThan(depth, 4);
 int count = shallow ? checked(128 * depth) : matched ? 64 : 65_536;
-using var output = new StreamWriter(args[1]);
 output.WriteLine("block,round,workers,keys,policy,count,drain_ms,total_ms,entry_p95_ms,interactive_entry_p95_ms,submit_ms,join_setup_ms,submit_bytes,submit_gc_pause_ms,gen0,gen1,gen2,capacity,completion_p95_ms,drain_bytes,completed_work_items");
 var cells = from workers in new[] { 4, 16 }
             from policy in Enum.GetValues<Policy>()
@@ -28,8 +85,6 @@ var cells = from workers in new[] { 4, 16 }
             where mode != "hot" || (policy == Policy.KeyedRelaxed && keys == 1)
             where !coordination || (policy == Policy.Keyed && keys == 8)
             select (workers, policy, keys);
-int rounds = int.Parse(Environment.GetEnvironmentVariable("BIFROST_BENCH_ROUNDS") ?? "7", CultureInfo.InvariantCulture);
-ArgumentOutOfRangeException.ThrowIfLessThan(rounds, 1);
 for (int round = 0; round < rounds; ++round)
 {
     var random = new Random(block * 1009 + round * 997);
@@ -53,18 +108,23 @@ enum Policy
 }
 
 sealed record Work(int Id, string Key);
+readonly record struct StructWork(int Id, string Key);
 sealed record Timing(double Drain, double Total, double Entry, double InteractiveEntry, double Submit, double JoinSetup, long SubmitBytes, double Pause, int Gen0, int Gen1, int Gen2, double CompletionP95, long DrainBytes, long CompletedWorkItems);
+sealed record SaturationTiming(int Threads, int Ops, double ElapsedMs, double OpsPerSec, long AllocatedBytes, double BytesPerOp, long CompletedWorkItems);
 static class Trial
 {
-    public static async Task<Timing> Run(int count, int workers, int keys, Policy policy, int offset, bool shallow, int clients, bool coordination)
+    public static async Task<Timing> Run(int count, int workers, int keys, Policy policy, int offset, bool shallow, int clients, bool coordination, int tenants = 1)
     {
+        var tenantNames = tenants == 1 ? ["tenant"] : Enumerable.Range(0, tenants).Select(i => $"tenant-{i}").ToArray();
         var keyNames = Enumerable.Range(0, Math.Max(1, keys)).Select(i => $"key-{i}").ToArray();
         var input = new LocalDispatchRequest<Work>[count];
         var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
         for (int i = 0; i < count; i++)
         {
             var kind = (i % 7) switch { 0 => PoolWorkClass.Interactive, 1 => PoolWorkClass.Default, _ => PoolWorkClass.Batch };
-            input[i] = new("tenant", Guid.NewGuid(), new($"op-{i}"), deadline, new(i, keyNames[i % keyNames.Length]), kind);
+            string tenantName = tenantNames[i % tenantNames.Length];
+            string keyName = keyNames[(i / tenantNames.Length) % keyNames.Length];
+            input[i] = new(tenantName, Guid.NewGuid(), new($"op-{i}"), deadline, new(i, keyName), kind);
         }
 
         static string SelectKey(Work item) => item.Key;
@@ -167,5 +227,206 @@ static class Trial
 
             return client;
         }
+    }
+}
+
+static class SaturationTrial
+{
+    private const int RejectionOps = 100_000;
+
+    public static Task<SaturationTiming> Run(string scenario) => scenario switch
+    {
+        "reject-keyed-ref-1t" => MeasureRefRejection(threads: 1, watermark: false),
+        "reject-keyed-ref-16t" => MeasureRefRejection(threads: 16, watermark: false),
+        "reject-keyed-struct-1t" => MeasureStructRejection(threads: 1),
+        "reject-keyed-struct-16t" => MeasureStructRejection(threads: 16),
+        "reject-watermark-1t" => MeasureRefRejection(threads: 1, watermark: true),
+        "wait-on-full-w8" => MeasureWaitOnFull(waiters: 8),
+        "wait-on-full-w32" => MeasureWaitOnFull(waiters: 32),
+        "wait-on-full-w64" => MeasureWaitOnFull(waiters: 64),
+        _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
+    };
+
+    private static async Task<SaturationTiming> MeasureRefRejection(int threads, bool watermark)
+    {
+        const int cap = 16;
+        static string SelectKey(Work item) => item.Key;
+        var schema = new Schema<Work>("bench.item");
+        var job = new TypedJob<Work, int>(new("dispatch", 1), schema, new("bench.result"));
+        var pool = new PoolDefinition("work", PoolOrdering.TenantRotationRelaxedPriority, cap, 4, 1, cap,
+            FairnessKey: watermark ? null : new("item.key", [schema.Id], PlatformSchemas.FairnessKey));
+        var definition = new ServiceDefinition("saturation-ref", 1, [pool],
+            [new(job.Key, pool.Key, schema.Id, job.Result.Id, JobRecovery.Reconcile, null, null,
+                new("bench.worker", [schema.Id], job.Result.Id))], [], [], [], [], []);
+        var compiled = ServiceCompiler.Compile(definition).Service!;
+        var binding = new WorkerBindings(compiled.Worker, compiled.Digest)
+            .Bind(job, "bench.worker", static (_, item, _) => ValueTask.FromResult(item.Id)).Build();
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            [pool.Key] = new(cap, cap, 4, TimeSpan.FromMinutes(1))
+            {
+                FairnessKey = watermark ? null : new(cap, 4),
+                PriorityAdmission = watermark ? new(0.5, 0.75, 1.0) : null,
+            },
+        };
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null,
+            watermark ? [] : [LocalFairnessBinding.Create(pool.Key, "item.key", schema, SelectKey)]);
+        dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+        int preload = watermark ? cap / 2 : cap;
+        for (int i = 0; i < preload; ++i)
+        {
+            var a = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"fill-{i}"), deadline, new(i, "hot"), PoolWorkClass.Interactive));
+            if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Preload failed: {a.Outcome}");
+        }
+
+        var expected = watermark ? LocalAdmissionOutcome.WatermarkExceeded : LocalAdmissionOutcome.PoolFull;
+        var probe = new LocalDispatchRequest<Work>("tenant", Guid.NewGuid(), new("probe"), deadline, new(999, "hot"), PoolWorkClass.Batch);
+        try
+        {
+            return await ExecuteRejectionProbe(threads, () =>
+            {
+                if (dispatcher.TryDispatch(job, probe).Outcome != expected)
+                    throw new InvalidOperationException("Unexpected rejection outcome.");
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            await dispatcher.AbortAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<SaturationTiming> MeasureStructRejection(int threads)
+    {
+        const int cap = 16;
+        static string SelectKey(StructWork item) => item.Key;
+        var schema = new Schema<StructWork>("bench.struct");
+        var job = new TypedJob<StructWork, int>(new("dispatch", 1), schema, new("bench.result"));
+        var pool = new PoolDefinition("work", PoolOrdering.TenantRotationRelaxedPriority, cap, 4, 1, cap,
+            FairnessKey: new("item.key", [schema.Id], PlatformSchemas.FairnessKey));
+        var definition = new ServiceDefinition("saturation-struct", 1, [pool],
+            [new(job.Key, pool.Key, schema.Id, job.Result.Id, JobRecovery.Reconcile, null, null,
+                new("bench.worker", [schema.Id], job.Result.Id))], [], [], [], [], []);
+        var compiled = ServiceCompiler.Compile(definition).Service!;
+        var binding = new WorkerBindings(compiled.Worker, compiled.Digest)
+            .Bind(job, "bench.worker", static (_, item, _) => ValueTask.FromResult(item.Id)).Build();
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            [pool.Key] = new(cap, cap, 4, TimeSpan.FromMinutes(1))
+            {
+                FairnessKey = new(cap, 4),
+            },
+        };
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null,
+            [LocalFairnessBinding.Create(pool.Key, "item.key", schema, SelectKey)]);
+        dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+        for (int i = 0; i < cap; ++i)
+        {
+            var a = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"fill-{i}"), deadline, new(i, "hot"), PoolWorkClass.Interactive));
+            if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Preload failed: {a.Outcome}");
+        }
+
+        var probe = new LocalDispatchRequest<StructWork>("tenant", Guid.NewGuid(), new("probe"), deadline, new(999, "hot"), PoolWorkClass.Batch);
+        try
+        {
+            return await ExecuteRejectionProbe(threads, () =>
+            {
+                if (dispatcher.TryDispatch(job, probe).Outcome != LocalAdmissionOutcome.PoolFull)
+                    throw new InvalidOperationException("Unexpected struct rejection outcome.");
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            await dispatcher.AbortAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<SaturationTiming> ExecuteRejectionProbe(int threads, Action invoke)
+    {
+        if (threads == 1)
+        {
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            long workBefore = ThreadPool.CompletedWorkItemCount;
+            long start = Stopwatch.GetTimestamp();
+            for (int i = 0; i < RejectionOps; ++i) invoke();
+            double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            long alloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+            long workItems = ThreadPool.CompletedWorkItemCount - workBefore;
+            return new(1, RejectionOps, elapsedMs, RejectionOps / (elapsedMs / 1000.0), alloc, (double)alloc / RejectionOps, workItems);
+        }
+
+        int perThread = RejectionOps / threads;
+        int totalOps = perThread * threads;
+        using var ready = new CountdownEvent(threads);
+        using var go = new ManualResetEventSlim();
+        var workers = Enumerable.Range(0, threads).Select(_ => Task.Factory.StartNew(() =>
+        {
+            ready.Signal();
+            go.Wait();
+            long threadAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < perThread; ++i) invoke();
+            return GC.GetAllocatedBytesForCurrentThread() - threadAllocBefore;
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        ready.Wait();
+        long mtWorkBefore = ThreadPool.CompletedWorkItemCount;
+        long mtStart = Stopwatch.GetTimestamp();
+        go.Set();
+        var threadAllocs = await Task.WhenAll(workers).ConfigureAwait(false);
+        double mtElapsedMs = Stopwatch.GetElapsedTime(mtStart).TotalMilliseconds;
+        long totalAlloc = threadAllocs.Sum();
+        long mtWorkItems = ThreadPool.CompletedWorkItemCount - mtWorkBefore;
+        return new(threads, totalOps, mtElapsedMs, totalOps / (mtElapsedMs / 1000.0), totalAlloc, (double)totalAlloc / totalOps, mtWorkItems);
+    }
+
+    private static async Task<SaturationTiming> MeasureWaitOnFull(int waiters)
+    {
+        var schema = new Schema<int>("bench.int");
+        var job = new TypedJob<int, int>(new("dispatch", 1), schema, new("bench.result"));
+        var pool = new PoolDefinition("work", PoolOrdering.FirstInFirstOut, waiters, 4, 1, waiters);
+        var definition = new ServiceDefinition("wait-on-full", 1, [pool],
+            [new(job.Key, pool.Key, schema.Id, job.Result.Id, JobRecovery.Reconcile, null, null,
+                new("bench.worker", [schema.Id], job.Result.Id))], [], [], [], [], []);
+        var compiled = ServiceCompiler.Compile(definition).Service!;
+        var binding = new WorkerBindings(compiled.Worker, compiled.Digest)
+            .Bind(job, "bench.worker", static (_, id, _) => ValueTask.FromResult(id + 1)).Build();
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            [pool.Key] = new(waiters, waiters, 4, TimeSpan.Zero),
+        };
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null, []);
+        dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+        var initialTickets = new Task<int>[waiters];
+        for (int i = 0; i < waiters; ++i)
+        {
+            var a = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"init-{i}"), deadline, i));
+            if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException("Initial fill failed.");
+            initialTickets[i] = a.Ticket!.Completion;
+        }
+
+        var waiterRequests = Enumerable.Range(0, waiters)
+            .Select(i => new LocalDispatchRequest<int>("tenant", Guid.NewGuid(), new($"wait-{i}"), deadline, waiters + i))
+            .ToArray();
+        using var waiterCts = new CancellationTokenSource();
+        long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
+        long workBefore = ThreadPool.CompletedWorkItemCount;
+        long start = Stopwatch.GetTimestamp();
+        var waitingTasks = new Task<LocalAdmission<int>>[waiters];
+        for (int i = 0; i < waiters; ++i)
+        {
+            waitingTasks[i] = dispatcher.DispatchAsync(job, waiterRequests[i], waiterCts.Token).AsTask();
+        }
+
+        dispatcher.SetPoolConcurrencyTarget(pool.Key, 4);
+        var admissions = await Task.WhenAll(waitingTasks).ConfigureAwait(false);
+#pragma warning disable VSTHRD003
+        await Task.WhenAll(initialTickets).ConfigureAwait(false);
+        await Task.WhenAll(admissions.Select(a => a.Ticket!.Completion)).ConfigureAwait(false);
+#pragma warning restore VSTHRD003
+        double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        long alloc = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;
+        long workItems = ThreadPool.CompletedWorkItemCount - workBefore;
+        return new(waiters, waiters, elapsedMs, waiters / (elapsedMs / 1000.0), alloc, (double)alloc / waiters, workItems);
     }
 }
