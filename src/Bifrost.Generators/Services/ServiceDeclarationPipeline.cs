@@ -8,6 +8,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
 using Strategos.Generators.Helpers;
+using Strategos.Generators.Models;
 using Strategos.Generators.ServiceModel;
 using Strategos.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis;
@@ -26,92 +27,199 @@ internal static partial class ServiceDeclarationPipeline
         var declarations = context.SyntaxProvider.ForAttributeWithMetadataName(
             "Strategos.Services.ServiceAttribute",
             static (node, _) => node is ClassDeclarationSyntax,
-            static (candidate, _) => (INamedTypeSymbol)candidate.TargetSymbol);
+            static (candidate, _) => new ServiceCatalogCandidate(
+                EquatableLocation.FromLocation(candidate.TargetNode.GetLocation(), candidate.SemanticModel.Compilation)));
 
-        var inputs = context.CompilationProvider.Combine(declarations.Collect());
-        var configuration = context.AnalyzerConfigOptionsProvider.Combine(context.AdditionalTextsProvider.Collect());
-        context.RegisterSourceOutput(inputs.Combine(configuration), static (output, data) =>
-            Generate(output, data.Left.Left, data.Left.Right, data.Right.Left, data.Right.Right));
+        var globalOptions = context.AnalyzerConfigOptionsProvider.Select(static (provider, _) =>
+        {
+            provider.GlobalOptions.TryGetValue("build_property.StrategosServiceRole", out var roleName);
+            provider.GlobalOptions.TryGetValue("build_property.StrategosServiceSchemaVersion", out var schema);
+            return new ServiceGlobalOptions(roleName, schema);
+        });
+
+        var serviceFiles = context.AdditionalTextsProvider
+            .Combine(context.AnalyzerConfigOptionsProvider)
+            .Select(static (pair, ct) => ReadServiceFile(pair.Left, pair.Right, ct))
+            .Where(static file => file is not null)
+            .Select(static (file, _) => file!);
+
+        var pipelineOutputs = declarations.Collect()
+            .Combine(serviceFiles.Collect())
+            .Combine(globalOptions)
+            .Combine(context.CompilationProvider)
+            .Select(static (data, ct) => BuildOutput(
+                data.Right,
+                data.Left.Left.Left,
+                data.Left.Left.Right,
+                data.Left.Right,
+                ct));
+
+        var emittedSources = pipelineOutputs.Select(static (result, _) => result.Sources);
+        context.RegisterSourceOutput(emittedSources, static (output, sources) =>
+        {
+            foreach (var (hintName, source) in sources.AsImmutableArray())
+            {
+                GeneratedCodeStamper.AddStampedSource(output, hintName, source);
+            }
+        });
+
+        var activeDiagnostics = pipelineOutputs
+            .Select(static (result, _) => result.Diagnostics)
+            .Combine(context.CompilationProvider)
+            .Select(static (pair, _) => pair.Left.IsEmpty
+                ? default
+                : new ActiveDiagnosticsPayload(pair.Left, pair.Right));
+
+        context.RegisterSourceOutput(activeDiagnostics, static (output, payload) =>
+        {
+            foreach (var diagnostic in payload.Diagnostics.AsImmutableArray())
+            {
+                output.ReportDiagnostic(diagnostic.ToDiagnostic(payload.Compilation));
+            }
+        });
     }
 
-    private static void Generate(
-        SourceProductionContext output,
-        Compilation compilation,
-        ImmutableArray<INamedTypeSymbol> declarations,
-        AnalyzerConfigOptionsProvider options,
-        ImmutableArray<AdditionalText> additionalFiles)
+    private static ServiceAdditionalFile? ReadServiceFile(
+        AdditionalText file,
+        AnalyzerConfigOptionsProvider optionsProvider,
+        CancellationToken ct)
     {
-        var role = RequestedRole(options.GlobalOptions);
-        if (role is null && options.GlobalOptions.TryGetValue("build_property.StrategosServiceRole", out var roleName) && !string.IsNullOrWhiteSpace(roleName))
+        optionsProvider.GetOptions(file).TryGetValue("build_metadata.AdditionalFiles.StrategosServiceModuleVersion", out var moduleVersion);
+        var hasModuleVersion = !string.IsNullOrWhiteSpace(moduleVersion);
+        var isRootService = IsRootService(file.Path);
+        if (!hasModuleVersion && !isRootService)
         {
-            Report(output, Location.None, new("BF102", "role", "Use Coordinator, Dispatcher, or Worker as StrategosServiceRole."));
-            return;
+            return null;
         }
 
-        if (options.GlobalOptions.TryGetValue("build_property.StrategosServiceSchemaVersion", out var schema) &&
-            !string.IsNullOrWhiteSpace(schema) && schema is not ("1" or "2"))
+        var content = file.GetText(ct)?.ToString();
+        return new ServiceAdditionalFile(file.Path, content, hasModuleVersion ? moduleVersion : null);
+    }
+
+    private static ServicePipelineOutput BuildOutput(
+        Compilation compilation,
+        ImmutableArray<ServiceCatalogCandidate> declarations,
+        ImmutableArray<ServiceAdditionalFile> additionalFiles,
+        ServiceGlobalOptions options,
+        CancellationToken ct)
+    {
+        var role = RequestedRole(options.RoleOption);
+        if (role is null && !string.IsNullOrWhiteSpace(options.RoleOption))
         {
-            Report(output, Location.None, new("BF102", "role", "Unsupported StrategosServiceSchemaVersion."));
-            return;
+            return new ServicePipelineOutput(
+                EquatableArray<(string HintName, string Source)>.Empty,
+                EquatableDiagnostic.FromDiagnostics(
+                    [CreateDiagnostic(Location.None, new("BF102", "role", "Use Coordinator, Dispatcher, or Worker as StrategosServiceRole."))],
+                    compilation));
         }
 
-        var modules = ReadModules(output, options, additionalFiles);
-        var includesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Strategos.Services.Routes.IncludesWorkflowAttribute");
+        var schema = options.SchemaOption;
+        if (!string.IsNullOrWhiteSpace(schema) && schema is not ("1" or "2"))
+        {
+            return new ServicePipelineOutput(
+                EquatableArray<(string HintName, string Source)>.Empty,
+                EquatableDiagnostic.FromDiagnostics(
+                    [CreateDiagnostic(Location.None, new("BF102", "role", "Unsupported StrategosServiceSchemaVersion."))],
+                    compilation));
+        }
+
+        if (declarations.IsEmpty && additionalFiles.IsEmpty)
+        {
+            return ServicePipelineOutput.Empty;
+        }
+
+        var diagnostics = new List<Diagnostic>();
+        var sources = new List<(string HintName, string Source)>();
+        var modules = ReadModules(diagnostics, additionalFiles, ct);
         var declaredKeys = new HashSet<string>(StringComparer.Ordinal);
         var emitted = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        foreach (var catalog in declarations)
-        {
-            var location = catalog.Locations.FirstOrDefault() ?? Location.None;
-            var includes = catalog.GetAttributes().Where(attribute => AuthoringSymbols.Is(attribute.AttributeClass, includesAttribute)).ToArray();
-            var service = CompileRoutes(output, compilation, catalog, includes, modules, out var handleTypes, out var offsets, out var reviews);
 
-            if (service is not null && EmitCompiled(output, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0) &&
-                compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null)
+        if (!declarations.IsEmpty)
+        {
+            var includesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Strategos.Services.Routes.IncludesWorkflowAttribute");
+            var hasJobHandleType = compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null;
+            Dictionary<SyntaxTree, SemanticModel>? semanticModels = null;
+            foreach (var candidate in declarations)
             {
-                EmitTypedHandles(output, catalog, service, handleTypes, offsets, reviews);
+                ct.ThrowIfCancellationRequested();
+                var resolvedLocation = candidate.Location.ToLocation(compilation);
+                if (resolvedLocation.SourceTree is not { } candidateTree)
+                {
+                    continue;
+                }
+
+                semanticModels ??= new Dictionary<SyntaxTree, SemanticModel>();
+                if (!semanticModels.TryGetValue(candidateTree, out var semanticModel))
+                {
+                    semanticModel = compilation.GetSemanticModel(candidateTree);
+                    semanticModels.Add(candidateTree, semanticModel);
+                }
+
+                var node = candidateTree.GetRoot(ct).FindNode(candidate.Location.SourceSpan, getInnermostNodeForTie: true);
+                if (semanticModel.GetDeclaredSymbol(node, ct) is not INamedTypeSymbol catalog)
+                {
+                    continue;
+                }
+
+                var location = catalog.Locations.FirstOrDefault() ?? Location.None;
+                var includes = catalog.GetAttributes().Where(attribute => AuthoringSymbols.Is(attribute.AttributeClass, includesAttribute)).ToArray();
+                var service = CompileRoutes(diagnostics, compilation, catalog, includes, modules, ct, out var handleTypes, out var offsets, out var reviews);
+
+                if (service is not null && EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0) &&
+                    hasJobHandleType)
+                {
+                    EmitTypedHandles(sources, catalog, service, handleTypes, offsets, reviews);
+                }
             }
         }
 
-        foreach (var file in additionalFiles.Where(IsRootService).OrderBy(file => file.Path, StringComparer.Ordinal))
+        foreach (var file in additionalFiles.Where(static f => f.ModuleVersion is null && IsRootService(f.Path)).OrderBy(static file => file.Path, StringComparer.Ordinal))
         {
-            if (options.GetOptions(file).TryGetValue("build_metadata.AdditionalFiles.StrategosServiceModuleVersion", out var version)
-                && !string.IsNullOrWhiteSpace(version))
-            {
-                continue;
-            }
-
-            var content = file.GetText(output.CancellationToken);
+            ct.ThrowIfCancellationRequested();
+            var content = file.Text is null ? null : SourceText.From(file.Text, Encoding.UTF8);
             var location = FileLocation(file.Path, content, null);
-            if (content is null)
+            if (file.Text is null || content is null)
             {
-                Report(output, location, new("BF001", "$", "The service declaration is unreadable."));
+                Report(diagnostics, location, new("BF001", "$", "The service declaration is unreadable."));
                 continue;
             }
 
-            var result = ServiceCompiler.CompileJson(content.ToString(), modules);
+            var result = ServiceCompiler.CompileJson(file.Text, modules);
             foreach (var diagnostic in result.Diagnostics)
             {
-                Report(output, FileLocation(file.Path, content, diagnostic.Source), diagnostic);
+                Report(diagnostics, FileLocation(file.Path, content, diagnostic.Source), diagnostic);
             }
 
             if (result.Service is { } service)
             {
-                EmitCompiled(output, emitted, declaredKeys, service, role, schema, location);
+                EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location);
             }
         }
 
         if (emitted.Count > 0)
         {
-            GeneratedCodeStamper.AddStampedSource(output, "StrategosServiceCatalog.g.cs", EmitCatalog(emitted, role));
+            sources.Add(("StrategosServiceCatalog.g.cs", EmitCatalog(emitted, role)));
         }
+
+        return sources.Count == 0 && diagnostics.Count == 0
+            ? ServicePipelineOutput.Empty
+            : new ServicePipelineOutput(
+                EquatableArray<(string HintName, string Source)>.FromList(sources),
+                EquatableDiagnostic.FromDiagnostics(diagnostics, compilation));
     }
 
-    private static CompiledService? CompileRoutes(SourceProductionContext output, Compilation compilation, INamedTypeSymbol catalog, AttributeData[] includes,
+    private static CompiledService? CompileRoutes(
+        List<Diagnostic> diagnostics,
+        Compilation compilation,
+        INamedTypeSymbol catalog,
+        AttributeData[] includes,
         IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules,
+        CancellationToken ct,
         out Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> handleTypes,
-        out Dictionary<(string Key, long Generation), TimeSpan> offsets, out IReadOnlyList<ApprovalReviewContract> reviews)
+        out Dictionary<(string Key, long Generation), TimeSpan> offsets,
+        out IReadOnlyList<ApprovalReviewContract> reviews)
     {
-        var binder = new DeclarationInterpreter(compilation, null, output.CancellationToken);
+        var binder = new DeclarationInterpreter(compilation, null, ct);
         handleTypes = binder.HandleTypes;
         reviews = binder.ApprovalReviews;
         offsets = binder.InstallationOffsets;
@@ -121,28 +229,29 @@ internal static partial class ServiceDeclarationPipeline
             var result = binder.CompileRoutes(catalog, includes, modules);
             foreach (var diagnostic in result.Diagnostics)
             {
-                Report(output, binder.Locate(diagnostic.Path) ?? location, diagnostic);
+                Report(diagnostics, binder.Locate(diagnostic.Path) ?? location, diagnostic);
             }
 
             return result.Service;
         }
         catch (DeclarationException error)
         {
-            Report(output, error.Location ?? location, error.Diagnostic);
+            Report(diagnostics, error.Location ?? location, error.Diagnostic);
         }
         catch (Exception error) when (error is ArgumentException or OverflowException)
         {
-            Report(output, binder.LastInvocation ?? location, new("BF103", catalog.Name, error.Message));
+            Report(diagnostics, binder.LastInvocation ?? location, new("BF103", catalog.Name, error.Message));
         }
 
         return null;
     }
 
-    private static bool IsRootService(AdditionalText text) =>
-        text.Path.EndsWith(".service.json", StringComparison.OrdinalIgnoreCase);
+    private static bool IsRootService(string path) =>
+        path.EndsWith(".service.json", StringComparison.OrdinalIgnoreCase);
 
     private static bool EmitCompiled(
-        SourceProductionContext output,
+        List<(string HintName, string Source)> sources,
+        List<Diagnostic> diagnostics,
         SortedDictionary<string, string> emitted,
         HashSet<string> declaredKeys,
         CompiledService service,
@@ -154,14 +263,14 @@ internal static partial class ServiceDeclarationPipeline
         int required = role == ServiceRole.Coordinator ? service.Coordinator.Header.RoleSchemaVersion : 1;
         if (role.HasValue && !string.IsNullOrWhiteSpace(schema) && schema != required.ToString(CultureInfo.InvariantCulture))
         {
-            Report(output, location, new("BF102", "role", $"This role requires StrategosServiceSchemaVersion {required}."));
+            Report(diagnostics, location, new("BF102", "role", $"This role requires StrategosServiceSchemaVersion {required}."));
             return false;
         }
 
         var serviceKey = service.Graph.ServiceKey;
         if (!declaredKeys.Add(serviceKey))
         {
-            Report(output, location, new("BF101", serviceKey, "Declare the service key only once in this assembly."));
+            Report(diagnostics, location, new("BF101", serviceKey, "Declare the service key only once in this assembly."));
             return false;
         }
 
@@ -172,7 +281,7 @@ internal static partial class ServiceDeclarationPipeline
 
         var identifier = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(serviceKey));
         emitted.Add(serviceKey, identifier);
-        GeneratedCodeStamper.AddStampedSource(output, $"StrategosService_{identifier}.g.cs", Emit(identifier, service, role));
+        sources.Add(($"StrategosService_{identifier}.g.cs", Emit(identifier, service, role)));
         return true;
     }
 
@@ -192,27 +301,24 @@ internal static partial class ServiceDeclarationPipeline
     }
 
     private static Dictionary<VersionedKey, ServiceDefinition> ReadModules(
-        SourceProductionContext output, AnalyzerConfigOptionsProvider options, ImmutableArray<AdditionalText> files)
+        List<Diagnostic> diagnostics,
+        ImmutableArray<ServiceAdditionalFile> files,
+        CancellationToken ct)
     {
         var modules = new Dictionary<VersionedKey, ServiceDefinition>();
-        foreach (var file in files.OrderBy(file => file.Path, StringComparer.Ordinal))
+        foreach (var file in files.Where(static f => f.ModuleVersion is not null).OrderBy(static file => file.Path, StringComparer.Ordinal))
         {
-            if (!options.GetOptions(file).TryGetValue("build_metadata.AdditionalFiles.StrategosServiceModuleVersion", out var version) ||
-                string.IsNullOrWhiteSpace(version))
+            ct.ThrowIfCancellationRequested();
+            if (!int.TryParse(file.ModuleVersion, NumberStyles.None, CultureInfo.InvariantCulture, out var moduleVersion) || moduleVersion < 1 ||
+                file.Text is not { } content)
             {
+                Report(diagnostics, Location.None, new("BF110", Path.GetFileName(file.Path), "A readable portable module and positive version are required."));
                 continue;
             }
 
-            if (!int.TryParse(version, NumberStyles.None, CultureInfo.InvariantCulture, out var moduleVersion) || moduleVersion < 1 ||
-                file.GetText(output.CancellationToken) is not { } content)
+            if (ServiceCompiler.ReadPortableJson(content, out var diagnostic) is not { ServiceKey: { } name } graph)
             {
-                Report(output, Location.None, new("BF110", Path.GetFileName(file.Path), "A readable portable module and positive version are required."));
-                continue;
-            }
-
-            if (ServiceCompiler.ReadPortableJson(content.ToString(), out var diagnostic) is not { ServiceKey: { } name } graph)
-            {
-                Report(output, Location.None, new("BF110", Path.GetFileName(file.Path), diagnostic?.Message ?? "The module requires a service key."));
+                Report(diagnostics, Location.None, new("BF110", Path.GetFileName(file.Path), diagnostic?.Message ?? "The module requires a service key."));
                 continue;
             }
 
@@ -221,7 +327,7 @@ internal static partial class ServiceDeclarationPipeline
                 var key = new VersionedKey(name, moduleVersion);
                 if (modules.ContainsKey(key))
                 {
-                    Report(output, Location.None, new("BF101", Path.GetFileName(file.Path), "The supplied module key and version are duplicated."));
+                    Report(diagnostics, Location.None, new("BF101", Path.GetFileName(file.Path), "The supplied module key and version are duplicated."));
                 }
                 else
                 {
@@ -230,15 +336,15 @@ internal static partial class ServiceDeclarationPipeline
             }
             catch (ArgumentException)
             {
-                Report(output, Location.None, new("BF110", Path.GetFileName(file.Path), "The module has an invalid portable key."));
+                Report(diagnostics, Location.None, new("BF110", Path.GetFileName(file.Path), "The module has an invalid portable key."));
             }
         }
 
         return modules;
     }
 
-    private static ServiceRole? RequestedRole(AnalyzerConfigOptions options) =>
-        options.TryGetValue("build_property.StrategosServiceRole", out var role) &&
+    private static ServiceRole? RequestedRole(string? role) =>
+        role is not null &&
         Enum.TryParse<ServiceRole>(role, ignoreCase: true, out var parsed) &&
         string.Equals(parsed.ToString(), role, StringComparison.OrdinalIgnoreCase) ? parsed : null;
 
@@ -310,9 +416,27 @@ internal static partial class ServiceDeclarationPipeline
 
     private static string Quoted(string value) => SymbolDisplay.FormatLiteral(value, quote: true);
 
-    private static void Report(SourceProductionContext output, Location location, CompilerDiagnostic diagnostic)
+    private static Diagnostic CreateDiagnostic(Location location, CompilerDiagnostic diagnostic)
     {
         var descriptor = new DiagnosticDescriptor(diagnostic.Code, "Strategos service declaration", "{0} ({1})", "Strategos", DiagnosticSeverity.Error, true);
-        output.ReportDiagnostic(Diagnostic.Create(descriptor, location, diagnostic.Message, diagnostic.Path));
+        return Diagnostic.Create(descriptor, location, diagnostic.Message, diagnostic.Path);
+    }
+
+    private static void Report(List<Diagnostic> diagnostics, Location location, CompilerDiagnostic diagnostic) =>
+        diagnostics.Add(CreateDiagnostic(location, diagnostic));
+
+    private readonly record struct ServiceCatalogCandidate(EquatableLocation Location);
+
+    private readonly record struct ServiceGlobalOptions(string? RoleOption, string? SchemaOption);
+
+    private sealed record ServiceAdditionalFile(string Path, string? Text, string? ModuleVersion);
+
+    private sealed record ServicePipelineOutput(
+        EquatableArray<(string HintName, string Source)> Sources,
+        EquatableArray<EquatableDiagnostic> Diagnostics)
+    {
+        public static ServicePipelineOutput Empty { get; } = new(
+            EquatableArray<(string HintName, string Source)>.Empty,
+            EquatableArray<EquatableDiagnostic>.Empty);
     }
 }

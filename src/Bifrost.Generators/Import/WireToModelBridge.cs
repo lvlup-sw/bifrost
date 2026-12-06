@@ -492,16 +492,271 @@ internal static class WireToModelBridge
     /// </summary>
     internal static string CreateWireStepFingerprint(StepDefinition step)
     {
-        var fingerprint = new StringBuilder();
-        AppendWireValue(fingerprint, step);
+        var fingerprint = new StringBuilder(128);
+        AppendStepDto(fingerprint, step);
         return fingerprint.ToString();
     }
 
-    /// <summary>
-    /// Recursively fingerprints the closed wire-DTO value graph. Enumerating public properties
-    /// mechanically prevents a newly added DTO field from being silently omitted here when the
-    /// schema-conformance gate updates the DTO.
-    /// </summary>
+    private static void AppendStepDto(StringBuilder fingerprint, StepDefinition? step)
+    {
+        if (step is null)
+        {
+            fingerprint.Append("N;");
+            return;
+        }
+
+        switch (step)
+        {
+            case SkillStep skill:
+                fingerprint.Append("OSkill;");
+                AppendStepBaseFields(fingerprint, skill);
+                AppendNullableString(fingerprint, skill.StepType);
+                return;
+            case HandlerStep handler:
+                fingerprint.Append("OHandler;");
+                AppendStepBaseFields(fingerprint, handler);
+                AppendNullableString(fingerprint, handler.StepType);
+                return;
+            case GateStep gate:
+                fingerprint.Append("OGate;");
+                AppendStepBaseFields(fingerprint, gate);
+                AppendNullableString(fingerprint, gate.GateId);
+                AppendNullableString(fingerprint, gate.StepType);
+                return;
+            case DelegateStep del:
+                fingerprint.Append("ODelegate;");
+                AppendStepBaseFields(fingerprint, del);
+                fingerprint.Append(del.Lambda ? "B1;" : "B0;");
+                return;
+            case ApprovalStep approval:
+                fingerprint.Append("OApproval;");
+                AppendStepBaseFields(fingerprint, approval);
+                AppendNullableString(fingerprint, approval.ApproverType);
+                return;
+            default:
+                AppendWireDtoFallback(fingerprint, step);
+                return;
+        }
+    }
+
+    private static void AppendStepBaseFields(StringBuilder fingerprint, StepDefinition step)
+    {
+        AppendNullableString(fingerprint, step.Kind);
+        AppendNullableString(fingerprint, step.StepId);
+        AppendNullableString(fingerprint, step.StepName);
+        AppendNullableString(fingerprint, step.InstanceName);
+        fingerprint.Append(step.IsTerminal ? "B1;" : "B0;");
+        AppendNullableString(fingerprint, step.Runtime);
+        AppendActionReference(fingerprint, step.Action);
+        AppendActionGuarantee(fingerprint, step.Completion);
+        AppendAuthorityRequirement(fingerprint, step.Authority);
+        AppendTypedContractRef(fingerprint, step.Inputs);
+        AppendTypedContractRef(fingerprint, step.Outputs);
+        AppendStepConfiguration(fingerprint, step.Configuration);
+    }
+
+    private static void AppendActionReference(StringBuilder fingerprint, ActionReferenceV1? action)
+    {
+        if (action is null)
+        {
+            fingerprint.Append("N;");
+            return;
+        }
+
+        fingerprint.Append("OActionRef;");
+        AppendNullableString(fingerprint, action.DomainName);
+        AppendNullableString(fingerprint, action.ObjectTypeName);
+        AppendNullableString(fingerprint, action.ActionName);
+    }
+
+    private static void AppendActionGuarantee(StringBuilder fingerprint, ActionGuaranteeV1? guarantee)
+    {
+        if (guarantee is null)
+        {
+            fingerprint.Append("N;");
+            return;
+        }
+
+        fingerprint.Append("OGuarantee;");
+        AppendWireValue(fingerprint, guarantee.Predicate);
+        AppendNullableString(fingerprint, guarantee.Expression);
+        AppendNullableString(fingerprint, guarantee.Description);
+    }
+
+    private static void AppendAuthorityRequirement(StringBuilder fingerprint, AuthorityRequirementV1? authority)
+    {
+        if (authority is null)
+        {
+            fingerprint.Append("N;");
+            return;
+        }
+
+        fingerprint.Append("OAuthority;");
+        if (authority.Coordinates is null)
+        {
+            fingerprint.Append("N;");
+        }
+        else
+        {
+            fingerprint.Append('L').Append(authority.Coordinates.Count.ToString(CultureInfo.InvariantCulture)).Append(';');
+            for (var i = 0; i < authority.Coordinates.Count; i++)
+            {
+                var coord = authority.Coordinates[i];
+                if (coord is null)
+                {
+                    fingerprint.Append("N;");
+                }
+                else
+                {
+                    fingerprint.Append("OCoord;");
+                    AppendNullableString(fingerprint, coord.Axis);
+                    AppendNullableString(fingerprint, coord.Level);
+                }
+            }
+        }
+
+        if (authority.SourceAuthorities is null)
+        {
+            fingerprint.Append("N;");
+        }
+        else
+        {
+            fingerprint.Append('L').Append(authority.SourceAuthorities.Count.ToString(CultureInfo.InvariantCulture)).Append(';');
+            for (var i = 0; i < authority.SourceAuthorities.Count; i++)
+            {
+                AppendNullableString(fingerprint, authority.SourceAuthorities[i]);
+            }
+        }
+    }
+
+    private static void AppendTypedContractRef(StringBuilder fingerprint, TypedContractRefV1? contractRef)
+    {
+        if (contractRef is null)
+        {
+            fingerprint.Append("N;");
+            return;
+        }
+
+        fingerprint.Append("ORef;");
+        AppendNullableString(fingerprint, contractRef.SchemaId);
+    }
+
+    private static void AppendStepConfiguration(StringBuilder fingerprint, StepConfigurationDefinition? config)
+    {
+        if (config is null)
+        {
+            fingerprint.Append("N;");
+            return;
+        }
+
+        fingerprint.Append("OConfig;");
+        AppendNullableDouble(fingerprint, config.ConfidenceThreshold);
+        if (config.OnLowConfidence is null)
+        {
+            fingerprint.Append("N;");
+        }
+        else
+        {
+            var low = config.OnLowConfidence;
+            fingerprint.Append("OLowConf;");
+            AppendNullableString(fingerprint, low.HandlerId);
+            if (low.HandlerSteps is null)
+            {
+                fingerprint.Append("N;");
+            }
+            else
+            {
+                fingerprint.Append('L').Append(low.HandlerSteps.Count.ToString(CultureInfo.InvariantCulture)).Append(';');
+                for (var i = 0; i < low.HandlerSteps.Count; i++)
+                {
+                    AppendStepDto(fingerprint, low.HandlerSteps[i]);
+                }
+            }
+
+            fingerprint.Append(low.IsTerminal ? "B1;" : "B0;");
+            AppendNullableString(fingerprint, low.RejoinStepId);
+        }
+
+        if (config.Compensation is null)
+        {
+            fingerprint.Append("N;");
+        }
+        else
+        {
+            var comp = config.Compensation;
+            fingerprint.Append("OComp;");
+            AppendNullableString(fingerprint, comp.CompensationStepType);
+            AppendActionReference(fingerprint, comp.InverseAction);
+            AppendNullableBool(fingerprint, comp.RequiredOnFailure);
+            AppendNullableString(fingerprint, comp.Timeout);
+        }
+
+        if (config.Retry is null)
+        {
+            fingerprint.Append("N;");
+        }
+        else
+        {
+            var retry = config.Retry;
+            fingerprint.Append("ORetry;");
+            fingerprint.Append('I').Append(retry.MaxAttempts.ToString(CultureInfo.InvariantCulture)).Append(';');
+            AppendNullableString(fingerprint, retry.InitialDelay);
+            AppendNullableDouble(fingerprint, retry.BackoffMultiplier);
+            AppendNullableString(fingerprint, retry.MaxDelay);
+            AppendNullableBool(fingerprint, retry.UseJitter);
+        }
+
+        AppendNullableString(fingerprint, config.Timeout);
+
+        if (config.Validation is null)
+        {
+            fingerprint.Append("N;");
+        }
+        else
+        {
+            var val = config.Validation;
+            fingerprint.Append("OVal;");
+            AppendNullableString(fingerprint, val.PredicateExpression);
+            AppendNullableString(fingerprint, val.ErrorMessage);
+        }
+    }
+
+    private static void AppendNullableString(StringBuilder fingerprint, string? value)
+    {
+        if (value is null)
+        {
+            fingerprint.Append("N;");
+            return;
+        }
+
+        fingerprint.Append('S');
+        AppendFingerprintText(fingerprint, value);
+    }
+
+    private static void AppendNullableBool(StringBuilder fingerprint, bool? value)
+    {
+        if (!value.HasValue)
+        {
+            fingerprint.Append("N;");
+            return;
+        }
+
+        fingerprint.Append(value.GetValueOrDefault() ? "B1;" : "B0;");
+    }
+
+    private static void AppendNullableDouble(StringBuilder fingerprint, double? value)
+    {
+        if (!value.HasValue)
+        {
+            fingerprint.Append("N;");
+            return;
+        }
+
+        fingerprint.Append('D')
+            .Append(BitConverter.DoubleToInt64Bits(value.GetValueOrDefault()).ToString("X16", CultureInfo.InvariantCulture))
+            .Append(';');
+    }
+
     private static void AppendWireValue(StringBuilder fingerprint, object? value)
     {
         if (value is null)
@@ -529,8 +784,11 @@ internal static class WireToModelBridge
                 fingerprint.Append(BitConverter.DoubleToInt64Bits(number).ToString("X16", CultureInfo.InvariantCulture));
                 fingerprint.Append(';');
                 return;
+            case StepDefinition step:
+                AppendStepDto(fingerprint, step);
+                return;
             case IWireContractDto dto:
-                AppendWireDto(fingerprint, dto);
+                AppendWireDtoFallback(fingerprint, dto);
                 return;
             case IEnumerable sequence:
                 AppendWireSequence(fingerprint, sequence);
@@ -541,7 +799,7 @@ internal static class WireToModelBridge
         }
     }
 
-    private static void AppendWireDto(StringBuilder fingerprint, IWireContractDto dto)
+    private static void AppendWireDtoFallback(StringBuilder fingerprint, IWireContractDto dto)
     {
         var dtoType = dto.GetType();
         fingerprint.Append('O');
@@ -563,14 +821,16 @@ internal static class WireToModelBridge
 
     private static void AppendWireSequence(StringBuilder fingerprint, IEnumerable sequence)
     {
-        var items = sequence.Cast<object?>().ToList();
+        var count = 0;
+        var countPos = fingerprint.Length;
         fingerprint.Append('L');
-        fingerprint.Append(items.Count.ToString(CultureInfo.InvariantCulture));
-        fingerprint.Append(';');
-        foreach (var item in items)
+        foreach (var item in sequence)
         {
+            count++;
             AppendWireValue(fingerprint, item);
         }
+
+        fingerprint.Insert(countPos + 1, count.ToString(CultureInfo.InvariantCulture) + ";");
     }
 
     private static void AppendFingerprintText(StringBuilder fingerprint, string value)

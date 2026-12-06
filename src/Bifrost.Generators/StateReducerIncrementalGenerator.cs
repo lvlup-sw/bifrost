@@ -40,18 +40,33 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
                 predicate: static (node, _) => IsValidTargetNode(node),
                 transform: static (ctx, ct) => TransformToResult(ctx, ct));
 
-        context.RegisterSourceOutput(stateDeclarations, static (spc, result) =>
-        {
-            foreach (var diagnostic in result.Diagnostics)
-            {
-                spc.ReportDiagnostic(diagnostic);
-            }
+        var stateModels = stateDeclarations
+            .Where(static result => result.Model is not null)
+            .Select(static (result, _) => result.Model!);
 
-            if (result.Model is not null)
+        context.RegisterSourceOutput(stateModels, static (spc, model) =>
+        {
+            var source = StateReducerEmitter.Emit(model);
+            var hintName = $"{model.ReducerClassName}.g.cs";
+            GeneratedCodeStamper.AddStampedSource(spc, hintName, source);
+        });
+
+        var stateDiagnostics = stateDeclarations
+            .SelectMany(static (result, _) => result.Diagnostics.AsImmutableArray())
+            .Collect()
+            .Select(static (items, _) => new EquatableArray<EquatableDiagnostic>(items));
+
+        var activeDiagnostics = stateDiagnostics
+            .Combine(context.CompilationProvider)
+            .Select(static (pair, _) => pair.Left.IsEmpty
+                ? default
+                : new ActiveDiagnosticsPayload(pair.Left, pair.Right));
+
+        context.RegisterSourceOutput(activeDiagnostics, static (spc, payload) =>
+        {
+            foreach (var diagnostic in payload.Diagnostics.AsImmutableArray())
             {
-                var source = StateReducerEmitter.Emit(result.Model);
-                var hintName = $"{result.Model.ReducerClassName}.g.cs";
-                GeneratedCodeStamper.AddStampedSource(spc, hintName, source);
+                spc.ReportDiagnostic(diagnostic.ToDiagnostic(payload.Compilation));
             }
         });
     }
@@ -76,28 +91,29 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
 
         var diagnostics = new List<Diagnostic>();
 
+        var compilation = context.SemanticModel.Compilation;
         var symbol = context.TargetSymbol as INamedTypeSymbol;
         if (symbol is null)
         {
-            return new StateReducerGeneratorResult(null, diagnostics);
+            return new StateReducerGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, compilation));
         }
 
         var ns = symbol.ContainingNamespace?.ToDisplayString();
         if (string.IsNullOrEmpty(ns) || ns == "<global namespace>")
         {
-            return new StateReducerGeneratorResult(null, diagnostics);
+            return new StateReducerGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, compilation));
         }
 
         var typeName = symbol.Name;
 
-        var properties = ExtractProperties(symbol, context.SemanticModel.Compilation, diagnostics);
+        var properties = ExtractProperties(symbol, compilation, diagnostics);
 
         var model = new StateModel(
             TypeName: typeName,
             Namespace: ns!,
             Properties: properties);
 
-        return new StateReducerGeneratorResult(model, diagnostics);
+        return new StateReducerGeneratorResult(model, EquatableDiagnostic.FromDiagnostics(diagnostics, compilation));
     }
 
     // Cache well-known types once per compilation context for all properties
@@ -252,6 +268,8 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
     /// </summary>
     private sealed class WellKnownTypes
     {
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, WellKnownTypes> Cache = new();
+
         /// <summary>
         /// Gets the IEnumerable{T} type symbol.
         /// </summary>
@@ -268,16 +286,17 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
         public INamedTypeSymbol? DictT { get; init; }
 
         /// <summary>
-        /// Creates a new <see cref="WellKnownTypes"/> instance from the compilation.
+        /// Gets or creates a cached <see cref="WellKnownTypes"/> instance for the compilation.
         /// </summary>
         /// <param name="compilation">The compilation to extract type symbols from.</param>
-        /// <returns>A new <see cref="WellKnownTypes"/> instance with cached type symbols.</returns>
-        public static WellKnownTypes FromCompilation(Compilation compilation) => new()
-        {
-            EnumerableT = compilation.GetTypeByMetadataName("System.Collections.Generic.IEnumerable`1"),
-            ReadOnlyDictT = compilation.GetTypeByMetadataName("System.Collections.Generic.IReadOnlyDictionary`2"),
-            DictT = compilation.GetTypeByMetadataName("System.Collections.Generic.IDictionary`2"),
-        };
+        /// <returns>A cached <see cref="WellKnownTypes"/> instance.</returns>
+        public static WellKnownTypes FromCompilation(Compilation compilation) =>
+            Cache.GetValue(compilation, static c => new WellKnownTypes
+            {
+                EnumerableT = c.GetTypeByMetadataName("System.Collections.Generic.IEnumerable`1"),
+                ReadOnlyDictT = c.GetTypeByMetadataName("System.Collections.Generic.IReadOnlyDictionary`2"),
+                DictT = c.GetTypeByMetadataName("System.Collections.Generic.IDictionary`2"),
+            });
     }
 
     private static Location GetPropertyLocation(IPropertySymbol property)
@@ -287,9 +306,9 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
     }
 
     /// <summary>
-    /// Result of transforming a state declaration, including model and diagnostics.
+    /// Result of transforming a state declaration, including model and value-equatable diagnostics.
     /// </summary>
     private sealed record StateReducerGeneratorResult(
         StateModel? Model,
-        IReadOnlyList<Diagnostic> Diagnostics);
+        EquatableArray<EquatableDiagnostic> Diagnostics);
 }

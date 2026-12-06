@@ -91,8 +91,14 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             .Select(static (text, ct) => ReadImportFile(text, ct))
             .WithTrackingName(ImportReadTrackingName);
 
-        var workflowImports = importReads
-            .Select(static (file, ct) => AnalyzeImportFile(file, ct))
+        var parsedImports = importReads
+            .Select(static (file, ct) => ParseImportFile(file, ct));
+
+        var workflowImports = parsedImports
+            .Select(static (parsed, _) => new ImportAnalysis(
+                System.IO.Path.GetFileName(parsed.Path),
+                parsed.Failure,
+                parsed.Detail))
             .WithTrackingName(ImportAnalyzeTrackingName);
 
         context.RegisterSourceOutput(
@@ -107,59 +113,74 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         var authoredWorkflowModels = workflowDeclarations
             .Where(static result => result.Model is not null)
             .Select(static (result, _) => result.Model!);
+        var authoredArtifacts = workflowDeclarations
+            .Where(static result => result.Model is not null)
+            .Select(static (result, _) => new AuthoredWorkflowArtifact(result.Model!, result.PlanSource));
 
-        var bridgedImports = importReads
+        var bridgedImports = parsedImports
             .Combine(context.CompilationProvider)
             .Select(static (pair, ct) => BridgeImportFile(pair.Left, pair.Right, ct));
         var importedWorkflowModels = bridgedImports
             .Where(static result => result.Model is not null)
             .Select(static (result, _) => result.Model!);
 
-        var authoredEmissionInput = workflowDeclarations
-            .Combine(authoredWorkflowModels.Collect())
-            .Combine(importedWorkflowModels.Collect());
+        var authoredCollected = authoredWorkflowModels.Collect();
+        var importedCollected = importedWorkflowModels.Collect();
+
+        var authoredEmissionInput = authoredArtifacts
+            .Combine(authoredCollected)
+            .Combine(importedCollected);
         context.RegisterSourceOutput(authoredEmissionInput, static (spc, input) =>
         {
-            var result = input.Left.Left;
-
-            foreach (var diagnostic in result.Diagnostics)
-            {
-                spc.ReportDiagnostic(diagnostic);
-            }
-
-            if (result.Model is not null
-                && !HasEmissionCollision(
-                    result.Model,
+            var artifact = input.Left.Left;
+            if (!HasEmissionCollision(
+                    artifact.Model,
                     input.Left.Right,
                     input.Right))
             {
-                if (result.PlanSource is { } plan)
+                if (artifact.PlanSource is { } plan)
                 {
-                    GeneratedCodeStamper.AddStampedSource(spc, plan.Hint, plan.Source.ToString());
+                    GeneratedCodeStamper.AddStampedSource(spc, plan.Hint, plan.Source);
                 }
 
-                EmitWorkflowSources(spc, result.Model);
+                EmitWorkflowSources(spc, artifact.Model);
             }
         });
 
-        var importedEmissionInput = bridgedImports
-            .Combine(authoredWorkflowModels.Collect())
-            .Combine(importedWorkflowModels.Collect());
+        var importedEmissionInput = importedWorkflowModels
+            .Combine(authoredCollected)
+            .Combine(importedCollected);
         context.RegisterSourceOutput(importedEmissionInput, static (spc, input) =>
         {
-            var bridged = input.Left.Left;
-            foreach (var diagnostic in bridged.Diagnostics)
-            {
-                spc.ReportDiagnostic(diagnostic);
-            }
-
-            if (bridged.Model is not null
-                && !HasEmissionCollision(
-                    bridged.Model,
+            var model = input.Left.Left;
+            if (!HasEmissionCollision(
+                    model,
                     input.Left.Right,
                     input.Right))
             {
-                EmitWorkflowSources(spc, bridged.Model);
+                EmitWorkflowSources(spc, model);
+            }
+        });
+
+        var authoredDiagnostics = workflowDeclarations
+            .SelectMany(static (result, _) => result.Diagnostics.AsImmutableArray())
+            .Collect();
+        var importedDiagnostics = bridgedImports
+            .SelectMany(static (bridged, _) => bridged.Diagnostics.AsImmutableArray())
+            .Collect();
+        var combinedDiagnostics = authoredDiagnostics
+            .Combine(importedDiagnostics)
+            .Select(static (pair, _) => CombineDiagnostics(pair.Left, pair.Right));
+        var activeWorkflowDiagnostics = combinedDiagnostics
+            .Combine(context.CompilationProvider)
+            .Select(static (pair, _) => pair.Left.IsEmpty
+                ? default
+                : new ActiveDiagnosticsPayload(pair.Left, pair.Right));
+        context.RegisterSourceOutput(activeWorkflowDiagnostics, static (spc, payload) =>
+        {
+            foreach (var diagnostic in payload.Diagnostics.AsImmutableArray())
+            {
+                spc.ReportDiagnostic(diagnostic.ToDiagnostic(payload.Compilation));
             }
         });
 
@@ -170,16 +191,51 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                     out var value)
                 && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
 
-        var workflowProofInput = authoredWorkflowModels.Collect()
-            .Combine(importedWorkflowModels.Collect())
-            .Combine(context.CompilationProvider)
+        var hasLocalOntologyCandidates = context.SyntaxProvider
+            .CreateSyntaxProvider(
+                predicate: static (node, _) => IsPotentialOntologyNode(node),
+                transform: static (ctx, ct) => IsSemanticOntologyCandidate(ctx, ct))
+            .Where(static matched => matched)
+            .Collect()
+            .Select(static (items, _) => !items.IsEmpty);
+
+        var maybeProofCompilation = context.CompilationProvider
+            .Combine(hasLocalOntologyCandidates)
+            .Combine(authoredCollected)
+            .Combine(importedCollected)
+            .Select(static (data, ct) =>
+            {
+                var compilation = data.Left.Left.Left;
+                var hasOntologySyntax = data.Left.Left.Right;
+                var authored = data.Left.Right;
+                var imported = data.Right;
+                if (WorkflowBindingProofAnalyzer.ProofFaultInjection is not null
+                    || hasOntologySyntax
+                    || HasWorkflowProofObligations(authored, imported)
+                    || HasReferencedProofCatalog(compilation, ct))
+                {
+                    return compilation;
+                }
+
+                return (Compilation?)null;
+            });
+
+        var workflowProofInput = authoredCollected
+            .Combine(importedCollected)
+            .Combine(maybeProofCompilation)
             .Combine(requireLocalBindings);
 
         context.RegisterSourceOutput(workflowProofInput, static (spc, input) =>
         {
-            var workflows = input.Left.Left.Left.AddRange(input.Left.Left.Right);
+            var compilation = input.Left.Right;
+            if (compilation is null)
+            {
+                return;
+            }
+
+            var workflows = RehydrateForkLocations(input.Left.Left.Left.AddRange(input.Left.Left.Right), compilation);
             WorkflowBindingProofAnalyzer.AnalyzeFailClosed(
-                spc, input.Left.Right, workflows, input.Right);
+                spc, compilation, workflows, input.Right);
         });
     }
 
@@ -273,38 +329,25 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     // Only the supported schema version is bridged; version skew is reported by task 015.
 
     /// <summary>
-    /// Bridges one parsed workflow-definition import file to the generator IR (task 017). A
-    /// well-formed document declaring the supported schema version is lowered through
-    /// <see cref="WireToModelBridge"/> (which resolves step monikers against
-    /// <paramref name="compilation"/> and maps the importable subset to a
-    /// <see cref="WorkflowModel"/>); malformed or version-skewed documents are left to the
-    /// task-015 diagnostic pipeline and produce no model here.
+    /// Bridges one parsed workflow-definition import file to the generator IR (task 017).
     /// </summary>
-    /// <param name="file">The path + content read by <see cref="ReadImportFile"/>.</param>
+    /// <param name="parsed">The pre-parsed import snapshot.</param>
     /// <param name="compilation">The compilation whose symbol table resolves wire step monikers.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>The bridged model (or null) plus any moniker-resolution diagnostics.</returns>
-    private static BridgedImport BridgeImportFile(ImportFile file, Compilation compilation, CancellationToken ct)
+    private static BridgedImport BridgeImportFile(ParsedImport parsed, Compilation compilation, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
 
-        WorkflowDefinitionV1 definition;
-        try
-        {
-            definition = WireWorkflowReader.Read(file.Text);
-        }
-        catch (JsonParseException)
+        if (parsed.Failure != ImportFailure.None || parsed.Definition is null)
         {
             return BridgedImport.Empty;
         }
 
-        if (!string.Equals(definition.SchemaVersion, SupportedSchemaVersion, StringComparison.Ordinal))
-        {
-            return BridgedImport.Empty;
-        }
-
-        var result = WireToModelBridge.Bridge(definition, compilation, file.Path, ct);
-        return new BridgedImport(result.Model, result.Diagnostics);
+        var result = WireToModelBridge.Bridge(parsed.Definition, compilation, parsed.Path, ct);
+        return new BridgedImport(
+            DehydrateForkLocations(result.Model, compilation),
+            EquatableDiagnostic.FromDiagnostics(result.Diagnostics, compilation));
     }
 
     private static bool IsValidTargetNode(SyntaxNode node)
@@ -337,21 +380,15 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     }
 
     /// <summary>
-    /// Parses an import file through task 026's <see cref="WireWorkflowReader"/> and classifies
-    /// its outcome: a <see cref="JsonParseException"/> becomes <see cref="ImportFailure.Malformed"/>;
-    /// a bound document whose <c>schemaVersion</c> is not the supported <c>"1.0"</c> becomes
-    /// <see cref="ImportFailure.UnsupportedSchemaVersion"/>; anything else is
-    /// <see cref="ImportFailure.None"/>. The parsed DTO is intentionally discarded — the
-    /// wire-IR -> WorkflowModel bridge is a separate task — but parsing is what surfaces the
-    /// malformed-input failure mode without crashing the generator.
+    /// Parses an import file once through <see cref="WireWorkflowReader"/> for both diagnostic
+    /// classification and downstream moniker bridging.
     /// </summary>
     /// <param name="file">The path + content read by <see cref="ReadImportFile"/>.</param>
     /// <param name="ct">The cancellation token.</param>
-    /// <returns>The equatable analysis result the source-output step reports from.</returns>
-    private static ImportAnalysis AnalyzeImportFile(ImportFile file, CancellationToken ct)
+    /// <returns>The parsed import snapshot keyed on path and text.</returns>
+    private static ParsedImport ParseImportFile(ImportFile file, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var fileName = System.IO.Path.GetFileName(file.Path);
 
         WorkflowDefinitionV1 definition;
         try
@@ -360,18 +397,20 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         }
         catch (JsonParseException ex)
         {
-            return new ImportAnalysis(fileName, ImportFailure.Malformed, ex.Message);
+            return new ParsedImport(file.Path, file.Text, ImportFailure.Malformed, ex.Message, null);
         }
 
         if (!string.Equals(definition.SchemaVersion, SupportedSchemaVersion, StringComparison.Ordinal))
         {
-            return new ImportAnalysis(
-                fileName,
+            return new ParsedImport(
+                file.Path,
+                file.Text,
                 ImportFailure.UnsupportedSchemaVersion,
-                definition.SchemaVersion ?? MissingSchemaVersionText);
+                definition.SchemaVersion ?? MissingSchemaVersionText,
+                null);
         }
 
-        return new ImportAnalysis(fileName, ImportFailure.None, string.Empty);
+        return new ParsedImport(file.Path, file.Text, ImportFailure.None, string.Empty, definition);
     }
 
     /// <summary>
@@ -628,12 +667,13 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     {
         ct.ThrowIfCancellationRequested();
 
+        var authoringCompilation = context.SemanticModel.Compilation;
         var diagnostics = new List<Diagnostic>();
 
         var attribute = context.Attributes.FirstOrDefault();
         if (attribute is null || attribute.ConstructorArguments.Length < 1)
         {
-            return new WorkflowGeneratorResult(null, diagnostics);
+            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
         }
 
         var workflowName = attribute.ConstructorArguments[0].Value as string;
@@ -658,7 +698,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                         location,
                         workflowName ?? "<unknown>",
                         pm));
-                    return new WorkflowGeneratorResult(null, diagnostics);
+                    return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
                 }
 
                 persistenceMode = (Models.PersistenceMode)pm;
@@ -671,7 +711,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             diagnostics.Add(Diagnostic.Create(
                 WorkflowDiagnostics.EmptyWorkflowName,
                 location));
-            return new WorkflowGeneratorResult(null, diagnostics);
+            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
         }
 
         var validName = workflowName!;
@@ -685,7 +725,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 WorkflowDiagnostics.InvalidNamespace,
                 location,
                 validName));
-            return new WorkflowGeneratorResult(null, diagnostics);
+            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
         }
 
         var validNs = ns!;
@@ -695,12 +735,12 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         StepPlanSource? planSource = null;
         var plans = symbol!.GetMembers().OfType<IPropertySymbol>().Where(StepPlanLowerer.IsPlan).ToArray();
         if (plans.Length == 0
-            && semanticModel.Compilation.GetTypeByMetadataName("Strategos.Abstractions.IWorkflowState")
+            && authoringCompilation.GetTypeByMetadataName("Strategos.Abstractions.IWorkflowState")
                 ?.ContainingAssembly.GivesAccessTo(symbol.ContainingAssembly) != true)
         {
             diagnostics.Add(Diagnostic.Create(InvalidStepPlan, GetAttributeLocation(context),
                 "Declare the workflow with a static StepPlan<TState> property."));
-            return new WorkflowGeneratorResult(null, diagnostics);
+            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
         }
 
         if (plans.Length > 0)
@@ -719,77 +759,93 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             catch (Exception error) when (error is InvalidOperationException or KeyNotFoundException)
             {
                 diagnostics.Add(Diagnostic.Create(InvalidStepPlan, plans[0].Locations.FirstOrDefault(), error.Message));
-                return new WorkflowGeneratorResult(null, diagnostics);
+                return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
             }
         }
 
         var declarationLocation = plans.Length == 1 ? plans[0].Locations[0] : GetAttributeLocation(context);
-        var result = ReadStepWorkflow(new(node, semanticModel, declarationLocation), validName, validNs, version, persistenceMode, ct);
+        var (rawModel, rawDiagnostics) = ReadStepWorkflow(new(node, semanticModel, declarationLocation), validName, validNs, version, persistenceMode, ct);
         if (planSource is null)
         {
-            return result;
+            return new WorkflowGeneratorResult(
+                DehydrateForkLocations(rawModel, authoringCompilation),
+                EquatableDiagnostic.FromDiagnostics(rawDiagnostics, authoringCompilation));
         }
 
-        var mapped = result.Diagnostics.Select(d => d.Location.SourceTree == planSource.Tree
+        var mapped = rawDiagnostics.Select(d => d.Location.SourceTree == planSource.Tree
             ? Diagnostic.Create(d.Id, d.Descriptor.Category, d.GetMessage(), d.Severity, d.DefaultSeverity,
                 d.Descriptor.IsEnabledByDefault, d.WarningLevel, d.Descriptor.Title, d.Descriptor.Description,
                 d.Descriptor.HelpLinkUri, declarationLocation, null, d.Descriptor.CustomTags, d.Properties)
             : d).ToArray();
-        var workflow = result.Model;
+        var workflow = rawModel;
         if (workflow?.Forks is { Count: > 0 } forks)
         {
-            workflow = workflow with { Forks = forks.Select(f => f with { SourceLocation = declarationLocation }).ToArray() };
+            var capturedDeclaration = EquatableLocation.FromLocation(declarationLocation, authoringCompilation);
+            workflow = workflow with
+            {
+                Forks = forks.Select(f => f with { SourceLocation = null, AuthoredLocation = capturedDeclaration }).ToArray(),
+            };
         }
 
-        return new(workflow, mapped, (planSource.Hint, planSource.Source));
+        return new WorkflowGeneratorResult(
+            workflow,
+            EquatableDiagnostic.FromDiagnostics(mapped, authoringCompilation),
+            (planSource.Hint, planSource.Source));
     }
 
     private sealed record StepWorkflowInput(SyntaxNode TargetNode, SemanticModel SemanticModel, Location Location);
 
-    private static WorkflowGeneratorResult ReadStepWorkflow(StepWorkflowInput context, string validName, string validNs,
+    private static (WorkflowModel? Model, List<Diagnostic> Diagnostics) ReadStepWorkflow(StepWorkflowInput context, string validName, string validNs,
         int version, Models.PersistenceMode persistenceMode, CancellationToken ct)
     {
         var diagnostics = new List<Diagnostic>();
-        var identifierDiagnostics = FluentDslParser.FindInvalidStepIdentifiers(
-            context.TargetNode,
-            context.SemanticModel,
-            validName,
-            ct);
+        var baseParseContext = FluentDslParseContext.Create(context.TargetNode, context.SemanticModel, null, ct);
+        var identifierDiagnostics = StepExtractor.CollectInvalidIdentifierDiagnostics(baseParseContext, validName);
         if (identifierDiagnostics.Count > 0)
         {
             diagnostics.AddRange(identifierDiagnostics);
-            return new WorkflowGeneratorResult(null, diagnostics);
+            return (null, diagnostics);
         }
 
         var pascalName = ToPascalCase(validName);
+        var validNameContext = baseParseContext.WithWorkflowName(validName);
+        var pascalNameContext = baseParseContext.WithWorkflowName(pascalName);
 
-        var stepNames = FluentDslParser.ExtractStepNames(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
+        var rawSteps = StepExtractor.ExtractRawStepInfos(baseParseContext);
+        var collapsedSteps = StepExtractor.CollapseStepInfos(rawSteps);
 
-        var mainFlowStepPhaseNames = FluentDslParser.ExtractMainFlowStepPhaseNames(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
-        var forwardStepTypeNames = FluentDslParser.ExtractForwardStepTypeNames(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
-        var forwardStepPhaseNames = FluentDslParser.ExtractForwardStepPhaseNames(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
+        var stepNamesList = new List<string>(collapsedSteps.Count);
+        var mainFlowStepPhaseNames = new List<string>(collapsedSteps.Count);
+        var mainFlowSeen = new HashSet<string>(StringComparer.Ordinal);
+        var forwardStepTypeNames = new List<string>(collapsedSteps.Count);
+        var forwardTypeSeen = new HashSet<string>(StringComparer.Ordinal);
+        var forwardStepPhaseNames = new List<string>(collapsedSteps.Count);
+        var forwardPhaseSeen = new HashSet<string>(StringComparer.Ordinal);
 
-        var stateTypeName = FluentDslParser.ExtractStateTypeName(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
+        for (var i = 0; i < collapsedSteps.Count; i++)
+        {
+            var step = collapsedSteps[i];
+            stepNamesList.Add(step.PhaseName);
+            if (step.Context == StepContext.Linear && mainFlowSeen.Add(step.PhaseName))
+            {
+                mainFlowStepPhaseNames.Add(step.PhaseName);
+            }
 
-        var stateHasPhaseProperty = FluentDslParser.StateTypeHasPhaseProperty(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
+            if (forwardTypeSeen.Add(step.StepName))
+            {
+                forwardStepTypeNames.Add(step.StepName);
+            }
+
+            if (forwardPhaseSeen.Add(step.PhaseName))
+            {
+                forwardStepPhaseNames.Add(step.PhaseName);
+            }
+        }
+
+        IReadOnlyList<string> stepNames = stepNamesList;
+
+        var stateTypeName = StateTypeExtractor.Extract(baseParseContext);
+        var stateHasPhaseProperty = StateTypeExtractor.StateHasPhaseProperty(baseParseContext);
 
         if (persistenceMode == Models.PersistenceMode.EventSourced
             && string.IsNullOrEmpty(stateTypeName))
@@ -799,49 +855,16 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 WorkflowDiagnostics.EventSourcedRequiresState,
                 location,
                 validName));
-            return new WorkflowGeneratorResult(null, diagnostics);
+            return (null, diagnostics);
         }
 
-        var stepModels = FluentDslParser.ExtractStepModels(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
-
-        var contextModels = FluentDslParser.ExtractContextModels(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
-
-        var loopModels = FluentDslParser.ExtractLoopModels(
-            context.TargetNode,
-            context.SemanticModel,
-            validName,
-            ct);
-
-        var branchModels = FluentDslParser.ExtractBranchModels(
-            context.TargetNode,
-            context.SemanticModel,
-            pascalName,
-            ct);
-
-        var forkModels = FluentDslParser.ExtractForkModels(
-            context.TargetNode,
-            context.SemanticModel,
-            pascalName,
-            ct);
-
-        var diagnosticForkModels = FluentDslParser.ExtractDiagnosticForkModels(
-            context.TargetNode,
-            context.SemanticModel,
-            ct,
-            diagnostics,
-            validName);
-
-        var failureHandlerModels = FluentDslParser.ExtractFailureHandlerModels(
-            context.TargetNode,
-            context.SemanticModel,
-            pascalName,
-            ct);
+        var stepModels = StepExtractor.ExtractStepModels(baseParseContext);
+        var contextModels = ContextModelExtractor.Extract(baseParseContext);
+        var loopModels = LoopExtractor.Extract(validNameContext);
+        var branchModels = BranchExtractor.Extract(pascalNameContext);
+        var forkModels = ForkExtractor.Extract(pascalNameContext);
+        var diagnosticForkModels = DiagnosticForkExtractor.Extract(validNameContext, diagnostics);
+        var failureHandlerModels = FailureHandlerExtractor.Extract(pascalNameContext);
 
         var duplicateFailureStepNames = failureHandlerModels
             .SelectMany(handler => handler.StepPhaseNames
@@ -857,17 +880,8 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 .ToList();
         }
 
-        var approvalModels = FluentDslParser.ExtractApprovalModels(
-            context.TargetNode,
-            context.SemanticModel,
-            validName,
-            ct);
-
-        var topologyClosureFailures = FluentDslParser.ExtractTopologyClosureFailures(
-            context.TargetNode,
-            context.SemanticModel,
-            validName,
-            ct);
+        var approvalModels = ApprovalExtractor.Extract(validNameContext);
+        var topologyClosureFailures = TopologyClosureInspector.Extract(validNameContext);
 
         if (failureHandlerModels.Count > 0)
         {
@@ -1125,11 +1139,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 validName));
         }
 
-        var rawSteps = FluentDslParser.ExtractRawStepInfos(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
-
         var branchIdsByStepName = BuildBranchIdsByStepName(branchModels, loopModels);
         var duplicateSteps = rawSteps
             .GroupBy(s => s.EffectiveName)
@@ -1152,10 +1161,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 validName));
         }
 
-        var (hasStartWith, firstMethodName) = FluentDslParser.ValidateStartsWith(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
+        var (hasStartWith, firstMethodName) = ValidateStartsWith(baseParseContext);
 
         if (!hasStartWith && firstMethodName is not null)
         {
@@ -1177,10 +1183,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 validName));
         }
 
-        var (hasFinally, hasSteps) = FluentDslParser.ValidateEndsWith(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
+        var (hasFinally, hasSteps) = ValidateEndsWith(baseParseContext);
 
         if (!hasFinally && hasSteps)
         {
@@ -1191,10 +1194,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 validName));
         }
 
-        var emptyLoops = FluentDslParser.FindEmptyLoops(
-            context.TargetNode,
-            context.SemanticModel,
-            ct);
+        var emptyLoops = FindEmptyLoops(baseParseContext);
 
         foreach (var emptyLoopName in emptyLoops)
         {
@@ -1224,7 +1224,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             || hasMalformedDiagnosticFork;
         if (hasErrors)
         {
-            return new WorkflowGeneratorResult(null, diagnostics);
+            return (null, diagnostics);
         }
 
         if (stepModels.Any(s => s.Compensation is not null))
@@ -1303,17 +1303,22 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         if (RetryAttemptLimitGuard.Report(model, context.Location, diagnostics))
         {
-            return new WorkflowGeneratorResult(null, diagnostics);
+            return (null, diagnostics);
         }
+
+        var declaredTerminalStepName = baseParseContext.FinallyInvocation is not null
+            && StepExtractor.TryGetStepName(baseParseContext.FinallyInvocation, context.SemanticModel, out var termName)
+                ? termName
+                : null;
 
         TerminalReachabilityGuard.Report(
             model,
             MainFlowClassification.For(model).OffMainFlowStepNames,
-            FluentDslParser.ExtractDeclaredTerminalStepName(context.TargetNode, context.SemanticModel, ct),
+            declaredTerminalStepName,
             context.Location,
             diagnostics);
 
-        return new WorkflowGeneratorResult(model, diagnostics);
+        return (model, diagnostics);
     }
 
     // CompensateNotAStep — Compensate<T> where T is not a registered IWorkflowStep<TState>.
@@ -1643,36 +1648,542 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         return result.ToString();
     }
 
+    private static (bool HasStartWith, string? FirstMethodName) ValidateStartsWith(FluentDslParseContext context)
+    {
+        foreach (var node in InvocationChainWalker.WalkChain(context))
+        {
+            if (!node.IsStepMethod)
+            {
+                continue;
+            }
+
+            if (node.Invocation.Expression is MemberAccessExpressionSyntax memberAccess)
+            {
+                var methodName = SyntaxHelper.GetMethodName(memberAccess);
+                return (methodName == "StartWith", methodName);
+            }
+
+            return (false, null);
+        }
+
+        return (false, null);
+    }
+
+    private static (bool HasFinally, bool HasSteps) ValidateEndsWith(FluentDslParseContext context)
+    {
+        var hasFinally = context.FinallyInvocation is not null;
+        var hasSteps = false;
+        var invocations = context.AllInvocations;
+        for (var i = 0; i < invocations.Count; i++)
+        {
+            var inv = invocations[i];
+            if (SyntaxHelper.IsMethodCall(inv, "StartWith")
+                || SyntaxHelper.IsMethodCall(inv, "Then")
+                || SyntaxHelper.IsMethodCall(inv, "Finally"))
+            {
+                hasSteps = true;
+                break;
+            }
+        }
+
+        return (hasFinally, hasSteps);
+    }
+
+    private static List<string> FindEmptyLoops(FluentDslParseContext context)
+    {
+        var emptyLoops = new List<string>();
+        var invocations = context.AllInvocations;
+        for (var i = 0; i < invocations.Count; i++)
+        {
+            var invocation = invocations[i];
+            if (!SyntaxHelper.IsMethodCall(invocation, "RepeatUntil"))
+            {
+                continue;
+            }
+
+            var arguments = invocation.ArgumentList.Arguments;
+            if (arguments.Count < 3 || arguments[1].Expression is not LiteralExpressionSyntax literal)
+            {
+                continue;
+            }
+
+            LambdaExpressionSyntax? bodyLambda = arguments[2].Expression switch
+            {
+                SimpleLambdaExpressionSyntax simple => simple,
+                ParenthesizedLambdaExpressionSyntax parens => parens,
+                _ => null,
+            };
+            if (bodyLambda is null)
+            {
+                continue;
+            }
+
+            var bodyInvocations = InvocationChainWalker.CollectInvocationsInLambda(bodyLambda);
+            var hasSteps = false;
+            foreach (var inv in bodyInvocations)
+            {
+                if (SyntaxHelper.IsMethodCall(inv, "StartWith")
+                    || SyntaxHelper.IsMethodCall(inv, "Then")
+                    || SyntaxHelper.IsMethodCall(inv, "Finally"))
+                {
+                    hasSteps = true;
+                    break;
+                }
+            }
+
+            if (!hasSteps)
+            {
+                emptyLoops.Add(literal.Token.ValueText);
+            }
+        }
+
+        return emptyLoops;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Compilation, object> OntologyPresenceCache = new();
+    private static readonly object OntologyPresentSentinel = new();
+    private static readonly object OntologyAbsentSentinel = new();
+
+    private static bool IsPotentialOntologyNode(SyntaxNode node) =>
+        node switch
+        {
+            ClassDeclarationSyntax { BaseList.Types.Count: > 0 } => true,
+            ObjectCreationExpressionSyntax objCreation =>
+                CouldBeActionDescriptorTypeSyntax(objCreation.Type)
+                && HasWorkflowBindingInitializer(objCreation.Initializer),
+            BaseObjectCreationExpressionSyntax creation =>
+                HasWorkflowBindingInitializer(creation.Initializer),
+            WithExpressionSyntax withExpr =>
+                HasWorkflowBindingInitializer(withExpr.Initializer),
+            InvocationExpressionSyntax inv => IsBoundToWorkflowInvocation(inv),
+            _ => false,
+        };
+
+    private static bool IsBoundToWorkflowInvocation(InvocationExpressionSyntax invocation) =>
+        invocation.Expression switch
+        {
+            MemberAccessExpressionSyntax memberAccess =>
+                string.Equals(memberAccess.Name.Identifier.ValueText, "BoundToWorkflow", StringComparison.Ordinal),
+            MemberBindingExpressionSyntax memberBinding =>
+                string.Equals(memberBinding.Name.Identifier.ValueText, "BoundToWorkflow", StringComparison.Ordinal),
+            SimpleNameSyntax simpleName =>
+                string.Equals(simpleName.Identifier.ValueText, "BoundToWorkflow", StringComparison.Ordinal),
+            _ => false,
+        };
+
+    private static bool CouldBeActionDescriptorTypeSyntax(TypeSyntax typeSyntax) =>
+        typeSyntax switch
+        {
+            PredefinedTypeSyntax or ArrayTypeSyntax or PointerTypeSyntax or TupleTypeSyntax or NullableTypeSyntax => false,
+            QualifiedNameSyntax qualified =>
+                string.Equals(qualified.Right.Identifier.ValueText, "ActionDescriptor", StringComparison.Ordinal),
+            AliasQualifiedNameSyntax aliasQualified =>
+                string.Equals(aliasQualified.Name.Identifier.ValueText, "ActionDescriptor", StringComparison.Ordinal),
+            GenericNameSyntax => false,
+            IdentifierNameSyntax => true,
+            _ => true,
+        };
+
+    private static bool HasWorkflowBindingInitializer(InitializerExpressionSyntax? initializer)
+    {
+        if (initializer is null)
+        {
+            return false;
+        }
+
+        foreach (var expression in initializer.Expressions)
+        {
+            if (expression is AssignmentExpressionSyntax { Left: var left }
+                && GetRightmostIdentifierValueText(left) is "BindingType" or "BoundWorkflow")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? GetRightmostIdentifierValueText(ExpressionSyntax expression) =>
+        expression switch
+        {
+            SimpleNameSyntax simple => simple.Identifier.ValueText,
+            MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
+            _ => null,
+        };
+
+    private static bool IsSemanticOntologyCandidate(GeneratorSyntaxContext context, CancellationToken ct)
+    {
+        var compilation = context.SemanticModel.Compilation;
+        var presence = OntologyPresenceCache.GetValue(compilation, static c =>
+            c.GetTypeByMetadataName("Strategos.Ontology.DomainOntology") is not null
+            || c.GetTypeByMetadataName("Strategos.Ontology.Descriptors.ActionDescriptor") is not null
+                ? OntologyPresentSentinel
+                : OntologyAbsentSentinel);
+        if (ReferenceEquals(presence, OntologyAbsentSentinel))
+        {
+            return false;
+        }
+
+        switch (context.Node)
+        {
+            case ClassDeclarationSyntax classDecl:
+                return context.SemanticModel.GetDeclaredSymbol(classDecl, ct) is INamedTypeSymbol symbol
+                    && DerivesFromDomainOntology(symbol);
+            case BaseObjectCreationExpressionSyntax:
+            case WithExpressionSyntax:
+                return IsActionDescriptorType(context.SemanticModel.GetTypeInfo(context.Node, ct).Type);
+            case InvocationExpressionSyntax:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool DerivesFromDomainOntology(INamedTypeSymbol symbol)
+    {
+        for (var current = symbol.BaseType; current is not null; current = current.BaseType)
+        {
+            if (string.Equals(current.Name, "DomainOntology", StringComparison.Ordinal)
+                && current.ContainingNamespace is { Name: "Ontology", ContainingNamespace: { Name: "Strategos", ContainingNamespace.IsGlobalNamespace: true } })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsActionDescriptorType(ITypeSymbol? symbol) =>
+        symbol is INamedTypeSymbol { Name: "ActionDescriptor" } named
+        && named.ContainingNamespace is
+        {
+            Name: "Descriptors",
+            ContainingNamespace: { Name: "Ontology", ContainingNamespace: { Name: "Strategos", ContainingNamespace.IsGlobalNamespace: true } },
+        };
+
+    private static bool HasReferencedProofCatalog(Compilation compilation, CancellationToken ct)
+    {
+        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+        {
+            ct.ThrowIfCancellationRequested();
+            foreach (var attribute in assembly.GetAttributes())
+            {
+                if (attribute.AttributeClass is { Name: ProofCatalogExport.AttributeTypeName } attrClass
+                    && string.Equals(attrClass.ContainingNamespace?.ToDisplayString(), ProofCatalogExport.AttributeNamespace, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasWorkflowProofObligations(
+        ImmutableArray<WorkflowModel> authored,
+        ImmutableArray<WorkflowModel> imported)
+    {
+        var totalCount = authored.Length + imported.Length;
+        if (totalCount == 0)
+        {
+            return false;
+        }
+
+        if (totalCount > 1)
+        {
+            var seenPascalNames = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < authored.Length; i++)
+            {
+                if (!seenPascalNames.Add(authored[i].PascalName))
+                {
+                    return true;
+                }
+            }
+
+            for (var i = 0; i < imported.Length; i++)
+            {
+                if (!seenPascalNames.Add(imported[i].PascalName))
+                {
+                    return true;
+                }
+            }
+        }
+
+        for (var i = 0; i < authored.Length; i++)
+        {
+            if (WorkflowDeclaresProofMetadata(authored[i]))
+            {
+                return true;
+            }
+        }
+
+        for (var i = 0; i < imported.Length; i++)
+        {
+            if (WorkflowDeclaresProofMetadata(imported[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool WorkflowDeclaresProofMetadata(WorkflowModel workflow)
+    {
+        if (StepsDeclareProofMetadata(workflow.Steps))
+        {
+            return true;
+        }
+
+        if (workflow.Loops is not null)
+        {
+            for (var i = 0; i < workflow.Loops.Count; i++)
+            {
+                if (StepsDeclareProofMetadata(workflow.Loops[i].BodySteps))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (workflow.FailureHandlers is not null)
+        {
+            for (var i = 0; i < workflow.FailureHandlers.Count; i++)
+            {
+                if (StepsDeclareProofMetadata(workflow.FailureHandlers[i].Steps))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (ApprovalsDeclareProofMetadata(workflow.ApprovalPoints))
+        {
+            return true;
+        }
+
+        if (workflow.Forks is not null)
+        {
+            for (var i = 0; i < workflow.Forks.Count; i++)
+            {
+                var paths = workflow.Forks[i].Paths;
+                for (var p = 0; p < paths.Count; p++)
+                {
+                    if (StepsDeclareProofMetadata(paths[p].Steps))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ApprovalsDeclareProofMetadata(IReadOnlyList<ApprovalModel>? approvals)
+    {
+        if (approvals is null)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < approvals.Count; i++)
+        {
+            var approval = approvals[i];
+            if (StepsDeclareProofMetadata(approval.EscalationSteps)
+                || StepsDeclareProofMetadata(approval.RejectionSteps)
+                || ApprovalsDeclareProofMetadata(approval.NestedEscalationApprovals))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool StepsDeclareProofMetadata(IReadOnlyList<StepModel>? steps)
+    {
+        if (steps is null)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var step = steps[i];
+            if (step.ActionResolution != WorkflowActionReferenceResolution.Missing
+                || step.Action is not null)
+            {
+                return true;
+            }
+
+            if (step.Compensation is { } comp
+                && (comp.HasTypedOrDynamicDeclaration
+                    || comp.InverseActionResolution != WorkflowActionReferenceResolution.Missing
+                    || comp.InverseAction is not null))
+            {
+                return true;
+            }
+
+            if (step.Confidence?.OnLowConfidenceHandlerChain is { } chain
+                && StepsDeclareProofMetadata(chain.Steps))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static EquatableArray<EquatableDiagnostic> CombineDiagnostics(
+        ImmutableArray<EquatableDiagnostic> left,
+        ImmutableArray<EquatableDiagnostic> right)
+    {
+        if (left.IsDefaultOrEmpty && right.IsDefaultOrEmpty)
+        {
+            return EquatableArray<EquatableDiagnostic>.Empty;
+        }
+
+        if (right.IsDefaultOrEmpty)
+        {
+            return new EquatableArray<EquatableDiagnostic>(left);
+        }
+
+        if (left.IsDefaultOrEmpty)
+        {
+            return new EquatableArray<EquatableDiagnostic>(right);
+        }
+
+        return new EquatableArray<EquatableDiagnostic>(left.AddRange(right));
+    }
+
+    private static WorkflowModel? DehydrateForkLocations(WorkflowModel? workflow, Compilation compilation)
+    {
+        if (workflow?.Forks is not { Count: > 0 } forks)
+        {
+            return workflow;
+        }
+
+        var updated = new ForkModel[forks.Count];
+        for (var i = 0; i < forks.Count; i++)
+        {
+            var fork = forks[i];
+            var authored = fork.SourceLocation is not null
+                ? EquatableLocation.FromLocation(fork.SourceLocation, compilation)
+                : fork.AuthoredLocation;
+            updated[i] = fork with { SourceLocation = null, AuthoredLocation = authored };
+        }
+
+        return workflow with { Forks = updated };
+    }
+
+    private static ImmutableArray<WorkflowModel> RehydrateForkLocations(
+        ImmutableArray<WorkflowModel> workflows,
+        Compilation compilation)
+    {
+        if (workflows.IsDefaultOrEmpty)
+        {
+            return workflows;
+        }
+
+        var anyWithForks = false;
+        for (var i = 0; i < workflows.Length; i++)
+        {
+            if (workflows[i].Forks is { Count: > 0 })
+            {
+                anyWithForks = true;
+                break;
+            }
+        }
+
+        if (!anyWithForks)
+        {
+            return workflows;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<WorkflowModel>(workflows.Length);
+        for (var i = 0; i < workflows.Length; i++)
+        {
+            var wf = workflows[i];
+            if (wf.Forks is { Count: > 0 } forks)
+            {
+                var hydrated = new ForkModel[forks.Count];
+                for (var j = 0; j < forks.Count; j++)
+                {
+                    var fork = forks[j];
+                    hydrated[j] = fork.SourceLocation is not null
+                        ? fork
+                        : fork with { SourceLocation = fork.AuthoredLocation.ToLocation(compilation) };
+                }
+
+                builder.Add(wf with { Forks = hydrated });
+            }
+            else
+            {
+                builder.Add(wf);
+            }
+        }
+
+        return builder.MoveToImmutable();
+    }
+
+    private sealed record AuthoredWorkflowArtifact(
+        WorkflowModel Model,
+        (string Hint, string Source)? PlanSource);
+
     /// <summary>
-    /// Result of transforming a workflow declaration, including model and diagnostics.
+    /// Result of transforming a workflow declaration, including model and value-equatable diagnostics.
     /// </summary>
     private sealed record WorkflowGeneratorResult(
         WorkflowModel? Model,
-        IReadOnlyList<Diagnostic> Diagnostics,
-        (string Hint, SourceText Source)? PlanSource = null);
+        EquatableArray<EquatableDiagnostic> Diagnostics,
+        (string Hint, string Source)? PlanSource = null);
 
     /// <summary>
-    /// The equatable (path + content) snapshot of a workflow-definition AdditionalFile. Value
-    /// equality on these two strings is the import pipeline's incremental cache key: an unchanged
-    /// file yields an equal <see cref="ImportFile"/> and the parse step is cached; an edit yields
-    /// a different content string and the parse re-runs (DR-12 incremental correctness).
+    /// The equatable (path + content) snapshot of a workflow-definition AdditionalFile.
     /// </summary>
-    /// <param name="Path">The AdditionalFile path.</param>
-    /// <param name="Text">The full textual content of the file.</param>
     private sealed record ImportFile(string Path, string Text);
 
+    private sealed record ParsedImport(
+        string Path,
+        string Text,
+        ImportFailure Failure,
+        string Detail,
+        WorkflowDefinitionV1? Definition)
+    {
+        public bool Equals(ParsedImport? other)
+        {
+            if (ReferenceEquals(this, other))
+            {
+                return true;
+            }
+
+            return other is not null
+                && Failure == other.Failure
+                && string.Equals(Path, other.Path, StringComparison.Ordinal)
+                && string.Equals(Text, other.Text, StringComparison.Ordinal)
+                && string.Equals(Detail, other.Detail, StringComparison.Ordinal);
+        }
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = StringComparer.Ordinal.GetHashCode(Path);
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(Text);
+                hash = (hash * 31) + (int)Failure;
+                return hash;
+            }
+        }
+    }
+
     /// <summary>
-    /// The bridged outcome of one import file (task 017): the lowered <see cref="WorkflowModel"/>
-    /// (or null when the document was malformed, version-skewed, or not lowerable) plus any
-    /// moniker-resolution diagnostics the bridge surfaced. The model flows into
-    /// <see cref="EmitWorkflowSources"/> — the same lowering path as the C#-authoring pipeline.
+    /// The bridged outcome of one import file (task 017).
     /// </summary>
-    /// <param name="Model">The lowered workflow model, or null when nothing was lowered.</param>
-    /// <param name="Diagnostics">The diagnostics the bridge surfaced (moniker resolution failures).</param>
-    private sealed record BridgedImport(WorkflowModel? Model, IReadOnlyList<Diagnostic> Diagnostics)
+    private sealed record BridgedImport(WorkflowModel? Model, EquatableArray<EquatableDiagnostic> Diagnostics)
     {
         /// <summary>Gets the empty bridged result — no model, no diagnostics.</summary>
-        public static BridgedImport Empty { get; } = new(null, []);
+        public static BridgedImport Empty { get; } = new(null, EquatableArray<EquatableDiagnostic>.Empty);
     }
 
     /// <summary>The classified outcome of parsing a workflow-definition import file.</summary>
