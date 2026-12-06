@@ -34,6 +34,8 @@ internal static class StateReducerEmitter
 
         var hasAppend = model.Properties.Any(static p => p.Kind == StatePropertyKind.Append);
         var hasMerge = model.Properties.Any(static p => p.Kind == StatePropertyKind.Merge);
+        var hasMutableDictInterfaceMerge = model.Properties.Any(
+            static p => p.Kind == StatePropertyKind.Merge && IsMutableDictionaryInterfaceTypeName(p.TypeName));
 
         var sb = new StringBuilder();
 
@@ -82,7 +84,7 @@ internal static class StateReducerEmitter
         if (hasMerge)
         {
             sb.AppendLine();
-            EmitMergeDictionariesHelper(sb);
+            EmitMergeDictionariesHelper(sb, hasMutableDictInterfaceMerge);
         }
 
         sb.AppendLine("}");
@@ -135,10 +137,17 @@ internal static class StateReducerEmitter
         {
             StatePropertyKind.Standard => $"update.{property.Name}",
             StatePropertyKind.Append => $"current.{property.Name}.Concat(update.{property.Name}).ToList()",
-            StatePropertyKind.Merge => $"MergeDictionaries(current.{property.Name}, update.{property.Name})",
+            StatePropertyKind.Merge => IsMutableDictionaryInterfaceTypeName(property.TypeName)
+                ? $"MergeMutableDictionaryInterface(current.{property.Name}, update.{property.Name})"
+                : $"MergeDictionaries(current.{property.Name}, update.{property.Name})",
             _ => $"update.{property.Name}",
         };
     }
+
+    private static bool IsMutableDictionaryInterfaceTypeName(string typeName) =>
+        typeName.StartsWith("System.Collections.Generic.IDictionary<", StringComparison.Ordinal)
+        || typeName.StartsWith("global::System.Collections.Generic.IDictionary<", StringComparison.Ordinal)
+        || typeName.StartsWith("IDictionary<", StringComparison.Ordinal);
 
     private static void EmitSameInstanceHelper(StringBuilder sb)
     {
@@ -629,7 +638,7 @@ internal static class StateReducerEmitter
         sb.AppendLine("    }");
     }
 
-    private static void EmitMergeDictionariesHelper(StringBuilder sb)
+    private static void EmitMergeDictionariesHelper(StringBuilder sb, bool includeMutableInterfaceHelper)
     {
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Merges two dictionaries with last-write-wins semantics.");
@@ -726,5 +735,60 @@ internal static class StateReducerEmitter
         sb.AppendLine();
         sb.AppendLine("        return builder.ToImmutable();");
         sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine("    private static Dictionary<TKey, TValue> MergeDictionaries<TKey, TValue>(");
+        sb.AppendLine("        Dictionary<TKey, TValue> current,");
+        sb.AppendLine("        Dictionary<TKey, TValue> update)");
+        sb.AppendLine("        where TKey : notnull");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (update.Count == 0 || object.ReferenceEquals(current, update))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return new Dictionary<TKey, TValue>(current, current.Comparer);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        if (current.Count == 0)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return new Dictionary<TKey, TValue>(update, current.Comparer);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        var merged = new Dictionary<TKey, TValue>(current.Count + update.Count, current.Comparer);");
+        sb.AppendLine("        foreach (var kvp in current)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            merged[kvp.Key] = kvp.Value;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        foreach (var kvp in update)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            merged[kvp.Key] = kvp.Value;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        return merged;");
+        sb.AppendLine("    }");
+
+        if (includeMutableInterfaceHelper)
+        {
+            sb.AppendLine();
+            sb.AppendLine("    private static IDictionary<TKey, TValue> MergeMutableDictionaryInterface<TKey, TValue>(");
+            sb.AppendLine("        IDictionary<TKey, TValue> current,");
+            sb.AppendLine("        IDictionary<TKey, TValue> update)");
+            sb.AppendLine("        where TKey : notnull");
+            sb.AppendLine("    {");
+            sb.AppendLine("        if (current is IReadOnlyDictionary<TKey, TValue> roCurrent && update is IReadOnlyDictionary<TKey, TValue> roUpdate)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            return MergeDictionaries(roCurrent, roUpdate);");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        var merged = new Dictionary<TKey, TValue>(current);");
+            sb.AppendLine("        if (!object.ReferenceEquals(current, update))");
+            sb.AppendLine("        {");
+            sb.AppendLine("            foreach (var kvp in update)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                merged[kvp.Key] = kvp.Value;");
+            sb.AppendLine("            }");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        return merged;");
+            sb.AppendLine("    }");
+        }
     }
 }

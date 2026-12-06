@@ -44,6 +44,7 @@ internal sealed partial class SupervisorPollingService(
     IServiceScopeFactory scopes, SupervisorPollingPolicy policy, IEnumerable<HostActivationCheck> registrations,
     TimeProvider clock, ILogger<SupervisorPollingService> logger) : BackgroundService
 {
+    internal static readonly int AdvanceBatchSize = Math.Clamp(Environment.ProcessorCount, 4, 16);
     private readonly HostActivationCheck[] roles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
     private readonly Dictionary<Guid, (SupervisedClaim Lease, string Pool)> claims = [];
     private Guid after;
@@ -88,7 +89,7 @@ internal sealed partial class SupervisorPollingService(
                 targets[pool] = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var group in owned.Chunk(4))
+        foreach (var group in owned.Chunk(AdvanceBatchSize))
         {
             var advances = group.Select(item => AdvanceAsync(item.Lease, item.Pool)).ToArray();
             try

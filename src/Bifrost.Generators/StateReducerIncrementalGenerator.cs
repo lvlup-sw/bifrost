@@ -183,6 +183,15 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
                         property.Name,
                         property.Type.ToDisplayString()));
                 }
+                else if (IsMutableAppendCollectionType(property.Type, wellKnownTypes))
+                {
+                    var location = GetPropertyLocation(property);
+                    diagnostics.Add(Diagnostic.Create(
+                        StateReducerDiagnostics.AppendOnMutableCollection,
+                        location,
+                        property.Name,
+                        property.Type.ToDisplayString()));
+                }
 
                 return StatePropertyKind.Append;
             }
@@ -194,6 +203,15 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
                     var location = GetPropertyLocation(property);
                     diagnostics.Add(Diagnostic.Create(
                         StateReducerDiagnostics.MergeOnNonDictionary,
+                        location,
+                        property.Name,
+                        property.Type.ToDisplayString()));
+                }
+                else if (IsMutableMergeDictionaryType(property.Type, wellKnownTypes))
+                {
+                    var location = GetPropertyLocation(property);
+                    diagnostics.Add(Diagnostic.Create(
+                        StateReducerDiagnostics.MergeOnMutableDictionary,
                         location,
                         property.Name,
                         property.Type.ToDisplayString()));
@@ -263,6 +281,30 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
             || (wellKnownTypes.DictT is not null && i.OriginalDefinition.Equals(wellKnownTypes.DictT, SymbolEqualityComparer.Default)));
     }
 
+    private static bool IsMutableAppendCollectionType(ITypeSymbol type, WellKnownTypes wellKnownTypes)
+    {
+        if (type is IArrayTypeSymbol)
+        {
+            return true;
+        }
+
+        return type is INamedTypeSymbol { IsGenericType: true } namedType
+            && wellKnownTypes.ListT is not null
+            && namedType.OriginalDefinition.Equals(wellKnownTypes.ListT, SymbolEqualityComparer.Default);
+    }
+
+    private static bool IsMutableMergeDictionaryType(ITypeSymbol type, WellKnownTypes wellKnownTypes)
+    {
+        if (type is not INamedTypeSymbol { IsGenericType: true } namedType)
+        {
+            return false;
+        }
+
+        var originalDef = namedType.OriginalDefinition;
+        return (wellKnownTypes.ConcreteDictT is not null && originalDef.Equals(wellKnownTypes.ConcreteDictT, SymbolEqualityComparer.Default))
+            || (wellKnownTypes.DictT is not null && originalDef.Equals(wellKnownTypes.DictT, SymbolEqualityComparer.Default));
+    }
+
     /// <summary>
     /// Caches well-known type symbols from the compilation to avoid repeated lookups.
     /// </summary>
@@ -276,6 +318,11 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
         public INamedTypeSymbol? EnumerableT { get; init; }
 
         /// <summary>
+        /// Gets the List{T} type symbol.
+        /// </summary>
+        public INamedTypeSymbol? ListT { get; init; }
+
+        /// <summary>
         /// Gets the IReadOnlyDictionary{TKey, TValue} type symbol.
         /// </summary>
         public INamedTypeSymbol? ReadOnlyDictT { get; init; }
@@ -286,6 +333,11 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
         public INamedTypeSymbol? DictT { get; init; }
 
         /// <summary>
+        /// Gets the Dictionary{TKey, TValue} type symbol.
+        /// </summary>
+        public INamedTypeSymbol? ConcreteDictT { get; init; }
+
+        /// <summary>
         /// Gets or creates a cached <see cref="WellKnownTypes"/> instance for the compilation.
         /// </summary>
         /// <param name="compilation">The compilation to extract type symbols from.</param>
@@ -294,8 +346,10 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
             Cache.GetValue(compilation, static c => new WellKnownTypes
             {
                 EnumerableT = c.GetTypeByMetadataName("System.Collections.Generic.IEnumerable`1"),
+                ListT = c.GetTypeByMetadataName("System.Collections.Generic.List`1"),
                 ReadOnlyDictT = c.GetTypeByMetadataName("System.Collections.Generic.IReadOnlyDictionary`2"),
                 DictT = c.GetTypeByMetadataName("System.Collections.Generic.IDictionary`2"),
+                ConcreteDictT = c.GetTypeByMetadataName("System.Collections.Generic.Dictionary`2"),
             });
     }
 

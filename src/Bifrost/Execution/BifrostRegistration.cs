@@ -67,7 +67,11 @@ public sealed class BifrostServiceBuilder
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(receipts.Lifetime, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(receipts.Lifetime, TimeSpan.FromDays(365));
         var limitsByPool = limits ?? this.Service.Dispatcher.Pools.ToDictionary(pool => pool.Key, pool =>
-            new LocalPoolLimits(pool.Capacity, pool.Capacity, pool.PerTenantConcurrency, TimeSpan.Zero)
+            new LocalPoolLimits(
+                pool.Capacity,
+                pool.Capacity,
+                ResolveDefaultPoolConcurrency(pool, Environment.ProcessorCount),
+                TimeSpan.Zero)
             {
                 TerminalHistoryCapacity = receipts.KeyCapacity,
             }, StringComparer.Ordinal);
@@ -175,6 +179,13 @@ public sealed class BifrostServiceBuilder
         }
 
         return this;
+    }
+
+    internal static int ResolveDefaultPoolConcurrency(PoolDefinition pool, int processorCount)
+    {
+        ArgumentNullException.ThrowIfNull(pool);
+        int boundedProcessors = Math.Max(1, processorCount);
+        return Math.Max(pool.PerTenantConcurrency, Math.Min(pool.Capacity, boundedProcessors));
     }
 
     private IReadOnlyDictionary<JobKeyV1, LocalStartBinding> Freeze()

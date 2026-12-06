@@ -346,6 +346,10 @@ public sealed class StateReducerPerformanceSemanticsTests
                 public int Step { get; init; }
                 [Merge]
                 public IReadOnlyDictionary<string, string> Metadata { get; init; } = ImmutableDictionary<string, string>.Empty;
+                [Merge]
+                public Dictionary<string, int> ConcreteCounts { get; init; } = [];
+                [Merge]
+                public IDictionary<string, int> InterfaceCounts { get; init; } = new Dictionary<string, int>();
             }
 
             public sealed class CustomReadOnlyDict(IReadOnlyDictionary<string, string> inner) : IReadOnlyDictionary<string, string>
@@ -370,11 +374,35 @@ public sealed class StateReducerPerformanceSemanticsTests
                         WorkflowId = id,
                         Step = 0,
                         Metadata = new Dictionary<string, string> { ["a"] = "1", ["b"] = "2" },
+                        ConcreteCounts = new Dictionary<string, int> { ["x"] = 1 },
+                        InterfaceCounts = new Dictionary<string, int> { ["x"] = 10 },
                     };
 
                     var s1 = DictStateReducer.Reduce(
                         s0,
                         new DictState { WorkflowId = id, Step = 1, Metadata = new Dictionary<string, string>() });
+                    if (ReferenceEquals(s0.ConcreteCounts, s1.ConcreteCounts) || s1.ConcreteCounts["x"] != 1)
+                    {
+                        return "concrete-dict-isolation-broken";
+                    }
+
+                    var sConcreteUpdated = DictStateReducer.Reduce(
+                        s1,
+                        new DictState
+                        {
+                            WorkflowId = id,
+                            Step = 1,
+                            ConcreteCounts = new Dictionary<string, int> { ["x"] = 2, ["y"] = 3 },
+                            InterfaceCounts = new Dictionary<string, int> { ["x"] = 20, ["z"] = 30 },
+                        });
+                    if (sConcreteUpdated.ConcreteCounts["x"] != 2
+                        || sConcreteUpdated.ConcreteCounts["y"] != 3
+                        || s1.ConcreteCounts["x"] != 1
+                        || sConcreteUpdated.InterfaceCounts["x"] != 20
+                        || sConcreteUpdated.InterfaceCounts["z"] != 30)
+                    {
+                        return "mutable-dict-merge-failed";
+                    }
                     var immutableRef = s1.Metadata;
                     if (immutableRef is not ImmutableDictionary<string, string> || immutableRef.Count != 2)
                     {

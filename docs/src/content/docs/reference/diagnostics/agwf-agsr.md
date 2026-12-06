@@ -41,6 +41,8 @@ The AGWF (workflow) and AGSR (state reducer) diagnostics are emitted by the Stra
 | AGWF052 | Error | A step's retry `maxAttempts` exceeds 32 |
 | AGSR001 | Error | `[Append]` can only be applied to collection types |
 | AGSR002 | Error | `[Merge]` can only be applied to dictionary types |
+| AGSR003 | Info | Prefer read-only or immutable collection (`IReadOnlyList<T>` / `ImmutableList<T>`) for `[Append]` |
+| AGSR004 | Info | Prefer read-only or immutable dictionary (`IReadOnlyDictionary<TKey, TValue>` / `ImmutableDictionary<TKey, TValue>`) for `[Merge]` |
 
 ## Workflow binding diagnostics
 
@@ -229,7 +231,7 @@ public record State
 public record State
 {
     [Append]
-    public List<string> Items { get; init; }
+    public IReadOnlyList<string> Items { get; init; } = [];
 }
 ```
 
@@ -242,7 +244,7 @@ public record State
 | Severity | Error |
 | Category | State Reducer |
 
-The `[Merge]` attribute can only be applied to dictionary types (e.g., `Dictionary<TKey, TValue>`).
+The `[Merge]` attribute can only be applied to dictionary types (e.g., `IReadOnlyDictionary<TKey, TValue>`).
 
 **Invalid:**
 ```csharp
@@ -250,7 +252,7 @@ The `[Merge]` attribute can only be applied to dictionary types (e.g., `Dictiona
 public record State
 {
     [Merge]
-    public List<string> Items { get; init; }  // Error: Not a dictionary
+    public IReadOnlyList<string> Items { get; init; } = [];  // Error: Not a dictionary
 }
 ```
 
@@ -260,9 +262,31 @@ public record State
 public record State
 {
     [Merge]
-    public Dictionary<string, int> Scores { get; init; }
+    public IReadOnlyDictionary<string, int> Scores { get; init; } = ImmutableDictionary<string, int>.Empty;
 }
 ```
+
+---
+
+### AGSR003: Prefer Read-Only or Immutable Collection for `[Append]`
+
+| Property | Value |
+|----------|-------|
+| Severity | Info |
+| Category | State Reducer |
+
+Concrete mutable collection properties (`List<T>` and `T[]`) force defensive `O(N)` copying on every state reduction to preserve snapshot isolation. Declare `IReadOnlyList<T>`, `IEnumerable<T>`, or `ImmutableList<T>` so the generated reducer uses persistent structural sharing (`AppendList<T>`).
+
+---
+
+### AGSR004: Prefer Read-Only or Immutable Dictionary for `[Merge]`
+
+| Property | Value |
+|----------|-------|
+| Severity | Info |
+| Category | State Reducer |
+
+Mutable dictionary properties (`Dictionary<TKey, TValue>` and `IDictionary<TKey, TValue>`) require defensive copying or expose mutable collection contracts on workflow state. Declare `IReadOnlyDictionary<TKey, TValue>` or `ImmutableDictionary<TKey, TValue>` so the generated reducer uses `ImmutableDictionary<TKey, TValue>` structural sharing.
 
 ---
 

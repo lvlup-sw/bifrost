@@ -27,7 +27,7 @@ public sealed record PostgresWorkDispatcherOptions
     public int CompletionBatchSize { get; init; } = 128;
 
     /// <summary>Maximum concurrent database shard sessions opened for relaxed priority pools.</summary>
-    public int MaxShardSessions { get; init; } = 2;
+    public int MaxShardSessions { get; init; } = Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
 
     /// <summary>Maximum time a completed lease waits in memory while workers remain busy with prefetched work.</summary>
     public TimeSpan CompletionFlushInterval { get; init; } = TimeSpan.FromMilliseconds(2);
