@@ -17,7 +17,7 @@ internal partial class WorkflowPending
 
     public long? VirtualTime { get; set; }
 
-    public long? KeyTurn { get; set; }
+    public bool RotatesKeys { get; set; }
 
     public long Position { get; set; }
 

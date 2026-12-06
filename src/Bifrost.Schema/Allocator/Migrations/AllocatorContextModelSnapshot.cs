@@ -475,6 +475,40 @@ namespace Bifrost.Schema.Allocator.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
+                {
+                    b.Property<string>("Pool")
+                        .HasColumnType("text")
+                        .HasColumnName("pool")
+                        .UseCollation("C");
+
+                    b.Property<string>("Tenant")
+                        .HasColumnType("text")
+                        .HasColumnName("tenant")
+                        .UseCollation("C");
+
+                    b.Property<string>("FairnessKey")
+                        .HasColumnType("text")
+                        .HasColumnName("fairness_key")
+                        .UseCollation("C");
+
+                    b.Property<long?>("LastTurn")
+                        .HasColumnType("bigint")
+                        .HasColumnName("last_turn");
+
+                    b.Property<long>("PendingCount")
+                        .HasColumnType("bigint")
+                        .HasColumnName("pending_count");
+
+                    b.HasKey("Pool", "Tenant", "FairnessKey")
+                        .HasName("workflow_key_turn_pkey");
+
+                    b.ToTable("workflow_key_turn", "strategos_allocation", t =>
+                        {
+                            t.HasCheckConstraint("workflow_key_turn_pending_count_check", "(pending_count >= 0)");
+                        });
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowPending", b =>
                 {
                     b.Property<string>("Tenant")
@@ -492,9 +526,9 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnName("pool")
                         .UseCollation("C");
 
-                    b.Property<long?>("KeyTurn")
-                        .HasColumnType("bigint")
-                        .HasColumnName("key_turn");
+                    b.Property<bool>("RotatesKeys")
+                        .HasColumnType("boolean")
+                        .HasColumnName("rotates_keys");
 
                     b.Property<long>("Position")
                         .ValueGeneratedOnAdd()
@@ -642,6 +676,15 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasConstraintName("outcome_tenant_work_id_fkey");
 
                     b.Navigation("Intent");
+                });
+
+            modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
+                {
+                    b.HasOne("Bifrost.Schema.Allocator.Pool", null)
+                        .WithMany()
+                        .HasForeignKey("Pool")
+                        .IsRequired()
+                        .HasConstraintName("workflow_key_turn_pool_fkey");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowPending", b =>

@@ -93,9 +93,9 @@ public sealed partial class PostgresAllocator
         }
 
         await using var reserve = Command(transaction, """
-            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority, virtual_time)
+            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority, virtual_time, rotates_keys)
             SELECT $1, $2, $3, $4, CASE WHEN $9 THEN
-                (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END
+                (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END, $11
             WHERE (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $3) < $5
                 AND (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $3 AND tenant = $1) < $6
                 AND ($7 IS NULL OR (SELECT count(*) FROM strategos_allocation.workflow_pending AS p
@@ -106,6 +106,7 @@ public sealed partial class PostgresAllocator
         reserve.Parameters.AddWithValue(fairness?.Pending ?? 0);
         reserve.Parameters.AddWithValue(rank is not null);
         reserve.Parameters.AddWithValue(rank?.Offset(request.WorkClass) ?? 0L);
+        reserve.Parameters.AddWithValue(limits.RotatesFairnessKeys);
         if (await reserve.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
         {
             await transaction.RollbackAsync(savepoint, cancellationToken).ConfigureAwait(false);
@@ -144,8 +145,12 @@ public sealed partial class PostgresAllocator
         // Keep the existing global ordering for FIFO and pool-wide priority.
         bool rotateKeys = limits.RotatesFairnessKeys;
         string turn = rotateKeys
-            ? tenantTurn + ", min(greatest(p.position, p.key_turn)) OVER (PARTITION BY p.tenant, i.fairness_key)"
+            ? tenantTurn + ", min(greatest(p.position, marker.last_turn)) OVER (PARTITION BY p.tenant, i.fairness_key)"
             : tenantTurn;
+        string joinMarker = rotateKeys ? """
+            JOIN strategos_allocation.workflow_key_turn AS marker
+                ON marker.pool = p.pool AND marker.tenant = p.tenant AND marker.fairness_key = i.fairness_key
+            """ : string.Empty;
         string orderBy = topology is not null ? turn : limits switch
         {
             { FirstInFirstOut: true } => "p.position",
@@ -170,6 +175,7 @@ public sealed partial class PostgresAllocator
             JOIN strategos_allocation.generation AS g
                 ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
             JOIN strategos_allocation.pool AS pool ON pool.pool = p.pool
+            {joinMarker}
             LEFT JOIN activity ON activity.tenant = p.tenant AND activity.fairness_key IS NOT DISTINCT FROM i.fairness_key
             WHERE p.pool = $1 AND i.work_id IS NULL AND i.deadline > clock_timestamp()
                 AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = p.tenant AND busy.tenant_active >= $2)
@@ -252,23 +258,22 @@ public sealed partial class PostgresAllocator
 
         if (granted is { } limits && position is long admittedPosition)
         {
-            if (limits.RotatesFairnessKeys && request.FairnessKey is { } key)
-            {
-                // Use the same sequence as reservations so a new key and a returning key share one turn order.
-                await using var rotate = Command(transaction, """
-                    WITH turn AS MATERIALIZED (
-                        SELECT nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position')) AS position)
-                    UPDATE strategos_allocation.workflow_pending AS p SET key_turn = turn.position
-                    FROM strategos_allocation.intent AS i, turn
-                    WHERE p.pool = $1 AND p.tenant = $2 AND i.tenant = p.tenant
-                        AND i.invocation_id = p.invocation_id AND i.fairness_key = $3
-                    """, request.Pool, request.Tenant, key);
-                await rotate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            await using var advance = Command(transaction, """
+            // Both cursors move with the receipt. The delete trigger already retired an empty key.
+            string rotate = limits.RotatesFairnessKeys ? """
+                WITH rotated AS (
+                    UPDATE strategos_allocation.workflow_key_turn
+                    SET last_turn = nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+                    WHERE pool = $1 AND tenant = $2 AND fairness_key = $4)
+                """ : string.Empty;
+            await using var advance = Command(transaction, $"""
+                {rotate}
                 UPDATE strategos_allocation.pool SET last_workflow_tenant = $2, last_workflow_position = $3 WHERE pool = $1
                 """, request.Pool, request.Tenant, admittedPosition);
+            if (limits.RotatesFairnessKeys)
+            {
+                AddFairnessKey(advance, request.FairnessKey);
+            }
+
             await advance.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
     }

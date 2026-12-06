@@ -306,6 +306,20 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.WorkflowTenantCapacity).HasColumnName("workflow_tenant_capacity");
         });
 
+        modelBuilder.Entity<WorkflowKeyTurn>(entity =>
+        {
+            entity.ToTable("workflow_key_turn", "strategos_allocation", table =>
+                table.HasCheckConstraint("workflow_key_turn_pending_count_check", "(pending_count >= 0)"));
+            entity.HasKey(e => new { e.Pool, e.Tenant, e.FairnessKey }).HasName("workflow_key_turn_pkey");
+            entity.HasOne<Pool>().WithMany().HasForeignKey(e => e.Pool)
+                .OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("workflow_key_turn_pool_fkey");
+            entity.Property(e => e.Pool).HasColumnName("pool").UseCollation("C");
+            entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
+            entity.Property(e => e.FairnessKey).HasColumnName("fairness_key").UseCollation("C");
+            entity.Property(e => e.LastTurn).HasColumnName("last_turn");
+            entity.Property(e => e.PendingCount).HasColumnName("pending_count");
+        });
+
         modelBuilder.Entity<WorkflowPending>(entity =>
         {
             entity.HasKey(e => new { e.Tenant, e.InvocationId }).HasName("workflow_pending_pkey");
@@ -323,7 +337,7 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.Pool)
                 .UseCollation("C")
                 .HasColumnName("pool");
-            entity.Property(e => e.KeyTurn).HasColumnName("key_turn");
+            entity.Property(e => e.RotatesKeys).HasColumnName("rotates_keys");
             entity.Property(e => e.Position)
                 .ValueGeneratedOnAdd()
                 .UseIdentityAlwaysColumn()
