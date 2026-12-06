@@ -234,11 +234,32 @@ public sealed class LoopDetector : ILoopDetector
         var invWindow = 1.0 / windowSize;
         noProgressScore = noProgressCount * invWindow;
         frustrationScore = frustrationCount * invWindow;
-        repetitionScore = CalculateMaxActionFrequency(actions) * invWindow;
-        oscillationScore = CalculateOscillationScore(actions);
+
+        if (windowSize <= 64)
+        {
+            Span<int> hashes = stackalloc int[windowSize];
+            for (var i = 0; i < windowSize; i++)
+            {
+                hashes[i] = actions[i].GetHashCode(StringComparison.Ordinal);
+            }
+
+            repetitionScore = CalculateMaxActionFrequencySmall(actions, hashes) * invWindow;
+            oscillationScore = CalculateOscillationScore(actions, hashes);
+            return;
+        }
+
+        using var hashesOwner = SpanOwner<int>.Allocate(windowSize);
+        var largeHashes = hashesOwner.Span;
+        for (var i = 0; i < windowSize; i++)
+        {
+            largeHashes[i] = actions[i].GetHashCode(StringComparison.Ordinal);
+        }
+
+        repetitionScore = CalculateMaxActionFrequencyLarge(actions, largeHashes) * invWindow;
+        oscillationScore = CalculateOscillationScore(actions, largeHashes);
     }
 
-    private static int CalculateMaxActionFrequency(ReadOnlySpan<string> actions)
+    private static int CalculateMaxActionFrequencySmall(ReadOnlySpan<string> actions, ReadOnlySpan<int> hashes)
     {
         var length = actions.Length;
         if (length <= 1)
@@ -246,49 +267,46 @@ public sealed class LoopDetector : ILoopDetector
             return length;
         }
 
-        if (length <= 64)
+        var maxCount = 1;
+        var visitedMask = 0UL;
+
+        for (var i = 0; i < length; i++)
         {
-            var maxCount = 1;
-            var visitedMask = 0UL;
-
-            for (var i = 0; i < length; i++)
+            if ((visitedMask & (1UL << i)) != 0)
             {
-                if ((visitedMask & (1UL << i)) != 0)
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                if (length - i <= maxCount)
-                {
-                    break;
-                }
+            if (length - i <= maxCount)
+            {
+                break;
+            }
 
-                var candidate = actions[i];
-                var count = 1;
-                for (var j = i + 1; j < length; j++)
+            var candidate = actions[i];
+            var candidateHash = hashes[i];
+            var count = 1;
+            for (var j = i + 1; j < length; j++)
+            {
+                if (hashes[j] == candidateHash
+                    && (visitedMask & (1UL << j)) == 0
+                    && string.Equals(candidate, actions[j], StringComparison.Ordinal))
                 {
-                    if ((visitedMask & (1UL << j)) == 0
-                        && string.Equals(candidate, actions[j], StringComparison.Ordinal))
-                    {
-                        visitedMask |= 1UL << j;
-                        count++;
-                    }
-                }
-
-                if (count > maxCount)
-                {
-                    maxCount = count;
+                    visitedMask |= 1UL << j;
+                    count++;
                 }
             }
 
-            return maxCount;
+            if (count > maxCount)
+            {
+                maxCount = count;
+            }
         }
 
-        return CalculateMaxActionFrequencyLarge(actions);
+        return maxCount;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int CalculateMaxActionFrequencyLarge(ReadOnlySpan<string> actions)
+    private static int CalculateMaxActionFrequencyLarge(ReadOnlySpan<string> actions, ReadOnlySpan<int> hashes)
     {
         var length = actions.Length;
         using var visitedOwner = SpanOwner<byte>.Allocate(length, AllocationMode.Clear);
@@ -308,10 +326,13 @@ public sealed class LoopDetector : ILoopDetector
             }
 
             var candidate = actions[i];
+            var candidateHash = hashes[i];
             var count = 1;
             for (var j = i + 1; j < length; j++)
             {
-                if (visited[j] == 0 && string.Equals(candidate, actions[j], StringComparison.Ordinal))
+                if (hashes[j] == candidateHash
+                    && visited[j] == 0
+                    && string.Equals(candidate, actions[j], StringComparison.Ordinal))
                 {
                     visited[j] = 1;
                     count++;
@@ -327,7 +348,7 @@ public sealed class LoopDetector : ILoopDetector
         return maxCount;
     }
 
-    private static double CalculateOscillationScore(ReadOnlySpan<string> actions)
+    private static double CalculateOscillationScore(ReadOnlySpan<string> actions, ReadOnlySpan<int> hashes)
     {
         if (actions.Length < 3)
         {
@@ -339,7 +360,7 @@ public sealed class LoopDetector : ILoopDetector
 
         for (var period = 2; period <= maxPeriod; period++)
         {
-            var score = CalculatePeriodScore(actions, period);
+            var score = CalculatePeriodScore(actions, hashes, period);
             if (score > maxScore)
             {
                 maxScore = score;
@@ -354,7 +375,7 @@ public sealed class LoopDetector : ILoopDetector
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static double CalculatePeriodScore(ReadOnlySpan<string> actions, int period)
+    private static double CalculatePeriodScore(ReadOnlySpan<string> actions, ReadOnlySpan<int> hashes, int period)
     {
         if (actions.Length < period * 2)
         {
@@ -367,7 +388,8 @@ public sealed class LoopDetector : ILoopDetector
 
         for (var i = period; i < actions.Length; i++)
         {
-            if (string.Equals(actions[i], actions[patternIndex], StringComparison.Ordinal))
+            if (hashes[i] == hashes[patternIndex]
+                && string.Equals(actions[i], actions[patternIndex], StringComparison.Ordinal))
             {
                 matches++;
             }

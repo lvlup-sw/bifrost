@@ -36,19 +36,19 @@ public sealed class InMemoryBeliefStore : IBeliefStore
     private readonly ILogger<InMemoryBeliefStore> _logger;
 
     private readonly ConcurrentDictionary<(string AgentId, string TaskCategory), AgentBelief> _beliefs =
-        new(AgentCategoryKeyComparer.Instance);
+        new(Environment.ProcessorCount, 64, AgentCategoryKeyComparer.Instance);
 
     /// <summary>
     /// Secondary index mapping agent ID to the set of task categories stored for that agent.
     /// </summary>
     private readonly ConcurrentDictionary<string, HashSet<string>> _byAgent =
-        new(StringComparer.Ordinal);
+        new(Environment.ProcessorCount, 64, StringComparer.Ordinal);
 
     /// <summary>
     /// Secondary index mapping task category to the set of agent IDs stored for that category.
     /// </summary>
     private readonly ConcurrentDictionary<string, HashSet<string>> _byCategory =
-        new(StringComparer.Ordinal);
+        new(Environment.ProcessorCount, 16, StringComparer.Ordinal);
 
     private readonly object _agentLock = new();
     private readonly object _categoryLock = new();
@@ -94,17 +94,17 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         ArgumentNullException.ThrowIfNull(agentId);
         ArgumentNullException.ThrowIfNull(taskCategory);
 
-        var key = (agentId, taskCategory);
-        while (_beliefs.TryGetValue(key, out var existing))
-        {
-            var updated = success ? existing.WithSuccess() : existing.WithFailure();
-            if (_beliefs.TryUpdate(key, updated, existing))
+        _beliefs.AddOrUpdate(
+            (agentId, taskCategory),
+            static (k, state) =>
             {
-                return new ValueTask<Result<Unit>>(Result<Unit>.Success(Unit.Value));
-            }
-        }
+                state.Store.AddToIndices(k.AgentId, k.TaskCategory);
+                return CreateUpdatedPrior(k.AgentId, k.TaskCategory, state.Success);
+            },
+            static (_, existing, state) => state.Success ? existing.WithSuccess() : existing.WithFailure(),
+            (Store: this, Success: success));
 
-        return UpdateBeliefCold(key, success);
+        return new ValueTask<Result<Unit>>(Result<Unit>.Success(Unit.Value));
     }
 
     /// <inheritdoc/>
@@ -251,8 +251,14 @@ public sealed class InMemoryBeliefStore : IBeliefStore
 
     private static AgentBelief CreateUpdatedPrior(string agentId, string taskCategory, bool success)
     {
-        var prior = AgentBelief.CreatePrior(agentId, taskCategory);
-        return success ? prior.WithSuccess() : prior.WithFailure();
+        return new AgentBelief
+        {
+            AgentId = agentId,
+            TaskCategory = taskCategory,
+            Alpha = success ? AgentBelief.DefaultPriorAlpha + 1.0 : AgentBelief.DefaultPriorAlpha,
+            Beta = success ? AgentBelief.DefaultPriorBeta : AgentBelief.DefaultPriorBeta + 1.0,
+            ObservationCount = 1,
+        };
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -268,27 +274,11 @@ public sealed class InMemoryBeliefStore : IBeliefStore
             this);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private ValueTask<Result<Unit>> UpdateBeliefCold((string AgentId, string TaskCategory) key, bool success)
-    {
-        _beliefs.AddOrUpdate(
-            key,
-            static (k, state) =>
-            {
-                state.Store.AddToIndices(k.AgentId, k.TaskCategory);
-                return CreateUpdatedPrior(k.AgentId, k.TaskCategory, state.Success);
-            },
-            static (_, existing, state) => state.Success ? existing.WithSuccess() : existing.WithFailure(),
-            (Store: this, Success: success));
-
-        return new ValueTask<Result<Unit>>(Result<Unit>.Success(Unit.Value));
-    }
-
     private void AddToIndices(string agentId, string taskCategory)
     {
         var agentCategories = _byAgent.GetOrAdd(
             agentId,
-            static _ => new HashSet<string>(StringComparer.Ordinal));
+            static _ => new HashSet<string>(1, StringComparer.Ordinal));
         lock (_agentLock)
         {
             agentCategories.Add(taskCategory);
@@ -296,7 +286,7 @@ public sealed class InMemoryBeliefStore : IBeliefStore
 
         var categoryAgents = _byCategory.GetOrAdd(
             taskCategory,
-            static _ => new HashSet<string>(StringComparer.Ordinal));
+            static _ => new HashSet<string>(4, StringComparer.Ordinal));
         lock (_categoryLock)
         {
             categoryAgents.Add(agentId);
@@ -317,9 +307,8 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int GetHashCode((string AgentId, string TaskCategory) obj)
         {
-            return HashCode.Combine(
-                StringComparer.Ordinal.GetHashCode(obj.AgentId),
-                StringComparer.Ordinal.GetHashCode(obj.TaskCategory));
+            return unchecked((obj.AgentId.GetHashCode(StringComparison.Ordinal) * 397)
+                ^ obj.TaskCategory.GetHashCode(StringComparison.Ordinal));
         }
     }
 }
