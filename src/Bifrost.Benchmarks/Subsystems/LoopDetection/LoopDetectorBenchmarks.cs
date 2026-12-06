@@ -41,6 +41,7 @@ public class LoopDetectorBenchmarks
 {
     private LoopDetector _detector = null!;
     private IProgressLedger _noLoopLedger = null!;
+    private IProgressLedger _largeNoLoopLedger = null!;
     private IProgressLedger _repetitionLedger = null!;
     private IProgressLedger _oscillationLedger = null!;
 
@@ -73,6 +74,7 @@ public class LoopDetectorBenchmarks
             new NoOpSemanticSimilarityCalculator());
 
         _noLoopLedger = CreateNoLoopLedger(WindowSize);
+        _largeNoLoopLedger = CreateNoLoopLedger(1000);
         _repetitionLedger = CreateRepetitionLedger(WindowSize);
         _oscillationLedger = CreateOscillationLedger(WindowSize);
     }
@@ -108,6 +110,16 @@ public class LoopDetectorBenchmarks
     public async Task<LoopDetectionResult> DetectAsync_OscillationLoop()
     {
         return await _detector.DetectAsync(_oscillationLedger);
+    }
+
+    /// <summary>
+    /// Benchmarks windowed loop detection against a 1,000-entry ledger.
+    /// </summary>
+    /// <returns>A task representing the asynchronous benchmark operation.</returns>
+    [Benchmark]
+    public async Task<LoopDetectionResult> DetectAsync_LargeLedgerWindowed()
+    {
+        return await _detector.DetectAsync(_largeNoLoopLedger);
     }
 
     /// <summary>

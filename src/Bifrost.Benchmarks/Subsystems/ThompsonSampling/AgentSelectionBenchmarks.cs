@@ -35,6 +35,7 @@ namespace Strategos.Benchmarks.Subsystems.ThompsonSampling;
 public class AgentSelectionBenchmarks
 {
     private ThompsonSamplingAgentSelector _selector = null!;
+    private ContextualAgentSelector _contextualSelector = null!;
     private AgentSelectionContext _context = null!;
     private IReadOnlyList<string> _agentIds = null!;
 
@@ -61,6 +62,11 @@ public class AgentSelectionBenchmarks
         var beliefStore = TestAgents.CreatePopulatedBeliefStore(CandidateCount, categoriesPerAgent: 5);
 
         _selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
+        _contextualSelector = new ContextualAgentSelector(
+            beliefStore,
+            new KeywordTaskFeatureExtractor(NullLogger<KeywordTaskFeatureExtractor>.Instance),
+            new DefaultBeliefPriorFactory(),
+            randomSeed: 42);
 
         _agentIds = TestAgents.CreateAgentIds(CandidateCount);
 
@@ -85,5 +91,15 @@ public class AgentSelectionBenchmarks
     public async Task<Strategos.Primitives.Result<AgentSelection>> SelectAgent()
     {
         return await _selector.SelectAgentAsync(_context);
+    }
+
+    /// <summary>
+    /// Benchmarks contextual agent selection with feature extraction and configurable priors.
+    /// </summary>
+    /// <returns>A task representing the async operation.</returns>
+    [Benchmark]
+    public async Task<Strategos.Primitives.Result<AgentSelection>> SelectContextualAgent()
+    {
+        return await _contextualSelector.SelectAgentAsync(_context);
     }
 }
