@@ -94,6 +94,11 @@ internal static class ProofCatalogExport
         OntologyActionCatalog catalog,
         ImmutableHashSet<string> localWorkflowNames)
     {
+        if (catalog.Actions.IsEmpty)
+        {
+            return ImmutableHashSet<ActionIdentity>.Empty;
+        }
+
         var catalogId = string.IsNullOrEmpty(compilation.AssemblyName)
             ? "(unnamed assembly)"
             : compilation.AssemblyName!;
@@ -121,11 +126,6 @@ internal static class ProofCatalogExport
                 reason));
         }
 
-        if (catalog.Actions.IsEmpty)
-        {
-            return ImmutableHashSet<ActionIdentity>.Empty;
-        }
-
         var (_, json) = ProofCatalogWriter.WriteStamped(document);
         GeneratedCodeStamper.AddStampedSource(context, HintName, BuildSource(json));
         return document.Actions
@@ -148,21 +148,57 @@ internal static class ProofCatalogExport
         Compilation compilation,
         CancellationToken cancellationToken)
     {
-        var results = ImmutableArray.CreateBuilder<(string, ProofCatalogReadResult)>();
-
-        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols
-            .OrderBy(symbol => symbol.Name, StringComparer.Ordinal))
+        List<(string AssemblyName, string Json)>? candidates = null;
+        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!assembly.NamespaceNames.Contains("Strategos") && !TryHasCatalogAttributeQuick(assembly))
+            {
+                continue;
+            }
+
             if (!TryGetCatalogJson(assembly, out var json))
             {
                 continue;
             }
 
-            results.Add((assembly.Name, ProofCatalogReader.Read(json)));
+            candidates ??= new List<(string AssemblyName, string Json)>(2);
+            candidates.Add((assembly.Name, json));
         }
 
-        return results.ToImmutable();
+        if (candidates is null || candidates.Count == 0)
+        {
+            return ImmutableArray<(string, ProofCatalogReadResult)>.Empty;
+        }
+
+        if (candidates.Count > 1)
+        {
+            candidates.Sort(static (left, right) => string.CompareOrdinal(left.AssemblyName, right.AssemblyName));
+        }
+
+        var results = ImmutableArray.CreateBuilder<(string, ProofCatalogReadResult)>(candidates.Count);
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            results.Add((candidates[i].AssemblyName, ProofCatalogReader.Read(candidates[i].Json)));
+        }
+
+        return results.MoveToImmutable();
+    }
+
+    private static bool TryHasCatalogAttributeQuick(IAssemblySymbol assembly)
+    {
+        var name = assembly.Name;
+        if (name.StartsWith("System.", StringComparison.Ordinal)
+            || name.StartsWith("Microsoft.", StringComparison.Ordinal)
+            || string.Equals(name, "System", StringComparison.Ordinal)
+            || string.Equals(name, "mscorlib", StringComparison.Ordinal)
+            || string.Equals(name, "netstandard", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     private static bool TryGetCatalogJson(IAssemblySymbol assembly, out string json)

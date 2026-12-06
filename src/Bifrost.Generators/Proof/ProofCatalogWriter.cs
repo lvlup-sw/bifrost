@@ -37,6 +37,12 @@ internal static class ProofCatalogWriter
     /// <summary>The manifest schema version this writer emits and the reader accepts.</summary>
     internal const string SchemaVersion = "1.0";
 
+    private const string HexDigits = "0123456789abcdef";
+    private const int MaxReusableBufferLength = 65536;
+
+    [ThreadStatic]
+    private static byte[]? utf8ScratchBuffer;
+
     /// <summary>
     /// Writes the catalog and stamps it with the SHA-256 of its own unstamped bytes.
     /// </summary>
@@ -51,10 +57,22 @@ internal static class ProofCatalogWriter
     internal static (ProofCatalogDocument Stamped, string Json) WriteStamped(
         ProofCatalogDocument document)
     {
-        var unstamped = Write(document, includeContentHash: false);
+        if (document is null)
+        {
+            throw new ArgumentNullException(nameof(document));
+        }
+
+        var unstamped = WriteCore(document, includeContentHash: false, out var hashInsertOffset);
         var hash = Sha256Hex(unstamped);
         var stamped = document.WithContentHash(hash);
-        return (stamped, Write(stamped, includeContentHash: true));
+        const string HashPrefix = ",\"contentHash\":\"";
+        var stampedBuilder = new StringBuilder(unstamped.Length + HashPrefix.Length + 65);
+        stampedBuilder.Append(unstamped, 0, hashInsertOffset);
+        stampedBuilder.Append(HashPrefix);
+        stampedBuilder.Append(hash);
+        stampedBuilder.Append('"');
+        stampedBuilder.Append(unstamped, hashInsertOffset, unstamped.Length - hashInsertOffset);
+        return (stamped, stampedBuilder.ToString());
     }
 
     /// <summary>Writes the catalog as canonical ProofCatalogV1 JSON.</summary>
@@ -68,10 +86,19 @@ internal static class ProofCatalogWriter
             throw new ArgumentNullException(nameof(document));
         }
 
-        var builder = new StringBuilder();
+        return WriteCore(document, includeContentHash, out _);
+    }
+
+    private static string WriteCore(
+        ProofCatalogDocument document,
+        bool includeContentHash,
+        out int hashInsertOffset)
+    {
+        var builder = new StringBuilder(256 + (document.Actions.Length * 256));
         builder.Append('{');
         WriteMember(builder, "schemaVersion", SchemaVersion, first: true);
         WriteMember(builder, "catalogId", document.CatalogId, first: false);
+        hashInsertOffset = builder.Length;
         if (includeContentHash && document.ContentHash is { } hash)
         {
             WriteMember(builder, "contentHash", hash, first: false);
@@ -116,14 +143,36 @@ internal static class ProofCatalogWriter
     internal static string Sha256Hex(string value)
     {
         using var sha = SHA256.Create();
-        var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(value));
-        var builder = new StringBuilder(bytes.Length * 2);
-        foreach (var b in bytes)
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+        byte[] buffer;
+        if (maxBytes <= MaxReusableBufferLength)
         {
-            builder.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+            var cached = utf8ScratchBuffer;
+            if (cached is null || cached.Length < maxBytes)
+            {
+                cached = new byte[Math.Min(MaxReusableBufferLength, Math.Max(1024, maxBytes * 2))];
+                utf8ScratchBuffer = cached;
+            }
+
+            buffer = cached;
+        }
+        else
+        {
+            buffer = new byte[maxBytes];
         }
 
-        return builder.ToString();
+        var actualBytes = Encoding.UTF8.GetBytes(value, 0, value.Length, buffer, 0);
+        var hashBytes = sha.ComputeHash(buffer, 0, actualBytes);
+
+        var hexChars = new char[hashBytes.Length * 2];
+        for (var i = 0; i < hashBytes.Length; i++)
+        {
+            var b = hashBytes[i];
+            hexChars[i * 2] = HexDigits[b >> 4];
+            hexChars[(i * 2) + 1] = HexDigits[b & 0xF];
+        }
+
+        return new string(hexChars);
     }
 
     // requires / ensures are lists on the wire because an action may carry hard

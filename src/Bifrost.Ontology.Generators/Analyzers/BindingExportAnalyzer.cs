@@ -57,57 +57,79 @@ internal static class BindingExportAnalyzer
     /// <param name="context">The compilation analysis context.</param>
     internal static void Analyze(CompilationAnalysisContext context)
     {
-        var bindings = FindBindings(context).ToList();
-        if (bindings.Count == 0)
-        {
-            return;
-        }
-
         if (context.Compilation.Assembly
                 .GetTypeByMetadataName(ProofCatalogAttributeMetadataName) is not null)
         {
             return;
         }
 
-        foreach (var (location, workflowName) in bindings)
+        if (context.Compilation.GetTypeByMetadataName("Strategos.Ontology.Builder.IActionBuilder") is null
+            && context.Compilation.GetTypeByMetadataName("Strategos.Ontology.DomainOntology") is null)
         {
+            return;
+        }
+
+        var bindings = FindBindings(context);
+        if (bindings is null || bindings.Count == 0)
+        {
+            return;
+        }
+
+        bindings.Sort(static (left, right) =>
+        {
+            var pathCmp = string.CompareOrdinal(left.FilePath, right.FilePath);
+            return pathCmp != 0 ? pathCmp : left.Location.SourceSpan.Start.CompareTo(right.Location.SourceSpan.Start);
+        });
+
+        for (var i = 0; i < bindings.Count; i++)
+        {
+            var binding = bindings[i];
             context.ReportDiagnostic(Diagnostic.Create(
                 OntologyDiagnostics.BindingNotExported,
-                location,
-                workflowName));
+                binding.Location,
+                binding.WorkflowName));
         }
     }
 
     // The name is read for the message only. A binding whose name is not a
     // constant is still a binding, and is still unexportable here.
-    private static IEnumerable<(Location Location, string WorkflowName)> FindBindings(
+    private static List<(string FilePath, Location Location, string WorkflowName)>? FindBindings(
         CompilationAnalysisContext context)
     {
-        foreach (var tree in context.Compilation.SyntaxTrees
-            .OrderBy(item => item.FilePath, StringComparer.Ordinal))
+        List<(string FilePath, Location Location, string WorkflowName)>? results = null;
+        foreach (var tree in context.Compilation.SyntaxTrees)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             var root = tree.GetRoot(context.CancellationToken);
+            CollectBindingsInNode(root, tree.FilePath, ref results);
+        }
 
-            foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
-            {
-                if (invocation.Expression is not MemberAccessExpressionSyntax member
-                    || !string.Equals(
-                        member.Name.Identifier.ValueText,
-                        BindingMethodName,
-                        StringComparison.Ordinal))
-                {
-                    continue;
-                }
+        return results;
+    }
 
-                var argument = invocation.ArgumentList.Arguments.FirstOrDefault();
-                var name = argument?.Expression is LiteralExpressionSyntax literal
-                    && literal.IsKind(SyntaxKind.StringLiteralExpression)
-                        ? literal.Token.ValueText
-                        : "(not a compile-time constant)";
+    private static void CollectBindingsInNode(
+        SyntaxNode node,
+        string filePath,
+        ref List<(string FilePath, Location Location, string WorkflowName)>? results)
+    {
+        if (node is InvocationExpressionSyntax invocation
+            && invocation.Expression is MemberAccessExpressionSyntax member
+            && string.Equals(member.Name.Identifier.ValueText, BindingMethodName, StringComparison.Ordinal))
+        {
+            var arguments = invocation.ArgumentList.Arguments;
+            var argument = arguments.Count > 0 ? arguments[0] : null;
+            var name = argument?.Expression is LiteralExpressionSyntax literal
+                && literal.IsKind(SyntaxKind.StringLiteralExpression)
+                    ? literal.Token.ValueText
+                    : "(not a compile-time constant)";
 
-                yield return (invocation.GetLocation(), name);
-            }
+            results ??= new List<(string FilePath, Location Location, string WorkflowName)>();
+            results.Add((filePath, invocation.GetLocation(), name));
+        }
+
+        foreach (var child in node.ChildNodes())
+        {
+            CollectBindingsInNode(child, filePath, ref results);
         }
     }
 }

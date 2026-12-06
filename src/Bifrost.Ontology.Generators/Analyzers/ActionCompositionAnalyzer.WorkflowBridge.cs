@@ -471,6 +471,13 @@ internal static partial class ActionCompositionAnalyzer
         out string? workflowName,
         out string? failureReason)
     {
+        if (!string.Equals(GetInvokedIdentifierName(invocation.Expression), "BoundToWorkflow", StringComparison.Ordinal))
+        {
+            workflowName = null;
+            failureReason = null;
+            return false;
+        }
+
         var method = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
         if (!IsWorkflowActionBuilderMethod(method)
             || !string.Equals(method!.Name, "BoundToWorkflow", StringComparison.Ordinal))
@@ -494,6 +501,22 @@ internal static partial class ActionCompositionAnalyzer
         }
 
         return true;
+    }
+
+    internal static string? GetInvokedIdentifierName(ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+        {
+            expression = parenthesized.Expression;
+        }
+
+        return expression switch
+        {
+            MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
+            MemberBindingExpressionSyntax binding => binding.Name.Identifier.ValueText,
+            SimpleNameSyntax simple => simple.Identifier.ValueText,
+            _ => null,
+        };
     }
 
     internal static IEnumerable<InvocationExpressionSyntax> EnumerateWorkflowFluentChain(
