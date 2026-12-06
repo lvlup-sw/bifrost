@@ -461,7 +461,7 @@ namespace Bifrost.Schema.Allocator.Migrations
 
                             t.HasCheckConstraint("pool_check1", "((fairness_pending IS NULL) = (fairness_concurrency IS NULL))");
 
-                            t.HasCheckConstraint("pool_check2", "(((relaxed_version = 0) AND (relaxed_sizing_input = 0) AND (NOT relaxed_explicit) AND (relaxed_stripes = 0)) OR ((relaxed_version = 1) AND (relaxed_sizing_input > 0) AND (workflow_capacity IS NOT NULL) AND (fairness_pending IS NULL) AND ((relaxed_stripes >= 1) AND (relaxed_stripes <= 1024)) AND ((relaxed_stripes & (relaxed_stripes - 1)) = 0)))");
+                            t.HasCheckConstraint("pool_check2", "(((relaxed_version = 0) AND (relaxed_sizing_input = 0) AND (NOT relaxed_explicit) AND (relaxed_stripes = 0)) OR ((relaxed_version = 1) AND (relaxed_sizing_input > 0) AND (workflow_capacity IS NOT NULL) AND ((relaxed_stripes >= 1) AND (relaxed_stripes <= 1024)) AND ((relaxed_stripes & (relaxed_stripes - 1)) = 0)))");
 
                             t.HasCheckConstraint("pool_fairness_concurrency_check", "(fairness_concurrency > 0)");
 
@@ -491,6 +491,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("text")
                         .HasColumnName("pool")
                         .UseCollation("C");
+
+                    b.Property<long?>("KeyTurn")
+                        .HasColumnType("bigint")
+                        .HasColumnName("key_turn");
 
                     b.Property<long>("Position")
                         .ValueGeneratedOnAdd()

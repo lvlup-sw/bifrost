@@ -7,7 +7,7 @@ dotnet run --project samples/Bifrost.RelaxedDispatch
 dotnet run --project samples/Bifrost.RelaxedDispatch -- 16
 ```
 
-The normal typed dispatcher displays the active algorithm version, processor count and stripe count. Under a tenant's turn, it compares two sampled stripe heads. If both stripes are empty, it selects the first nonempty stripe in a cyclic search. Tenant and pool capacity still determine which work can run. The sample fills one tenant's pending limit and verifies that an independent tenant still completes.
+The normal typed dispatcher displays the topology version, processor count and bound stripe count. Under a tenant's turn, it compares two sampled stripe heads. If sampling misses, the concurrent queue searches for a populated stripe. Tenant and pool capacity still determine which work can run. The sample fills one tenant's pending limit and verifies that an independent tenant still completes.
 
 The same local host dispatches a typed probe through four ordinary pool configurations and prints their configured limits.
 

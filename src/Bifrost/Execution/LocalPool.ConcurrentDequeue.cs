@@ -1,0 +1,276 @@
+using Bifrost.Concurrency;
+
+namespace Strategos.Execution;
+
+internal sealed partial class LocalPool
+{
+    private readonly record struct DequeueTurn(TenantQueue Tenant, KeyQueue Key, DequeueLane Lane, ConcurrentPriorityQueue<int, DispatchRank> Queue);
+
+    // A worker can take a competing key's newly reserved fair turn directly after release and avoid
+    // another ThreadPool dispatch.
+    private async Task DequeueAndRunAsync(TenantQueue tenant, KeyQueue key, DequeueLane lane, ConcurrentPriorityQueue<int, DispatchRank> queue)
+    {
+        var abort = this.abortSignal.Token;
+        using var shutdown = this.workerReuse is null ? null : CancellationTokenSource.CreateLinkedTokenSource(abort);
+        var workerShutdown = shutdown?.Token ?? abort;
+        WorkerGrant? worker;
+        QueuedAttempt? attempt;
+        while (true)
+        {
+            (attempt, worker) = this.ClaimReservedTurn(tenant, key, lane, queue);
+            if (attempt is null) return;
+            if (worker is not null) break;
+            if (this.workerReuse is null)
+            {
+                await this.RunAsync(tenant, key, attempt).ConfigureAwait(false);
+                return;
+            }
+
+            DequeueTurn? next;
+            bool completed = false;
+            try
+            {
+                await attempt.RunAsync(abort, null, workerShutdown).ConfigureAwait(false);
+                completed = true;
+            }
+            finally
+            {
+                using (this.EnterPool())
+                {
+                    next = this.ReleaseSlot(tenant, key, lane.Dependency, handoff: completed);
+                }
+            }
+
+            if (next is not { } turn) return;
+            (tenant, key, lane, queue) = turn;
+        }
+
+        try
+        {
+            do
+            {
+                await attempt.RunAsync(abort, null, workerShutdown).ConfigureAwait(false);
+            }
+            while ((attempt = this.TryReuseSlot(lane, worker) ?? this.RevalidateWorkerSlot(lane, worker)) is not null);
+        }
+        finally
+        {
+            using (this.EnterPool())
+            {
+                this.workerReuse!.Workers.Remove(worker);
+                this.ReleaseSlot(tenant, key, lane.Dependency);
+            }
+        }
+    }
+
+    // A claim requires a current queue generation and a live slot.
+    private (QueuedAttempt? Attempt, WorkerGrant? Worker) ClaimReservedTurn(TenantQueue tenant, KeyQueue key,
+        DequeueLane lane, ConcurrentPriorityQueue<int, DispatchRank> queue)
+    {
+        while (true)
+        {
+            bool found = queue.TryDequeue(out int slot, out var rank);
+            using (this.EnterPool())
+            {
+                if (found && queue == lane.Queue && lane.Take(slot, rank) is { } attempt)
+                {
+                    key.Concurrent!.Claim(lane);
+                    this.CommitStart(tenant, key, attempt);
+                    this.Transition(attempt, LocalWorkState.Running);
+                    WorkerGrant? worker = null;
+                    if (this.workerReuse is { } reuse && this.tenants.Count == 1 && tenant.Keys.Count == 1)
+                    {
+                        worker = new();
+                        reuse.Workers.Add(worker);
+                    }
+
+                    return (attempt, worker);
+                }
+
+                if (lane.Count > 0 && (found || queue != lane.Queue))
+                {
+                    queue = lane.Queue;
+                    continue;
+                }
+
+                key.Concurrent!.ReturnReservation(lane);
+                this.ReleaseSlot(tenant, key, lane.Dependency);
+                return default;
+            }
+        }
+    }
+
+    // The gate owns lane membership and counters. Ticket removal can also occur under a live grant.
+    // Separate lanes let a reservation own
+    // exactly one dependency permit even if a key mixes guarded and unguarded jobs.
+    private sealed class ConcurrentKeyQueue(int stripes)
+    {
+        private readonly List<DequeueLane> lanes = [];
+
+        internal int Count { get; private set; }
+
+        internal void CommitReusedClaims(int claims) => this.Count -= claims;
+
+        internal DequeueLane? SoleLane => this.lanes.Count == 1 ? this.lanes[0] : null;
+
+        internal int Available
+        {
+            get
+            {
+                int available = 0;
+                foreach (var lane in this.lanes) available += lane.Available;
+                return available;
+            }
+        }
+
+        internal void Add(QueuedAttempt attempt)
+        {
+            var lane = this.Find(attempt.Dependency);
+            if (lane is null)
+            {
+                lane = new(attempt.Dependency, stripes);
+                this.lanes.Add(lane);
+            }
+
+            lane.Add(attempt);
+            ++lane.Count;
+            ++this.Count;
+        }
+
+        internal DequeueLane Reserve()
+        {
+            DequeueLane? best = null;
+            foreach (var lane in this.lanes)
+            {
+                if (lane.Available == 0) continue;
+                if (best is null || lane.BestRank < best.BestRank) best = lane;
+            }
+
+            var selected = best ?? throw new InvalidOperationException("A ready key needs an eligible lane.");
+            selected.Reserved++;
+            return selected;
+        }
+
+        internal bool Cancel(QueuedAttempt attempt)
+        {
+            var lane = this.Find(attempt.Dependency);
+            if (lane is null || lane.Take(attempt.LaneSlot, attempt.Rank) is null) return false;
+            --this.Count;
+            --lane.Count;
+            if (lane.Count == 0 && lane.Reserved == 0)
+            {
+                this.lanes.Remove(lane);
+            }
+            else
+            {
+                lane.CompactAfterCancel();
+            }
+
+            return true;
+        }
+
+        internal QueuedAttempt Any() => this.lanes.First(lane => lane.Count > 0).Any();
+
+        internal void Claim(DequeueLane lane)
+        {
+            --this.Count;
+            --lane.Count;
+            this.ReturnReservation(lane);
+        }
+
+        internal void ReturnReservation(DequeueLane lane)
+        {
+            --lane.Reserved;
+            if (lane.Reserved == 0 && lane.Count == 0) this.lanes.Remove(lane);
+        }
+
+        private DequeueLane? Find(LocalDependency? dependency)
+        {
+            foreach (var lane in this.lanes)
+            {
+                if (lane.Dependency == dependency) return lane;
+            }
+
+            return null;
+        }
+    }
+
+    private sealed class DequeueLane(LocalDependency? dependency, int stripes)
+    {
+        private int cancellations;
+
+        internal LocalDependency? Dependency { get; } = dependency;
+
+        // Admission and resizing hold the pool gate. A grant closes before either can
+        // run. Among concurrent workers only the winner may clear a particular slot.
+        private QueuedAttempt?[] tickets = new QueuedAttempt?[4];
+        private int nextSlot;
+        private int abortSlot;
+
+        // Reserve spare slots to keep the amortized cost of wrapping past sparse survivors constant.
+        internal void Add(QueuedAttempt attempt)
+        {
+            if (this.Count >= this.tickets.Length / 2 && this.tickets.Length < Array.MaxLength)
+            {
+                Array.Resize(ref this.tickets, (int)Math.Min(Array.MaxLength, (long)this.tickets.Length * 2));
+            }
+
+            if (this.Count == this.tickets.Length) throw new InvalidOperationException("The lane reached the maximum array length.");
+            while (this.tickets[this.nextSlot] is not null) this.AdvanceSlot();
+            int slot = this.nextSlot;
+            this.AdvanceSlot();
+            attempt.LaneSlot = slot;
+            this.tickets[slot] = attempt;
+            this.Queue.Enqueue(slot, attempt.Rank);
+        }
+
+        private void AdvanceSlot()
+        {
+            if (++this.nextSlot == this.tickets.Length) this.nextSlot = 0;
+        }
+
+        // A cancelled entry can outlive its slot. The admission sequence identifies the occupant that
+        // the heap entry may claim.
+        internal QueuedAttempt? Take(int slot, DispatchRank rank)
+        {
+            var attempt = Volatile.Read(ref this.tickets[slot]);
+            if (attempt is null || attempt.Rank.AdmissionSequence != rank.AdmissionSequence) return null;
+            return Interlocked.CompareExchange(ref this.tickets[slot], null, attempt) == attempt ? attempt : null;
+        }
+
+        // Only pool abort enumerates tickets, after new admissions have stopped.
+        internal QueuedAttempt Any()
+        {
+            while (this.tickets[this.abortSlot] is null) ++this.abortSlot;
+            return this.tickets[this.abortSlot]!;
+        }
+
+        internal ConcurrentPriorityQueue<int, DispatchRank> Queue { get; private set; } = Create(stripes);
+
+        internal int Count { get; set; }
+
+        internal int Reserved { get; set; }
+
+        internal int Available => this.Dependency?.IsAvailable == false ? 0 : Math.Max(0, this.Count - this.Reserved);
+
+        internal DispatchRank BestRank => this.tickets.OfType<QueuedAttempt>().Min(attempt => attempt.Rank);
+
+        // Bound cancelled IDs even while dispatch is paused. In-flight readers of the old
+        // generation must retry against the replacement before committing a claim.
+        internal void CompactAfterCancel()
+        {
+            if (++this.cancellations < Math.Max(32, this.Count)) return;
+            var replacement = Create(stripes);
+            foreach (var item in this.tickets)
+            {
+                if (item is not null) replacement.Enqueue(item.LaneSlot, item.Rank);
+            }
+
+            this.Queue = replacement;
+            this.cancellations = 0;
+        }
+
+        private static ConcurrentPriorityQueue<int, DispatchRank> Create(int stripes) =>
+            new(subQueueCount: stripes, boundedCapacity: -1, comparer: null, deferStripes: true);
+    }
+}

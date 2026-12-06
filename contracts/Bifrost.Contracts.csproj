@@ -13,6 +13,7 @@
     <Description>Portable Bifrost wire contracts and JSON Schema.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Strategos" />
     <InternalsVisibleTo Include="Strategos.Durable" />
     <InternalsVisibleTo Include="Strategos.AspNetCore" />
     <None Update="README.md" Pack="true" PackagePath="/" />

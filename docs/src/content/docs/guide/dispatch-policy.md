@@ -1,0 +1,46 @@
+---
+title: Dispatch policies
+---
+
+Choose a policy for each pool based on who should get the next free worker. FIFO serves ready jobs in arrival order. If a busy tenant could monopolize the pool, use keyed dispatch and cap how many of its jobs can run at once. Other tenants can then use a free slot while that tenant waits. Add priority when an interactive request should move ahead of batch work within the same key.
+
+A policy chooses among jobs that can start now. A delayed job becomes eligible when its delay expires. A job waiting on a dependency becomes eligible when that dependency is available. Cancelling a queued job takes it out of contention.
+
+Admission happens before dispatch. When the pending queue fills, an immediate submission gets a full-pool response. In-process callers can use `LocalDispatcher.DispatchAsync` to wait for space until their deadline or cancellation. That wait is bounded, and pools with explicit priority admission return immediately. For a scheduled occurrence, you can choose whether delivery retries until its deadline or records a rejection. [Dispatch sample](../../../../../samples/Bifrost.RelaxedDispatch/README.md) · [Scheduled admission sample](../../../../../samples/Bifrost.RuntimeParity/README.md)
+
+| Dispatch | How it chooses the next job |
+| --- | --- |
+| **FIFO** | Start the oldest eligible job in the pool. |
+| **Keyed** | Rotate among ready keys. Within the selected key, start the oldest eligible job. Set per-key concurrency limits. |
+| **Exact Priority** | Rank across the pool by acceptance time adjusted for work class. Break ties by admission order. |
+| **Relaxed Priority** | Approximate class priority by sampling queue heads. Use automatic stripe sizing or set the count explicitly. |
+| **Keyed Priority** | Rotate among ready keys, then rank jobs within the selected key. Choose exact ranking (the default) or relaxed ranking. |
+
+### Choose how to rank jobs within a key
+
+Use `FairnessKey` to give each session, customer, or other group its own turn within a tenant. The default ordering, `PoolOrdering.TenantRotation`, picks the best eligible rank in that key. Choose it when a waiting interactive job must precede lower-ranked work on the same turn.
+
+For relaxed ranking, use the same key projection and select relaxed ordering.
+
+```csharp
+var pool = service.Pool("exports")
+    .OrderBy(PoolOrdering.TenantRotationRelaxedPriority)
+    .FairnessKey("exports.session", requestSchema, ReadSessionKey);
+```
+
+On a key’s turn, relaxed ranking samples two stripes and takes the better eligible head. If both samples miss, it searches for a ready stripe. A lower-ranked job can start while a higher-ranked job waits in another stripe of the same key. Other keys keep their turns, and per-key pending and concurrency limits still apply. When several workers hold slots, handler entry and completion can occur in a different order from ticket selection.
+
+- **In memory**, supply the usual fairness binding and `LocalPoolLimits.FairnessKey`. Stripe sizing is automatic unless you set `RelaxedStripeCount`.
+- **On PostgreSQL**, supply the fairness binding and `AllocationLimits.FairnessKey`. Set `RelaxedPriority` to a `DurableRelaxedPriority` with the same selector count and optional stripe count on every dispatcher for that physical pool. Earlier PostgreSQL dispatchers ranked eligible jobs across keys within a tenant. The updated dispatcher gives each ready key its turn before applying either ranking policy. Route to a new physical pool when switching an existing pool between exact and relaxed ranking, and drain its outstanding work on the old route.
+
+Apply allocator migration 18 before starting updated PostgreSQL dispatchers.
+
+An explicit stripe count must be a power of two from 1 through 1024. With one stripe, each lane selects its best queued rank.
+
+### How relaxed dispatch runs in memory
+
+Selecting relaxed priority enables concurrent dequeue. Each tenant has one implicit key unless the pool declares a fairness projection. Projected keys with multiple stripes start with compact queues. When its pending count exceeds the configured stripe count, the key moves to the concurrent queue. A single-stripe key and an implicit key use the concurrent queue immediately. Each lane allocates its stripe heaps as jobs arrive. The local queue samples stripe heads and searches occupied stripes when its samples miss. PostgreSQL uses stable sequence-based stripe assignment so different dispatchers agree on the durable backlog.
+
+The scheduler reserves a worker slot and any dependency permit before a worker claims a ticket. Pending capacity is released on claim or cancellation. With a single eligible tenant and key, a worker can keep its slot across jobs. When keys compete, the scheduler assigns the next turn in rotation. Pools with dependencies, observation or history make a fresh reservation for each job. Each ticket retains its own result and caller cancellation.
+
+[Dispatch policy benchmarks](../../../../architecture/benchmarks/dispatch-policies.md)

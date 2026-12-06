@@ -1,15 +1,18 @@
 using Microsoft.Extensions.Time.Testing;
 using Strategos.Execution;
+using Strategos.Services;
 
 namespace Strategos.Services.Tests;
 
 public sealed partial class LocalExecutionTests
 {
     [Test]
-    public async Task ObservationIsScopedAndCannotBlockDispatchOrAlterHandlerFailure()
+    [Arguments(PoolOrdering.TenantRotation)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority)]
+    public async Task ObservationIsScopedAndCannotBlockDispatchOrAlterHandlerFailure(PoolOrdering ordering)
     {
         using var timeout = new CancellationTokenSource(Timeout);
-        var fixture = Compile();
+        var fixture = Compile(ordering);
         var limits = Limits(4, 1, 1);
         limits["shared"] = limits["shared"] with { Observation = new(4, 2, 2, IncludePayload: true) };
         var clock = new FakeTimeProvider(Start);
