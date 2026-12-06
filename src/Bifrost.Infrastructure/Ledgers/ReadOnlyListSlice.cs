@@ -27,6 +27,14 @@ internal sealed class ReadOnlyListSlice<T> : IReadOnlyList<T>
     /// <param name="count">The number of elements in the slice.</param>
     internal ReadOnlyListSlice(IReadOnlyList<T> source, int offset, int count)
     {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if (offset > source.Count || source.Count - offset < count)
+        {
+            throw new ArgumentException("Slice offset and count exceed source bounds.", nameof(count));
+        }
+
         _source = source;
         _offset = offset;
         _count = count;

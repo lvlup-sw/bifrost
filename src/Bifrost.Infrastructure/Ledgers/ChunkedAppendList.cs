@@ -371,6 +371,13 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
     public void CopyTo(T[] array, int arrayIndex)
     {
         ArgumentNullException.ThrowIfNull(array);
+        ArgumentOutOfRangeException.ThrowIfNegative(arrayIndex);
+        if (arrayIndex > array.Length || array.Length - arrayIndex < _count)
+        {
+            throw new ArgumentException(
+                "Destination array is not long enough to copy all the items in the collection. Check array index and length.",
+                nameof(array));
+        }
 
         var offset = arrayIndex;
         for (var c = 0; c < _chunks.Length; c++)

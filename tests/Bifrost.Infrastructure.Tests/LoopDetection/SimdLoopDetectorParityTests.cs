@@ -4,8 +4,12 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
+
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+
+using NSubstitute;
 
 using Strategos.Configuration;
 using Strategos.Infrastructure.Ledgers;
@@ -127,6 +131,159 @@ public sealed class SimdLoopDetectorParityTests
         await Assert.That(result.LoopDetected).IsFalse();
     }
 
+    /// <summary>
+    /// Verifies that DetectAsync clears its rented ArrayPool&lt;string&gt;.Shared buffer on return,
+    /// retaining zero ProgressEntry.Action string references after completion.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task LoopDetector_DetectAsync_ClearsRentedActionBufferInSharedArrayPool()
+    {
+        const int windowSize = 5;
+        var options = LoopDetectionOptions.CreateProductionDefaults();
+        options.WindowSize = windowSize;
+
+        var detector = new LoopDetector(
+            NullLogger<LoopDetector>.Instance,
+            Options.Create(options),
+            new ZeroSimilarity());
+
+        var uniqueMarker = $"sentinel-action-payload-{Guid.NewGuid():N}";
+        var weakRefs = await RunAndCreateWeakReferencesAsync(detector, uniqueMarker, windowSize);
+
+        var immediatelyRented = ArrayPool<string>.Shared.Rent(windowSize);
+        var retainedInPool = 0;
+        try
+        {
+            for (var i = 0; i < immediatelyRented.Length; i++)
+            {
+                if (immediatelyRented[i] is not null
+                    && immediatelyRented[i].Contains(uniqueMarker, StringComparison.Ordinal))
+                {
+                    retainedInPool++;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<string>.Shared.Return(immediatelyRented, clearArray: true);
+        }
+
+        await Assert.That(retainedInPool).IsEqualTo(0);
+
+        for (var gcRound = 0; gcRound < 3; gcRound++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        foreach (var weakRef in weakRefs)
+        {
+            await Assert.That(weakRef.IsAlive).IsFalse();
+        }
+    }
+
+    /// <summary>
+    /// Verifies that DetectAsync throws ArgumentOutOfRangeException when WindowSize is zero or negative.
+    /// </summary>
+    /// <param name="invalidWindowSize">The non-positive window size.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    [Arguments(0)]
+    [Arguments(-1)]
+    [Arguments(-5)]
+    public async Task LoopDetector_NonPositiveWindowSize_ThrowsArgumentOutOfRangeException(int invalidWindowSize)
+    {
+        var options = new LoopDetectionOptions { WindowSize = invalidWindowSize };
+        var detector = new LoopDetector(
+            NullLogger<LoopDetector>.Instance,
+            Options.Create(options),
+            new ZeroSimilarity());
+
+        var emptyLedger = ProgressLedger.Create("task-invalid-window");
+        await Assert.That(async () => await detector.DetectAsync(emptyLedger))
+            .Throws<ArgumentOutOfRangeException>();
+
+        var mockLedger = Substitute.For<IProgressLedger>();
+        await Assert.That(async () => await detector.DetectAsync(mockLedger))
+            .Throws<ArgumentOutOfRangeException>();
+    }
+
+    /// <summary>
+    /// Verifies that DetectAsync delegates to IProgressLedger.GetRecentEntries(windowSize)
+    /// for custom and NSubstitute-mocked IProgressLedger implementations without touching Entries directly.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task LoopDetector_CustomAndMockProgressLedgers_DelegateToGetRecentEntries()
+    {
+        var options = LoopDetectionOptions.CreateProductionDefaults();
+        options.WindowSize = 4;
+
+        var detector = new LoopDetector(
+            NullLogger<LoopDetector>.Instance,
+            Options.Create(options),
+            new ZeroSimilarity());
+
+        IReadOnlyList<ProgressEntry> oscillationWindow =
+        [
+            ProgressEntry.Create("t", "e", "act_a", progressMade: true),
+            ProgressEntry.Create("t", "e", "act_b", progressMade: true),
+            ProgressEntry.Create("t", "e", "act_a", progressMade: true),
+            ProgressEntry.Create("t", "e", "act_b", progressMade: true),
+        ];
+
+        var mockLedger = Substitute.For<IProgressLedger>();
+        mockLedger.Entries.Returns(Array.Empty<ProgressEntry>());
+        mockLedger.GetRecentEntries(4).Returns(oscillationWindow);
+
+        var mockResult = await detector.DetectAsync(mockLedger);
+        await Assert.That(mockResult.LoopDetected).IsTrue();
+        await Assert.That(mockResult.DetectedType).IsEqualTo(LoopType.Oscillation);
+        mockLedger.Received(1).GetRecentEntries(4);
+
+        var customLedger = new StrictGetRecentEntriesLedger(oscillationWindow);
+        var customResult = await detector.DetectAsync(customLedger);
+        await Assert.That(customResult.LoopDetected).IsTrue();
+        await Assert.That(customResult.DetectedType).IsEqualTo(LoopType.Oscillation);
+        await Assert.That(customLedger.LastRequestedWindow).IsEqualTo(4);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference[]> RunAndCreateWeakReferencesAsync(
+        LoopDetector detector,
+        string marker,
+        int windowSize)
+    {
+        var weakRefs = new WeakReference[windowSize];
+        var ledger = ProgressLedger.Create("task-pool-hygiene");
+
+        for (var i = 0; i < windowSize; i++)
+        {
+            var dynamicAction = string.Create(
+                marker.Length + 8,
+                (marker, i),
+                static (span, state) =>
+                {
+                    state.marker.AsSpan().CopyTo(span);
+                    span[state.marker.Length] = '-';
+                    state.i.TryFormat(span[(state.marker.Length + 1)..], out var written);
+                    span[(state.marker.Length + 1 + written)..].Fill('x');
+                });
+            weakRefs[i] = new WeakReference(dynamicAction);
+            ledger = (ProgressLedger)ledger.WithEntry(
+                ProgressEntry.Create("t", "e", dynamicAction, progressMade: true));
+        }
+
+        var result = await detector.DetectAsync(ledger);
+        if (result.LoopDetected)
+        {
+            throw new InvalidOperationException("Unexpected loop detection on distinct actions.");
+        }
+
+        return weakRefs;
+    }
+
     private static double ScalarCosineSimilarity(float[] left, float[] right)
     {
         if (left.Length == 0)
@@ -155,5 +312,37 @@ public sealed class SimdLoopDetectorParityTests
         public Task<double> CalculateMaxSimilarityAsync(
             IEnumerable<string?> outputs,
             CancellationToken cancellationToken = default) => Zero;
+    }
+
+    private sealed class StrictGetRecentEntriesLedger(IReadOnlyList<ProgressEntry> recent) : IProgressLedger
+    {
+        public int LastRequestedWindow { get; private set; }
+
+        public string LedgerId => "strict-custom-ledger";
+
+        public string TaskLedgerId => "task-strict";
+
+        public DateTimeOffset CreatedAt => DateTimeOffset.UnixEpoch;
+
+        public DateTimeOffset UpdatedAt => DateTimeOffset.UnixEpoch;
+
+        public IReadOnlyList<ProgressEntry> Entries =>
+            throw new InvalidOperationException("LoopDetector must call GetRecentEntries on non-ProgressLedger implementations.");
+
+        public IProgressLedger WithEntry(ProgressEntry entry) => throw new NotSupportedException();
+
+        public IProgressLedger WithEntries(IEnumerable<ProgressEntry> entries) => throw new NotSupportedException();
+
+        public IReadOnlyList<ProgressEntry> GetRecentEntries(int windowSize = 5)
+        {
+            LastRequestedWindow = windowSize;
+            return recent;
+        }
+
+        public IEnumerable<ProgressEntry> GetEntriesForTask(string taskId) => throw new NotSupportedException();
+
+        public IEnumerable<ProgressEntry> GetEntriesSince(DateTimeOffset since) => throw new NotSupportedException();
+
+        public ProgressLedgerMetrics GetMetrics() => throw new NotSupportedException();
     }
 }

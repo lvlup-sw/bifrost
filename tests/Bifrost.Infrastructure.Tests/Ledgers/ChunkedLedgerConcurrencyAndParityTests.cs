@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Buffers.Binary;
+using System.Collections;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -207,6 +208,120 @@ public sealed class ChunkedLedgerConcurrencyAndParityTests
         await Assert.That(tamperedTasks.VerifyIntegrity()).IsFalse();
     }
 
+    /// <summary>
+    /// Verifies that same-thread reentrant ComputeContentHash / VerifyIntegrity calls exceeding
+    /// the 1,024-byte stack buffer never corrupt outer IncrementalHash state.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task TaskLedger_ReentrantComputeContentHashOverOneKilobyte_PreservesExactIntegrity()
+    {
+        var outerRequest = new string('R', 900);
+        TaskEntry[] rawTasks =
+        [
+            TaskEntry.CreateWithId("outer-task-0", new string('A', 900)),
+            TaskEntry.CreateWithId("outer-task-1", new string('B', 900)),
+            TaskEntry.CreateWithId("outer-task-2", new string('C', 900)),
+        ];
+
+        var baselineLedger = TaskLedger.Create(outerRequest, rawTasks);
+        var expectedHash = ComputeReferenceHash(outerRequest, rawTasks);
+        await Assert.That(baselineLedger.ContentHash).IsEqualTo(expectedHash);
+
+        var reentrantCallbacks = 0;
+        var reentrantTasks = new ReentrantTaskList(
+            rawTasks,
+            onIndexAccess: index =>
+            {
+                reentrantCallbacks++;
+                var innerLedger = TaskLedger.Create(
+                    new string((char)('K' + index), 1500),
+                    [
+                        TaskEntry.CreateWithId($"inner-{index}-a", new string('X', 1500)),
+                        TaskEntry.CreateWithId($"inner-{index}-b", new string('Y', 1500)),
+                    ]);
+                var appendedInner = innerLedger.WithTask(
+                    TaskEntry.CreateWithId($"inner-{index}-c", new string('Z', 1500)));
+                var mutatedInner = appendedInner is TaskLedger tl
+                    ? tl with { Tasks = [.. tl.Tasks] }
+                    : throw new InvalidOperationException("Expected TaskLedger.");
+                if (!mutatedInner.VerifyIntegrity())
+                {
+                    throw new InvalidOperationException("Inner VerifyIntegrity failed.");
+                }
+            });
+
+        var constructedViaCreate = TaskLedger.Create(outerRequest, reentrantTasks);
+        await Assert.That(constructedViaCreate.ContentHash).IsEqualTo(expectedHash);
+
+        var unverifiedCopy = baselineLedger with { Tasks = reentrantTasks };
+        await Assert.That(unverifiedCopy.VerifyIntegrity()).IsTrue();
+        await Assert.That(reentrantCallbacks).IsEqualTo(rawTasks.Length * 2);
+    }
+
+    /// <summary>
+    /// Verifies that ChunkedAppendList.CopyTo validates null, negative index, and insufficient destination length
+    /// upfront before mutating any destination elements, across Empty, tail, multi-chunk, and overflow states.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task ChunkedAppendList_CopyTo_ValidatesDestinationBoundsUpfrontWithoutPartialMutation()
+    {
+        var emptyLedger = ProgressLedger.Create("copyto-empty");
+        var emptyList = (ICollection<ProgressEntry>)emptyLedger.Entries;
+
+        Assert.Throws<ArgumentNullException>(() => emptyList.CopyTo(null!, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => emptyList.CopyTo(new ProgressEntry[2], -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => emptyList.CopyTo(new ProgressEntry[2], int.MinValue));
+        Assert.Throws<ArgumentException>(() => emptyList.CopyTo(new ProgressEntry[2], 3));
+
+        var base64 = ProgressLedger.Create("copyto-64");
+        for (var i = 0; i < 64; i++)
+        {
+            base64 = (ProgressLedger)base64.WithEntry(
+                ProgressEntry.Create("task", "exec", $"item-{i}", progressMade: true));
+        }
+
+        _ = base64.WithEntry(ProgressEntry.Create("task", "exec", "winner-64", progressMade: true));
+        var forkedOverflow65 = (ProgressLedger)base64.WithEntry(
+            ProgressEntry.Create("task", "exec", "overflow-64", progressMade: true));
+        var overflowCollection = (ICollection<ProgressEntry>)forkedOverflow65.Entries;
+
+        var sentinel = ProgressEntry.Create("sentinel", "sentinel", "sentinel", progressMade: false);
+        var tooShortForOverflow = new ProgressEntry[64];
+        Array.Fill(tooShortForOverflow, sentinel);
+
+        Assert.Throws<ArgumentException>(() => overflowCollection.CopyTo(tooShortForOverflow, 0));
+        for (var i = 0; i < tooShortForOverflow.Length; i++)
+        {
+            await Assert.That(ReferenceEquals(tooShortForOverflow[i], sentinel)).IsTrue();
+        }
+
+        var tooShortWithOffset = new ProgressEntry[70];
+        Array.Fill(tooShortWithOffset, sentinel);
+        Assert.Throws<ArgumentException>(() => overflowCollection.CopyTo(tooShortWithOffset, 6));
+        for (var i = 0; i < tooShortWithOffset.Length; i++)
+        {
+            await Assert.That(ReferenceEquals(tooShortWithOffset[i], sentinel)).IsTrue();
+        }
+
+        var exactWithOffset = new ProgressEntry[70];
+        Array.Fill(exactWithOffset, sentinel);
+        overflowCollection.CopyTo(exactWithOffset, 5);
+
+        for (var i = 0; i < 5; i++)
+        {
+            await Assert.That(ReferenceEquals(exactWithOffset[i], sentinel)).IsTrue();
+        }
+
+        for (var i = 0; i < 64; i++)
+        {
+            await Assert.That(exactWithOffset[5 + i].Action).IsEqualTo($"item-{i}");
+        }
+
+        await Assert.That(exactWithOffset[69].Action).IsEqualTo("overflow-64");
+    }
+
     private static string ComputeReferenceHash(string originalRequest, IReadOnlyList<TaskEntry> tasks)
     {
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -230,5 +345,25 @@ public sealed class ChunkedLedgerConcurrencyAndParityTests
         BinaryPrimitives.WriteInt32LittleEndian(lenBytes, value.Length);
         hasher.AppendData(lenBytes);
         hasher.AppendData(Encoding.UTF8.GetBytes(value));
+    }
+
+    private sealed class ReentrantTaskList(
+        IReadOnlyList<TaskEntry> inner,
+        Action<int> onIndexAccess) : IReadOnlyList<TaskEntry>
+    {
+        public int Count => inner.Count;
+
+        public TaskEntry this[int index]
+        {
+            get
+            {
+                onIndexAccess(index);
+                return inner[index];
+            }
+        }
+
+        public IEnumerator<TaskEntry> GetEnumerator() => inner.GetEnumerator();
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

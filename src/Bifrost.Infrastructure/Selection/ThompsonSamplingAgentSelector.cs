@@ -351,8 +351,9 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
                     continue;
                 }
 
+                var pendingTask = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
                 rentedAgents[pendingCount] = agentId;
-                rentedTasks[pendingCount] = _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
+                rentedTasks[pendingCount] = pendingTask;
                 pendingCount++;
             }
 

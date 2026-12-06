@@ -37,9 +37,6 @@ public sealed record TaskLedger : ITaskLedger
     [ThreadStatic]
     private static IncrementalHash? t_incrementalSha256;
 
-    [ThreadStatic]
-    private static bool t_hasherDirty;
-
     private readonly string? _verifiedRequest;
     private readonly IReadOnlyList<TaskEntry>? _verifiedTasks;
     private readonly string? _verifiedContentHash;
@@ -261,65 +258,83 @@ public sealed record TaskLedger : ITaskLedger
         Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
         var pos = 0;
         IncrementalHash? hasher = null;
+        var hasherReset = false;
 
-        AppendLengthPrefixedUtf8(originalRequest, scratch, ref pos, ref hasher);
-        AppendInt32(tasks.Count, scratch, ref pos, ref hasher);
-
-        if (tasks is ChunkedAppendList<TaskEntry> chunked)
+        try
         {
-            var chunks = chunked.FullChunks;
-            for (var c = 0; c < chunks.Length; c++)
+            AppendLengthPrefixedUtf8(originalRequest, scratch, ref pos, ref hasher);
+            var taskCount = tasks.Count;
+            AppendInt32(taskCount, scratch, ref pos, ref hasher);
+
+            if (tasks is ChunkedAppendList<TaskEntry> chunked)
             {
-                var block = chunks[c];
-                for (var i = 0; i < block.Length; i++)
+                var chunks = chunked.FullChunks;
+                for (var c = 0; c < chunks.Length; c++)
                 {
-                    var entry = block[i];
+                    var block = chunks[c];
+                    for (var i = 0; i < block.Length; i++)
+                    {
+                        var entry = block[i];
+                        AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
+                        AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
+                    }
+                }
+
+                var tailSpan = chunked.TailSpan;
+                for (var i = 0; i < tailSpan.Length; i++)
+                {
+                    var entry = tailSpan[i];
+                    AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
+                    AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
+                }
+
+                if (chunked.OverflowItem is { } overflow)
+                {
+                    AppendLengthPrefixedUtf8(overflow.TaskId, scratch, ref pos, ref hasher);
+                    AppendLengthPrefixedUtf8(overflow.Description, scratch, ref pos, ref hasher);
+                }
+            }
+            else
+            {
+                for (var i = 0; i < taskCount; i++)
+                {
+                    var entry = tasks[i];
                     AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
                     AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
                 }
             }
 
-            var tailSpan = chunked.TailSpan;
-            for (var i = 0; i < tailSpan.Length; i++)
+            if (hasher is null)
             {
-                var entry = tailSpan[i];
-                AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
-                AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
+                SHA256.HashData(scratch[..pos], digest);
+            }
+            else
+            {
+                if (pos > 0)
+                {
+                    hasher.AppendData(scratch[..pos]);
+                }
+
+                hasher.GetHashAndReset(digest);
+                hasherReset = true;
             }
 
-            if (chunked.OverflowItem is { } overflow)
-            {
-                AppendLengthPrefixedUtf8(overflow.TaskId, scratch, ref pos, ref hasher);
-                AppendLengthPrefixedUtf8(overflow.Description, scratch, ref pos, ref hasher);
-            }
+            return Convert.ToHexStringLower(digest);
         }
-        else
+        finally
         {
-            var count = tasks.Count;
-            for (var i = 0; i < count; i++)
+            if (hasher is not null)
             {
-                var entry = tasks[i];
-                AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
-                AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
+                if (hasherReset && t_incrementalSha256 is null)
+                {
+                    t_incrementalSha256 = hasher;
+                }
+                else
+                {
+                    hasher.Dispose();
+                }
             }
         }
-
-        if (hasher is null)
-        {
-            SHA256.HashData(scratch[..pos], digest);
-        }
-        else
-        {
-            if (pos > 0)
-            {
-                hasher.AppendData(scratch[..pos]);
-            }
-
-            hasher.GetHashAndReset(digest);
-            t_hasherDirty = false;
-        }
-
-        return Convert.ToHexStringLower(digest);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -383,20 +398,16 @@ public sealed record TaskLedger : ITaskLedger
     {
         if (hasher is null)
         {
-            var threadHasher = t_incrementalSha256;
-            if (threadHasher is null)
+            var cached = t_incrementalSha256;
+            if (cached is not null)
             {
-                threadHasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                t_incrementalSha256 = threadHasher;
+                t_incrementalSha256 = null;
+                hasher = cached;
             }
-            else if (t_hasherDirty)
+            else
             {
-                Span<byte> discard = stackalloc byte[SHA256.HashSizeInBytes];
-                threadHasher.GetHashAndReset(discard);
+                hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             }
-
-            t_hasherDirty = true;
-            hasher = threadHasher;
         }
 
         if (pos > 0)

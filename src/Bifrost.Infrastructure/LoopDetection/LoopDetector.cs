@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Collections;
 using System.Runtime.CompilerServices;
 
@@ -68,27 +69,35 @@ public sealed class LoopDetector : ILoopDetector
         ArgumentNullException.ThrowIfNull(ledger, nameof(ledger));
 
         var windowSize = _options.WindowSize;
-        if (!TryResolveWindow(ledger, windowSize, out var entries, out var startOffset, out var availableCount))
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(windowSize);
+
+        if (!TryResolveWindow(
+            ledger,
+            windowSize,
+            out var entries,
+            out var startOffset,
+            out var effectiveWindow,
+            out var availableCount))
         {
             return Task.FromResult(LoopDetectionResult.NoLoop(
                 confidence: 0.0,
                 diagnosticMessage: $"Insufficient entries: {availableCount} < {windowSize}"));
         }
 
-        if (windowSize > 0 && IsExactActionRepetition(entries, startOffset, windowSize))
+        if (IsExactActionRepetition(entries, startOffset, effectiveWindow))
         {
             var earlyConfidence = _options.RepetitionScoreWeight;
             return Task.FromResult(LoopDetectionResult.Detected(
                 loopType: LoopType.ExactRepetition,
                 confidence: Math.Max(earlyConfidence, _options.RecoveryThreshold),
                 strategy: LoopRecoveryStrategy.InjectVariation,
-                diagnosticMessage: $"All {windowSize} entries have identical action"));
+                diagnosticMessage: $"All {effectiveWindow} entries have identical action"));
         }
 
         ComputeWindowScores(
             entries,
             startOffset,
-            windowSize,
+            effectiveWindow,
             out var repetitionScore,
             out var noProgressScore,
             out var oscillationScore,
@@ -102,13 +111,13 @@ public sealed class LoopDetector : ILoopDetector
                 loopType: LoopType.NoProgress,
                 confidence: Math.Max(earlyConfidence, _options.RecoveryThreshold),
                 strategy: LoopRecoveryStrategy.Decompose,
-                diagnosticMessage: $"All {windowSize} entries show no progress"));
+                diagnosticMessage: $"All {effectiveWindow} entries show no progress"));
         }
 
         return DetectWithSimilarityAsync(
             entries,
             startOffset,
-            windowSize,
+            effectiveWindow,
             repetitionScore,
             noProgressScore,
             oscillationScore,
@@ -121,6 +130,7 @@ public sealed class LoopDetector : ILoopDetector
         int windowSize,
         out IReadOnlyList<ProgressEntry> entries,
         out int startOffset,
+        out int effectiveWindow,
         out int availableCount)
     {
         if (ledger is ProgressLedger progressLedger)
@@ -130,33 +140,29 @@ public sealed class LoopDetector : ILoopDetector
             if (availableCount < windowSize)
             {
                 startOffset = 0;
+                effectiveWindow = 0;
                 return false;
             }
 
             startOffset = availableCount - windowSize;
-            return true;
-        }
-
-        var directEntries = ledger.Entries;
-        if (directEntries is not null)
-        {
-            entries = directEntries;
-            availableCount = directEntries.Count;
-            if (availableCount < windowSize)
-            {
-                startOffset = 0;
-                return false;
-            }
-
-            startOffset = availableCount - windowSize;
+            effectiveWindow = windowSize;
             return true;
         }
 
         var recentEntries = ledger.GetRecentEntries(windowSize);
+        ArgumentNullException.ThrowIfNull(recentEntries);
+
         entries = recentEntries;
         availableCount = recentEntries.Count;
         startOffset = 0;
-        return availableCount >= windowSize;
+        if (availableCount < windowSize)
+        {
+            effectiveWindow = 0;
+            return false;
+        }
+
+        effectiveWindow = availableCount;
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -187,76 +193,73 @@ public sealed class LoopDetector : ILoopDetector
         out double frustrationScore,
         out bool allNoProgress)
     {
-        if (windowSize <= 0)
+        var rentedActions = ArrayPool<string>.Shared.Rent(windowSize);
+        try
         {
-            repetitionScore = 0.0;
-            noProgressScore = 0.0;
-            oscillationScore = 0.0;
-            frustrationScore = 0.0;
-            allNoProgress = false;
-            return;
-        }
+            var actions = rentedActions.AsSpan(0, windowSize);
+            var noProgressCount = 0;
+            var frustrationCount = 0;
 
-        using var actionsOwner = SpanOwner<string>.Allocate(windowSize);
-        var actions = actionsOwner.Span;
-        var noProgressCount = 0;
-        var frustrationCount = 0;
-
-        for (var i = 0; i < windowSize; i++)
-        {
-            var entry = entries[startOffset + i];
-            actions[i] = entry.Action;
-
-            if (!entry.ProgressMade)
-            {
-                noProgressCount++;
-            }
-
-            var signal = entry.Signal;
-            if (signal is not null
-                && (signal.Type == SignalType.HelpNeeded || signal.Type == SignalType.Failure))
-            {
-                frustrationCount++;
-            }
-        }
-
-        if (noProgressCount == windowSize)
-        {
-            repetitionScore = 0.0;
-            noProgressScore = 1.0;
-            oscillationScore = 0.0;
-            frustrationScore = 0.0;
-            allNoProgress = true;
-            return;
-        }
-
-        allNoProgress = false;
-        var invWindow = 1.0 / windowSize;
-        noProgressScore = noProgressCount * invWindow;
-        frustrationScore = frustrationCount * invWindow;
-
-        if (windowSize <= 64)
-        {
-            Span<int> hashes = stackalloc int[windowSize];
             for (var i = 0; i < windowSize; i++)
             {
-                hashes[i] = actions[i].GetHashCode(StringComparison.Ordinal);
+                var entry = entries[startOffset + i];
+                actions[i] = entry.Action;
+
+                if (!entry.ProgressMade)
+                {
+                    noProgressCount++;
+                }
+
+                var signal = entry.Signal;
+                if (signal is not null
+                    && (signal.Type == SignalType.HelpNeeded || signal.Type == SignalType.Failure))
+                {
+                    frustrationCount++;
+                }
             }
 
-            repetitionScore = CalculateMaxActionFrequencySmall(actions, hashes) * invWindow;
-            oscillationScore = CalculateOscillationScore(actions, hashes);
-            return;
-        }
+            if (noProgressCount == windowSize)
+            {
+                repetitionScore = 0.0;
+                noProgressScore = 1.0;
+                oscillationScore = 0.0;
+                frustrationScore = 0.0;
+                allNoProgress = true;
+                return;
+            }
 
-        using var hashesOwner = SpanOwner<int>.Allocate(windowSize);
-        var largeHashes = hashesOwner.Span;
-        for (var i = 0; i < windowSize; i++)
+            allNoProgress = false;
+            var invWindow = 1.0 / windowSize;
+            noProgressScore = noProgressCount * invWindow;
+            frustrationScore = frustrationCount * invWindow;
+
+            if (windowSize <= 64)
+            {
+                Span<int> hashes = stackalloc int[windowSize];
+                for (var i = 0; i < windowSize; i++)
+                {
+                    hashes[i] = actions[i].GetHashCode(StringComparison.Ordinal);
+                }
+
+                repetitionScore = CalculateMaxActionFrequencySmall(actions, hashes) * invWindow;
+                oscillationScore = CalculateOscillationScore(actions, hashes);
+                return;
+            }
+
+            using var hashesOwner = SpanOwner<int>.Allocate(windowSize);
+            var largeHashes = hashesOwner.Span;
+            for (var i = 0; i < windowSize; i++)
+            {
+                largeHashes[i] = actions[i].GetHashCode(StringComparison.Ordinal);
+            }
+
+            repetitionScore = CalculateMaxActionFrequencyLarge(actions, largeHashes) * invWindow;
+            oscillationScore = CalculateOscillationScore(actions, largeHashes);
+        }
+        finally
         {
-            largeHashes[i] = actions[i].GetHashCode(StringComparison.Ordinal);
+            ArrayPool<string>.Shared.Return(rentedActions, clearArray: true);
         }
-
-        repetitionScore = CalculateMaxActionFrequencyLarge(actions, largeHashes) * invWindow;
-        oscillationScore = CalculateOscillationScore(actions, largeHashes);
     }
 
     private static int CalculateMaxActionFrequencySmall(ReadOnlySpan<string> actions, ReadOnlySpan<int> hashes)
@@ -481,31 +484,46 @@ public sealed class LoopDetector : ILoopDetector
             diagnosticMessage: $"Repetition: {repetitionScore:P0}, semantic: {semanticScore:P0}, no-progress: {noProgressScore:P0}, oscillation: {oscillationScore:P0}");
     }
 
-    private sealed class WindowOutputsView(
-        IReadOnlyList<ProgressEntry> entries,
-        int startOffset,
-        int count) : IReadOnlyList<string?>
+    private sealed class WindowOutputsView : IReadOnlyList<string?>
     {
-        public int Count => count;
+        private readonly IReadOnlyList<ProgressEntry> _entries;
+        private readonly int _startOffset;
+        private readonly int _count;
+
+        internal WindowOutputsView(
+            IReadOnlyList<ProgressEntry> entries,
+            int startOffset,
+            int count)
+        {
+            ArgumentNullException.ThrowIfNull(entries);
+            ArgumentOutOfRangeException.ThrowIfNegative(startOffset);
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
+
+            _entries = entries;
+            _startOffset = startOffset;
+            _count = count;
+        }
+
+        public int Count => _count;
 
         public string? this[int index]
         {
             get
             {
-                if ((uint)index >= (uint)count)
+                if (index < 0 || index >= _count)
                 {
                     throw new ArgumentOutOfRangeException(nameof(index));
                 }
 
-                return entries[startOffset + index].Output;
+                return _entries[_startOffset + index].Output;
             }
         }
 
-        public Enumerator GetEnumerator() => new(entries, startOffset, count);
+        public Enumerator GetEnumerator() => new(_entries, _startOffset, _count);
 
-        IEnumerator<string?> IEnumerable<string?>.GetEnumerator() => new Enumerator(entries, startOffset, count);
+        IEnumerator<string?> IEnumerable<string?>.GetEnumerator() => new Enumerator(_entries, _startOffset, _count);
 
-        IEnumerator IEnumerable.GetEnumerator() => new Enumerator(entries, startOffset, count);
+        IEnumerator IEnumerable.GetEnumerator() => new Enumerator(_entries, _startOffset, _count);
 
         public struct Enumerator : IEnumerator<string?>
         {
@@ -531,7 +549,7 @@ public sealed class LoopDetector : ILoopDetector
             public bool MoveNext()
             {
                 var next = _index + 1;
-                if ((uint)next >= (uint)_count)
+                if (next >= _count)
                 {
                     return false;
                 }
