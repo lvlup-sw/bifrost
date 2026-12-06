@@ -11,6 +11,7 @@ else
   packages=$1
 fi
 bash scripts/verify-generator-consumer-build.sh "$packages"
+bash scripts/verify-step-plan-consumer.sh "$packages"
 bash scripts/pack-to-local-feed.sh "$feed"
 bash scripts/verify-basileus-smoke.sh "$feed"
 if (( $# == 0 )); then

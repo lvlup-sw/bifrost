@@ -11,6 +11,7 @@ using Strategos.Definitions;
 using Strategos.Generators.Behavioral.Tests.Infrastructure;
 using Strategos.Models;
 using Strategos.Steps;
+using Strategos.Steps.Declarations;
 
 namespace Strategos.Generators.Behavioral.Tests.Workflows;
 
@@ -166,6 +167,26 @@ public sealed class ComplianceOfficerApprovalDecisionHandler(WorkflowInvocationL
 /// </summary>
 [Workflow("wire-transfer-review")]
 public static partial class WireTransferReviewWorkflowDefinition
+{
+    /// <summary>Gets the declaration compiled for the real-host approval timeout tests.</summary>
+    public static StepPlan<WireTransferState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<WireTransferState, SubmitWireTransfer>(),
+            new StepReview<WireTransferState, ComplianceOfficerApprover>
+            {
+                Prompt = "A compliance officer must release the wire transfer.",
+                Options = [new() { Id = "release", Label = "Release", Description = "Release the wire transfer.", IsDefault = true }],
+                OnTimeout = [new RunStep<WireTransferState, EscalateToComplianceLead>(), new Complete<WireTransferState>()],
+            },
+            new RunStep<WireTransferState, ReleaseWireTransfer>(),
+            new RunStep<WireTransferState, RecordWireTransfer>(),
+        ],
+    };
+}
+
+internal static class FluentWireTransferReview
 {
     /// <summary>
     /// Gets the fluent workflow definition.

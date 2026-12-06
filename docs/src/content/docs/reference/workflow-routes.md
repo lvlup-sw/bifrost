@@ -117,3 +117,7 @@ In the fluent builder the equivalent call is `flow.End("done", "assurance.emit-r
 Register the projection in the activation's coordinator bindings. Call `AddWorkflowTerminalMessage<T>(schema, version, readerDigest, codec)` on the coordinator's services. The message implements `IWorkflowTerminalMessage` and copies `CompletionReceipt.EmissionId`. Configure one PostgreSQL Wolverine destination with a durable outbox and a consumer with a durable inbox. Match the Wolverine JSON serializer to the registered `JsonTypeInfo<T>`. Startup validates current and retained codecs and routes. A serialization mismatch rolls back the transition.
 
 The coordinator stages the final run, the Marten receipt and the outgoing message together. Approval provenance includes the winning grant, actor and decision. Dispatch provenance includes the invocation, work ID and outcome revision. Use `WorkflowEmissionReceipt.Key(run, revision, end)` to locate the committed bytes after a lost reply. A case handler calls `ReadCurrentAsync` inside its inbox transaction, then records its effect under the stable emission ID. A stale generation returns null. Retain the receipt, case key, codec and referenced artifacts through the recovery horizon.
+
+The [portable fluent API inventory](../portable-fluent-inventory/) maps the published builder methods to properties and routes and explains how to migrate runtime-composed catalogs.
+
+For a Wolverine saga built from CLR step types, see [Declare a typed Wolverine workflow](../../guide/typed-step-plans/).

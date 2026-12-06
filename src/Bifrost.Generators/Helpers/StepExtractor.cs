@@ -1162,7 +1162,7 @@ internal static class StepExtractor
     /// <param name="semanticModel">The semantic model for type resolution.</param>
     /// <param name="stepName">The extracted step name, if successful.</param>
     /// <returns>True if the step name was extracted; otherwise, false.</returns>
-    private static bool TryGetJoinStepName(
+    internal static bool TryGetJoinStepName(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
         out string stepName)
