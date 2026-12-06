@@ -1,3 +1,15 @@
 # The PR gate: changes to the Buildkite pipeline and the scripts it runs request owner review.
 /.buildkite/ @rsalus
 /scripts/ci/ @rsalus
+
+# Fleet convention releases and the CI inputs that enforce them.
+/.github/CODEOWNERS @rsalus
+/tools/conventions/ @rsalus
+/.buildkite/ @rsalus
+/scripts/ci/ @rsalus
+/verification/policy/ @rsalus
+/contracts/package.json @rsalus
+/contracts/package-lock.json @rsalus
+/.config/dotnet-tools.json @rsalus
+/Directory.Packages.props @rsalus
+/Directory.Build.props @rsalus

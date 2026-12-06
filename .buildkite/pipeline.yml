@@ -94,6 +94,8 @@ steps:
       - ".config/dotnet-tools.json"
       - "verification/policy/**"
       - "scripts/ci/conventions.sh"
+      - "tools/conventions/typescript/comment-placement.json"
+      - "tools/conventions/typescript/tests/comment-placement-dotnet.py"
       - "NuGet.Config"
       - "nuget.config"
 
@@ -174,6 +176,7 @@ steps:
       - "docs/diagnostics/**"
       - ".github/workflows/publish-contracts.yml"
       - "scripts/ci/contracts.sh"
+      - "tools/conventions/**"
       - "scripts/ci/lib.sh"
 
   - label: "Contracts schema diff"
@@ -206,3 +209,13 @@ steps:
       - "src/Bifrost.Ontology/PublicAPI.*.txt"
       - "scripts/ci/api-drift.sh"
       - "scripts/ci/lib.sh"
+
+  - label: "TypeScript conventions"
+    key: ts-conventions
+    command: bash tools/conventions/typescript/ci.sh
+    agents: { queue: pr-small }
+    timeout_in_minutes: 15
+    soft_fail: true
+    artifact_paths:
+      - ".lvlup/ts-conventions/summary.json"
+      - ".lvlup/ts-conventions/fixes.patch"

@@ -1,0 +1,8 @@
+{
+  "plugins": [],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "eslint/no-debugger": "error",
+    "eslint/no-unsafe-finally": "error"
+  }
+}

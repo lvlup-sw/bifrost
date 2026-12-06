@@ -1,0 +1,13 @@
+{
+  "ruleId": "comments/no-function-body",
+  "policyVersion": 1,
+  "cases": [
+    {"id":"declaration-documentation","typescript":"/** Explain the result. */\nfunction read() { return 1; }","csharp":"class C {\n/// <summary>Explain the result.</summary>\nint Read() { return 1; } }","expected":0},
+    {"id":"body-line","typescript":"function read() {\n// Explain the result.\nreturn 1; }","csharp":"class C { int Read() {\n// Explain the result.\nreturn 1; } }","expected":1},
+    {"id":"signature","typescript":"function read(/* units */ x: number) { return x; }","csharp":"class C { int Read(/* units */ int x) { return x; } }","expected":1},
+    {"id":"expression-body","typescript":"const read = (x: number) => /* units */ x;","csharp":"class C { int Read(int x) => /* units */ x; }","expected":1},
+    {"id":"literal-markers","typescript":"function read() { return '// /* text */'; }","csharp":"class C { string Read() { return \"// /* text */\"; } }","expected":0},
+    {"id":"nested-callable","typescript":"function outer() { /** Inner docs. */ function inner() { /* units */ return 1; } return inner(); }","csharp":"class C { int Outer() { /** Inner docs. */ int Inner() { /* units */ return 1; } return Inner(); } }","expected":2},
+    {"id":"accessor","typescript":"class C { get value() { /* units */ return 1; } }","csharp":"class C { int Value { get { /* units */ return 1; } } }","expected":1}
+  ]
+}
