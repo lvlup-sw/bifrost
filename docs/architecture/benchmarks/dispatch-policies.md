@@ -50,6 +50,38 @@ Client times sum across concurrent clients and include round trips. Each row is 
 
 Statement execution includes lock waits. Commit I/O is visible in the activity samples and client commit spans. The optional WAL-byte counter also includes preloading the pending intents. These measurements overlap. All builds used the same PostgreSQL v18 allocation logic and schema. The specified-request retry protocol and shared generation fence account for most of this drain. A consumer with different scopes or a different polling protocol can see different rates. [Statement and wait samples](postgres-dispatch-profile.csv)
 
+## PostgreSQL grant-next prototype
+
+The named polling client asks about a particular invocation. The prototype asks the configured pool for its next eligible visit. Both use the same tenant and key rotation, rank selection, capacity checks, receipt, claim and completion. Grant-next reads the winning identity from PostgreSQL. The visit owner can defer the grant or supply an external admission cutoff. This internal experiment uses immediate native jobs. The production workflow dispatcher still processes its named messages.
+
+With the pool row locked, grant-next tries to lock the winning generation and its pending reservation. If either lock is busy, the attempt yields. It leaves the turn and receipt untouched. A successful transaction records the receipt, removes the pending reservation, and advances the turn. The caller owns commit. The crash driver killed PostgreSQL with a second grant staged. After restart the first receipt replayed, the interrupted receipt was absent, and the same key and invocation won again. The recovered receipt could claim and finish its job, releasing the next key’s turn.
+
+| Clients | Path | Terminal completions/s | Admission attempts/grant | Release-to-completion p95 (ms) |
+|---:|---|---:|---:|---:|
+| 4 | poll | 9.77 | 16.16 | 6537 |
+| 4 | next | 130.40 | 2.00 | 474 |
+| 16 | poll | 11.02 | 18.14 | 5786 |
+| 16 | next | 111.59 | 1.95 | 557 |
+
+Both paths began with 64 pending jobs, one tenant and generation scope, eight keys, four active slots, and the same work classes. Every job had to commit its claim and successful terminal outcome. Clients had equal completion quotas. Each named client retried its own requests. Grant-next took the next eligible job in the database. Both paths retried immediately. All 64 ticket identities completed exactly once in each drain.
+
+The i9-13900K ran commit `b5bff770` with .NET 10.0.15 and PostgreSQL 16.16 on loopback, with fsync and synchronous commit enabled. Each arm used a fresh database and one pool. The arms alternated order. Round 0 warmed the server. The table shows the median of rounds 1–3. The median paired speedups were **13.34×** at four clients and **11.47×** at sixteen. Ratios of the displayed median rates are 13.35× and 10.12×. The older nine-policy run used several pools per database. [Per-round results](postgres-grant-runs.csv)
+
+### Lock hold time
+
+Two separate rounds logged statement completion on the server. Each interval begins when the successful row-lock statement finishes and ends when PostgreSQL logs the end of COMMIT. This estimates hold time at 1 ms timestamp resolution and excludes the acquisition wait. Repeated acquisitions of the same lock within a transaction count once. Per-job columns divide the total lock time by 128 terminal jobs across the two drains. Generation and pool intervals overlap. Detailed logging adds overhead, so the throughput table uses separate unlogged runs.
+
+| Clients | Path | Admission pool ms/acquisition | Admission pool ms/job | Admission generation ms/acquisition | Admission generation ms/job | Claim + finish generation ms/job |
+|---:|---|---:|---:|---:|---:|---:|
+| 4 | poll | 3.21 | 53.28 | 3.96 | 65.73 | 3.69 |
+| 4 | next | 3.88 | 7.79 | 2.77 | 2.77 | 3.53 |
+| 16 | poll | 4.60 | 78.20 | 5.58 | 94.85 | 5.95 |
+| 16 | next | 6.40 | 15.30 | 4.94 | 4.94 | 6.55 |
+
+The largest saving came from taking fewer locks. At 16 clients the pool lock lasted 6.40 ms per grant-next attempt, against 4.60 ms for a named poll. Across all attempts for a completed job the cost fell from 78.20 to 15.30 ms. The physical pool still serializes each grant. A busy winning generation causes a retry so the allocator preserves turn order. Claim and completion still take the generation lock and commit. These measurements cover a short, single-scope drain. [Lock counts, means, p95s and totals](postgres-grant-locks.csv)
+
+Run `scripts/benchmarks/compare-postgresql-grants.sh /tmp/bifrost-grants` with a new output directory. Run `BIFROST_PG_GRANT_MODE=next scripts/benchmarks/verify-postgresql-grant-recovery.sh` for crash recovery.
+
 ## Deep in-memory drains
 
 A single tenant preloaded 65,536 tickets in a paused pool. Pool and tenant active limits equaled the worker count. The candidate reuses rotation-list nodes and lets the completing ordered worker take the next fair turn, with a fresh capacity check and a thread-pool reschedule after 64 handoffs. The existing relaxed hot-key worker path also competes in this matrix. Each process pair compares the candidate with the previous #351 head on the same host. Entry p95 measures time since release.

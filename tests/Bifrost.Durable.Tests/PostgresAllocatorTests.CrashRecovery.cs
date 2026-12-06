@@ -61,6 +61,18 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(recovered.Receipt.WorkId).IsNotEqualTo(interrupted.Receipt.WorkId);
             var atCapacity = await this.allocator.AdmitWorkflowAsync(tx, hotSibling, limits, ct);
             await Assert.That(atCapacity.Status).IsEqualTo(AdmissionStatus.Full);
+            if (grantNext)
+            {
+                var next = await this.allocator.GrantNextWorkflowAsync(tx, template.Pool, limits, AuthorizeNative, ct);
+                await Assert.That(next.Result.Status).IsEqualTo(AdmissionStatus.Full);
+                var work = committed.Receipt.WorkId;
+                var lease = await this.allocator.ClaimAsync(tx, template.Tenant, work, TimeSpan.FromMinutes(1), ct);
+                var finished = await this.allocator.CompleteAsync(tx, template.Tenant, work, lease!.LeaseId, Success, ct);
+                await Assert.That(finished.Status).IsEqualTo(OutcomeStatus.Applied);
+                var following = await Grant(tx, "hot");
+                await Assert.That(following.Request.InvocationId).IsEqualTo(hotSibling.InvocationId);
+            }
+
             return true;
         });
 
