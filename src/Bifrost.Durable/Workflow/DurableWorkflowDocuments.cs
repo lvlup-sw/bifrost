@@ -65,6 +65,9 @@ public sealed record WorkflowVisitDocument(
     bool PendingReserved = false,
     bool PendingOverloaded = false)
 {
+    /// <summary>Another pool wake may serve this visit before its capacity retry timer fires.</summary>
+    public bool CapacityRetry { get; init; }
+
     /// <summary>The fairness key computed once from this visit's original compiled input.</summary>
     public string? FairnessKey { get; init; }
 

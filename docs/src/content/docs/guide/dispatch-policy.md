@@ -45,7 +45,7 @@ The scheduler reserves a worker slot and any dependency permit before a worker c
 
 ### How PostgreSQL admits the next job
 
-A durable admission wake gives the physical pool a chance to grant its next eligible job. The winner can belong to another tenant or key. Bifrost locks the pool, checks the winning generation, and applies the winner’s route limits and admission deadline. It commits the receipt and workflow link together. If a different job sent the wake, its retry is recorded in the same transaction. A busy winning generation keeps its turn. With independent recovery enabled, the winner receives a claim permit for its own invocation and scope.
+A durable admission wake gives the physical pool a chance to grant its next eligible job. The winner can belong to another tenant or key. Bifrost locks the pool, checks the winning generation, and applies the winner’s route limits and admission deadline. It commits the receipt and workflow link together. If a different job sent the wake, its retry is recorded in the same transaction. When a job records its first outcome, the standard worker can wake a capacity retry in the same transaction. The dispatcher checks the current turn and limits again. An explicit pause waits for the addressed wake. A busy winning generation keeps its turn. With independent recovery enabled, the winner receives a claim permit for its own invocation and scope.
 
 A synchronous admission request returns the receipt for the requested invocation. A paused dispatcher can recover an existing receipt or schedule a retry. A scheduled occurrence keeps its own admission and settlement transaction.
 

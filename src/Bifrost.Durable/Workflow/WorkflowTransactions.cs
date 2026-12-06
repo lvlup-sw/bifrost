@@ -27,6 +27,8 @@ public sealed partial class WorkflowTransactions
 
     internal DurableTerminalMessages TerminalMessages => this.runtime.Services.GetRequiredService<DurableTerminalMessages>();
 
+    internal DurableCapacityWakes? CapacityWakes => this.runtime.Services.GetService<DurableCapacityWakes>();
+
     internal NpgsqlDataSource DataSource => this.dataSource;
     private readonly IDocumentStore documents;
     private readonly IWolverineRuntime runtime;

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 using Strategos.Durable.Allocation;
@@ -33,6 +34,40 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.ReadVisitAsync(source.InvocationId))!.WakeToken).IsEqualTo(retry.WakeToken);
         await Assert.That(await fixture.FindReceiptAsync(source)).IsNull();
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(winner.Address))).Receipt!.WorkId).IsEqualTo(linked!.Value);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OnlyCapacityRetriesCanBeServedByAnotherWake(bool paused)
+    {
+        await using var fixture = await Fixture.StartAsync(pending: new(4, 4), allocationLimits: new(1, 1),
+            configureProducer: services => services.AddSingleton<DurableCapacityWakes>());
+        var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var active = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), window))!;
+        var work = (await fixture.Dispatcher.DispatchNextAsync(new(active.Address), null, default)).Receipt!;
+        var waiting = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), window))!;
+        var source = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), window))!;
+        var first = paused
+            ? await fixture.Dispatcher.DeferAdmissionAsync(new(waiting.Address), TimeSpan.FromMinutes(1))
+            : await fixture.Dispatcher.DispatchNextAsync(new(waiting.Address), null, default);
+        await Assert.That(first.Status).IsEqualTo(AdmissionStatus.Full);
+        await Assert.That((await fixture.ReadVisitAsync(waiting.InvocationId))!.CapacityRetry).IsEqualTo(!paused);
+        var lease = (await fixture.ClaimAsync(active.Run.Tenant, work.WorkId))!;
+        fixture.Fault.Cut(ExecutionTransaction.Outcome, "capacity-wake");
+        if (!paused)
+        {
+            await Assert.ThrowsAsync<FixtureFault>(() => fixture.Writer.CompleteAsync(active.Address, work.WorkId, lease.LeaseId,
+                new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1))));
+            await Assert.That(await fixture.FindOutcomeAsync(active.Run.Tenant, work.WorkId, 1)).IsNull();
+        }
+
+        await fixture.Writer.CompleteAsync(active.Address, work.WorkId, lease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)));
+        var otherWake = await fixture.Dispatcher.DispatchNextAsync(new(source.Address), null, default);
+        await Assert.That(otherWake.Receipt).IsNull();
+        await Assert.That(await fixture.FindReceiptAsync(waiting) is not null).IsEqualTo(!paused);
+        await Assert.That(await fixture.FindReceiptAsync(source)).IsNull();
     }
 
     [Test]
