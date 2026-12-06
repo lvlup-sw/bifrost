@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 using Bifrost.Concurrency;
 
 namespace Strategos.Execution;
@@ -12,9 +14,9 @@ internal sealed partial class LocalPool
             // The CPQ contains sequence numbers only. Cancellation can settle a ticket while
             // a worker is here. Ownership is transferred only by removing the live entry below.
             bool found = queue.TryDequeue(out long id, out _);
-            lock (this.gate)
+            using (this.EnterPool())
             {
-                if (found && queue == lane.Queue && lane.Live.Remove(id, out attempt))
+                if (found && queue == lane.Queue && lane.Live.TryRemove(id, out attempt))
                 {
                     key.Concurrent!.Claim(lane);
                     this.CommitStart(tenant, key, attempt);
@@ -22,7 +24,7 @@ internal sealed partial class LocalPool
                     break;
                 }
 
-                if (lane.Live.Count > 0 && (found || queue != lane.Queue))
+                if (lane.Count > 0 && (found || queue != lane.Queue))
                 {
                     queue = lane.Queue;
                     continue;
@@ -34,16 +36,41 @@ internal sealed partial class LocalPool
             }
         }
 
-        await this.RunAsync(tenant, key, attempt).ConfigureAwait(false);
+        if (this.workerReuse is null)
+        {
+            await this.RunAsync(tenant, key, attempt).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            do
+            {
+                await attempt.RunAsync(this.abortSignal.Token, null).ConfigureAwait(false);
+            }
+            while ((attempt = this.TryReuseSlot(lane)) is not null);
+        }
+        finally
+        {
+            using (this.EnterPool())
+            {
+                this.ReleaseSlot(tenant, key, lane.Dependency);
+            }
+        }
     }
 
-    // All lane metadata belongs to the pool gate. Separate lanes let a reservation own
+    // The gate owns lane membership and counters. Ticket removal can also occur under a live grant.
+    // Separate lanes let a reservation own
     // exactly one dependency permit even if a key mixes guarded and unguarded jobs.
     private sealed class ConcurrentKeyQueue(int stripes)
     {
         private readonly List<DequeueLane> lanes = [];
 
         internal int Count { get; private set; }
+
+        internal void CommitReusedClaims(int claims) => this.Count -= claims;
+
+        internal DequeueLane? SoleLane => this.lanes.Count == 1 ? this.lanes[0] : null;
 
         internal int Available
         {
@@ -64,7 +91,8 @@ internal sealed partial class LocalPool
                 this.lanes.Add(lane);
             }
 
-            lane.Live.Add(attempt.Rank.AdmissionSequence, attempt);
+            lane.Live[attempt.Rank.AdmissionSequence] = attempt;
+            ++lane.Count;
             lane.Queue.Enqueue(attempt.Rank.AdmissionSequence, attempt.Rank);
             ++this.Count;
         }
@@ -86,9 +114,10 @@ internal sealed partial class LocalPool
         internal bool Cancel(QueuedAttempt attempt)
         {
             var lane = this.Find(attempt.Dependency);
-            if (lane is null || !lane.Live.Remove(attempt.Rank.AdmissionSequence)) return false;
+            if (lane is null || !lane.Live.TryRemove(attempt.Rank.AdmissionSequence, out _)) return false;
             --this.Count;
-            if (lane.Live.Count == 0 && lane.Reserved == 0)
+            --lane.Count;
+            if (lane.Count == 0 && lane.Reserved == 0)
             {
                 this.lanes.Remove(lane);
             }
@@ -100,18 +129,19 @@ internal sealed partial class LocalPool
             return true;
         }
 
-        internal QueuedAttempt Any() => this.lanes.First(lane => lane.Live.Count > 0).Live.Values.First();
+        internal QueuedAttempt Any() => this.lanes.First(lane => lane.Count > 0).Live.First().Value;
 
         internal void Claim(DequeueLane lane)
         {
             --this.Count;
+            --lane.Count;
             this.ReturnReservation(lane);
         }
 
         internal void ReturnReservation(DequeueLane lane)
         {
             --lane.Reserved;
-            if (lane.Reserved == 0 && lane.Live.Count == 0) this.lanes.Remove(lane);
+            if (lane.Reserved == 0 && lane.Count == 0) this.lanes.Remove(lane);
         }
 
         private DequeueLane? Find(LocalDependency? dependency)
@@ -131,23 +161,25 @@ internal sealed partial class LocalPool
 
         internal LocalDependency? Dependency { get; } = dependency;
 
-        internal Dictionary<long, QueuedAttempt> Live { get; } = [];
+        internal ConcurrentDictionary<long, QueuedAttempt> Live { get; } = [];
 
         internal ConcurrentPriorityQueue<long, DispatchRank> Queue { get; private set; } = Create(stripes);
 
+        internal int Count { get; set; }
+
         internal int Reserved { get; set; }
 
-        internal int Available => this.Dependency?.IsAvailable == false ? 0 : Math.Max(0, this.Live.Count - this.Reserved);
+        internal int Available => this.Dependency?.IsAvailable == false ? 0 : Math.Max(0, this.Count - this.Reserved);
 
-        internal DispatchRank BestRank => this.Live.Values.Min(item => item.Rank);
+        internal DispatchRank BestRank => this.Live.Min(entry => entry.Value.Rank);
 
         // Bound cancelled IDs even while dispatch is paused. In-flight readers of the old
         // generation must retry against the replacement before committing a claim.
         internal void CompactAfterCancel()
         {
-            if (++this.cancellations < Math.Max(32, this.Live.Count)) return;
+            if (++this.cancellations < Math.Max(32, this.Count)) return;
             var replacement = Create(stripes);
-            foreach (var item in this.Live.Values) replacement.Enqueue(item.Rank.AdmissionSequence, item.Rank);
+            foreach (var (id, item) in this.Live) replacement.Enqueue(id, item.Rank);
             this.Queue = replacement;
             this.cancellations = 0;
         }

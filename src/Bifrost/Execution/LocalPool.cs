@@ -54,7 +54,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             {
                 Task capacity;
                 TimeSpan remaining;
-                lock (this.gate)
+                using (this.EnterPool())
                 {
                     bool canWait = limits.PriorityAdmission is null && (waiting || this.waitingProducers < limits.Pending);
                     var admission = this.Admit(job, request, fairnessKey, handler, cancellationToken, null, null, payload, canWait);
@@ -102,7 +102,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         {
             if (waiting)
             {
-                lock (this.gate)
+                using (this.EnterPool())
                 {
                     --this.waitingProducers;
                 }
@@ -122,7 +122,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             this.RequireHistory();
         }
 
-        lock (this.gate)
+        using (this.EnterPool())
         {
             if (this.stopped)
             {
@@ -238,7 +238,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal LocalWorkSnapshot? FindWork(string tenant, Guid id)
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             return this.RequireHistory().Find(tenant, id);
         }
@@ -247,7 +247,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     internal LocalWorkSnapshot? StopQueuedWork(string tenant, Guid workId, LocalWorkDecision decision)
     {
         ValidateDecision(decision);
-        lock (this.gate)
+        using (this.EnterPool())
         {
             var journal = this.RequireHistory();
             var item = journal.Find(tenant, workId);
@@ -272,7 +272,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         ValidateDecision(decision);
         var journal = this.RequireHistory();
         Func<Func<LocalWorkLineage, (LocalAdmissionOutcome Outcome, Guid? WorkId)>> prepare;
-        lock (this.gate)
+        using (this.EnterPool())
         {
             var item = journal.Find(tenant, id);
             if (item is null || item.Replacement is not null)
@@ -295,7 +295,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
 
         var issue = prepare();
-        lock (this.gate)
+        using (this.EnterPool())
         {
             var item = journal.Find(tenant, id);
             if (item is null || item.Replacement is not null)
@@ -337,7 +337,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal LocalWorkPage SearchWork(string tenant, LocalWorkQuery query, int limit, LocalWorkCursor? cursor)
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             return this.RequireHistory().Search(tenant, query, limit, cursor);
         }
@@ -345,7 +345,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal LocalWorkCounts TenantCounts(string tenant)
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             return this.RequireHistory().Count(tenant);
         }
@@ -354,7 +354,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     internal IReadOnlyList<LocalWorkSnapshot>? SearchAdmissions(string tenant, LocalWorkQuery query, string? scope, long generation,
         Guid? after, int limit, bool descending)
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             return this.RequireHistory().SearchAdmissions(tenant, query, scope, generation, after, limit, descending);
         }
@@ -364,7 +364,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal LocalWorkerSnapshot? ReadWorkers()
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             return this.Observer?.Snapshot(clock.GetUtcNow(), this.concurrencyTarget, !this.stopped);
         }
@@ -372,7 +372,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal LocalPoolConcurrency ReadConcurrency()
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             return new(this.concurrencyTarget, this.active, limits.Concurrency);
         }
@@ -380,7 +380,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal int ReadTenantPending(string tenant)
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             return this.tenants.TryGetValue(tenant, out var queue) ? queue.Pending : 0;
         }
@@ -388,7 +388,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal LocalPoolHealthSnapshot ReadHealth()
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             return new(!this.stopped, this.pending, limits.Pending, new(this.concurrencyTarget, this.active, limits.Concurrency))
             {
@@ -401,7 +401,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     {
         ArgumentOutOfRangeException.ThrowIfNegative(target);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(target, limits.Concurrency);
-        lock (this.gate)
+        using (this.EnterPool())
         {
             if (this.stopped)
             {
@@ -414,7 +414,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal bool TryRetireWorker(Guid workerId)
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             if (this.stopped || this.concurrencyTarget == 0 || this.Observer?.TryRetireWorker(workerId) != true)
             {
@@ -428,7 +428,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal void EvaluateAutoscaling()
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             if (this.stopped || this.concurrencyTarget == 0 || limits.Autoscaling is not { } policy)
             {
@@ -470,7 +470,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal Task WaitForIdleAsync(CancellationToken cancellationToken)
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (this.pending == 0 && this.active == 0)
@@ -485,7 +485,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     internal ValueTask Stop()
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             if (this.abortCompletion is not null)
             {
@@ -503,7 +503,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     // CancelAsync dispatches handler callbacks asynchronously, outside the pool lock.
     internal Task AbortAsync()
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             if (this.abortCompletion is not null) return this.abortCompletion;
             if (this.drained.Task.IsCompleted) return Task.CompletedTask;
@@ -544,7 +544,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private void CancelQueued(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
     {
-        lock (this.gate)
+        using (this.EnterPool())
         {
             if (!key.Remove(attempt))
             {
@@ -638,7 +638,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         {
             await attempt.RunAsync(this.abortSignal.Token, this.history is null && this.Observer is null ? null : state =>
             {
-                lock (this.gate)
+                using (this.EnterPool())
                 {
                     this.Transition(attempt, state);
                 }
@@ -646,7 +646,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
         finally
         {
-            lock (this.gate)
+            using (this.EnterPool())
             {
                 this.ReleaseSlot(tenant, key, attempt.Dependency);
             }

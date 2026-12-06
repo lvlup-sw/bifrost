@@ -108,13 +108,13 @@ public sealed partial class KeyedDispatchBenchmark
         }
     }
 
-    private static async Task<Burst> MeasureLocalAsync(int keys, bool relaxed, CancellationToken ct, int workers = Workers, bool concurrent = false, int depth = Jobs)
+    private static async Task<Burst> MeasureLocalAsync(int keys, bool relaxed, CancellationToken ct, int workers = Workers, bool concurrent = false, int depth = Jobs, int stripes = Stripes)
     {
         var definition = Service.Create("keyed-benchmark");
         var schema = new Schema<Item>("benchmark.item");
         var pool = definition.Pool("work").PendingCapacity(depth, 1, depth).PerTenantConcurrency(workers)
-            .OrderBy(relaxed ? PoolOrdering.TenantRotationRelaxedPriority : PoolOrdering.TenantRotation)
-            .FairnessKey("item.key", schema, KeyOf);
+            .OrderBy(relaxed ? PoolOrdering.TenantRotationRelaxedPriority : PoolOrdering.TenantRotation);
+        if (keys > 0) pool.FairnessKey("item.key", schema, KeyOf);
         var job = TypedJob<Item, int>.From(definition.Job("dispatch", 1, schema, new Schema<int>("benchmark.result")).In(pool).Handler("benchmark.worker"));
         var service = ServiceCompiler.Compile(definition.Build()).Service!;
         long start = 0;
@@ -128,19 +128,19 @@ public sealed partial class KeyedDispatchBenchmark
         {
             [pool.Key] = new(depth, depth, workers, TimeSpan.FromMinutes(1))
             {
-                FairnessKey = new(depth, workers),
-                RelaxedStripeCount = relaxed ? Stripes : null,
+                FairnessKey = keys > 0 ? new(depth, workers) : null,
+                RelaxedStripeCount = relaxed ? stripes : null,
                 UseConcurrentKeyedDequeue = concurrent,
             },
         };
         await using var dispatcher = new LocalDispatcher(service.Dispatcher, worker, service.Digest, limits, null, null, null,
-            [LocalFairnessBinding.Create(pool.Key, "item.key", schema, KeyOf)]);
+            keys > 0 ? [LocalFairnessBinding.Create(pool.Key, "item.key", schema, KeyOf)] : []);
         dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
         var tasks = new Task<int>[depth];
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         for (int i = 0; i < depth; i++)
         {
-            var item = CreateItem(i, keys);
+            var item = CreateItem(i, Math.Max(1, keys));
             tasks[i] = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"op-{i}"), deadline, item, ClassOf(i)), ct).Ticket!.Completion;
         }
 

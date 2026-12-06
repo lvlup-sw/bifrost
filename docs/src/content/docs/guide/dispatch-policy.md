@@ -37,6 +37,8 @@ An explicit stripe count must be a power of two from 1 through 1024. With one st
 
 ### Try concurrent dequeue in memory
 
-Set `LocalPoolLimits.UseConcurrentKeyedDequeue = true` on a pool with both relaxed ordering and a fairness key. This experimental path reserves a worker slot and any dependency permit on the key’s turn. The worker then dequeues from Bifrost’s concurrent priority queue outside the pool lock. Jobs with different named dependencies use separate queues within the key so blocked work cannot take another job’s permit. A job uses pending capacity and can be cancelled until its worker claims it. The option defaults to `false`.
+Set `LocalPoolLimits.UseConcurrentKeyedDequeue = true` on a relaxed in-memory pool to try the prototype. Without a fairness projection, each tenant has one implicit key. The option defaults to `false`.
 
-The prototype’s strongest result was a deep backlog on one hot key with 16 workers. Short bursts favored exact ranking. [Benchmark results](../../../../architecture/benchmarks/2026-12-05-concurrent-keyed-dequeue.md)
+The scheduler reserves a slot and any dependency permit before a worker takes a ticket from the concurrent priority queue. Once warm, workers serving a single tenant and key can keep their slots and claim more tickets without entering the pool lock. A competing key or tenant, a lower concurrency target, or a waiting producer sends workers back through normal turn selection. Pools with shared dependencies, observation, or history use normal turn selection for every job. Pending capacity stays charged until claim or cancellation.
+
+[Worker reuse measurements](../../../../architecture/benchmarks/persistent-keyed-workers.md)

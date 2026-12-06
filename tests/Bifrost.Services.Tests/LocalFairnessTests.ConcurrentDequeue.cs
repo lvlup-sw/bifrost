@@ -15,7 +15,7 @@ public sealed partial class LocalFairnessTests
             (_, turn, _) => ValueTask.FromResult(turn.Number)).Build();
         var error = Assert.Throws<ArgumentException>(() => new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
             Limits(concurrent: true), null, null, null, [fairness]));
-        await Assert.That(error!.Message).Contains("keyed relaxed priority");
+        await Assert.That(error!.Message).Contains("relaxed priority");
     }
 
     [Test]
@@ -37,6 +37,89 @@ public sealed partial class LocalFairnessTests
 
         Task<int> Submit(string tenant, string key, int id) => dispatcher.TryDispatch(job,
             new(tenant, Guid.NewGuid(), new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket!.Completion;
+    }
+
+    [Test]
+    public async Task JoiningColdKeyAndPauseRevokeTheHotWorkersGrant()
+    {
+        var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var order = new ConcurrentQueue<string>();
+        int starts = 0;
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "keyed.worker", async (_, turn, _) =>
+        {
+            order.Enqueue(turn.Key);
+            if (Interlocked.Increment(ref starts) == 2)
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(Timeout);
+            }
+
+            return turn.Number;
+        }).Build();
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
+            Limits(1, true), null, null, null, [fairness]);
+        dispatcher.SetPoolConcurrencyTarget("documents", 0);
+        var tasks = new List<Task<int>> { Submit("hot", 1), Submit("hot", 2), Submit("hot", 3) };
+        dispatcher.SetPoolConcurrencyTarget("documents", 1);
+        try
+        {
+            await entered.Task.WaitAsync(Timeout);
+            await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(1);
+            tasks.Add(Submit("cold", 4));
+            dispatcher.SetPoolConcurrencyTarget("documents", 0);
+            release.SetResult();
+            await Task.WhenAll(tasks.Take(2)).WaitAsync(Timeout);
+            await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(2);
+            dispatcher.SetPoolConcurrencyTarget("documents", 1);
+            await Task.WhenAll(tasks).WaitAsync(Timeout);
+            await Assert.That(order.ToArray().SequenceEqual(["hot", "hot", "cold", "hot"])).IsTrue();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        Task<int> Submit(string key, int id) => dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(),
+            new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket!.Completion;
+    }
+
+    [Test]
+    public async Task PendingClaimWakesOneWaitingProducerWhileTheWorkerKeepsItsSlot()
+    {
+        var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority);
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "keyed.worker", async (_, turn, token) =>
+        {
+            entered.TrySetResult();
+            await hold.Task.WaitAsync(Timeout, token);
+            return turn.Number;
+        }).Build();
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
+            Limits(1, true), null, null, null, [fairness]);
+        dispatcher.SetPoolConcurrencyTarget("documents", 0);
+        var tickets = Enumerable.Range(0, 3).Select(i => dispatcher.TryDispatch(job, Request(i)).Ticket!).ToList();
+        var waiting = dispatcher.DispatchAsync(job, Request(3)).AsTask();
+        try
+        {
+            await Assert.That(waiting.IsCompleted).IsFalse();
+            dispatcher.SetPoolConcurrencyTarget("documents", 1);
+            await entered.Task.WaitAsync(Timeout);
+            tickets.Add((await waiting.WaitAsync(Timeout)).Ticket!);
+            await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(3);
+            await Assert.That(dispatcher.TryDispatch(job, Request(4)).Outcome).IsEqualTo(LocalAdmissionOutcome.FairnessKeyFull);
+        }
+        finally
+        {
+            hold.TrySetResult();
+        }
+
+        await Task.WhenAll(tickets.Select(ticket => ticket.Completion)).WaitAsync(Timeout);
+
+        static LocalDispatchRequest<Turn> Request(int id) => new("tenant", Guid.NewGuid(), new($"op-{id}"),
+            DateTimeOffset.UtcNow.AddMinutes(1), new Turn("hot", id, false));
     }
 
     [Test]
