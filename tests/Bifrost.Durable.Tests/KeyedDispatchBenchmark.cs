@@ -150,7 +150,7 @@ public sealed partial class KeyedDispatchBenchmark
         return new(latency, depth);
     }
 
-    private static async Task<Burst> MeasurePostgresAsync(NpgsqlDataSource source, PostgresAllocator allocator, int keys, bool relaxed, CancellationToken ct)
+    private static async Task<Burst> MeasurePostgresAsync(NpgsqlDataSource source, PostgresAllocator allocator, int keys, bool relaxed, CancellationToken ct, int clientCount = Workers)
     {
         string pool = Guid.NewGuid().ToString("N");
         var limits = new AllocationLimits(Workers, Workers)
@@ -185,7 +185,7 @@ public sealed partial class KeyedDispatchBenchmark
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int connected = 0;
         long start = 0;
-        var clients = Enumerable.Range(0, Workers).Select(RunClientAsync).ToArray();
+        var clients = Enumerable.Range(0, clientCount).Select(RunClientAsync).ToArray();
         await ready.Task.WaitAsync(ct);
         start = Stopwatch.GetTimestamp();
         gate.SetResult();
@@ -194,8 +194,8 @@ public sealed partial class KeyedDispatchBenchmark
         async Task<int> RunClientAsync(int client)
         {
             await using var connection = await source.OpenConnectionAsync(ct);
-            var pending = new Queue<int>(Enumerable.Range(0, Jobs).Where(i => i % Workers == client));
-            if (Interlocked.Increment(ref connected) == Workers) ready.SetResult();
+            var pending = new Queue<int>(Enumerable.Range(0, Jobs).Where(i => i % clientCount == client));
+            if (Interlocked.Increment(ref connected) == clientCount) ready.SetResult();
             await gate.Task.WaitAsync(ct);
             int attempts = 0;
             while (pending.TryDequeue(out int index))
