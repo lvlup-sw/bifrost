@@ -1,4 +1,5 @@
 using System.Globalization;
+using AgenticCoder;
 using AgenticCoder.State;
 using ContentPipeline.State;
 using MultiModelRouter;
@@ -26,6 +27,43 @@ internal static class FluentCatalogs
 
         return service;
     }
+
+    internal static ServiceBuilder CoderWorkflow()
+    {
+        var service = Service.Create("agentic-coder");
+        var pool = service.Pool("coding").PerTenantConcurrency(1);
+        var state = new Schema<CoderState>("coder.state");
+        var route = service.Workflow("agentic-coder", 1, new Schema<CoderRun>("coder.run.v1")).Entry("analyze");
+        foreach (var (job, successor) in new[]
+        {
+            ("analyze", "plan"), ("plan", "refinement"), ("generate", "test"), ("test", "review"),
+            ("review", "refinement"), ("complete", "done"),
+        })
+        {
+            var work = service.Job(job, 1, state, state).In(pool).Handler($"coder.{job}");
+            route.Dispatch(job, work, dispatch => dispatch.Request("coder.request", Request)
+                .Deadline("coder.deadline", Deadline).OnSuccess("coder.apply-result", Apply, successor));
+        }
+
+        route.Loop("refinement", 3, "coder.needs-refinement", NeedsRefinement, "generate", "human-review")
+            .Approval("human-review", "coder.review", "record-approval", "record-rejection")
+            .Step("record-rejection", "coder.mark-rejected", MarkRejected, "complete")
+            .Step("record-approval", "coder.mark-approved", MarkApproved, "complete")
+            .End("done");
+        return service;
+    }
+
+    private static CoderState Request(CoderRun run) => run.State;
+
+    private static DateTimeOffset Deadline(CoderRun run) => run.Deadline;
+
+    private static CoderRun Apply(CoderRun run, CoderState state) => run with { State = state };
+
+    private static bool NeedsRefinement(CoderRun run) => run.State.LatestTestResults?.Passed != true;
+
+    private static CoderRun MarkRejected(CoderRun run) => run with { State = run.State with { HumanApproved = false } };
+
+    private static CoderRun MarkApproved(CoderRun run) => run with { State = run.State with { HumanApproved = true } };
 
     internal static ServiceBuilder ContentPipeline()
     {

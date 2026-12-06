@@ -11,6 +11,8 @@ using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Execution;
 using Strategos.Services.Scheduling;
 
+using static Strategos.Samples.RuntimeParity.RuntimeParityCatalog;
+
 namespace Strategos.Samples.RuntimeParity;
 
 internal sealed partial class ParityScenario
@@ -23,8 +25,9 @@ internal sealed partial class ParityScenario
         await journal.InitializeAsync(ct);
         var stored = await journal.ReadScheduleAsync(this.scope, ct);
         var anchor = stored?.Schedule.Anchor ?? ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
-        var (graph, job) = Compile(anchor);
-        var worker = new WorkerBindings(graph.Worker, graph.Digest).Bind(job, Handler,
+        var graph = RuntimeParityCatalog.Compile(installationAnchor: anchor);
+        var job = Report.ToTypedJob();
+        var worker = new WorkerBindings(graph.Worker, graph.Digest).Bind(job, Report.HandlerKey,
             (_, input, _) => ValueTask.FromResult(Hash(input))).Build();
         var limits = new AllocationLimits(1, 1);
         var route = new DurableJobRoute(graph.Digest, job.Key, $"runtime-parity:{this.scope.Tenant}",
@@ -34,7 +37,7 @@ internal sealed partial class ParityScenario
         var builder = CreateHost();
         builder.Services.AddSingleton(journal);
         builder.Services.AddStrategosPostgresScheduleDelivery(new(ServiceId) { PollInterval = TimeSpan.FromMilliseconds(50) },
-            [new(graph.Dispatcher, graph.Digest, [ScheduleProjection.Create(Projection, Input, ParityJson.Default.String, Project)], [route])]);
+            [new(graph.Dispatcher, graph.Digest, [ScheduleProjection.Create(Projection, job.Input, ParityJson.Default.String, Project)], [route])]);
         using var host = builder.Build();
         await host.StartAsync(ct);
         try

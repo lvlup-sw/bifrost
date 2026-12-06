@@ -5,6 +5,7 @@ using Strategos.Services.Routes;
 namespace AgenticCoder;
 
 [Service("agentic-coder")]
+[IncludesWorkflow(typeof(CoderWorkflow))]
 internal static partial class CoderCatalog
 {
     private const string StateSchema = "coder.state";

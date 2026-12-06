@@ -105,6 +105,7 @@
   <ItemGroup>
     <PackageReference Include="System.Text.Json" PrivateAssets="all" />
     <PackageReference Include="Cronos" PrivateAssets="all" />
+    <Compile Include="../Bifrost/Models/ApprovalDecision.cs" Link="ServiceModel/ApprovalDecision.cs" />
     <Compile Include="../Bifrost/Services/*.cs"
              Exclude="../Bifrost/Services/WorkflowRegistry.cs" Link="ServiceModel/%(Filename)%(Extension)" />
     <Compile Include="../Bifrost/Services/Compilation/*.cs"

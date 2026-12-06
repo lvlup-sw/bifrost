@@ -19,34 +19,26 @@ using Strategos.Steps;
 
 namespace AgenticCoder;
 
-internal sealed record CoderJobs(
-    TypedJob<CoderState, CoderState> Analyze,
-    TypedJob<CoderState, CoderState> Plan,
-    TypedJob<CoderState, CoderState> Generate,
-    TypedJob<CoderState, CoderState> Test,
-    TypedJob<CoderState, CoderState> Review,
-    TypedJob<CoderState, CoderState> Complete)
+internal static class CoderJobs
 {
-    internal static CoderJobs Register(IServiceCollection services, ITaskAnalyzer analyzer, IPlanner planner,
+    internal static void Register(IServiceCollection services, ITaskAnalyzer analyzer, IPlanner planner,
         ICodeGenerator generator, ITestRunner testRunner)
     {
         var compiled = CoderCatalog.CompiledService;
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest);
-        var jobs = new CoderJobs(
-            Bind(CoderCatalog.Analyze, new AnalyzeTask(analyzer)),
-            Bind(CoderCatalog.Plan, new PlanImplementation(planner, analyzer)),
-            Bind(CoderCatalog.Generate, new GenerateCode(generator)),
-            Bind(CoderCatalog.Test, new RunTests(testRunner)),
-            Bind(CoderCatalog.Review, new ReviewResults()),
-            Bind(CoderCatalog.Complete, new Complete()));
+        Bind(CoderCatalog.Analyze, new AnalyzeTask(analyzer));
+        Bind(CoderCatalog.Plan, new PlanImplementation(planner, analyzer));
+        Bind(CoderCatalog.Generate, new GenerateCode(generator));
+        Bind(CoderCatalog.Test, new RunTests(testRunner));
+        Bind(CoderCatalog.Review, new ReviewResults());
+        Bind(CoderCatalog.Complete, new Complete());
 
         services.AddStrategosLocalExecution(compiled, worker.Build(), new Dictionary<string, LocalPoolLimits>
         {
             [CoderCatalog.Coding.Key] = new(16, 16, 1, TimeSpan.Zero),
         });
-        return jobs;
 
-        TypedJob<CoderState, CoderState> Bind(Job<CoderState, CoderState> declaration, IWorkflowStep<CoderState> step)
+        void Bind(Job<CoderState, CoderState> declaration, IWorkflowStep<CoderState> step)
         {
             var job = declaration.ToTypedJob();
             worker.Bind(job, declaration.HandlerKey, async (attempt, input, ct) =>
@@ -62,7 +54,6 @@ internal sealed record CoderJobs(
                 };
                 return (await step.ExecuteAsync(input, context, ct)).UpdatedState;
             });
-            return job;
         }
     }
 }

@@ -34,7 +34,8 @@ public sealed class FixedCatalogParityTests
     {
         var (actual, declaration) = sample switch
         {
-            "agentic-coder" => (CoderCatalog.CompiledService, FluentCatalogs.AgenticCoder()),
+            "agentic-coder" => (ServiceCompiler.Compile(CoderCatalog.CompiledService.Graph with { Workflows = [] }).Service!,
+                FluentCatalogs.AgenticCoder()),
             "content-pipeline" => (ContentCatalog.CompiledService, FluentCatalogs.ContentPipeline()),
             "multi-model-router" => (RouterCatalog.CompiledService, FluentCatalogs.MultiModelRouter()),
             "agent-turns" => (AgentTurnCatalog.CompiledService, FluentCatalogs.AgentFramework()),
@@ -59,7 +60,20 @@ public sealed class FixedCatalogParityTests
         await Assert.That(Hash(string.Join('\n', artifacts.Select(a => a.Json)))).IsEqualTo(rolesHash);
     }
 
-    private static (string Name, string Json)[] RoleOutputs(CompiledService service) =>
+    [Test]
+    public async Task CoderWorkflowMatchesIndependentPortableDeclarationInAllRoles()
+    {
+        var actual = CoderCatalog.CompiledService;
+        var expected = ServiceCompiler.Compile(FluentCatalogs.CoderWorkflow().Build()).Service!;
+        await Assert.That(actual.PortableJson).IsEqualTo(expected.PortableJson);
+        await Assert.That(actual.Digest).IsEqualTo(expected.Digest);
+        await Assert.That(RoleOutputs(actual)).IsEquivalentTo(RoleOutputs(expected), TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(actual.Digest).IsEqualTo("342ada759af3760ecac04f7c76bf1bc11057e56bb72a05b0bdfa9f06e0749e1c");
+        await Assert.That(Hash(string.Join('\n', RoleOutputs(actual).Select(a => a.Json))))
+            .IsEqualTo("061f65e7b38fc53ccb62bbc9845661ed969832bc36f980560c3eda670c1e3260");
+    }
+
+    internal static (string Name, string Json)[] RoleOutputs(CompiledService service) =>
     [
         ("Coordinator manifest", RoleArtifacts.Write(service.Coordinator)),
         ("Coordinator requirements", RoleArtifacts.Write(RoleArtifacts.Requirements(service.Coordinator))),

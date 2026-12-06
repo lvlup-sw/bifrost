@@ -1,61 +1,131 @@
-// =============================================================================
-// <copyright file="CoderWorkflow.cs" company="Levelup Software">
-// Copyright (c) Levelup Software. All rights reserved.
-// </copyright>
-// =============================================================================
-
-using Strategos.Builders;
-using Strategos.Definitions;
 using AgenticCoder.State;
 using AgenticCoder.Steps;
+using Strategos.Models;
+using Strategos.Services.Routes;
 
-/// <summary>
-/// Defines the AgenticCoder workflow using the fluent DSL.
-/// </summary>
-/// <remarks>
-/// <para>
-/// The workflow demonstrates:
-/// <list type="bullet">
-///   <item><description>RepeatUntil - Iterative refinement loop until tests pass</description></item>
-///   <item><description>AwaitApproval - Human checkpoint before completion</description></item>
-///   <item><description>Loop detection - Max 3 attempts prevents infinite loops</description></item>
-///   <item><description>Audit trail - Attempts collection tracks all code generations</description></item>
-/// </list>
-/// </para>
-/// <para>
-/// Workflow structure:
-/// <code>
-/// AnalyzeTask -> PlanImplementation -> [GenerateCode -> RunTests -> ReviewResults] (loop) -> HumanCheckpoint -> Complete
-///                                              ^                    |
-///                                              |-- tests fail ------+
-///                                              (max 3 attempts)
-/// </code>
-/// </para>
-/// </remarks>
-public static class CoderWorkflow
+namespace AgenticCoder;
+
+[Workflow("agentic-coder", 1, "coder.run.v1")]
+internal sealed class CoderWorkflow : WorkflowDefinition<CoderRun>
 {
+    internal const string ApprovalStepKey = "record-approval";
+    internal const string RejectionStepKey = "record-rejection";
+    internal const string RefinementKey = "refinement";
     internal const int MaxRefinementAttempts = 3;
 
-    /// <summary>
-    /// Creates the AgenticCoder workflow definition.
-    /// </summary>
-    /// <returns>The workflow definition.</returns>
-    public static WorkflowDefinition<CoderState> Create() =>
-        Workflow<CoderState>
-            .Create("agentic-coder")
-            .StartWith<AnalyzeTask>()
-            .Then<PlanImplementation>()
-            .RepeatUntil(
-                condition: state => state.LatestTestResults?.Passed == true,
-                loopName: "Refinement",
-                body: loop => loop
-                    .Then<GenerateCode>()
-                    .Then<RunTests>()
-                    .Then<ReviewResults>(),
-                maxIterations: MaxRefinementAttempts)
-            .AwaitApproval<HumanDeveloper>(approval => approval
-                .WithContext("Please review the generated code before marking as complete.")
-                .WithOption("approve", "Approve", "Accept the implementation")
-                .WithOption("reject", "Reject", "Request changes"))
-            .Finally<Complete>();
+    public override void Define(WorkflowRoute<CoderRun> flow)
+    {
+        flow.StartWith(Analyze).Then(Plan).Then(Refinement);
+        flow.From(Refinement).Iterate(Generate).ExitTo(HumanReview);
+        flow.From(Generate).Then(Test).Then(Review).Then(Refinement);
+        flow.From(HumanReview).IfRejectedOrTimedOut(RecordRejection).Then(RecordApproval);
+        flow.From(RecordApproval).Then(Complete);
+        flow.From(RecordRejection).Then(Complete);
+        flow.From(Complete).FinishWith(Done);
+    }
+
+    [Node("analyze")]
+    public Dispatch<CoderRun, CoderState, CoderState> Analyze { get; } = new()
+    {
+        Job = CoderCatalog.Analyze,
+        Request = Request,
+        AdmissionDeadline = Deadline,
+        OnSuccess = ApplyResult,
+    };
+
+    [Node("plan")]
+    public Dispatch<CoderRun, CoderState, CoderState> Plan { get; } = new()
+    {
+        Job = CoderCatalog.Plan,
+        Request = Request,
+        AdmissionDeadline = Deadline,
+        OnSuccess = ApplyResult,
+    };
+
+    [Node("generate")]
+    public Dispatch<CoderRun, CoderState, CoderState> Generate { get; } = new()
+    {
+        Job = CoderCatalog.Generate,
+        Request = Request,
+        AdmissionDeadline = Deadline,
+        OnSuccess = ApplyResult,
+    };
+
+    [Node("test")]
+    public Dispatch<CoderRun, CoderState, CoderState> Test { get; } = new()
+    {
+        Job = CoderCatalog.Test,
+        Request = Request,
+        AdmissionDeadline = Deadline,
+        OnSuccess = ApplyResult,
+    };
+
+    [Node("review")]
+    public Dispatch<CoderRun, CoderState, CoderState> Review { get; } = new()
+    {
+        Job = CoderCatalog.Review,
+        Request = Request,
+        AdmissionDeadline = Deadline,
+        OnSuccess = ApplyResult,
+    };
+
+    [Node("complete")]
+    public Dispatch<CoderRun, CoderState, CoderState> Complete { get; } = new()
+    {
+        Job = CoderCatalog.Complete,
+        Request = Request,
+        AdmissionDeadline = Deadline,
+        OnSuccess = ApplyResult,
+    };
+
+    [Node(RefinementKey)]
+    public Loop<CoderRun> Refinement { get; } = new()
+    {
+        While = NeedsRefinement,
+        MaxIterations = MaxRefinementAttempts,
+    };
+
+    [Node("human-review")]
+    public Approval HumanReview { get; } = new()
+    {
+        RequiredGrant = "coder.review",
+        Review = new ApprovalReview<HumanDeveloper>("human-developer")
+        {
+            Prompt = "Please review the generated code before marking as complete.",
+            Options =
+            [
+                new("approve", "Approve", "Accept the implementation", ApprovalDecision.Approved),
+                new("reject", "Reject", "Request changes", ApprovalDecision.Rejected),
+            ],
+        },
+    };
+
+    [Node(ApprovalStepKey)]
+    public Step<CoderRun> RecordApproval { get; } = new() { Run = MarkApproved };
+
+    [Node(RejectionStepKey)]
+    public Step<CoderRun> RecordRejection { get; } = new() { Run = MarkRejected };
+
+    [Node("done")]
+    public End<CoderRun> Done { get; } = new();
+
+    [Binding("coder.request")]
+    internal static CoderState Request(CoderRun run) => run.State;
+
+    [Binding("coder.deadline")]
+    internal static DateTimeOffset Deadline(CoderRun run) => run.Deadline;
+
+    [Binding("coder.apply-result")]
+    internal static CoderRun ApplyResult(CoderRun run, CoderState result) => run with { State = result };
+
+    [Binding("coder.needs-refinement")]
+    internal static bool NeedsRefinement(CoderRun run) => run.State.LatestTestResults?.Passed != true;
+
+    [Binding("coder.mark-rejected")]
+    internal static CoderRun MarkRejected(CoderRun run) => run with { State = run.State with { HumanApproved = false } };
+
+    [Binding("coder.mark-approved")]
+    internal static CoderRun MarkApproved(CoderRun run) => run with { State = run.State with { HumanApproved = true } };
 }
+
+internal sealed record CoderRun(CoderState State, DateTimeOffset Deadline);

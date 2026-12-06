@@ -5,6 +5,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TUnit" />
+    <ProjectReference Include="../../src/Bifrost.Testing/Strategos.Testing.csproj" />
+    <ProjectReference Include="../../samples/Bifrost.RuntimeParity/Strategos.RuntimeParity.csproj" />
     <ProjectReference Include="../../samples/AgenticCoder/AgenticCoder.csproj" />
     <ProjectReference Include="../../samples/ContentPipeline/ContentPipeline.csproj" />
     <ProjectReference Include="../../samples/MultiModelRouter/MultiModelRouter.csproj" />

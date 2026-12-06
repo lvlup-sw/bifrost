@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using AgenticCoder.State;
 using ContentPipeline.State;
 using MultiModelRouter.State;
 
@@ -6,6 +7,15 @@ namespace Bifrost.SampleCatalogs.Tests;
 
 public sealed class DispatchBehaviorTests
 {
+    [Test]
+    public async Task CoderConsoleHonorsAnExplicitRejectionAfterPassingTests()
+    {
+        var output = await RunSampleAsync(typeof(CoderState), "--decision", "reject");
+        await Assert.That(output).Contains("Tests Passed: True");
+        await Assert.That(output).Contains("Human Approved: False");
+        await Assert.That(output).Contains("Visit: complete");
+    }
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]

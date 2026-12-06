@@ -11,7 +11,7 @@ for project in "${projects[@]}"; do
   dotnet run --project "$project" --configuration Release
 done
 
-echo "--- Comparing the seven fixed catalogs with their pre-migration graph and role artifacts"
+echo "--- Checking sample catalog graph and role parity"
 dotnet run --project tests/Bifrost.SampleCatalogs.Tests --configuration Release
 
 for project in samples/OrderExport/OrderExport.csproj samples/Bifrost.PrAssurance/Strategos.PrAssurance.csproj; do

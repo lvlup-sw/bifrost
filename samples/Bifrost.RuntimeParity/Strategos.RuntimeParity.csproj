@@ -4,6 +4,9 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <CompilerVisibleProperty Include="StrategosServiceRole" />
+    <InternalsVisibleTo Include="Bifrost.SampleCatalogs.Tests" />
+    <ProjectReference Include="../../src/Bifrost.Generators/Strategos.Generators.csproj" Targets="GetBifrostAnalyzerFiles" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../../src/Bifrost.Durable/Strategos.Durable.csproj" />
   </ItemGroup>

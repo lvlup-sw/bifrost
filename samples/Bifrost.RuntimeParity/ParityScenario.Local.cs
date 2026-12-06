@@ -6,6 +6,8 @@ using Strategos.Execution.Scheduling;
 using Strategos.Services.Compilation;
 using Strategos.Services.Scheduling;
 
+using static Strategos.Samples.RuntimeParity.RuntimeParityCatalog;
+
 namespace Strategos.Samples.RuntimeParity;
 
 internal sealed partial class ParityScenario
@@ -13,12 +15,13 @@ internal sealed partial class ParityScenario
     internal async Task RunLocalAsync(CancellationToken ct)
     {
         var anchor = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
-        var (graph, job) = Compile(anchor);
+        var graph = RuntimeParityCatalog.Compile(installationAnchor: anchor);
+        var job = Report.ToTypedJob();
         var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var scheduled = new TaskCompletionSource<(JobAttemptContext Context, string Result)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = new WorkerBindings(graph.Worker, graph.Digest)
-            .Bind(job, Handler, async (context, input, token) =>
+            .Bind(job, Report.HandlerKey, async (context, input, token) =>
             {
                 if (input == "hold")
                 {
@@ -37,7 +40,7 @@ internal sealed partial class ParityScenario
         var builder = CreateHost();
         builder.Services.AddStrategosHostProfile(HostProfile.Development);
         builder.Services.AddStrategosLocalExecution(graph, worker,
-            new Dictionary<string, LocalPoolLimits> { [JobPool] = new(1, 1, 1, TimeSpan.Zero) },
+            new Dictionary<string, LocalPoolLimits> { [Reports.Key] = new(1, 1, 1, TimeSpan.Zero) },
             schedules: new LocalScheduleBindings(graph.Dispatcher, [LocalScheduleBinding.Create(ScheduleKey, Projection, job, Project)]));
         var host = builder.Build();
         await using var disposal = (IAsyncDisposable)host;
@@ -45,7 +48,7 @@ internal sealed partial class ParityScenario
         try
         {
             var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
-            PrintTopology(dispatcher.GetRelaxedTopology(JobPool));
+            PrintTopology(dispatcher.GetRelaxedTopology(Reports.Key));
             var expired = dispatcher.TryDispatch(job, new(this.scope.Tenant, Guid.NewGuid(), new("expired"), anchor, "expired"), ct);
             Require(expired.Outcome == LocalAdmissionOutcome.DeadlineElapsed && expired.Ticket is null,
                 "The in-memory dispatcher gave an expired request a work ID.");

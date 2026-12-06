@@ -20,6 +20,21 @@ Use literal collections and descriptor constructors for nested options. For exam
 
 A local worker can use a declared job directly with `ToTypedJob()` from `Strategos.Execution`. For example, `RouterCatalog.Answer.ToTypedJob()` supplies the versioned job and both schemas to `WorkerBindings.Bind` and `LocalDispatcher.TryDispatch`. The host uses `RouterCatalog.CompiledService` for the graph and role contracts.
 
+### Installation-relative schedules
+
+Use `InstallRelativeSchedule<TRequest>` for a one-shot schedule whose due instant depends on installation. It takes the same key, generation, job, input projection, time zone and missed-occurrence settings as a fixed schedule.
+
+```csharp
+public static InstallRelativeSchedule<string> DailyReport { get; } = new("daily-report", 1)
+{
+    Job = Report,
+    OnceAfterInstall = TimeSpan.FromHours(1),
+    Input = Project,
+};
+```
+
+Compile the catalog with an explicit anchor. Persist that anchor with the installation and reuse it on restart. The generated `Compile(installationAnchor)` resolves the positive offset to an absolute UTC `Once` before producing the graph digest and role artifacts. Two installations with different due instants have different graph identities. Read manifests, requirements and job catalogs from the compiled installation. Build-time role lookup has no entry for an unbound installation. Fixed catalogs continue to expose `CompiledService` and their build-time role artifacts.
+
 ## Workflow declarations
 
 Declare a non-generic class deriving directly from `Routes.WorkflowDefinition<TState>` in the catalog's compilation. Mark it with `[Routes.Workflow(key, version, stateSchema)]`. Mark each workflow node with `[Node(key)]` and each application method with `[Binding(id)]`. The explicit keys and schema IDs carry portable identity across CLR renames. A binding ID reused in the same role must keep its method and portable signature.
@@ -47,6 +62,31 @@ In the workflow's `Define(WorkflowRoute<TState> flow)`, select one entry with `S
 Pass a label to preserve a non-default edge identity, for example `IfCancelled(closed, "abandoned")`, `Then(target, "copied")` or `Complete("finished")`. The fluent equivalents include `ForkArms(key, ...)`, `WithEdgeLabel(node, kind, label)` for a single edge of a given kind, and `RouteOutcome(disposition, target)` for a state-preserving dispatch outcome.
 
 All node kinds support `Retry = new(maxAttempts, delay)`, `Timeout`, `Context` and `Diagnostic`. Set `Compensation = new(key, reducer)` on a state-typed node. Use `Approval<TState>`, `Fork<TState>`, `Branch<TState>` or `Join<TState>` when one of those nodes needs compensation. The fluent equivalent is `WithPolicy(node, p => ...)`. Visit retry and timeout govern node execution. A dispatch's admission deadline governs queue admission, and a job's standalone retry governs durable standalone attempts.
+
+### Typed approval reviews
+
+Use the approval node's `RequiredGrant` for authorization. Add `Review` to declare what the reviewer sees and how each choice maps to a decision.
+
+```csharp
+[Node("human-review")]
+public Approval HumanReview { get; } = new()
+{
+    RequiredGrant = "coder.review",
+    Review = new ApprovalReview<HumanDeveloper>("human-developer")
+    {
+        Prompt = "Please review the generated code before marking as complete.",
+        Options =
+        [
+            new("approve", "Approve", "Accept the implementation", ApprovalDecision.Approved),
+            new("reject", "Reject", "Request changes", ApprovalDecision.Rejected),
+        ],
+    },
+};
+```
+
+`HumanDeveloper` identifies the reviewer in application code. The explicit reviewer ID survives CLR renames. Use `ApprovalDecision` from `Strategos.Models`. The generated catalog's `ApprovalReviews` collection supplies the review client with the service, workflow version, node, required grant, prompt and ordered options. Serialize that companion contract when the client runs in another process. Deploy the review contract with the workflow version it describes. Graph JSON and role manifests carry the execution contract, so graph parity alone cannot verify the reviewer-facing text or decision mapping.
+
+The client submits an option ID for the pending visit. Resolve the ID against the server's matching review contract and enforce the grant against the authenticated principal. Use the approved and rejected edges declared in `Define` to choose the next node. A label such as “Request changes” has no routing effect by itself.
 
 ## Compilation and compatibility
 

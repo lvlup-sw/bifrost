@@ -11,10 +11,15 @@ namespace Strategos.Generators.Services;
 
 internal sealed partial class DeclarationInterpreter
 {
+    internal Dictionary<(string Key, long Generation), TimeSpan> InstallationOffsets { get; } = [];
+
+    private bool IsSchedule(ITypeSymbol type) => this.HasType(type, "CatalogSchedule`1") ||
+        this.HasType(type, "Schedule`1") || this.HasType(type, "InstallRelativeSchedule`1");
+
     private void DeclareCatalog(ServiceBuilder service, INamedTypeSymbol catalog)
     {
         RequireDescriptorProperties(catalog, type => this.HasType(type, "ServiceOptions") || this.HasType(type, "Pool") ||
-            this.HasType(type, "Job`2") || this.HasType(type, "Schedule`1"));
+            this.HasType(type, "Job`2") || this.IsSchedule(type));
         var properties = catalog.GetMembers().OfType<IPropertySymbol>().ToArray();
         var options = properties.Where(p => this.HasType(p.Type, "ServiceOptions")).ToArray();
         if (options.Length > 1)
@@ -40,7 +45,7 @@ internal sealed partial class DeclarationInterpreter
             this.HandleTypes[("Job", job.Key)] = ((INamedTypeSymbol)property.Type).TypeArguments;
         }
 
-        foreach (var property in properties.Where(p => this.HasType(p.Type, "Schedule`1")))
+        foreach (var property in properties.Where(p => this.IsSchedule(p.Type)))
         {
             this.DeclareSchedule(service, property);
         }
@@ -196,14 +201,43 @@ internal sealed partial class DeclarationInterpreter
 
     private void DeclareSchedule(ServiceBuilder service, IPropertySymbol property)
     {
+        if (this.HasType(property.Type, "CatalogSchedule`1"))
+        {
+            throw Invalid(property, "Use Schedule<TRequest> or InstallRelativeSchedule<TRequest> as the declared property type.");
+        }
+
         var creation = this.Initializer(property, isStatic: true);
         var settings = Members(creation);
+        bool relative = this.HasType(property.Type, "InstallRelativeSchedule`1");
+        string cadenceProperty = relative ? "OnceAfterInstall" : "Cadence";
+        if (!settings.TryGetValue(cadenceProperty, out var authoredCadence) ||
+            !settings.TryGetValue("Job", out var target) || !settings.TryGetValue("Input", out var input))
+        {
+            throw Invalid(property, $"Declare Job, Input and {cadenceProperty} in the schedule initializer.");
+        }
+
         var key = this.ConstructorArg<string>(creation, 0);
         var generation = this.ConstructorArg<long>(creation, 1);
         this.locations[$"schedules/{key}:{generation}"] = property.Locations[0];
-        var schedule = service.Schedule(key, generation, Reference(Unwrap(settings["Job"]), this.routeJobs),
-            this.Value<CadenceDefinition>(settings["Cadence"]));
-        schedule.Input(this.RouteBinding(settings["Input"], ServiceRole.Dispatcher), UnusedOccurrence);
+        CadenceDefinition cadence;
+        if (relative)
+        {
+            var offset = this.Value<TimeSpan>(authoredCadence);
+            if (offset <= TimeSpan.Zero)
+            {
+                throw Unsupported(authoredCadence, "The delay from installation must be positive.");
+            }
+
+            this.InstallationOffsets[(key, generation)] = offset;
+            cadence = CadenceDefinition.Once(new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        }
+        else
+        {
+            cadence = this.Value<CadenceDefinition>(authoredCadence);
+        }
+
+        var schedule = service.Schedule(key, generation, Reference(Unwrap(target), this.routeJobs), cadence);
+        schedule.Input(this.RouteBinding(input, ServiceRole.Dispatcher), UnusedOccurrence);
         if (settings.TryGetValue("TimeZone", out var zone) && !IsAbsent(zone))
         {
             schedule.InTimeZone(this.Value<string>(zone));

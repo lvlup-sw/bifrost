@@ -27,11 +27,11 @@ internal sealed partial class DeclarationInterpreter
 
         foreach (var (type, flow) in declarations)
         {
-            this.ReadWorkflowRoute(type, flow);
+            this.ReadWorkflowRoute(type, service.ServiceKey, flow);
         }
     }
 
-    private void ReadWorkflowRoute(INamedTypeSymbol type, WorkflowBuilder<object> flow)
+    private void ReadWorkflowRoute(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)
     {
         var method = type.GetMembers("Define").OfType<IMethodSymbol>().SingleOrDefault(m => m.IsOverride);
         if (method?.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax definition)
@@ -105,7 +105,13 @@ internal sealed partial class DeclarationInterpreter
 
         foreach (var node in nodes.Values)
         {
-            flow.Add(this.LowerRouteNode(node, flow.State.Id));
+            var lowered = this.LowerRouteNode(node, flow.State.Id);
+            if (lowered.Kind == NodeKind.Approval)
+            {
+                this.ReadApprovalReview(serviceKey, flow.Key, node, lowered.ApprovalGrant!);
+            }
+
+            flow.Add(lowered);
         }
     }
 
