@@ -152,6 +152,11 @@ internal sealed class ProofCatalogDocument
     /// </summary>
     internal string? ContentHash { get; }
 
+    // An authority that cannot be resolved to a coordinate here cannot be
+    // compared anywhere downstream. Exporting it as a bare name would hand
+    // a consumer an obligation it has no way to discharge, so the export
+    // fails instead and the producing build says why.
+
     /// <summary>
     /// Builds a catalog from what a compilation declared, in canonical order.
     /// </summary>
@@ -207,10 +212,6 @@ internal sealed class ProofCatalogDocument
             var coordinates = ImmutableArray<KeyValuePair<string, string>>.Empty;
             if (contract.RequiredAuthority is { } authority)
             {
-                // An authority that cannot be resolved to a coordinate here cannot be
-                // compared anywhere downstream. Exporting it as a bare name would hand
-                // a consumer an obligation it has no way to discharge, so the export
-                // fails instead and the producing build says why.
                 if (!byDomain.TryGetValue(contract.Identity.DomainName, out var lattice))
                 {
                     failures.Add((

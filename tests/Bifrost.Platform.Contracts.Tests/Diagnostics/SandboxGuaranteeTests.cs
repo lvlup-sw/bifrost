@@ -45,6 +45,21 @@ public class SandboxGuaranteeTests
     private static readonly string[] AllowedScalarMembers =
         ["kind", "pattern", "file-glob", "threshold", "phase"];
 
+    // --- Prong 1: structural shape assertion over every arm member. ---
+    //
+    // No member name may match a code-carrying token.
+    //
+    // Every member must be either an inert scalar match field from the
+    // closed allow-list, or a recursive CheckNode reference (child/
+    // children). There is no free-form member that could hold a payload.
+    //
+    // An inert scalar must be a primitive (string/number/const), never
+    // an open object that could smuggle arbitrary structure.
+    //
+    // --- Prong 2: an executable-ish fixture cannot bind to any arm. ---
+    // System.Text.Json polymorphic deserialization rejects an unknown
+    // discriminator: there is no `exec` arm for it to land on.
+
     /// <summary>
     /// Asserts the CheckNode schema is structurally incapable of expressing an
     /// embedded executable, and that an executable-ish fixture cannot bind.
@@ -64,7 +79,6 @@ public class SandboxGuaranteeTests
 
         armNames.Add("CheckScope");
 
-        // --- Prong 1: structural shape assertion over every arm member. ---
         foreach (var armName in armNames)
         {
             var arm = await EventSchemas.LoadAsync(armName!);
@@ -75,24 +89,18 @@ public class SandboxGuaranteeTests
             {
                 var name = member.Name;
 
-                // No member name may match a code-carrying token.
                 foreach (var token in ForbiddenMemberTokens)
                 {
                     await Assert.That(name.Contains(token, StringComparison.OrdinalIgnoreCase)).IsFalse()
                         .Because($"CheckNode arm '{armName}' member '{name}' must not admit code (token '{token}').");
                 }
 
-                // Every member must be either an inert scalar match field from the
-                // closed allow-list, or a recursive CheckNode reference (child/
-                // children). There is no free-form member that could hold a payload.
                 var isAllowedScalar = AllowedScalarMembers.Contains(name);
                 var refsCheckNode = RefsCheckNode(member.Value);
                 await Assert.That(isAllowedScalar || refsCheckNode).IsTrue()
                     .Because($"CheckNode arm '{armName}' member '{name}' must be an inert match field "
                              + "or a recursive CheckNode reference — nothing free-form.");
 
-                // An inert scalar must be a primitive (string/number/const), never
-                // an open object that could smuggle arbitrary structure.
                 if (isAllowedScalar && !refsCheckNode)
                 {
                     await Assert.That(IsInertPrimitive(member.Value)).IsTrue()
@@ -101,9 +109,6 @@ public class SandboxGuaranteeTests
             }
         }
 
-        // --- Prong 2: an executable-ish fixture cannot bind to any arm. ---
-        // System.Text.Json polymorphic deserialization rejects an unknown
-        // discriminator: there is no `exec` arm for it to land on.
         var checkNodeType = typeof(ContractsMarker).Assembly
             .GetType("Strategos.Contracts.Generated.CheckNode", throwOnError: true)!;
 
@@ -126,6 +131,7 @@ public class SandboxGuaranteeTests
                      + "there is no CheckNode arm that admits a command.");
     }
 
+    // Array of CheckNode (the all-of / any-of children).
     private static bool RefsCheckNode(JsonElement member)
     {
         if (member.TryGetProperty("$ref", out var r)
@@ -134,7 +140,6 @@ public class SandboxGuaranteeTests
             return true;
         }
 
-        // Array of CheckNode (the all-of / any-of children).
         if (member.TryGetProperty("type", out var t) && t.GetString() == "array"
             && member.TryGetProperty("items", out var items)
             && items.TryGetProperty("$ref", out var ir)
@@ -146,9 +151,9 @@ public class SandboxGuaranteeTests
         return false;
     }
 
+    // A scalar (string/number) or a const string discriminator.
     private static bool IsInertPrimitive(JsonElement member)
     {
-        // A scalar (string/number) or a const string discriminator.
         if (member.TryGetProperty("const", out _))
         {
             return true;

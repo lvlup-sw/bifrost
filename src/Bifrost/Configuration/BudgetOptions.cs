@@ -152,6 +152,8 @@ public sealed class BudgetOptions : IValidatableObject
         DefaultWallTimeSeconds = 300
     };
 
+    // Validate multipliers are in increasing order
+
     /// <inheritdoc/>
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
@@ -211,7 +213,6 @@ public sealed class BudgetOptions : IValidatableObject
                 [nameof(DefaultWallTimeSeconds)]);
         }
 
-        // Validate multipliers are in increasing order
         if (AbundantMultiplier > NormalMultiplier ||
             NormalMultiplier > ScarceMultiplier ||
             ScarceMultiplier > CriticalMultiplier)

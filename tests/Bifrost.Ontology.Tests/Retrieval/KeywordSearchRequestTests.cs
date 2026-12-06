@@ -15,6 +15,7 @@ public class KeywordSearchRequestTests
         await Assert.That(request.MetadataFilters).IsNull();
     }
 
+    // Original unchanged, mutated has new TopK, other fields preserved.
     [Test]
     public async Task WithExpression_NewTopK_PreservesImmutability()
     {
@@ -22,7 +23,6 @@ public class KeywordSearchRequestTests
 
         var mutated = original with { TopK = 10 };
 
-        // Original unchanged, mutated has new TopK, other fields preserved.
         await Assert.That(original.TopK).IsEqualTo(5);
         await Assert.That(mutated.TopK).IsEqualTo(10);
         await Assert.That(mutated.Query).IsEqualTo("q");

@@ -121,6 +121,8 @@ public class ConstRejectionTests
                 + "and the boundary doc on this class should be updated.");
     }
 
+    // The failure must be a discriminator rejection, not an unrelated parse error.
+
     /// <summary>
     /// The authoritative discriminator enforcer: the canonical
     /// <see cref="ContractsJson.Options"/> deserialize path rejects a bogus step
@@ -137,7 +139,6 @@ public class ConstRejectionTests
             .Because("STJ polymorphic binding is the authoritative discriminator enforcer; "
                 + "a kind outside the union must throw, not bind to a default arm.");
 
-        // The failure must be a discriminator rejection, not an unrelated parse error.
         JsonException? captured = null;
         try
         {

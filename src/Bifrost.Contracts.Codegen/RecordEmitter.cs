@@ -37,6 +37,35 @@ public static class RecordEmitter
     public static Task<int> RunAsync(string schemasDir, string outputDir) =>
         RunAsync(schemasDir, outputDir, []);
 
+    // Clean stale generated files so deletions in TypeSpec propagate.
+    //
+    // The AGWF catalog schemas (the AgwfCode enum + the AgwfEntry* data
+    // models) are owned by AgwfCatalogEmitter, not the general record/enum
+    // pass: it emits the enum with *symbolic* member names (the AgwfEntry*
+    // files are pure data carriers, not consumer-facing C# types). Exclude
+    // them here so they never surface as ordinary records/enums.
+    //
+    // First pass — classify every document so $ref targets resolve to the
+    // right generated kind (enum vs record vs open-object).
+    //
+    // Second pass — index every discriminated-union arm to the union it
+    // belongs to (and the discriminator value its `kind` const carries), so
+    // the arm record can be emitted as a derived type of the union base and
+    // System.Text.Json polymorphism round-trips on `kind`.
+    //
+    // open object / scalar alias: not a standalone type.
+    //
+    // #221: project every closed string enum's wire vocabulary into a
+    // netstandard2.0-safe constants file, so the isolated import front-end
+    // can fail a wire slot closed against the real set without referencing
+    // this assembly or re-typing the values. Derived from the same
+    // classification pass, so a member added in TypeSpec lands here without
+    // an emitter edit.
+    //
+    // AGWF single-source catalog (#52): emit the AgwfCode enum (symbolic
+    // member names), the canonical agwf-catalog.json data artifact, and the
+    // docs/diagnostics/agwf.md reference from the AgwfEntry* schema consts.
+
     /// <summary>
     /// Generates the stable Contracts records, then invokes downstream
     /// extensions over the same canonical schema set.
@@ -54,24 +83,16 @@ public static class RecordEmitter
 
         Directory.CreateDirectory(outputDir);
 
-        // Clean stale generated files so deletions in TypeSpec propagate.
         foreach (var stale in Directory.GetFiles(outputDir, "*.g.cs"))
         {
             File.Delete(stale);
         }
 
-        // The AGWF catalog schemas (the AgwfCode enum + the AgwfEntry* data
-        // models) are owned by AgwfCatalogEmitter, not the general record/enum
-        // pass: it emits the enum with *symbolic* member names (the AgwfEntry*
-        // files are pure data carriers, not consumer-facing C# types). Exclude
-        // them here so they never surface as ordinary records/enums.
         var schemaFiles = Directory.GetFiles(schemasDir, "*.json")
             .Where(f => !IsAgwfCatalogSchema(Path.GetFileName(f)))
             .OrderBy(f => f, StringComparer.Ordinal)
             .ToList();
 
-        // First pass — classify every document so $ref targets resolve to the
-        // right generated kind (enum vs record vs open-object).
         var docs = new Dictionary<string, SchemaDoc>(StringComparer.Ordinal);
         foreach (var schemaFile in schemaFiles)
         {
@@ -80,10 +101,6 @@ public static class RecordEmitter
             docs[fileName] = SchemaDoc.Classify(fileName, parsed.RootElement);
         }
 
-        // Second pass — index every discriminated-union arm to the union it
-        // belongs to (and the discriminator value its `kind` const carries), so
-        // the arm record can be emitted as a derived type of the union base and
-        // System.Text.Json polymorphism round-trips on `kind`.
         var armToUnion = BuildArmIndex(docs);
 
         foreach (var doc in docs.Values)
@@ -94,7 +111,7 @@ public static class RecordEmitter
                 SchemaKind.DiscriminatedUnion => EmitUnionBase(doc, docs),
                 SchemaKind.StructuralUnion => EmitStructuralUnion(doc, docs),
                 SchemaKind.Record => EmitRecord(doc, docs, armToUnion),
-                _ => null, // open object / scalar alias: not a standalone type.
+                _ => null,
             };
 
             if (source is not null)
@@ -104,12 +121,6 @@ public static class RecordEmitter
             }
         }
 
-        // #221: project every closed string enum's wire vocabulary into a
-        // netstandard2.0-safe constants file, so the isolated import front-end
-        // can fail a wire slot closed against the real set without referencing
-        // this assembly or re-typing the values. Derived from the same
-        // classification pass, so a member added in TypeSpec lands here without
-        // an emitter edit.
         await WireEnumVocabularyEmitter.WriteAsync(
             docs.Values
                 .Where(d => d.Kind == SchemaKind.Enum)
@@ -117,9 +128,6 @@ public static class RecordEmitter
                 .ToList(),
             outputDir);
 
-        // AGWF single-source catalog (#52): emit the AgwfCode enum (symbolic
-        // member names), the canonical agwf-catalog.json data artifact, and the
-        // docs/diagnostics/agwf.md reference from the AgwfEntry* schema consts.
         var exitCode = await AgwfCatalogEmitter.RunAsync(schemasDir, outputDir);
         if (exitCode != 0)
         {
@@ -201,6 +209,8 @@ public static class RecordEmitter
         return index;
     }
 
+    // Candidate = a property pinned to a const on EVERY arm.
+
     /// <summary>
     /// Resolves the discriminator property's wire name for a union: the property
     /// every arm pins with a <c>const</c> literal. Prefers <c>kind</c> when
@@ -223,7 +233,6 @@ public static class RecordEmitter
             return "kind";
         }
 
-        // Candidate = a property pinned to a const on EVERY arm.
         bool PinnedOnAllArms(string wireName) => arms.All(a =>
             a.Properties.Any(p =>
                 string.Equals(p.WireName, wireName, StringComparison.Ordinal) && p.ConstValue is not null));
@@ -311,6 +320,9 @@ public static class RecordEmitter
         }
     }
 
+    // The structural oneOf contains only object arms: null is invalid on both
+    // read and write. HandleNull opts into rejecting it instead of letting
+    // System.Text.Json bypass the converter and silently emit invalid JSON.
     private static string EmitStructuralUnion(SchemaDoc doc, IReadOnlyDictionary<string, SchemaDoc> docs)
     {
         var sb = new StringBuilder();
@@ -360,9 +372,6 @@ public static class RecordEmitter
         sb.Append("    public override void Write(Utf8JsonWriter writer, ").Append(doc.TypeName)
             .AppendLine(" value, JsonSerializerOptions options)");
         sb.AppendLine("    {");
-        // The structural oneOf contains only object arms: null is invalid on both
-        // read and write. HandleNull opts into rejecting it instead of letting
-        // System.Text.Json bypass the converter and silently emit invalid JSON.
         sb.AppendLine("        switch (value)");
         sb.AppendLine("        {");
         sb.AppendLine("            case null: throw new JsonException(\"Structural union values cannot be null.\");");
@@ -382,6 +391,13 @@ public static class RecordEmitter
         return sb.ToString();
     }
 
+    // Bind only the exact schema strings. JsonStringEnumConverter deliberately
+    // accepts case-insensitive CLR names and quoted numeric ordinals, so it is
+    // too permissive for a closed cross-product contract vocabulary.
+    //
+    // Preserve the exact wire value when the C# member name diverges
+    // from it (kebab-case, snake_case, camelCase, reserved words …),
+    // so System.Text.Json round-trips the wire form verbatim.
     private static string EmitEnum(SchemaDoc doc)
     {
         var sb = new StringBuilder();
@@ -392,9 +408,6 @@ public static class RecordEmitter
             AppendXmlDoc(sb, doc.Description!, indent: string.Empty);
         }
 
-        // Bind only the exact schema strings. JsonStringEnumConverter deliberately
-        // accepts case-insensitive CLR names and quoted numeric ordinals, so it is
-        // too permissive for a closed cross-product contract vocabulary.
         sb.Append("[JsonConverter(typeof(").Append(doc.TypeName).AppendLine("JsonConverter))]");
         sb.Append("public enum ").Append(doc.TypeName).AppendLine();
         sb.AppendLine("{");
@@ -404,9 +417,6 @@ public static class RecordEmitter
             var wire = doc.EnumValues[i];
             var member = ToPascalCase(wire);
 
-            // Preserve the exact wire value when the C# member name diverges
-            // from it (kebab-case, snake_case, camelCase, reserved words …),
-            // so System.Text.Json round-trips the wire form verbatim.
             if (!string.Equals(member, wire, StringComparison.Ordinal))
             {
                 sb.Append("    [JsonStringEnumMemberName(\"").Append(wire).AppendLine("\")]");
@@ -429,14 +439,14 @@ public static class RecordEmitter
         return sb.ToString();
     }
 
+    // System.Text.Json source-generated contexts instantiate a converter
+    // from the consuming assembly. The converter therefore has to be
+    // publicly accessible when its enum is public.
     private static void AppendExactEnumConverter(
         StringBuilder sb,
         string enumName,
         IReadOnlyList<(string Member, string Wire)> values)
     {
-        // System.Text.Json source-generated contexts instantiate a converter
-        // from the consuming assembly. The converter therefore has to be
-        // publicly accessible when its enum is public.
         sb.Append("public sealed class ").Append(enumName)
           .Append("JsonConverter : JsonConverter<").Append(enumName).AppendLine(">");
         sb.AppendLine("{");
@@ -482,6 +492,14 @@ public static class RecordEmitter
         sb.AppendLine("}");
     }
 
+    // A discriminated-union arm derives from the union base and lets
+    // System.Text.Json own the `kind` discriminator (so the arm must not
+    // re-declare it as an ordinary property).
+    //
+    // Required reference types need a null-forgiving default so the
+    // nullable analyzer does not flag the uninitialised non-null member.
+    // Value types (incl. enums) and optional members are left unassigned.
+
     // A list of strings lowers the same two item constraints that a single
     // string member does: the non-blank pattern and minLength. The item
     // schema is inline or a named constrained scalar.
@@ -501,9 +519,6 @@ public static class RecordEmitter
             AppendXmlDoc(sb, doc.Description!, indent: string.Empty);
         }
 
-        // A discriminated-union arm derives from the union base and lets
-        // System.Text.Json own the `kind` discriminator (so the arm must not
-        // re-declare it as an ordinary property).
         var isUnionArm = armToUnion.TryGetValue(doc.FileName, out var binding);
         var emitProps = isUnionArm
             ? doc.Properties.Where(p => !string.Equals(p.WireName, binding!.DiscriminatorName, StringComparison.Ordinal)).ToList()
@@ -588,9 +603,6 @@ public static class RecordEmitter
             sb.Append("    public ").Append(clrType).Append(' ').Append(propName)
               .Append(" { get; init; }");
 
-            // Required reference types need a null-forgiving default so the
-            // nullable analyzer does not flag the uninitialised non-null member.
-            // Value types (incl. enums) and optional members are left unassigned.
             if (doc.Closed && prop.ConstValue is not null)
             {
                 sb.Append(" = ").Append(JsonSerializer.Serialize(prop.ConstValue)).Append(';');
@@ -694,6 +706,9 @@ public static class RecordEmitter
         return sb.ToString();
     }
 
+    // A $ref to a record/open-object is a reference type; an enum ref
+    // is a value type.
+
     // The empty schema `{}` admits every JSON value, null included, so the
     // member is a nullable payload whether or not the key is required.
     private static string MapType(
@@ -722,8 +737,6 @@ public static class RecordEmitter
         else if (prop.Ref is not null)
         {
             clr = ResolveRef(prop.Ref, docs, out isEnum);
-            // A $ref to a record/open-object is a reference type; an enum ref
-            // is a value type.
             isReference = !isEnum;
         }
         else
@@ -740,6 +753,17 @@ public static class RecordEmitter
         return clr;
     }
 
+    // A union ref resolves to the [JsonPolymorphic] base record.
+    //
+    // A typed map (TypeSpec Record<T> with a scalar value type, e.g.
+    // Record<string>) resolves to a strongly-typed dictionary rather than an
+    // opaque object; an untyped open object (Record<unknown>) stays `object`.
+    //
+    // A constrained TypeSpec scalar emits as its own JSON Schema document.
+    // Preserve the constraint in schema while projecting its primitive wire
+    // representation into C# (for example, a non-empty string stays string).
+    //
+    // Open object / scalar alias / unknown ref: an opaque payload.
     private static string ResolveRef(
         string refName, IReadOnlyDictionary<string, SchemaDoc> docs, out bool isEnum)
     {
@@ -754,13 +778,9 @@ public static class RecordEmitter
                 case SchemaKind.Record:
                 case SchemaKind.DiscriminatedUnion:
                 case SchemaKind.StructuralUnion:
-                    // A union ref resolves to the [JsonPolymorphic] base record.
                     return target.TypeName;
             }
 
-            // A typed map (TypeSpec Record<T> with a scalar value type, e.g.
-            // Record<string>) resolves to a strongly-typed dictionary rather than an
-            // opaque object; an untyped open object (Record<unknown>) stays `object`.
             if (target.MapValueRef is not null)
             {
                 return $"IReadOnlyDictionary<string, {ResolveRef(target.MapValueRef, docs, out _)}>";
@@ -771,16 +791,12 @@ public static class RecordEmitter
                 return $"IReadOnlyDictionary<string, {MapScalar(target.MapValueScalar)}>";
             }
 
-            // A constrained TypeSpec scalar emits as its own JSON Schema document.
-            // Preserve the constraint in schema while projecting its primitive wire
-            // representation into C# (for example, a non-empty string stays string).
             if (target.UnderlyingScalarType is not null)
             {
                 return MapScalar(target.UnderlyingScalarType);
             }
         }
 
-        // Open object / scalar alias / unknown ref: an opaque payload.
         return "object";
     }
 
@@ -981,12 +997,23 @@ public static class RecordEmitter
         /// <summary>The <c>minLength</c> of a named string scalar, if any.</summary>
         public int? ScalarMinLength { get; init; }
 
+        // String enum → C# enum.
+        //
+        // Top-level anyOf of $refs → discriminated union (the TypeSpec
+        // `union` form). Each arm carries its own `kind` const; the union
+        // base is emitted as a [JsonPolymorphic] abstract record.
+        //
+        // Object with named properties → record. Open objects (no
+        // properties) are payload placeholders, not standalone types.
+        //
+        // Open object with a typed value schema (TypeSpec Record<T>, emitted with a
+        // typed additionalProperties/unevaluatedProperties) → a strongly-typed map.
+        // Record<unknown> (no value type) has none and stays an opaque open object.
         public static SchemaDoc Classify(string fileName, JsonElement root)
         {
             var typeName = ToPascalCase(Path.GetFileNameWithoutExtension(fileName));
             var description = root.TryGetProperty("description", out var d) ? d.GetString() : null;
 
-            // String enum → C# enum.
             if (root.TryGetProperty("enum", out var enumEl) && enumEl.ValueKind == JsonValueKind.Array)
             {
                 var values = enumEl.EnumerateArray()
@@ -1003,9 +1030,6 @@ public static class RecordEmitter
                 };
             }
 
-            // Top-level anyOf of $refs → discriminated union (the TypeSpec
-            // `union` form). Each arm carries its own `kind` const; the union
-            // base is emitted as a [JsonPolymorphic] abstract record.
             if ((root.TryGetProperty("anyOf", out var anyOfEl) || root.TryGetProperty("oneOf", out anyOfEl))
                 && anyOfEl.ValueKind == JsonValueKind.Array)
             {
@@ -1031,8 +1055,6 @@ public static class RecordEmitter
                 }
             }
 
-            // Object with named properties → record. Open objects (no
-            // properties) are payload placeholders, not standalone types.
             var isObject = root.TryGetProperty("type", out var t)
                 && t.ValueKind == JsonValueKind.String
                 && t.GetString() == "object";
@@ -1062,9 +1084,6 @@ public static class RecordEmitter
                 };
             }
 
-            // Open object with a typed value schema (TypeSpec Record<T>, emitted with a
-            // typed additionalProperties/unevaluatedProperties) → a strongly-typed map.
-            // Record<unknown> (no value type) has none and stays an opaque open object.
             var mapValueScalar = isObject ? ReadMapValueScalar(root) : null;
             var underlyingScalarType = !isObject
                 && root.TryGetProperty("type", out var scalarType)
@@ -1125,11 +1144,18 @@ public static class RecordEmitter
             return null;
         }
 
+        // Array property.
+        //
+        // $ref property (enum or nested record).
+        //
+        // Scalar (or inline union → falls through to object).
+        //
+        // String const (e.g. a union arm's `kind` discriminator literal, or
+        // the IR root's `schemaVersion: "1.0"`).
         private static PropertyInfo ReadProperty(string wireName, JsonElement prop, bool required)
         {
             var description = prop.TryGetProperty("description", out var d) ? d.GetString() : null;
 
-            // Array property.
             if (prop.TryGetProperty("type", out var pt)
                 && pt.ValueKind == JsonValueKind.String
                 && pt.GetString() == "array")
@@ -1165,7 +1191,6 @@ public static class RecordEmitter
                 };
             }
 
-            // $ref property (enum or nested record).
             if (prop.TryGetProperty("$ref", out var refEl))
             {
                 return new PropertyInfo
@@ -1177,13 +1202,10 @@ public static class RecordEmitter
                 };
             }
 
-            // Scalar (or inline union → falls through to object).
             string? scalar = prop.TryGetProperty("type", out var st) && st.ValueKind == JsonValueKind.String
                 ? st.GetString()
                 : null;
 
-            // String const (e.g. a union arm's `kind` discriminator literal, or
-            // the IR root's `schemaVersion: "1.0"`).
             string? constValue = prop.TryGetProperty("const", out var c) && c.ValueKind == JsonValueKind.String
                 ? c.GetString()
                 : null;

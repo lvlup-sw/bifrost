@@ -53,6 +53,7 @@ public sealed class CoverageAttributeStampingTests
         SourceTexts.WorkflowWithOnFailure,
     ];
 
+    // The state-reducer generator emits into consumer assemblies too.
     [Test]
     public async Task Stamping_EveryEmittedTopLevelType_HasBothAttributes()
     {
@@ -64,7 +65,6 @@ public sealed class CoverageAttributeStampingTests
             sawAnyType |= await AssertEveryTopLevelTypeStamped(result);
         }
 
-        // The state-reducer generator emits into consumer assemblies too.
         var stateResult = GeneratorTestHelper.RunStateReducerGenerator(SourceTexts.StateWithMixedProperties);
         sawAnyType |= await AssertEveryTopLevelTypeStamped(stateResult);
 
@@ -73,6 +73,12 @@ public sealed class CoverageAttributeStampingTests
             .Because("the generators must have emitted at least one top-level type to validate");
     }
 
+    // Every direct AddSource call must live in the stamper; every other generator source must
+    // route through AddStampedSource. Detect AddSource via a Roslyn invocation scan rather than
+    // a substring match, so whitespace variants (`AddSource (`) are still caught and AddSource
+    // mentioned in a comment or string literal is not falsely flagged.
+    //
+    // The chokepoint itself must still exist (guards against the call being removed).
     [Test]
     public async Task AddSource_IsOnlyReachedThroughTheStamper()
     {
@@ -86,10 +92,6 @@ public sealed class CoverageAttributeStampingTests
 
         await Assert.That(sourceFiles).IsNotEmpty();
 
-        // Every direct AddSource call must live in the stamper; every other generator source must
-        // route through AddStampedSource. Detect AddSource via a Roslyn invocation scan rather than
-        // a substring match, so whitespace variants (`AddSource (`) are still caught and AddSource
-        // mentioned in a comment or string literal is not falsely flagged.
         var bypassingFiles = sourceFiles
             .Where(path => Path.GetFileName(path) != stamperFileName)
             .Where(CallsAddSource)
@@ -103,7 +105,6 @@ public sealed class CoverageAttributeStampingTests
                 "GeneratedCodeStamper.AddStampedSource so the coverage attributes are stamped; " +
                 "bypassing file(s): " + string.Join(", ", bypassingFiles));
 
-        // The chokepoint itself must still exist (guards against the call being removed).
         var stamperPath = Path.Combine(generatorDir, "Helpers", stamperFileName);
         await Assert.That(File.Exists(stamperPath)).IsTrue();
         await Assert.That(CallsAddSource(stamperPath))
@@ -127,6 +128,8 @@ public sealed class CoverageAttributeStampingTests
             });
     }
 
+    // [ExcludeFromCodeCoverage] is valid on class/struct/record but rejected on
+    // enum/interface/delegate (CS0592) — assert both directions to lock the boundary.
     private static async Task<bool> AssertEveryTopLevelTypeStamped(GeneratorDriverRunResult result)
     {
         var sawType = false;
@@ -144,8 +147,6 @@ public sealed class CoverageAttributeStampingTests
                     .Contains(GeneratedCodeAttribute)
                     .Because($"top-level type {typeId} must carry [GeneratedCode]");
 
-                // [ExcludeFromCodeCoverage] is valid on class/struct/record but rejected on
-                // enum/interface/delegate (CS0592) — assert both directions to lock the boundary.
                 var supportsExclude = member is ClassDeclarationSyntax
                     or StructDeclarationSyntax
                     or RecordDeclarationSyntax;
@@ -240,6 +241,10 @@ public sealed class CoverageAttributeStampingTests
         }
     }
 
+    // The solution file sits at the repository root. Every path below names its
+    // tree ("src" or "tests") explicitly, so moving a project fails on a missing
+    // directory instead of resolving somewhere plausible and scanning nothing.
+
     // Walks up to the repository root (the directory containing bifrost.slnx). Call sites name
     // the tree they want, because src/ holds product projects and tests/ holds test projects.
     private static string FindRepoRoot()
@@ -249,9 +254,6 @@ public sealed class CoverageAttributeStampingTests
         {
             if (File.Exists(Path.Combine(dir.FullName, "bifrost.slnx")))
             {
-                // The solution file sits at the repository root. Every path below names its
-                // tree ("src" or "tests") explicitly, so moving a project fails on a missing
-                // directory instead of resolving somewhere plausible and scanning nothing.
                 return dir.FullName;
             }
 

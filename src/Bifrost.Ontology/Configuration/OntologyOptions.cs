@@ -120,6 +120,9 @@ public sealed class OntologyOptions
         return this;
     }
 
+    // Factory closes over the generic parameter — the `new()` constraint
+    // gives us a trim-safe activator without resorting to reflection.
+
     /// <summary>
     /// DR-3 (Task 12): registers an <see cref="IOntologySource"/>
     /// implementation as transient in the service container and surfaces
@@ -135,8 +138,6 @@ public sealed class OntologyOptions
     public OntologyOptions AddSource<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>()
         where T : class, IOntologySource, new()
     {
-        // Factory closes over the generic parameter — the `new()` constraint
-        // gives us a trim-safe activator without resorting to reflection.
         _sourceFactories.Add(static () => new T());
         _serviceRegistrations.Add(services => services.AddTransient<IOntologySource, T>());
         return this;

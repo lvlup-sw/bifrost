@@ -28,6 +28,14 @@ public sealed class InMemoryArtifactStoreValueTaskTests
     // A. StoreAsync ValueTask Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - ValueTask should complete synchronously
+    //
+    // Verify we can still get the result
+
     /// <summary>
     /// Verifies that StoreAsync returns a ValueTask that completes synchronously.
     /// </summary>
@@ -38,21 +46,23 @@ public sealed class InMemoryArtifactStoreValueTaskTests
     [Test]
     public async Task StoreAsync_Synchronous_NoTaskAllocation()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
 
-        // Act
         var valueTask = store.StoreAsync(artifact, "test-category", CancellationToken.None);
 
-        // Assert - ValueTask should complete synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        // Verify we can still get the result
         var result = await valueTask;
         await Assert.That(result).IsNotNull();
         await Assert.That(result.Scheme).IsEqualTo("memory");
     }
+
+    // Arrange
+    //
+    // Act & Assert
+    //
+    // Consume the result to avoid warnings
 
     /// <summary>
     /// Verifies that multiple StoreAsync calls all complete synchronously.
@@ -60,10 +70,8 @@ public sealed class InMemoryArtifactStoreValueTaskTests
     [Test]
     public async Task StoreAsync_MultipleCalls_AllCompleteSynchronously()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
 
-        // Act & Assert
         for (int i = 0; i < 10; i++)
         {
             var artifact = new TestArtifact { Data = $"data-{i}" };
@@ -71,7 +79,6 @@ public sealed class InMemoryArtifactStoreValueTaskTests
 
             await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-            // Consume the result to avoid warnings
             _ = await valueTask;
         }
     }
@@ -80,27 +87,37 @@ public sealed class InMemoryArtifactStoreValueTaskTests
     // B. RetrieveAsync ValueTask Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - ValueTask should complete synchronously
+    //
+    // Verify we can still get the result
+
     /// <summary>
     /// Verifies that RetrieveAsync returns a ValueTask that completes synchronously.
     /// </summary>
     [Test]
     public async Task RetrieveAsync_Synchronous_NoTaskAllocation()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
-        // Act
         var valueTask = store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
 
-        // Assert - ValueTask should complete synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        // Verify we can still get the result
         var result = await valueTask;
         await Assert.That(result.Data).IsEqualTo("test-data");
     }
+
+    // Arrange
+    //
+    // Act & Assert
+    //
+    // Consume the result to avoid warnings
 
     /// <summary>
     /// Verifies that multiple RetrieveAsync calls all complete synchronously.
@@ -108,19 +125,16 @@ public sealed class InMemoryArtifactStoreValueTaskTests
     [Test]
     public async Task RetrieveAsync_MultipleCalls_AllCompleteSynchronously()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
-        // Act & Assert
         for (int i = 0; i < 10; i++)
         {
             var valueTask = store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
 
             await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-            // Consume the result to avoid warnings
             _ = await valueTask;
         }
     }
@@ -129,26 +143,38 @@ public sealed class InMemoryArtifactStoreValueTaskTests
     // C. DeleteAsync ValueTask Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - ValueTask should complete synchronously
+    //
+    // Await to ensure completion
+
     /// <summary>
     /// Verifies that DeleteAsync returns a ValueTask that completes synchronously.
     /// </summary>
     [Test]
     public async Task DeleteAsync_Synchronous_NoTaskAllocation()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
-        // Act
         var valueTask = store.DeleteAsync(uri, CancellationToken.None);
 
-        // Assert - ValueTask should complete synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        // Await to ensure completion
         await valueTask;
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - ValueTask should complete synchronously even for non-existent artifacts
+    //
+    // Await to ensure completion
 
     /// <summary>
     /// Verifies that DeleteAsync for non-existent artifact completes synchronously.
@@ -156,19 +182,21 @@ public sealed class InMemoryArtifactStoreValueTaskTests
     [Test]
     public async Task DeleteAsync_NonExistent_CompletesSynchronously()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var nonExistentUri = new Uri("memory://artifacts/nonexistent/12345");
 
-        // Act
         var valueTask = store.DeleteAsync(nonExistentUri, CancellationToken.None);
 
-        // Assert - ValueTask should complete synchronously even for non-existent artifacts
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        // Await to ensure completion
         await valueTask;
     }
+
+    // Arrange
+    //
+    // Act & Assert
+    //
+    // Await to ensure completion
 
     /// <summary>
     /// Verifies that multiple DeleteAsync calls all complete synchronously.
@@ -176,7 +204,6 @@ public sealed class InMemoryArtifactStoreValueTaskTests
     [Test]
     public async Task DeleteAsync_MultipleCalls_AllCompleteSynchronously()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var uris = new List<Uri>();
         for (int i = 0; i < 10; i++)
@@ -186,14 +213,12 @@ public sealed class InMemoryArtifactStoreValueTaskTests
             uris.Add(uri);
         }
 
-        // Act & Assert
         foreach (var uri in uris)
         {
             var valueTask = store.DeleteAsync(uri, CancellationToken.None);
 
             await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-            // Await to ensure completion
             await valueTask;
         }
     }
@@ -202,28 +227,32 @@ public sealed class InMemoryArtifactStoreValueTaskTests
     // D. Combined Operation ValueTask Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act & Assert - Store
+    //
+    // Act & Assert - Retrieve
+    //
+    // Act & Assert - Delete
+
     /// <summary>
     /// Verifies that a store-retrieve-delete cycle all complete synchronously.
     /// </summary>
     [Test]
     public async Task FullCycle_AllOperationsCompleteSynchronously()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "full-cycle-test" };
 
-        // Act & Assert - Store
         var storeTask = store.StoreAsync(artifact, "category", CancellationToken.None);
         await Assert.That(storeTask.IsCompletedSuccessfully).IsTrue();
         var uri = await storeTask;
 
-        // Act & Assert - Retrieve
         var retrieveTask = store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
         await Assert.That(retrieveTask.IsCompletedSuccessfully).IsTrue();
         var retrieved = await retrieveTask;
         await Assert.That(retrieved.Data).IsEqualTo("full-cycle-test");
 
-        // Act & Assert - Delete
         var deleteTask = store.DeleteAsync(uri, CancellationToken.None);
         await Assert.That(deleteTask.IsCompletedSuccessfully).IsTrue();
         await deleteTask;

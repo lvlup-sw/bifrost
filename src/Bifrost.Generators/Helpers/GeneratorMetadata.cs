@@ -30,6 +30,8 @@ internal static class GeneratorMetadata
     /// </summary>
     public static readonly string ToolVersion = ResolveVersion();
 
+    // Strip SemVer build metadata ("2.10.0-alpha.0.5+sha" -> "2.10.0-alpha.0.5")
+    // so the emitted attribute does not vary by commit SHA.
     private static string ResolveVersion()
     {
         var assembly = typeof(GeneratorMetadata).Assembly;
@@ -40,8 +42,6 @@ internal static class GeneratorMetadata
 
         if (!string.IsNullOrEmpty(informational))
         {
-            // Strip SemVer build metadata ("2.10.0-alpha.0.5+sha" -> "2.10.0-alpha.0.5")
-            // so the emitted attribute does not vary by commit SHA.
             var plus = informational!.IndexOf('+');
             return plus >= 0 ? informational.Substring(0, plus) : informational;
         }

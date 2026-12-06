@@ -16,16 +16,18 @@ public class ContextSegmentTests
     // A. Base Class Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ContextSegment is abstract and cannot be instantiated directly.
     /// </summary>
     [Test]
     public async Task ContextSegment_IsAbstract_CannotInstantiate()
     {
-        // Arrange
         var segmentType = typeof(ContextSegment);
 
-        // Assert
         await Assert.That(segmentType.IsAbstract).IsTrue();
     }
 
@@ -33,21 +35,30 @@ public class ContextSegmentTests
     // B. StateContextSegment Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StateContextSegment returns value string via ToPromptString.
     /// </summary>
     [Test]
     public async Task StateContextSegment_ToPromptString_ReturnsValueString()
     {
-        // Arrange
         var segment = new StateContextSegment("userName", "John Doe");
 
-        // Act
         var result = segment.ToPromptString();
 
-        // Assert
         await Assert.That(result).IsEqualTo("John Doe");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that StateContextSegment with null value returns empty string.
@@ -55,15 +66,16 @@ public class ContextSegmentTests
     [Test]
     public async Task StateContextSegment_WithNullValue_ReturnsEmptyString()
     {
-        // Arrange
         var segment = new StateContextSegment("nullField", null);
 
-        // Act
         var result = segment.ToPromptString();
 
-        // Assert
         await Assert.That(result).IsEqualTo(string.Empty);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that StateContextSegment stores name correctly.
@@ -71,12 +83,14 @@ public class ContextSegmentTests
     [Test]
     public async Task StateContextSegment_StoresName()
     {
-        // Arrange
         var segment = new StateContextSegment("fieldName", "value");
 
-        // Assert
         await Assert.That(segment.Name).IsEqualTo("fieldName");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that StateContextSegment stores value correctly.
@@ -84,11 +98,9 @@ public class ContextSegmentTests
     [Test]
     public async Task StateContextSegment_StoresValue()
     {
-        // Arrange
         var value = new { Key = "test" };
         var segment = new StateContextSegment("field", value);
 
-        // Assert
         await Assert.That(segment.Value).IsEqualTo(value);
     }
 
@@ -96,22 +108,29 @@ public class ContextSegmentTests
     // C. LiteralContextSegment Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that LiteralContextSegment returns literal value via ToPromptString.
     /// </summary>
     [Test]
     public async Task LiteralContextSegment_ToPromptString_ReturnsLiteral()
     {
-        // Arrange
         var literal = "This is a literal context value.";
         var segment = new LiteralContextSegment(literal);
 
-        // Act
         var result = segment.ToPromptString();
 
-        // Assert
         await Assert.That(result).IsEqualTo(literal);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that LiteralContextSegment stores value correctly.
@@ -119,11 +138,9 @@ public class ContextSegmentTests
     [Test]
     public async Task LiteralContextSegment_StoresValue()
     {
-        // Arrange
         var value = "Test literal";
         var segment = new LiteralContextSegment(value);
 
-        // Assert
         await Assert.That(segment.Value).IsEqualTo(value);
     }
 
@@ -131,13 +148,18 @@ public class ContextSegmentTests
     // D. RetrievalContextSegment Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that RetrievalContextSegment joins results correctly via ToPromptString.
     /// </summary>
     [Test]
     public async Task RetrievalContextSegment_ToPromptString_JoinsResults()
     {
-        // Arrange
         var results = new List<RetrievalResult>
         {
             new("First document content", 0.95),
@@ -146,15 +168,17 @@ public class ContextSegmentTests
         };
         var segment = new RetrievalContextSegment("knowledge-base", results);
 
-        // Act
         var result = segment.ToPromptString();
 
-        // Assert
         await Assert.That(result).Contains("First document content");
         await Assert.That(result).Contains("Second document content");
         await Assert.That(result).Contains("Third document content");
         await Assert.That(result).Contains("\n---\n");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RetrievalContextSegment stores collection name.
@@ -162,12 +186,16 @@ public class ContextSegmentTests
     [Test]
     public async Task RetrievalContextSegment_StoresCollectionName()
     {
-        // Arrange
         var segment = new RetrievalContextSegment("my-collection", []);
 
-        // Assert
         await Assert.That(segment.CollectionName).IsEqualTo("my-collection");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RetrievalContextSegment with empty results returns empty string.
@@ -175,15 +203,18 @@ public class ContextSegmentTests
     [Test]
     public async Task RetrievalContextSegment_WithEmptyResults_ReturnsEmptyString()
     {
-        // Arrange
         var segment = new RetrievalContextSegment("collection", []);
 
-        // Act
         var result = segment.ToPromptString();
 
-        // Assert
         await Assert.That(result).IsEqualTo(string.Empty);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RetrievalContextSegment with single result returns content without separator.
@@ -191,17 +222,14 @@ public class ContextSegmentTests
     [Test]
     public async Task RetrievalContextSegment_WithSingleResult_ReturnsContentWithoutSeparator()
     {
-        // Arrange
         var results = new List<RetrievalResult>
         {
             new("Single document content", 0.95),
         };
         var segment = new RetrievalContextSegment("collection", results);
 
-        // Act
         var result = segment.ToPromptString();
 
-        // Assert
         await Assert.That(result).IsEqualTo("Single document content");
         await Assert.That(result).DoesNotContain("---");
     }

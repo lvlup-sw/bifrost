@@ -37,12 +37,16 @@ public sealed class OntologyValidateToolFindObjectTypeTests
         return services.BuildServiceProvider();
     }
 
+    // Two domains both register an "Order" descriptor. Domain-qualified
+    // lookup must return the descriptor from the requested domain, not
+    // silently fall through to a same-named descriptor in another domain.
+    //
+    // Each domain registers a distinct action on its Order — the report
+    // shapes diverge, which is the ground-truth signal that resolution
+    // honored the (domain, name) tuple.
     [Test]
     public async Task FindObjectType_CrossDomainSameName_ResolvesByDomain()
     {
-        // Two domains both register an "Order" descriptor. Domain-qualified
-        // lookup must return the descriptor from the requested domain, not
-        // silently fall through to a same-named descriptor in another domain.
         await using var provider = BuildCrossDomainProvider();
         var query = provider.GetRequiredService<IOntologyQuery>();
 
@@ -51,22 +55,19 @@ public sealed class OntologyValidateToolFindObjectTypeTests
         var fulfillmentReports = query.GetActionConstraintReport(
             "fulfillment", "Order", facts: null);
 
-        // Each domain registers a distinct action on its Order — the report
-        // shapes diverge, which is the ground-truth signal that resolution
-        // honored the (domain, name) tuple.
         await Assert.That(tradingReports.Any(r => r.Action.Name == "submit_order")).IsTrue();
         await Assert.That(fulfillmentReports.Any(r => r.Action.Name == "ship_order")).IsTrue();
         await Assert.That(tradingReports.Any(r => r.Action.Name == "ship_order")).IsFalse();
         await Assert.That(fulfillmentReports.Any(r => r.Action.Name == "submit_order")).IsFalse();
     }
 
+    // Bare-name lookup against an ambiguous catalog (two "Order"s across
+    // domains) must throw rather than silently return the first match.
+    // The diagnostic must enumerate all matching (DomainName, Name)
+    // candidates so the operator can disambiguate.
     [Test]
     public async Task FindObjectType_AmbiguousByNameOnly_Throws()
     {
-        // Bare-name lookup against an ambiguous catalog (two "Order"s across
-        // domains) must throw rather than silently return the first match.
-        // The diagnostic must enumerate all matching (DomainName, Name)
-        // candidates so the operator can disambiguate.
         await using var provider = BuildCrossDomainProvider();
         var query = provider.GetRequiredService<IOntologyQuery>();
 
@@ -79,14 +80,14 @@ public sealed class OntologyValidateToolFindObjectTypeTests
         await Assert.That(exception.Message).Contains("fulfillment");
     }
 
+    // When only one domain registers a given simple name, the bare-name
+    // path must still return that descriptor — the throw-on-ambiguity
+    // rule only fires when there are 2+ candidates. This guards against
+    // breaking the many existing IOntologyQuery callers that pass bare
+    // names against single-domain graphs.
     [Test]
     public async Task FindObjectType_UnambiguousByNameOnly_ResolvesNormally()
     {
-        // When only one domain registers a given simple name, the bare-name
-        // path must still return that descriptor — the throw-on-ambiguity
-        // rule only fires when there are 2+ candidates. This guards against
-        // breaking the many existing IOntologyQuery callers that pass bare
-        // names against single-domain graphs.
         var services = new ServiceCollection();
         services.AddOntology(opts => opts.AddDomain<TradingOrderDomain>());
         await using var provider = services.BuildServiceProvider();

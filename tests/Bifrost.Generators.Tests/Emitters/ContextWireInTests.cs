@@ -84,6 +84,15 @@ public static partial class ContextFlowWorkflow
 }
 ";
 
+    // Act
+    //
+    // Assert — the assembler class was emitted with the ontology retrieval
+    // path (INV-2: ontology, not RAG).
+    //
+    // Assert — the assembler is WIRED into the ProcessStep worker handler:
+    // the handler depends on the assembler and assembles context before the
+    // step executes.
+
     /// <summary>
     /// The wire-in proof: running the full generator over a workflow whose step
     /// declares <c>.WithContext(...)</c> must emit the
@@ -97,7 +106,6 @@ public static partial class ContextFlowWorkflow
     [Test]
     public async Task Generate_StepWithWithContext_EmitsContextAssembler()
     {
-        // Act
         var result = GeneratorTestHelper.RunGenerator(ContextWorkflowSource);
 
         var assemblerSource = GeneratorTestHelper.GetGeneratedSource(
@@ -105,8 +113,6 @@ public static partial class ContextFlowWorkflow
         var handlersSource = GeneratorTestHelper.GetGeneratedSource(
             result, "ContextFlowHandlers.g.cs");
 
-        // Assert — the assembler class was emitted with the ontology retrieval
-        // path (INV-2: ontology, not RAG).
         await Assert.That(assemblerSource).IsNotNull().And.IsNotEmpty();
         await Assert.That(assemblerSource).Contains("ProcessStepContextAssembler");
         await Assert.That(assemblerSource).Contains("IObjectSetProvider");
@@ -115,12 +121,15 @@ public static partial class ContextFlowWorkflow
         await Assert.That(assemblerSource).DoesNotContain("Strategos.Rag");
         await Assert.That(assemblerSource).DoesNotContain("IVectorSearchAdapter");
 
-        // Assert — the assembler is WIRED into the ProcessStep worker handler:
-        // the handler depends on the assembler and assembles context before the
-        // step executes.
         await Assert.That(handlersSource).Contains("ProcessStepContextAssembler");
         await Assert.That(handlersSource).Contains("AssembleAsync");
     }
+
+    // Act
+    //
+    // The context-less FinishStep gets no assembler...
+    //
+    // ...and its handler must not reference any assembler nor assemble context.
 
     /// <summary>
     /// Steps WITHOUT <c>.WithContext(...)</c> must NOT get an assembler and their
@@ -132,7 +141,6 @@ public static partial class ContextFlowWorkflow
     [Test]
     public async Task Generate_StepWithoutContext_KeepsNoAssemblerBaseline()
     {
-        // Act
         var result = GeneratorTestHelper.RunGenerator(ContextWorkflowSource);
 
         var assemblerSource = GeneratorTestHelper.GetGeneratedSource(
@@ -140,10 +148,8 @@ public static partial class ContextFlowWorkflow
         var handlersSource = GeneratorTestHelper.GetGeneratedSource(
             result, "ContextFlowHandlers.g.cs");
 
-        // The context-less FinishStep gets no assembler...
         await Assert.That(assemblerSource).DoesNotContain("FinishStepContextAssembler");
 
-        // ...and its handler must not reference any assembler nor assemble context.
         await Assert.That(handlersSource).Contains("FinishStepHandler");
         await Assert.That(handlersSource).DoesNotContain("FinishStepContextAssembler");
     }

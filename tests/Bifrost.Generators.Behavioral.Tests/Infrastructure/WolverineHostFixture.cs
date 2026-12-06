@@ -62,6 +62,58 @@ public sealed class WolverineHostFixture : IAsyncInitializer, IAsyncDisposable
     /// </summary>
     public WorkflowInvocationLog Invocations { get; } = new();
 
+    // In the lambda passed to UseWolverine:
+    // Marten owns saga storage + the durable inbox/outbox. The
+    // generated AddHappyPathWorkflow() registers the saga's step
+    // types, worker handlers, and the workflow definition; the
+    // saga document type itself is discovered by Wolverine's type
+    // scanning of the assembly under test.
+    //
+    // The retry-proof workflow (DR-2 T011): its generated
+    // RetryFlakyStepHandler carries the static Configure(HandlerChain)
+    // retry policy lowered from .WithRetry(2). Registered alongside the
+    // happy-path workflow on the same host; both share the singleton
+    // invocation log below.
+    //
+    // The confidence-gate workflows (DR-5 T014). Each generated saga
+    // carries the confidence-gated completed handler that compares the
+    // step result confidence to the 0.85 threshold and either routes to
+    // the lowered OnLowConfidence handler step (low-confidence case) or
+    // proceeds on the primary path (high-confidence case). Both share the
+    // singleton invocation log below.
+    //
+    // The loop-body confidence-gate workflows (DR-5 / #145 gap B). Each generated
+    // saga carries the loop completed handler whose confidence gate compares the
+    // loop body's LAST step result confidence to the 0.85 threshold and either routes
+    // to the lowered OnLowConfidence handler (low case) or falls through to the loop
+    // condition evaluation (high case). Both share the singleton invocation log below.
+    //
+    // The INTERMEDIATE-position confidence-gate workflows (#145). One gates the
+    // FIRST of two fork-path steps, the other the FIRST of two loop-body steps —
+    // positions no path-end handler intercepts, so each falls through to the
+    // generic completed handler whose gate must do the routing. Both share the
+    // singleton invocation log below.
+    //
+    // The multi-step / rejoining OnLowConfidence workflows (G-4 / #139):
+    // a two-step handler chain, a single-step REJOINING handler that
+    // resumes the main flow, and a single-step TERMINATING handler
+    // (back-compat default). All share the singleton invocation log.
+    //
+    // The StartWith/Finally step-config workflows (#141). The
+    // start-with-retry-proof saga carries the per-handler retry policy
+    // lowered from .StartWith<StartFlakyStep>(s => s.WithRetry(2)) on the
+    // ENTRY step; the finally-timeout-proof saga carries the deadline race
+    // lowered from .Finally<FinallySlowTimedStep>(s => s.WithTimeout(...)) on
+    // the TERMINAL step. Both share the singleton invocation log below.
+    //
+    // The shared invocation log injected into instrumented steps.
+    //
+    // Provision Wolverine's own durable storage objects on startup.
+    //
+    // In the lambda passed to UseWolverine > the lambda passed to AddMarten:
+    // Dev-style schema provisioning: create the saga +
+    // Wolverine envelope tables on first use.
+
     /// <summary>
     /// Starts the shared Postgres container, then builds and starts the
     /// Wolverine host with Marten-backed saga storage and the generated
@@ -75,18 +127,11 @@ public sealed class WolverineHostFixture : IAsyncInitializer, IAsyncDisposable
         this.host = await Host.CreateDefaultBuilder()
             .UseWolverine(opts =>
             {
-                // Marten owns saga storage + the durable inbox/outbox. The
-                // generated AddHappyPathWorkflow() registers the saga's step
-                // types, worker handlers, and the workflow definition; the
-                // saga document type itself is discovered by Wolverine's type
-                // scanning of the assembly under test.
                 opts.Services
                     .AddMarten(storeOptions =>
                     {
                         storeOptions.Connection(this.postgres.ConnectionString);
 
-                        // Dev-style schema provisioning: create the saga +
-                        // Wolverine envelope tables on first use.
                         storeOptions.AutoCreateSchemaObjects = JasperFx.AutoCreate.All;
                     })
                     .IntegrateWithWolverine()
@@ -94,59 +139,26 @@ public sealed class WolverineHostFixture : IAsyncInitializer, IAsyncDisposable
 
                 opts.Services.AddHappyPathWorkflow();
 
-                // The retry-proof workflow (DR-2 T011): its generated
-                // RetryFlakyStepHandler carries the static Configure(HandlerChain)
-                // retry policy lowered from .WithRetry(2). Registered alongside the
-                // happy-path workflow on the same host; both share the singleton
-                // invocation log below.
                 opts.Services.AddRetryProofWorkflow();
 
-                // The confidence-gate workflows (DR-5 T014). Each generated saga
-                // carries the confidence-gated completed handler that compares the
-                // step result confidence to the 0.85 threshold and either routes to
-                // the lowered OnLowConfidence handler step (low-confidence case) or
-                // proceeds on the primary path (high-confidence case). Both share the
-                // singleton invocation log below.
                 opts.Services.AddLowConfidenceWorkflow();
                 opts.Services.AddHighConfidenceWorkflow();
 
-                // The loop-body confidence-gate workflows (DR-5 / #145 gap B). Each generated
-                // saga carries the loop completed handler whose confidence gate compares the
-                // loop body's LAST step result confidence to the 0.85 threshold and either routes
-                // to the lowered OnLowConfidence handler (low case) or falls through to the loop
-                // condition evaluation (high case). Both share the singleton invocation log below.
                 opts.Services.AddLowLoopConfidenceWorkflow();
                 opts.Services.AddHighLoopConfidenceWorkflow();
 
-                // The INTERMEDIATE-position confidence-gate workflows (#145). One gates the
-                // FIRST of two fork-path steps, the other the FIRST of two loop-body steps —
-                // positions no path-end handler intercepts, so each falls through to the
-                // generic completed handler whose gate must do the routing. Both share the
-                // singleton invocation log below.
                 opts.Services.AddIntermediateForkConfidenceWorkflow();
                 opts.Services.AddIntermediateLoopConfidenceWorkflow();
 
-                // The multi-step / rejoining OnLowConfidence workflows (G-4 / #139):
-                // a two-step handler chain, a single-step REJOINING handler that
-                // resumes the main flow, and a single-step TERMINATING handler
-                // (back-compat default). All share the singleton invocation log.
                 opts.Services.AddLowConfidenceChainWorkflow();
                 opts.Services.AddLowConfidenceRejoinWorkflow();
                 opts.Services.AddLowConfidenceTerminatingWorkflow();
 
-                // The StartWith/Finally step-config workflows (#141). The
-                // start-with-retry-proof saga carries the per-handler retry policy
-                // lowered from .StartWith<StartFlakyStep>(s => s.WithRetry(2)) on the
-                // ENTRY step; the finally-timeout-proof saga carries the deadline race
-                // lowered from .Finally<FinallySlowTimedStep>(s => s.WithTimeout(...)) on
-                // the TERMINAL step. Both share the singleton invocation log below.
                 opts.Services.AddStartWithRetryProofWorkflow();
                 opts.Services.AddFinallyTimeoutProofWorkflow();
 
-                // The shared invocation log injected into instrumented steps.
                 opts.Services.AddSingleton(this.Invocations);
 
-                // Provision Wolverine's own durable storage objects on startup.
                 opts.Services.AddResourceSetupOnStartup();
             })
             .StartAsync();
@@ -173,6 +185,10 @@ public sealed class WolverineHostFixture : IAsyncInitializer, IAsyncDisposable
         object startCommand,
         TimeSpan? timeout = null) =>
         this.RunWorkflowAsync<HappyPathSaga>(workflowId, startCommand, timeout);
+
+    // The saga document is deleted by MarkCompleted() on the terminal
+    // step, so its absence after the tracked run settles means the workflow
+    // reached its Completed phase.
 
     /// <summary>
     /// Runs a generated workflow saga to completion against the real host.
@@ -218,14 +234,22 @@ public sealed class WolverineHostFixture : IAsyncInitializer, IAsyncDisposable
             .Timeout(timeout ?? TimeSpan.FromSeconds(30))
             .PublishMessageAndWaitAsync(startCommand);
 
-        // The saga document is deleted by MarkCompleted() on the terminal
-        // step, so its absence after the tracked run settles means the workflow
-        // reached its Completed phase.
         await using var query = runtime.Services.GetRequiredService<IDocumentStore>().QuerySession();
         var saga = await query.LoadAsync<TSaga>(workflowId);
 
         return saga is null;
     }
+
+    // The budget is the TOTAL wall-clock allowance covering BOTH the tracked
+    // publish and the post-publish poll. Start the clock before the publish so
+    // the poll window is the remainder, never a fresh second budget (which would
+    // let the method wait up to ~2x the documented budget).
+    //
+    // Poll at least once after the publish settles (do/while), then bound every
+    // subsequent wait by the time left in the budget.
+    //
+    // MarkCompleted() removed the saga document: terminal reached
+    // (Completed for the happy path, or Failed for the timed-out path).
 
     /// <summary>
     /// Publishes a generated start command, awaits all synchronously-tracked cascaded
@@ -262,10 +286,6 @@ public sealed class WolverineHostFixture : IAsyncInitializer, IAsyncDisposable
         var runtime = this.RequireHost();
         var budget = terminalBudget ?? TimeSpan.FromSeconds(30);
 
-        // The budget is the TOTAL wall-clock allowance covering BOTH the tracked
-        // publish and the post-publish poll. Start the clock before the publish so
-        // the poll window is the remainder, never a fresh second budget (which would
-        // let the method wait up to ~2x the documented budget).
         var store = runtime.Services.GetRequiredService<IDocumentStore>();
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
@@ -274,16 +294,12 @@ public sealed class WolverineHostFixture : IAsyncInitializer, IAsyncDisposable
             .Timeout(budget)
             .PublishMessageAndWaitAsync(startCommand);
 
-        // Poll at least once after the publish settles (do/while), then bound every
-        // subsequent wait by the time left in the budget.
         do
         {
             await using var query = store.QuerySession();
             var saga = await query.LoadAsync<TSaga>(workflowId);
             if (saga is null)
             {
-                // MarkCompleted() removed the saga document: terminal reached
-                // (Completed for the happy path, or Failed for the timed-out path).
                 return true;
             }
 

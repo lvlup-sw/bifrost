@@ -44,6 +44,10 @@ namespace Strategos.Contracts.Tests.Pipeline;
 [NotInParallel("tsp-compile")]
 public class CrossProductRoundTripTests
 {
+    // Direction 1 — fixture → Zod (offline, our own schema-derived Zod).
+    //
+    // Direction 2 — a representative IR validates against our C#-side schema.
+
     /// <summary>
     /// Drives the offline harness: generate Zod from our bundled workflow schema,
     /// parse every emitted fixture against it, AND validate a representative IR
@@ -52,7 +56,6 @@ public class CrossProductRoundTripTests
     [Test]
     public async Task CrossProduct_FixtureValidatesAgainstZod_AndZodIrValidatesHere()
     {
-        // Direction 1 — fixture → Zod (offline, our own schema-derived Zod).
         var harness = Path.Combine(
             RepoLayout.ContractsProjectDir, "scripts", "cross-product-roundtrip.mjs");
         await Assert.That(File.Exists(harness)).IsTrue()
@@ -72,7 +75,6 @@ public class CrossProductRoundTripTests
         await Assert.That(run.Output).Contains("fixtures parsed")
             .Because(run.Output);
 
-        // Direction 2 — a representative IR validates against our C#-side schema.
         var schemaJson = await File.ReadAllTextAsync(RepoLayout.WorkflowSchemaPath);
         var schema = await JsonSchema.FromJsonAsync(schemaJson);
 
@@ -83,6 +85,14 @@ public class CrossProductRoundTripTests
             .Because("a representative IR must validate against our C# (NJsonSchema) schema:\n"
                 + string.Join("\n", errors.Select(e => e.ToString())));
     }
+
+    // Build consumer-faithful bindings for each new top-level type.
+    //
+    // Direction 1 — C# binding → JSON validates against its emitted JSON Schema.
+    //
+    // Deserialize the fixture back into the binding (round-trips).
+    //
+    // Direction 2 — the same fixtures parse against schema-derived Zod.
 
     /// <summary>
     /// S1–S4 (issues #63/#64/#65/#66) — the SMQ cross-product round-trip. For each
@@ -101,10 +111,8 @@ public class CrossProductRoundTripTests
 
         try
         {
-            // Build consumer-faithful bindings for each new top-level type.
             var bindings = SmqBindings();
 
-            // Direction 1 — C# binding → JSON validates against its emitted JSON Schema.
             var schemaDir = EventSchemas.SchemaDir;
             foreach (var (typeName, value) in bindings)
             {
@@ -118,14 +126,12 @@ public class CrossProductRoundTripTests
                     .Because($"{typeName} binding must validate against its emitted JSON Schema:\n"
                         + string.Join("\n", errors.Select(e => e.ToString())) + "\n" + json);
 
-                // Deserialize the fixture back into the binding (round-trips).
                 var back = System.Text.Json.JsonSerializer.Deserialize(
                     json, value!.GetType(), ContractsJson.Options);
                 await Assert.That(back).IsNotNull()
                     .Because($"{typeName} fixture must deserialize back into its binding.");
             }
 
-            // Direction 2 — the same fixtures parse against schema-derived Zod.
             var harness = Path.Combine(
                 RepoLayout.ContractsProjectDir, "scripts", "cross-product-roundtrip.mjs");
             var run = await Cli.RunAsync(

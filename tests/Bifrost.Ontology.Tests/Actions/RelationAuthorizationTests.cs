@@ -251,6 +251,8 @@ public sealed class RelationAuthorizationTests
         return builder.Build();
     }
 
+    // Deliberately no IdAccessor or IdPredicateFactory: a default relation
+    // resolver cannot authoritatively identify the action target.
     private static OntologyGraph BuildSymbolKeyOnlyGraphWithoutIdentityInfrastructure()
     {
         var action = new ActionDescriptor(
@@ -268,8 +270,6 @@ public sealed class RelationAuthorizationTests
             SymbolKey = "scip-typescript ./orders.ts#Order",
             Links = [new LinkDescriptor("owner", "PolyUser", LinkCardinality.OneToOne)],
             Actions = [action],
-            // Deliberately no IdAccessor or IdPredicateFactory: a default relation
-            // resolver cannot authoritatively identify the action target.
         };
         var user = new ObjectTypeDescriptor
         {

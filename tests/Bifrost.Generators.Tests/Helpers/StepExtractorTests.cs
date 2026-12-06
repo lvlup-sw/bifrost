@@ -21,16 +21,19 @@ public class StepExtractorTests
     // A. Guard Clause Tests
     // =============================================================================
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that ExtractStepInfos throws ArgumentNullException when context is null.
     /// </summary>
     [Test]
     public void ExtractStepInfos_NullContext_ThrowsArgumentNullException()
     {
-        // Act & Assert
         var exception = Assert.Throws<ArgumentNullException>(() =>
             StepExtractor.ExtractStepInfos(null!));
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ExtractStepModels throws ArgumentNullException when context is null.
@@ -38,7 +41,6 @@ public class StepExtractorTests
     [Test]
     public void ExtractStepModels_NullContext_ThrowsArgumentNullException()
     {
-        // Act & Assert
         var exception = Assert.Throws<ArgumentNullException>(() =>
             StepExtractor.ExtractStepModels(null!));
     }
@@ -47,13 +49,18 @@ public class StepExtractorTests
     // B. ExtractStepInfos Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ExtractStepInfos returns empty list when no Finally call exists.
     /// </summary>
     [Test]
     public async Task ExtractStepInfos_NoFinallyCall_ReturnsEmptyList()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -64,12 +71,16 @@ public class StepExtractorTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = StepExtractor.ExtractStepInfos(context);
 
-        // Assert
         await Assert.That(result).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExtractStepInfos extracts steps in correct order.
@@ -77,7 +88,6 @@ public class StepExtractorTests
     [Test]
     public async Task ExtractStepInfos_LinearWorkflow_ExtractsStepsInOrder()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -90,15 +100,19 @@ public class StepExtractorTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = StepExtractor.ExtractStepInfos(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(3);
         await Assert.That(result[0].StepName).IsEqualTo("ValidateOrder");
         await Assert.That(result[1].StepName).IsEqualTo("ProcessPayment");
         await Assert.That(result[2].StepName).IsEqualTo("SendConfirmation");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExtractStepInfos sets LoopName to null for top-level steps.
@@ -106,7 +120,6 @@ public class StepExtractorTests
     [Test]
     public async Task ExtractStepInfos_TopLevelStep_HasNullLoopName()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -117,13 +130,18 @@ public class StepExtractorTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = StepExtractor.ExtractStepInfos(context);
 
-        // Assert
         await Assert.That(result[0].LoopName).IsNull();
         await Assert.That(result[0].PhaseName).IsEqualTo("Step1");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    // Steps should be: Init, Retry_RetryStep, Complete
 
     /// <summary>
     /// Verifies that ExtractStepInfos handles loop steps with correct prefix.
@@ -131,7 +149,6 @@ public class StepExtractorTests
     [Test]
     public async Task ExtractStepInfos_LoopStep_HasLoopPrefix()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -147,11 +164,8 @@ public class StepExtractorTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = StepExtractor.ExtractStepInfos(context);
 
-        // Assert
-        // Steps should be: Init, Retry_RetryStep, Complete
         await Assert.That(result.Count).IsEqualTo(3);
         await Assert.That(result[0].PhaseName).IsEqualTo("Init");
         await Assert.That(result[1].PhaseName).IsEqualTo("Retry_RetryStep");
@@ -163,13 +177,18 @@ public class StepExtractorTests
     // C. ExtractStepModels Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ExtractStepModels returns empty list when no Finally call exists.
     /// </summary>
     [Test]
     public async Task ExtractStepModels_NoFinallyCall_ReturnsEmptyList()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -180,12 +199,16 @@ public class StepExtractorTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = StepExtractor.ExtractStepModels(context);
 
-        // Assert
         await Assert.That(result).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExtractStepModels extracts step type names.
@@ -193,7 +216,6 @@ public class StepExtractorTests
     [Test]
     public async Task ExtractStepModels_LinearWorkflow_ExtractsStepTypeNames()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -206,10 +228,8 @@ public class StepExtractorTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = StepExtractor.ExtractStepModels(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(3);
         await Assert.That(result[0].StepTypeName).IsEqualTo("ValidateOrder");
         await Assert.That(result[1].StepTypeName).IsEqualTo("ProcessPayment");

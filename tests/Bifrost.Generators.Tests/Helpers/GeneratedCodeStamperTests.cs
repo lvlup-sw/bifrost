@@ -42,14 +42,14 @@ public sealed class GeneratedCodeStamperTests
         await Assert.That(attributes).Contains(ExcludeAttributeName);
     }
 
+    // [ExcludeFromCodeCoverage] is rejected by the compiler (CS0592) on enum/interface/delegate,
+    // and they carry no executable code to cover, so only the [GeneratedCode] marker is applied.
     [Test]
     [Arguments("public interface Widget { }")]
     [Arguments("public enum Widget { A, B }")]
     [Arguments("public delegate void Widget();")]
     public async Task Stamp_EnumInterfaceOrDelegate_GetsGeneratedCodeOnly(string typeDeclaration)
     {
-        // [ExcludeFromCodeCoverage] is rejected by the compiler (CS0592) on enum/interface/delegate,
-        // and they carry no executable code to cover, so only the [GeneratedCode] marker is applied.
         var stamped = GeneratedCodeStamper.Stamp(Wrap(typeDeclaration));
 
         var attributes = AttributesOf(stamped, "Widget");
@@ -66,10 +66,10 @@ public sealed class GeneratedCodeStamperTests
         await Assert.That(stamped).Contains(ExcludeMarker);
     }
 
+    // The corrected tool name is the package family, not the assembly name.
     [Test]
     public async Task Stamp_DoesNotRetainOldStrategosGeneratorsToolName()
     {
-        // The corrected tool name is the package family, not the assembly name.
         var stamped = GeneratedCodeStamper.Stamp(Wrap("public class Widget { }"));
 
         await Assert.That(stamped).DoesNotContain("\"Bifrost.Generators\"");
@@ -99,6 +99,7 @@ public sealed class GeneratedCodeStamperTests
     // C. Multiple top-level types in one file are all stamped
     // =============================================================================
 
+    // Every top-level type gets [GeneratedCode]; only the class/record get [ExcludeFromCodeCoverage].
     [Test]
     public async Task Stamp_MultipleTopLevelTypes_AllStamped()
     {
@@ -106,7 +107,6 @@ public sealed class GeneratedCodeStamperTests
 
         var stamped = GeneratedCodeStamper.Stamp(source);
 
-        // Every top-level type gets [GeneratedCode]; only the class/record get [ExcludeFromCodeCoverage].
         foreach (var typeName in new[] { "First", "Second", "Third" })
         {
             await Assert.That(AttributesOf(stamped, typeName)).Contains(GeneratedCodeAttributeName);
@@ -130,12 +130,12 @@ public sealed class GeneratedCodeStamperTests
         await Assert.That(twice).IsEqualTo(once);
     }
 
+    // Models the intermediate state where the per-site literal still exists (before its
+    // deletion): the stamper must add the missing ExcludeFromCodeCoverage WITHOUT producing
+    // a second GeneratedCode (which would be CS0579 duplicate-attribute).
     [Test]
     public async Task Stamp_TypeAlreadyHasGeneratedCode_DoesNotDuplicateButAddsExclude()
     {
-        // Models the intermediate state where the per-site literal still exists (before its
-        // deletion): the stamper must add the missing ExcludeFromCodeCoverage WITHOUT producing
-        // a second GeneratedCode (which would be CS0579 duplicate-attribute).
         var source = Wrap("[System.CodeDom.Compiler.GeneratedCode(\"Bifrost.Generators\", \"1.0.0\")]\npublic class Widget { }");
 
         var stamped = GeneratedCodeStamper.Stamp(source);
@@ -158,6 +158,7 @@ public sealed class GeneratedCodeStamperTests
         await Assert.That(stamped).Contains("#nullable enable");
     }
 
+    // The doc comment survives and still precedes the inserted attributes.
     [Test]
     public async Task Stamp_PreservesXmlDocComment_BeforeAttributes()
     {
@@ -165,17 +166,16 @@ public sealed class GeneratedCodeStamperTests
 
         var stamped = GeneratedCodeStamper.Stamp(source);
 
-        // The doc comment survives and still precedes the inserted attributes.
         var docIndex = stamped.IndexOf("<summary>A widget.</summary>", StringComparison.Ordinal);
         var attrIndex = stamped.IndexOf(GeneratedCodeMarker, StringComparison.Ordinal);
         await Assert.That(docIndex).IsGreaterThanOrEqualTo(0);
         await Assert.That(attrIndex).IsGreaterThan(docIndex);
     }
 
+    // Mirrors the Mermaid diagram emitter, whose body is a raw-string constant.
     [Test]
     public async Task Stamp_PreservesRawStringLiteralConstant()
     {
-        // Mirrors the Mermaid diagram emitter, whose body is a raw-string constant.
         var rawString = "\"\"\"\n%% diagram\nstateDiagram-v2\n\"\"\"";
         var source = Wrap("public static class WidgetDiagram\n{\n    public const string Diagram = " + rawString + ";\n}");
 
@@ -242,6 +242,8 @@ public sealed class GeneratedCodeStamperTests
         await Assert.That(diagnostics).IsEmpty();
     }
 
+    // Semantic guard: a parse-only check cannot see CS0592 ([ExcludeFromCodeCoverage] on an
+    // invalid target like enum/interface). Compile the stamped output and assert no errors.
     [Test]
     [Arguments("public class Widget { }")]
     [Arguments("public struct Widget { }")]
@@ -251,8 +253,6 @@ public sealed class GeneratedCodeStamperTests
     [Arguments("public delegate void Widget();")]
     public async Task Stamp_StampedOutput_HasNoAttributeTargetErrors(string typeDeclaration)
     {
-        // Semantic guard: a parse-only check cannot see CS0592 ([ExcludeFromCodeCoverage] on an
-        // invalid target like enum/interface). Compile the stamped output and assert no errors.
         var stamped = GeneratedCodeStamper.Stamp(Wrap(typeDeclaration));
 
         var compilation = CSharpCompilation.Create(
@@ -302,6 +302,7 @@ public sealed class GeneratedCodeStamperTests
     private static int CountOccurrences(IReadOnlyList<string> attributes, string simpleName)
         => attributes.Count(a => a == simpleName || a == simpleName + "Attribute");
 
+    // Ignore assemblies that cannot be loaded as metadata references.
     private static IReadOnlyList<MetadataReference> CoreReferences()
     {
         var references = new List<MetadataReference>();
@@ -318,7 +319,6 @@ public sealed class GeneratedCodeStamperTests
             }
             catch (Exception)
             {
-                // Ignore assemblies that cannot be loaded as metadata references.
             }
         }
 

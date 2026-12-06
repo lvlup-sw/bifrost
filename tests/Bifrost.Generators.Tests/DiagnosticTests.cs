@@ -19,13 +19,18 @@ public class DiagnosticTests
     // A. Empty Workflow Name Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should report AGWF001 error
+
     /// <summary>
     /// Verifies that an error diagnostic is reported for empty workflow name.
     /// </summary>
     [Test]
     public async Task Diagnostic_EmptyWorkflowName_ReportsAGWF001()
     {
-        // Arrange
         var source = """
             using Strategos.Attributes;
 
@@ -37,14 +42,18 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF001 error
         var agwf001 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF001");
         await Assert.That(agwf001).IsNotNull();
         await Assert.That(agwf001!.Severity).IsEqualTo(DiagnosticSeverity.Error);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should report AGWF001 error
 
     /// <summary>
     /// Verifies that an error diagnostic is reported for whitespace-only workflow name.
@@ -52,7 +61,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_WhitespaceWorkflowName_ReportsAGWF001()
     {
-        // Arrange
         var source = """
             using Strategos.Attributes;
 
@@ -64,10 +72,8 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF001 error
         var agwf001 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF001");
         await Assert.That(agwf001).IsNotNull();
     }
@@ -76,13 +82,18 @@ public class DiagnosticTests
     // B. No Steps Found Tests
     // =============================================================================
 
+    // Arrange - Workflow with attribute but no DSL definition
+    //
+    // Act
+    //
+    // Assert - Should report AGWF002 warning
+
     /// <summary>
     /// Verifies that a warning diagnostic is reported when no steps are found.
     /// </summary>
     [Test]
     public async Task Diagnostic_NoStepsFound_ReportsAGWF002Warning()
     {
-        // Arrange - Workflow with attribute but no DSL definition
         var source = """
             using Strategos.Attributes;
 
@@ -95,10 +106,8 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF002 warning
         var agwf002 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF002");
         await Assert.That(agwf002).IsNotNull();
         await Assert.That(agwf002!.Severity).IsEqualTo(DiagnosticSeverity.Warning);
@@ -108,13 +117,18 @@ public class DiagnosticTests
     // C. Diagnostic Location Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Diagnostic should point to the attribute location
+
     /// <summary>
     /// Verifies that diagnostics have correct source location.
     /// </summary>
     [Test]
     public async Task Diagnostic_HasCorrectSourceLocation()
     {
-        // Arrange
         var source = """
             using Strategos.Attributes;
 
@@ -126,10 +140,8 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Diagnostic should point to the attribute location
         var diagnostic = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF001");
         await Assert.That(diagnostic).IsNotNull();
         await Assert.That(diagnostic!.Location.IsInSource).IsTrue();
@@ -139,16 +151,18 @@ public class DiagnosticTests
     // D. Valid Workflow Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert - Should have no error diagnostics from the generator
+
     /// <summary>
     /// Verifies that no error diagnostics are reported for valid workflows.
     /// </summary>
     [Test]
     public async Task Diagnostic_ValidWorkflow_NoErrors()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
 
-        // Assert - Should have no error diagnostics from the generator
         var errors = result.Diagnostics
             .Where(d => d.Severity == DiagnosticSeverity.Error)
             .Where(d => d.Id.StartsWith("AGWF", StringComparison.Ordinal))
@@ -157,16 +171,18 @@ public class DiagnosticTests
         await Assert.That(errors).IsEmpty();
     }
 
+    // Arrange & Act
+    //
+    // Assert - Should not have AGWF002 warning
+
     /// <summary>
     /// Verifies that valid workflow with steps does not report AGWF002.
     /// </summary>
     [Test]
     public async Task Diagnostic_ValidWorkflowWithSteps_NoAGWF002()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
 
-        // Assert - Should not have AGWF002 warning
         var agwf002 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF002");
         await Assert.That(agwf002).IsNull();
     }
@@ -179,6 +195,12 @@ public class DiagnosticTests
     // - Fork path duplicates: ERROR (same step in parallel paths)
     // - Branch path duplicates: ERROR (exclusive paths still key routing maps by name)
 
+    // Arrange - Same step (ValidateStep) appears twice in linear flow
+    //
+    // Act
+    //
+    // Assert - Should report AGWF003 error for ValidateStep
+
     /// <summary>
     /// Verifies that an error diagnostic is reported when the same step
     /// appears twice in a linear workflow flow.
@@ -186,7 +208,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_DuplicateInLinearFlow_ReportsAGWF003()
     {
-        // Arrange - Same step (ValidateStep) appears twice in linear flow
         var source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -234,15 +255,19 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF003 error for ValidateStep
         var agwf003 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF003");
         await Assert.That(agwf003).IsNotNull();
         await Assert.That(agwf003!.Severity).IsEqualTo(DiagnosticSeverity.Error);
         await Assert.That(agwf003.GetMessage()).Contains("ValidateStep");
     }
+
+    // Arrange & Act
+    //
+    // Debug: List all diagnostics from our generator
+    //
+    // Assert - Should not have AGWF003 or AGWF036
 
     /// <summary>
     /// Verifies that workflows with unique step names do not report AGWF003.
@@ -250,21 +275,24 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_UniqueStepNames_NoAGWF003()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
 
-        // Debug: List all diagnostics from our generator
         var generatorDiagnostics = result.Results
             .SelectMany(r => r.Diagnostics)
             .Where(d => d.Id.StartsWith("AGWF", StringComparison.Ordinal))
             .ToList();
 
-        // Assert - Should not have AGWF003 or AGWF036
         var agwf003 = generatorDiagnostics.FirstOrDefault(d => d.Id == "AGWF003");
         await Assert.That(agwf003).IsNull();
         var agwf036 = generatorDiagnostics.FirstOrDefault(d => d.Id == "AGWF036");
         await Assert.That(agwf036).IsNull();
     }
+
+    // Arrange - Same step (AnalyzeStep) appears in both fork paths
+    //
+    // Act
+    //
+    // Assert - Should report AGWF003 error for AnalyzeStep
 
     /// <summary>
     /// Verifies that an error diagnostic is reported when the same step
@@ -273,7 +301,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_DuplicateInForkPaths_ReportsAGWF003()
     {
-        // Arrange - Same step (AnalyzeStep) appears in both fork paths
         var source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -330,15 +357,19 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF003 error for AnalyzeStep
         var agwf003 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF003");
         await Assert.That(agwf003).IsNotNull();
         await Assert.That(agwf003!.Severity).IsEqualTo(DiagnosticSeverity.Error);
         await Assert.That(agwf003.GetMessage()).Contains("AnalyzeStep");
     }
+
+    // Arrange - AnalyzeStep appears in linear flow AND in a fork path
+    //
+    // Act
+    //
+    // Assert - Should report AGWF003 error for AnalyzeStep
 
     /// <summary>
     /// Verifies that an error diagnostic is reported when the same step
@@ -347,7 +378,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_DuplicateAcrossLinearAndFork_ReportsAGWF003()
     {
-        // Arrange - AnalyzeStep appears in linear flow AND in a fork path
         var source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -404,15 +434,17 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF003 error for AnalyzeStep
         var agwf003 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF003");
         await Assert.That(agwf003).IsNotNull();
         await Assert.That(agwf003!.Severity).IsEqualTo(DiagnosticSeverity.Error);
         await Assert.That(agwf003.GetMessage()).Contains("AnalyzeStep");
     }
+
+    // Arrange - Same step (ValidateStep) appears in both branch paths
+    //
+    // Act
 
     /// <summary>
     /// Verifies that the same EffectiveName on two exclusive branch cases emits one
@@ -421,7 +453,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_DuplicateInBranchPaths_EmitsLiveCaseHandle()
     {
-        // Arrange - Same step (ValidateStep) appears in both branch paths
         var source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -473,7 +504,6 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
         await Assert.That(result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF003")).IsNull();
@@ -662,6 +692,10 @@ public class DiagnosticTests
     // - Same instance names → still report AGWF003
     // - Same type, distinct instance names at fork path-ends → path-qualified Handle
 
+    // Arrange - Same step type (AnalyzeStep) but different instance names at path end
+    //
+    // Act
+
     /// <summary>
     /// #190 — two instance-named fork paths ending in the same step type emit distinct
     /// Handle({PhaseName}Completed) overloads and do not produce CS0111.
@@ -669,7 +703,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_InstanceNamedForkPathEnds_EmitsQualifiedHandles()
     {
-        // Arrange - Same step type (AnalyzeStep) but different instance names at path end
         var source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -726,7 +759,6 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
         var compilationDiagnostics = GeneratorTestHelper.GetCompilationDiagnostics(source);
 
@@ -1007,6 +1039,12 @@ public class DiagnosticTests
         await Assert.That(saga).Contains("StartFinalizeStepCommand");
     }
 
+    // Arrange - Same step type AND same instance name
+    //
+    // Act
+    //
+    // Assert - Should report AGWF003 - same instance name = duplicate
+
     /// <summary>
     /// Verifies that same instance name in fork paths still reports AGWF003.
     /// Same instance name = same EffectiveName = duplicate.
@@ -1014,7 +1052,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_SameInstanceName_StillReportsAGWF003()
     {
-        // Arrange - Same step type AND same instance name
         var source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -1071,15 +1108,19 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF003 - same instance name = duplicate
         var agwf003 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF003");
         await Assert.That(agwf003).IsNotNull();
         await Assert.That(agwf003!.Severity).IsEqualTo(DiagnosticSeverity.Error);
         await Assert.That(agwf003.GetMessage()).Contains("SameName");
     }
+
+    // Arrange - Instance name is same as step name, plus an unnamed occurrence
+    //
+    // Act
+    //
+    // Assert - Should report AGWF003 - EffectiveNames both = "AnalyzeStep"
 
     /// <summary>
     /// Verifies that mixing instance-named and unnamed steps with same base type reports AGWF003.
@@ -1089,7 +1130,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_InstanceNameMatchesStepName_ReportsAGWF003()
     {
-        // Arrange - Instance name is same as step name, plus an unnamed occurrence
         var source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -1146,10 +1186,8 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF003 - EffectiveNames both = "AnalyzeStep"
         var agwf003 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF003");
         await Assert.That(agwf003).IsNotNull();
         await Assert.That(agwf003!.Severity).IsEqualTo(DiagnosticSeverity.Error);
@@ -1160,13 +1198,18 @@ public class DiagnosticTests
     // F. Invalid Namespace Tests (AGWF004)
     // =============================================================================
 
+    // Arrange - Workflow without a namespace
+    //
+    // Act
+    //
+    // Assert - Should report AGWF004 error
+
     /// <summary>
     /// Verifies that an error diagnostic is reported when workflow is in global namespace.
     /// </summary>
     [Test]
     public async Task Diagnostic_GlobalNamespace_ReportsAGWF004()
     {
-        // Arrange - Workflow without a namespace
         var source = """
             using Strategos.Attributes;
 
@@ -1176,14 +1219,18 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF004 error
         var agwf004 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF004");
         await Assert.That(agwf004).IsNotNull();
         await Assert.That(agwf004!.Severity).IsEqualTo(DiagnosticSeverity.Error);
     }
+
+    // Arrange - Workflow without a namespace
+    //
+    // Act
+    //
+    // Assert - Message should contain the workflow name
 
     /// <summary>
     /// Verifies that AGWF004 message includes the workflow name.
@@ -1191,7 +1238,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_GlobalNamespace_IncludesWorkflowNameInMessage()
     {
-        // Arrange - Workflow without a namespace
         var source = """
             using Strategos.Attributes;
 
@@ -1201,14 +1247,16 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Message should contain the workflow name
         var agwf004 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF004");
         await Assert.That(agwf004).IsNotNull();
         await Assert.That(agwf004!.GetMessage()).Contains("global-workflow");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should not have AGWF004 error
 
     /// <summary>
     /// Verifies that workflows in a named namespace do not report AGWF004.
@@ -1216,10 +1264,8 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_NamedNamespace_NoAGWF004()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
 
-        // Assert - Should not have AGWF004 error
         var agwf004 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF004");
         await Assert.That(agwf004).IsNull();
     }
@@ -1228,6 +1274,12 @@ public class DiagnosticTests
     // G. Missing StartWith Tests (AGWF009)
     // =============================================================================
 
+    // Arrange - Workflow starts with Then instead of StartWith
+    //
+    // Act
+    //
+    // Assert - Should report AGWF009 error
+
     /// <summary>
     /// Verifies that an error diagnostic is reported when workflow starts with Then
     /// instead of StartWith.
@@ -1235,7 +1287,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_MissingStartWith_ReportsAGWF009()
     {
-        // Arrange - Workflow starts with Then instead of StartWith
         var source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -1274,14 +1325,16 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF009 error
         var agwf009 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF009");
         await Assert.That(agwf009).IsNotNull();
         await Assert.That(agwf009!.Severity).IsEqualTo(DiagnosticSeverity.Error);
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should not have AGWF009 error
 
     /// <summary>
     /// Verifies that workflows with proper StartWith do not report AGWF009.
@@ -1289,13 +1342,17 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_ValidStartWith_NoAGWF009()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
 
-        // Assert - Should not have AGWF009 error
         var agwf009 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF009");
         await Assert.That(agwf009).IsNull();
     }
+
+    // Arrange - Workflow starts with Then instead of StartWith
+    //
+    // Act
+    //
+    // Assert - Message should contain workflow name
 
     /// <summary>
     /// Verifies that AGWF009 message includes the workflow name.
@@ -1303,7 +1360,6 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_MissingStartWith_IncludesWorkflowNameInMessage()
     {
-        // Arrange - Workflow starts with Then instead of StartWith
         var source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -1335,10 +1391,8 @@ public class DiagnosticTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Message should contain workflow name
         var agwf009 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF009");
         await Assert.That(agwf009).IsNotNull();
         await Assert.That(agwf009!.GetMessage()).Contains("no-start-workflow");
@@ -1348,23 +1402,32 @@ public class DiagnosticTests
     // Section H: Fork without Join (AGWF012)
     // =========================================================================
 
+    // Arrange - Fork followed by Then instead of Join
+    //
+    // Act
+    //
+    // Assert - Should report AGWF012
+
     /// <summary>
     /// Verifies that AGWF012 is reported when Fork is not followed by Join.
     /// </summary>
     [Test]
     public async Task Diagnostic_ForkWithoutJoin_ReportsAGWF012()
     {
-        // Arrange - Fork followed by Then instead of Join
         var source = SourceTexts.WorkflowForkWithoutJoin;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF012
         var agwf012 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF012");
         await Assert.That(agwf012).IsNotNull();
         await Assert.That(agwf012!.Severity).IsEqualTo(DiagnosticSeverity.Error);
     }
+
+    // Arrange - Valid Fork/Join pattern
+    //
+    // Act
+    //
+    // Assert - Should NOT report AGWF012
 
     /// <summary>
     /// Verifies that AGWF012 is not reported when Fork is properly followed by Join.
@@ -1372,16 +1435,19 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_ForkWithJoin_NoAGWF012()
     {
-        // Arrange - Valid Fork/Join pattern
         var source = SourceTexts.WorkflowWithFork;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should NOT report AGWF012
         var agwf012 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF012");
         await Assert.That(agwf012).IsNull();
     }
+
+    // Arrange - Fork without Join
+    //
+    // Act
+    //
+    // Assert - Message should contain workflow name
 
     /// <summary>
     /// Verifies that AGWF012 message includes the workflow name.
@@ -1389,13 +1455,10 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_ForkWithoutJoin_IncludesWorkflowNameInMessage()
     {
-        // Arrange - Fork without Join
         var source = SourceTexts.WorkflowForkWithoutJoin;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Message should contain workflow name
         var agwf012 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF012");
         await Assert.That(agwf012).IsNotNull();
         await Assert.That(agwf012!.GetMessage()).Contains("fork-no-join");
@@ -1405,23 +1468,32 @@ public class DiagnosticTests
     // Section I: Missing Finally (AGWF010) - Warning
     // =========================================================================
 
+    // Arrange - Workflow without Finally
+    //
+    // Act
+    //
+    // Assert - Should report AGWF010 as Warning (not Error)
+
     /// <summary>
     /// Verifies that AGWF010 is reported as a warning when workflow is missing Finally.
     /// </summary>
     [Test]
     public async Task Diagnostic_MissingFinally_ReportsAGWF010Warning()
     {
-        // Arrange - Workflow without Finally
         var source = SourceTexts.WorkflowMissingFinally;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF010 as Warning (not Error)
         var agwf010 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF010");
         await Assert.That(agwf010).IsNotNull();
         await Assert.That(agwf010!.Severity).IsEqualTo(DiagnosticSeverity.Warning);
     }
+
+    // Arrange - Valid workflow with Finally
+    //
+    // Act
+    //
+    // Assert - Should NOT report AGWF010
 
     /// <summary>
     /// Verifies that AGWF010 is not reported when workflow has Finally.
@@ -1429,16 +1501,19 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_ValidFinally_NoAGWF010()
     {
-        // Arrange - Valid workflow with Finally
         var source = SourceTexts.WorkflowWithFork;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should NOT report AGWF010
         var agwf010 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF010");
         await Assert.That(agwf010).IsNull();
     }
+
+    // Arrange - Workflow without Finally
+    //
+    // Act
+    //
+    // Assert - Message should contain workflow name
 
     /// <summary>
     /// Verifies that AGWF010 message includes the workflow name.
@@ -1446,17 +1521,20 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_MissingFinally_IncludesWorkflowNameInMessage()
     {
-        // Arrange - Workflow without Finally
         var source = SourceTexts.WorkflowMissingFinally;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Message should contain workflow name
         var agwf010 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF010");
         await Assert.That(agwf010).IsNotNull();
         await Assert.That(agwf010!.GetMessage()).Contains("no-finally");
     }
+
+    // Arrange - Workflow without Finally
+    //
+    // Act
+    //
+    // Assert - Should still generate code (warning doesn't block generation)
 
     /// <summary>
     /// Verifies that code is still generated despite AGWF010 warning (warning-only).
@@ -1464,13 +1542,10 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_MissingFinally_StillGeneratesCode()
     {
-        // Arrange - Workflow without Finally
         var source = SourceTexts.WorkflowMissingFinally;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should still generate code (warning doesn't block generation)
         await Assert.That(result.GeneratedTrees.Length).IsGreaterThan(0);
     }
 
@@ -1478,23 +1553,32 @@ public class DiagnosticTests
     // Section J: Loop Without Body (AGWF014)
     // =========================================================================
 
+    // Arrange - Loop with empty body
+    //
+    // Act
+    //
+    // Assert - Should report AGWF014
+
     /// <summary>
     /// Verifies that AGWF014 is reported when loop has an empty body.
     /// </summary>
     [Test]
     public async Task Diagnostic_LoopWithoutBody_ReportsAGWF014()
     {
-        // Arrange - Loop with empty body
         var source = SourceTexts.WorkflowEmptyLoopBody;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should report AGWF014
         var agwf014 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF014");
         await Assert.That(agwf014).IsNotNull();
         await Assert.That(agwf014!.Severity).IsEqualTo(DiagnosticSeverity.Error);
     }
+
+    // Arrange - Valid loop with body
+    //
+    // Act
+    //
+    // Assert - Should NOT report AGWF014
 
     /// <summary>
     /// Verifies that AGWF014 is not reported when loop has steps in its body.
@@ -1502,16 +1586,19 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_LoopWithBody_NoAGWF014()
     {
-        // Arrange - Valid loop with body
         var source = SourceTexts.WorkflowWithLoop;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Should NOT report AGWF014
         var agwf014 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF014");
         await Assert.That(agwf014).IsNull();
     }
+
+    // Arrange - Loop with empty body
+    //
+    // Act
+    //
+    // Assert - Message should contain loop name
 
     /// <summary>
     /// Verifies that AGWF014 message includes the loop name.
@@ -1519,13 +1606,10 @@ public class DiagnosticTests
     [Test]
     public async Task Diagnostic_LoopWithoutBody_IncludesLoopNameInMessage()
     {
-        // Arrange - Loop with empty body
         var source = SourceTexts.WorkflowEmptyLoopBody;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
 
-        // Assert - Message should contain loop name
         var agwf014 = result.Diagnostics.FirstOrDefault(d => d.Id == "AGWF014");
         await Assert.That(agwf014).IsNotNull();
         await Assert.That(agwf014!.GetMessage()).Contains("process");
@@ -1697,6 +1781,10 @@ public class DiagnosticTests
         await Assert.That(HasSaga(result)).IsFalse();
     }
 
+    // One shared handler for the repeated step ...
+    //
+    // ... and it gates on confidence before issuing the branch's successor command.
+
     /// <summary>
     /// The shared live-case completed handler stands in for the per-step completed handler,
     /// so it must reproduce the DR-5 confidence gate: a repeated branch step configured with
@@ -1778,10 +1866,8 @@ public class DiagnosticTests
 
         var saga = GetSaga(result);
 
-        // One shared handler for the repeated step ...
         await Assert.That(CountHandlerParameterLines(saga, "ScoreStepCompleted evt,")).IsEqualTo(1);
 
-        // ... and it gates on confidence before issuing the branch's successor command.
         await Assert.That(saga).Contains("evt.Confidence is double confidenceScore && confidenceScore < 0.8");
         await Assert.That(saga).Contains("yield return RecordStepStart(new StartEscalateStepCommand(WorkflowId));");
     }

@@ -13,6 +13,20 @@ public static partial class RankFusion
 {
     private const double ZeroVarianceEpsilon = 1e-9;
 
+    // Single-element list: normalize to 0.5 (Qdrant convention).
+    //
+    // Compute μ and population σ.
+    //
+    // Bessel-corrected sample stdev: matches qdrant_client.hybrid.fusion
+    // (qdrant uses `variance = Σ(x-μ)² / (N-1)`). N ≥ 2 here — the
+    // single-element branch returned earlier.
+    //
+    // Zero-variance list: every element normalizes to 0.5 (Qdrant convention).
+    //
+    // No clamping: qdrant_client.hybrid.fusion doesn't bound
+    // outputs to [0, 1]. Scores beyond [μ-3σ, μ+3σ] normalize
+    // outside that interval — preserved to match qdrant.
+
     /// <summary>
     /// Fuses multiple scored lists using Distribution-Based Score Fusion.
     /// Per-list compute μ and σ (sample stdev, Bessel-corrected); normalize via
@@ -107,7 +121,6 @@ public static partial class RankFusion
                 continue;
             }
 
-            // Single-element list: normalize to 0.5 (Qdrant convention).
             if (list.Count == 1)
             {
                 var only = list[0];
@@ -115,7 +128,6 @@ public static partial class RankFusion
                 continue;
             }
 
-            // Compute μ and population σ.
             double sum = 0.0;
             for (int ci = 0; ci < list.Count; ci++)
             {
@@ -130,12 +142,8 @@ public static partial class RankFusion
                 varSum += d * d;
             }
 
-            // Bessel-corrected sample stdev: matches qdrant_client.hybrid.fusion
-            // (qdrant uses `variance = Σ(x-μ)² / (N-1)`). N ≥ 2 here — the
-            // single-element branch returned earlier.
             double sigma = Math.Sqrt(varSum / (list.Count - 1));
 
-            // Zero-variance list: every element normalizes to 0.5 (Qdrant convention).
             if (sigma < ZeroVarianceEpsilon)
             {
 #if DEBUG
@@ -170,9 +178,6 @@ public static partial class RankFusion
                     seen.Add(c.DocumentId),
                     $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{li}].");
 #endif
-                // No clamping: qdrant_client.hybrid.fusion doesn't bound
-                // outputs to [0, 1]. Scores beyond [μ-3σ, μ+3σ] normalize
-                // outside that interval — preserved to match qdrant.
                 double normalized = (c.Score - low) / span;
                 fused[c.DocumentId] = fused.GetValueOrDefault(c.DocumentId, 0.0) + (weight * normalized);
             }

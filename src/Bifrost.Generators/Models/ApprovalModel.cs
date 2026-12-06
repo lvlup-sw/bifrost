@@ -61,6 +61,8 @@ internal sealed record ApprovalModel(
     /// </summary>
     public bool HasRejection => RejectionSteps is not null && RejectionSteps.Count > 0;
 
+    // Validate required parameters
+
     /// <summary>
     /// Creates a new <see cref="ApprovalModel"/> with validation of all parameters.
     /// </summary>
@@ -90,7 +92,6 @@ internal sealed record ApprovalModel(
         bool isEscalationTerminal = false,
         bool isRejectionTerminal = false)
     {
-        // Validate required parameters
         ThrowHelper.ThrowIfNull(approvalPointName, nameof(approvalPointName));
         IdentifierValidator.ValidateIdentifier(approvalPointName, nameof(approvalPointName));
         ThrowHelper.ThrowIfNullOrWhiteSpace(approverTypeName, nameof(approverTypeName));

@@ -50,26 +50,27 @@ public class AONT204Tests
     {
         public override string DomainName => "Trading";
 
+        // In the lambda passed to Object:
+        // Hand-side link references a target named "Order" — the
+        // descriptor of that name is contributed purely by the
+        // ingested source.
         protected override void Define(IOntologyBuilder builder)
         {
             builder.Object<HandPortfolio>("Portfolio", obj =>
             {
                 obj.Key(p => p.Id);
-                // Hand-side link references a target named "Order" — the
-                // descriptor of that name is contributed purely by the
-                // ingested source.
                 obj.HasMany<Order>("Orders");
             });
         }
     }
 
+    // Ingestion contributes a brand-new descriptor "Order" that is
+    // not referenced by any hand-authored type — no Links pointing
+    // to it, no ParentTypeName, no KeyProperty references. AONT204
+    // info diagnostic should fire.
     [Test]
     public async Task Build_IngestedTypeNoHandReference_AONT204Info()
     {
-        // Ingestion contributes a brand-new descriptor "Order" that is
-        // not referenced by any hand-authored type — no Links pointing
-        // to it, no ParentTypeName, no KeyProperty references. AONT204
-        // info diagnostic should fire.
         var orphanOrder = new ObjectTypeDescriptor
         {
             Name = "Order",
@@ -105,12 +106,12 @@ public class AONT204Tests
         await Assert.That(aont204.DomainName).IsEqualTo("Trading");
     }
 
+    // Hand-authored Portfolio carries a HasMany "Orders" link
+    // pointing at the ingested "Order" descriptor — AONT204 should
+    // not fire because the ingested type is referenced.
     [Test]
     public async Task Build_IngestedTypeReferencedByHand_NoAONT204()
     {
-        // Hand-authored Portfolio carries a HasMany "Orders" link
-        // pointing at the ingested "Order" descriptor — AONT204 should
-        // not fire because the ingested type is referenced.
         var referencedOrder = new ObjectTypeDescriptor
         {
             Name = "Order",

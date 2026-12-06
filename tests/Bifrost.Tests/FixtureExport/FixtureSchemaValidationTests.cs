@@ -18,6 +18,8 @@ namespace Strategos.Tests.FixtureExport;
 [NotInParallel("fixture-export")]
 public class FixtureSchemaValidationTests
 {
+    // Export fresh so the gate is self-contained (no cross-test ordering).
+
     /// <summary>
     /// Exports the corpus, then validates every fixture against the generated
     /// workflow IR schema; any validation error fails the gate.
@@ -25,7 +27,6 @@ public class FixtureSchemaValidationTests
     [Test]
     public async Task EveryFixture_ValidatesAgainst_WorkflowDefinitionV1Schema()
     {
-        // Export fresh so the gate is self-contained (no cross-test ordering).
         var manifest = FixtureExporter.Export(WorkflowCorpus.All(), FixturePaths.BuilderFixturesDir);
         await Assert.That(manifest.Count).IsGreaterThanOrEqualTo(100);
 

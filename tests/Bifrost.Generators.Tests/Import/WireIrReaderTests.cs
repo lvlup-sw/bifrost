@@ -94,6 +94,8 @@ public sealed class WireIrReaderTests
         }
         """;
 
+    // No AGWF024 — a document that never parses cannot also be a version-skew report.
+
     /// <summary>Malformed <c>*.workflow.json</c> reports the stable malformed-input diagnostic and never crashes.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
@@ -107,7 +109,6 @@ public sealed class WireIrReaderTests
         await Assert.That(diagnostic!.GetMessage()).Contains("broken.workflow.json")
             .Because("the diagnostic names the offending import file.");
 
-        // No AGWF024 — a document that never parses cannot also be a version-skew report.
         await Assert.That(result.Diagnostics.Any(d => d.Id == SchemaVersionSkewCode)).IsFalse();
     }
 
@@ -151,18 +152,25 @@ public sealed class WireIrReaderTests
             .Because("a well-formed v1.0 workflow-definition import produces neither import failure diagnostic.");
     }
 
+    // A malformed plain .json that is NOT a *.workflow.json must not be picked up.
+
     /// <summary>Files that do not match the <c>*.workflow.json</c> convention are ignored, even when malformed.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
     public async Task NonWorkflowJsonFile_IsIgnored()
     {
-        // A malformed plain .json that is NOT a *.workflow.json must not be picked up.
         var result = RunImport(new InMemoryAdditionalText("appsettings.json", MalformedWorkflow));
 
         await Assert.That(result.Diagnostics.Any(d => d.Id == MalformedInputCode || d.Id == SchemaVersionSkewCode))
             .IsFalse()
             .Because("only files matching the *.workflow.json convention participate in JSON import.");
     }
+
+    // First run establishes the baseline.
+    //
+    // Second run with the SAME inputs: the import read step must be cached (not re-run).
+    //
+    // Edit the JSON content: the read step must re-run (Modified) — the edit invalidated the cache.
 
     /// <summary>Editing the JSON invalidates the import pipeline and re-runs it; an unchanged run is cached.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
@@ -172,10 +180,8 @@ public sealed class WireIrReaderTests
         var original = new InMemoryAdditionalText("wf.workflow.json", ValidV1Workflow);
         var (driver, compilation) = CreateTrackingDriver(original);
 
-        // First run establishes the baseline.
         driver = driver.RunGenerators(compilation);
 
-        // Second run with the SAME inputs: the import read step must be cached (not re-run).
         driver = driver.RunGenerators(compilation);
         var unchangedReasons = StepReasons(driver.GetRunResult(), WorkflowIncrementalGenerator.ImportReadTrackingName);
         await Assert.That(unchangedReasons).IsNotEmpty()
@@ -185,7 +191,6 @@ public sealed class WireIrReaderTests
             .IsTrue()
             .Because("re-running with an unchanged import file must not re-execute the read step.");
 
-        // Edit the JSON content: the read step must re-run (Modified) — the edit invalidated the cache.
         var edited = new InMemoryAdditionalText("wf.workflow.json", ValidV1WorkflowEdited);
         driver = driver.ReplaceAdditionalText(original, edited).RunGenerators(compilation);
         var editedReasons = StepReasons(driver.GetRunResult(), WorkflowIncrementalGenerator.ImportReadTrackingName);

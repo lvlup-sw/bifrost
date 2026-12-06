@@ -16,14 +16,17 @@ public sealed class RankFusionDistributionBasedPropertyTests
     private const double Tolerance = 1e-9;
     private const int Seeds = 20;
 
+    // 2 or 3 lists
+    //
+    // 3..10 docs per list (≥3 so σ varies meaningfully)
     private static IReadOnlyList<IReadOnlyList<ScoredCandidate>> RandomLists(int seed)
     {
         var rng = new Random(seed);
-        var listCount = 2 + rng.Next(2); // 2 or 3 lists
+        var listCount = 2 + rng.Next(2);
         var lists = new List<IReadOnlyList<ScoredCandidate>>(listCount);
         for (int li = 0; li < listCount; li++)
         {
-            int n = 3 + rng.Next(8); // 3..10 docs per list (≥3 so σ varies meaningfully)
+            int n = 3 + rng.Next(8);
             var docs = Enumerable.Range(0, n)
                 .Select(i => new ScoredCandidate($"doc-{li}-{i:D3}", rng.NextDouble() * 10.0 - 5.0))
                 .ToList();
@@ -33,6 +36,7 @@ public sealed class RankFusionDistributionBasedPropertyTests
         return lists;
     }
 
+    // Add a different constant offset to each list.
     [Test]
     public async Task DistributionBased_TranslationInvariance_AddingConstantOffsetPreservesOutput()
     {
@@ -41,7 +45,6 @@ public sealed class RankFusionDistributionBasedPropertyTests
             var lists = RandomLists(seed);
             var baseline = RankFusion.DistributionBased(lists, weights: null, topK: 1000);
 
-            // Add a different constant offset to each list.
             const double offset0 = 12.5;
             const double offset1 = -7.25;
             const double offset2 = 100.0;
@@ -95,12 +98,12 @@ public sealed class RankFusionDistributionBasedPropertyTests
         }
     }
 
+    // For a fixed two-list query, varying weights[0] across {0.5, 1.0, 2.0}
+    // should monotonically increase the contribution of list 0 to docs that
+    // are ONLY in list 0.
     [Test]
     public async Task DistributionBased_WeightMonotonicity_IncreasingWeightIncreasesContribution()
     {
-        // For a fixed two-list query, varying weights[0] across {0.5, 1.0, 2.0}
-        // should monotonically increase the contribution of list 0 to docs that
-        // are ONLY in list 0.
         var listA = new[]
         {
             new ScoredCandidate("only-A1", 5.0),

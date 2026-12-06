@@ -23,6 +23,19 @@ namespace Strategos.Generators.Tests;
 [Property("Category", "Integration")]
 public class EndToEndStubIntegrationTests
 {
+    // (a) IPhaseAwareSaga is in the base list.
+    //
+    // (b) CurrentPhaseName returns Phase.ToString().
+    //
+    // (c) The generated saga uses the abstractions namespace, NOT Basileus.
+    //
+    // (c, negation) — no Basileus binding anywhere in any generated tree.
+    // We assert against the specific "using Basileus" / "Basileus." tokens
+    // (rather than a bare "Basileus" substring) so the test stays robust
+    // against future case-variation in comments / xmldoc and won't false-
+    // positive on prose. The generated saga must not import any Basileus
+    // namespace nor reference any Basileus.* type.
+
     /// <summary>
     /// Stub-provider-only path: the generator emits the IPhaseAwareSaga interface
     /// directly, the abstractions namespace is imported, the CurrentPhaseName
@@ -35,21 +48,12 @@ public class EndToEndStubIntegrationTests
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // (a) IPhaseAwareSaga is in the base list.
         await Assert.That(sagaSource).Contains(": Saga, IPhaseAwareSaga, JasperFx.IRevisioned");
 
-        // (b) CurrentPhaseName returns Phase.ToString().
         await Assert.That(sagaSource).Contains("public string CurrentPhaseName => Phase.ToString();");
 
-        // (c) The generated saga uses the abstractions namespace, NOT Basileus.
         await Assert.That(sagaSource).Contains("using Strategos.Identity.Abstractions;");
 
-        // (c, negation) — no Basileus binding anywhere in any generated tree.
-        // We assert against the specific "using Basileus" / "Basileus." tokens
-        // (rather than a bare "Basileus" substring) so the test stays robust
-        // against future case-variation in comments / xmldoc and won't false-
-        // positive on prose. The generated saga must not import any Basileus
-        // namespace nor reference any Basileus.* type.
         foreach (var tree in result.GeneratedTrees)
         {
             var src = tree.GetText().ToString();
@@ -57,6 +61,19 @@ public class EndToEndStubIntegrationTests
             await Assert.That(src).DoesNotContain("Basileus.");
         }
     }
+
+    // Stand-in for IMessageContext.Envelope.Headers.
+    //
+    // Simulate what the basileus StrategosHeaderMiddleware does:
+    // 1. Stamp the workflow identity on the outgoing envelope.
+    //
+    // 2. Read the saga's current phase via IPhaseAwareSaga.
+    //
+    // 3. Derive the per-step agent identity from (workflow, phase).
+    //
+    // 4. Stamp the agent identity on the outgoing envelope.
+    //
+    // Downstream handler reads the envelope through the accessor.
 
     /// <summary>
     /// Middleware seam: a fake middleware that stamps headers from the stub
@@ -66,27 +83,20 @@ public class EndToEndStubIntegrationTests
     [Test]
     public async Task IPhaseAwareSaga_FakeMiddlewareStampsEnvelopeHeaders_StubProviderDerivesAgent()
     {
-        // Stand-in for IMessageContext.Envelope.Headers.
         var envelope = new Dictionary<string, string>();
 
         var provider = new StubAgentIdentityProvider();
         var workflow = new WorkflowIdentity("wf-001");
 
-        // Simulate what the basileus StrategosHeaderMiddleware does:
-        // 1. Stamp the workflow identity on the outgoing envelope.
         envelope[StrategosHeaders.WorkflowIdentity] = workflow.Value;
 
-        // 2. Read the saga's current phase via IPhaseAwareSaga.
         var saga = new StubPhaseAwareSaga(currentPhaseName: "Drafting");
         var phase = saga.CurrentPhaseName;
 
-        // 3. Derive the per-step agent identity from (workflow, phase).
         var agent = provider.DeriveStepIdentity(workflow, phase);
 
-        // 4. Stamp the agent identity on the outgoing envelope.
         envelope[StrategosHeaders.AgentIdentity] = agent.Value;
 
-        // Downstream handler reads the envelope through the accessor.
         var accessor = new FakeMiddlewareSeamAccessor(envelope);
 
         await Assert.That(accessor.CurrentWorkflow).IsNotNull();

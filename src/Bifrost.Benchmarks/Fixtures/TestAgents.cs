@@ -36,6 +36,8 @@ public static class TestAgents
             .ToList();
     }
 
+    // Create belief with some successes and failures applied
+
     /// <summary>
     /// Creates an <see cref="InMemoryBeliefStore"/> populated with beliefs
     /// for a specified number of agents and categories.
@@ -59,7 +61,6 @@ public static class TestAgents
             var agentId = $"agent-{a:D4}";
             for (int c = 0; c < Math.Min(categoriesPerAgent, Categories.Length); c++)
             {
-                // Create belief with some successes and failures applied
                 var belief = CreateBeliefWithHistory(agentId, Categories[c], successCount: 10 + (a % 5), failureCount: 2 + (c % 3));
                 store.SaveBeliefAsync(belief, CancellationToken.None).GetAwaiter().GetResult();
             }
@@ -67,6 +68,10 @@ public static class TestAgents
 
         return store;
     }
+
+    // Apply successes
+    //
+    // Apply failures
 
     /// <summary>
     /// Creates an <see cref="AgentBelief"/> with simulated history.
@@ -80,13 +85,11 @@ public static class TestAgents
     {
         var belief = AgentBelief.CreatePrior(agentId, taskCategory);
 
-        // Apply successes
         for (int i = 0; i < successCount; i++)
         {
             belief = belief.WithSuccess();
         }
 
-        // Apply failures
         for (int i = 0; i < failureCount; i++)
         {
             belief = belief.WithFailure();

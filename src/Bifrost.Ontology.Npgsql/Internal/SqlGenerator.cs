@@ -75,6 +75,15 @@ internal static class SqlGenerator
         return sb.ToString();
     }
 
+    // The numeric HNSW knobs are interpolated as int literals into SET LOCAL
+    // (they are provider-controlled, never bindable), so a non-positive value
+    // would otherwise fail only at execution time in Postgres ("... must be a
+    // positive integer"). Fail fast at generation time with the typed
+    // out-of-range error instead.
+    //
+    // 1. Transaction-scoped GUCs. The mode is always emitted; the numeric knobs
+    //    only when supplied, so an unset knob leaves the session default.
+
     // Apply scope and content filters before the top-K limit.
     /// <summary>
     /// Builds a similarity query with pgvector ITERATIVE-SCAN knobs (DR-13/R8): the
@@ -112,11 +121,6 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
         ArgumentNullException.ThrowIfNull(options);
 
-        // The numeric HNSW knobs are interpolated as int literals into SET LOCAL
-        // (they are provider-controlled, never bindable), so a non-positive value
-        // would otherwise fail only at execution time in Postgres ("... must be a
-        // positive integer"). Fail fast at generation time with the typed
-        // out-of-range error instead.
         if (options.MaxScanTuples is { } maxScan && maxScan <= 0)
         {
             throw new ArgumentOutOfRangeException(
@@ -131,8 +135,6 @@ internal static class SqlGenerator
 
         var sb = new StringBuilder();
 
-        // 1. Transaction-scoped GUCs. The mode is always emitted; the numeric knobs
-        //    only when supplied, so an unset knob leaves the session default.
         sb.Append($"SET LOCAL hnsw.iterative_scan = '{ToGucLiteral(options.Mode)}'; ");
         if (options.MaxScanTuples is { } maxScanTuples)
         {
@@ -318,6 +320,19 @@ internal static class SqlGenerator
         return $"INSERT INTO {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} (id, data) VALUES (@id, @data::jsonb)";
     }
 
+    // #130 R3a: the index name is derived from the (already-capped) table name
+    // and can itself exceed the cap, so it goes through the same guard.
+    //
+    // DR-13/R2: the business-id KEY-PROPERTY unique expression index. The
+    // relate/unrelate/traversal endpoint-resolution subqueries all key on
+    // data->>'key' = @id and assume that resolves a SINGLE row; this index
+    // makes that uniqueness a storage-layer guarantee. Omitted entirely for a
+    // keyless (pgvector-only) table so the back-compat DDL is unchanged.
+    //
+    // The key name is interpolated into a single-quoted JSON-path literal
+    // (not parameter-bindable), so escape any embedded apostrophe — the
+    // same posture the relate SQL builders take (review M1).
+
     /// <summary>
     /// Builds a DDL statement to create the pgvector extension, table, and index.
     /// </summary>
@@ -366,8 +381,6 @@ internal static class SqlGenerator
             _ => throw new ArgumentOutOfRangeException(nameof(indexType), indexType, "Unsupported pgvector index type."),
         };
 
-        // #130 R3a: the index name is derived from the (already-capped) table name
-        // and can itself exceed the cap, so it goes through the same guard.
         var indexName = QuoteIdentifier(PgIdentifier.Derive($"idx_{tableName}_embedding"));
         sb.Append($"CREATE INDEX IF NOT EXISTS {indexName} ON {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} USING {indexMethod} (embedding {opsClass})");
 
@@ -378,16 +391,8 @@ internal static class SqlGenerator
 
         sb.Append(';');
 
-        // DR-13/R2: the business-id KEY-PROPERTY unique expression index. The
-        // relate/unrelate/traversal endpoint-resolution subqueries all key on
-        // data->>'key' = @id and assume that resolves a SINGLE row; this index
-        // makes that uniqueness a storage-layer guarantee. Omitted entirely for a
-        // keyless (pgvector-only) table so the back-compat DDL is unchanged.
         if (!string.IsNullOrEmpty(keyPropertyName))
         {
-            // The key name is interpolated into a single-quoted JSON-path literal
-            // (not parameter-bindable), so escape any embedded apostrophe — the
-            // same posture the relate SQL builders take (review M1).
             var key = EscapeStringLiteral(keyPropertyName);
             var keyIndexName = JunctionIdentifier.Derive($"ux_{tableName}_{TypeMapper.ToSnakeCase(keyPropertyName)}");
             sb.AppendLine();
@@ -398,6 +403,10 @@ internal static class SqlGenerator
 
         return sb.ToString();
     }
+
+    // #130 R3a: the DDL derives the junction identifier through the SAME
+    // function the relate/unrelate/traversal DML uses, so an over-long
+    // {source}_{link} name is capped identically on both sides.
 
     /// <summary>
     /// Builds the DDL for a <b>pure link</b> lowered to a <b>junction table</b>
@@ -435,9 +444,6 @@ internal static class SqlGenerator
         ArgumentException.ThrowIfNullOrWhiteSpace(linkName);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetTableName);
 
-        // #130 R3a: the DDL derives the junction identifier through the SAME
-        // function the relate/unrelate/traversal DML uses, so an over-long
-        // {source}_{link} name is capped identically on both sides.
         var junctionTableName = JunctionTableName(sourceTableName, linkName);
         return BuildJunctionTableDdlByName(schema, junctionTableName, sourceTableName, targetTableName);
     }
@@ -554,6 +560,11 @@ internal static class SqlGenerator
         return JunctionIdentifier.Derive(baseName);
     }
 
+    // Pairwise collision guard (DR-11/T1): a fan-out whose two resolved
+    // descriptors derive the SAME junction identifier (after the 63-byte
+    // truncation) would silently route both to one table. Surface it as a
+    // typed error instead.
+
     /// <summary>
     /// Builds the per-<c>(link, target-descriptor)</c> junction-table DDL (DR-11,
     /// Posture 2) for EACH resolved target descriptor a link lowers to. A
@@ -592,10 +603,6 @@ internal static class SqlGenerator
         {
             var junctionName = JunctionTableNameFor(target);
 
-            // Pairwise collision guard (DR-11/T1): a fan-out whose two resolved
-            // descriptors derive the SAME junction identifier (after the 63-byte
-            // truncation) would silently route both to one table. Surface it as a
-            // typed error instead.
             foreach (var existing in derivedNames)
             {
                 JunctionIdentifier.Derive(existing, junctionName);
@@ -990,6 +997,10 @@ internal static class SqlGenerator
     /// </remarks>
     internal const int JoinChainDepthBudget = 3;
 
+    // Tier selection: a polymorphic step is fan-out, so it pushes past the
+    // join-chain budget into the recursive-CTE tier even when depth is within
+    // budget; likewise a chain deeper than the budget.
+
     /// <summary>
     /// Lowers a resolved instance-anchored <see cref="PgVectorObjectSetProvider.TraversalPlan"/>
     /// into depth-tiered traversal SQL (DR-12). A plan within
@@ -1015,9 +1026,6 @@ internal static class SqlGenerator
             throw new ArgumentException("A traversal plan requires at least one depth step.", nameof(plan));
         }
 
-        // Tier selection: a polymorphic step is fan-out, so it pushes past the
-        // join-chain budget into the recursive-CTE tier even when depth is within
-        // budget; likewise a chain deeper than the budget.
         var useRecursiveCte = plan.HasPolymorphicStep || plan.Depth > JoinChainDepthBudget;
         if (plan.ScopedFilters is { } filters)
         {
@@ -1037,6 +1045,12 @@ internal static class SqlGenerator
             : BuildJoinChainTraversalSql(schema, plan);
     }
 
+    // The FINAL step's target vertex is projected; alias each step's junction
+    // and target vertex so a multi-hop chain stays unambiguous.
+    //
+    // A join-chain step is monomorphic (the tier selector routed any
+    // polymorphic step to the CTE tier), so it has exactly one hop.
+
     /// <summary>
     /// Lowers a within-budget, all-monomorphic plan to a flat join chain (DR-12,
     /// T6): <c>vertex_s ⋈ junction_1 ⋈ vertex_1 ⋈ junction_2 ⋈ vertex_2 ⋈ …</c>,
@@ -1054,8 +1068,6 @@ internal static class SqlGenerator
 
         var sb = new StringBuilder();
 
-        // The FINAL step's target vertex is projected; alias each step's junction
-        // and target vertex so a multi-hop chain stays unambiguous.
         var lastStepIndex = plan.Steps.Count - 1;
         var targetAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(lastStepIndex);
 
@@ -1068,8 +1080,6 @@ internal static class SqlGenerator
         var previousVertexAlias = "s";
         for (var i = 0; i < plan.Steps.Count; i++)
         {
-            // A join-chain step is monomorphic (the tier selector routed any
-            // polymorphic step to the CTE tier), so it has exactly one hop.
             var hop = plan.Steps[i].Hops[0];
             var junctionAlias = $"j{i}";
             var vertexAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(i);
@@ -1138,6 +1148,19 @@ internal static class SqlGenerator
             """;
     }
 
+    // Base case: the anchor's surrogate id, addressed by its business id.
+    // Recursive case: for each frontier id, the next step's target ids reached
+    // through that step's junction table(s). A polymorphic step contributes one
+    // UNION ALL leg per per-descriptor junction table (DR-11b fan-out); the
+    // recursion advances by one depth level per step.
+    //
+    // Each step's edges, selected by the recursion's current depth so the walk
+    // follows the chain's link sequence rather than any junction.
+    //
+    // Project the FINAL-depth target rows from each terminal step's target
+    // table(s). The terminal step is the last; its hops' target tables hold the
+    // far endpoints reached at the maximum depth.
+
     // A filtered step admits only the target vertices its predicate
     // accepts, so the frontier at the next depth is already constrained.
     /// <summary>
@@ -1155,18 +1178,11 @@ internal static class SqlGenerator
         var qSource = QuoteIdentifier(plan.SourceTable);
         var srcKey = EscapeStringLiteral(plan.SourceKeyProperty);
 
-        // Base case: the anchor's surrogate id, addressed by its business id.
-        // Recursive case: for each frontier id, the next step's target ids reached
-        // through that step's junction table(s). A polymorphic step contributes one
-        // UNION ALL leg per per-descriptor junction table (DR-11b fan-out); the
-        // recursion advances by one depth level per step.
         var sb = new StringBuilder();
         sb.Append("WITH RECURSIVE traversal(node_id, depth) AS (");
         sb.Append($"SELECT s.id, 0 FROM {qSchema}.{qSource} s WHERE s.data->>'{srcKey}' = @srcId");
         sb.Append(" UNION ALL ");
 
-        // Each step's edges, selected by the recursion's current depth so the walk
-        // follows the chain's link sequence rather than any junction.
         var stepLegs = new List<string>();
         for (var i = 0; i < plan.Steps.Count; i++)
         {
@@ -1195,9 +1211,6 @@ internal static class SqlGenerator
         sb.Append(string.Join(" UNION ALL ", stepLegs));
         sb.Append(") ");
 
-        // Project the FINAL-depth target rows from each terminal step's target
-        // table(s). The terminal step is the last; its hops' target tables hold the
-        // far endpoints reached at the maximum depth.
         var terminalStep = plan.Steps[^1];
         var projections = new List<string>();
         foreach (var hop in terminalStep.Hops)
@@ -1211,6 +1224,65 @@ internal static class SqlGenerator
         sb.Append(string.Join(" UNION ALL ", projections));
         return sb.ToString();
     }
+
+    // Two endpoint roles that normalize to the SAME {role}_id column would emit
+    // a duplicate column and fail at runtime with an opaque Postgres "column
+    // specified more than once". ToSnakeCase only lowercases/underscores, so
+    // roles that differ only by case or separators (e.g. "Owner" / "owner")
+    // collide after normalization. Surface a typed, actionable error here.
+    // The check runs on the DERIVED column (#130 R3a) so it is the identifier
+    // Postgres will actually see that is compared, never the raw name.
+    //
+    // #130 R3a: the association-object table, its endpoint FK targets and its
+    // {role}_id columns all derive through the same capped resolvers the
+    // attributed relate/unrelate plan (ResolveAssociationRelate) uses.
+    //
+    // DR-16 (T21, #126): btree_gist supplies the `=` operator class so the
+    // homogeneous uuid endpoint keys can participate in the temporal GiST
+    // EXCLUDE constraint alongside the tstzrange overlap operator (`&&`). Raw
+    // PostgreSQL extension only (INV-2).
+    //
+    // Captured for the DR-16 temporal EXCLUDE: the role-disambiguated endpoint
+    // FK columns are the homogeneous, NOT NULL, FK-backed equality keys of the
+    // exclusion (DR-11 honesty — a real typed referent, not a discriminator).
+    //
+    // QuoteIdentifier the {role}_id column so it stays identifier-identical
+    // with the DML in BuildAssociationRelateInsertSql (review M1):
+    // ToSnakeCase only lowercases/underscores — it does not neutralize a
+    // quote or space in a role name. Quoting in BOTH positions keeps the
+    // DDL column and the INSERT column the SAME physical identifier.
+    //
+    // DR-16 (T20, #126): the XTDB bitemporal quartet, layered ADDITIVELY onto
+    // the reified-association object table. valid_* is the USER-asserted valid
+    // interval (when the relationship holds in the modeled world); system_* is
+    // the infra-DERIVED transaction interval (when the assertion was recorded).
+    // Both are half-open [from, to): the *_from columns are NOT NULL; the *_to
+    // columns are NULLABLE for an open interval (unbounded valid-time, or a
+    // currently-asserted / not-yet-retracted system-time). A retraction CLOSES
+    // system_to via an appended event — never a physical delete (INV-7).
+    // The *_from columns DEFAULT to now() so the existing (temporal-unaware)
+    // DR-4 attributed-relate INSERT (BuildAssociationRelateInsertSql) stays
+    // valid additively: a relate that does not assert a valid-time records the
+    // assertion moment as both valid_from and system_from. An explicit temporal
+    // insert overrides valid_from with the user-asserted instant. system_from
+    // is ALWAYS the infra-derived record moment.
+    //
+    // DR-16 (T21, #126): the temporal-integrity EXCLUDE constraint. Two
+    // CURRENTLY-asserted rows (system_to IS NULL) with the SAME endpoint pair
+    // (each key WITH =) and OVERLAPPING valid-time (tstzrange(valid_from,
+    // valid_to) WITH &&) are rejected. The exclusion is PARTIAL on
+    // `system_to IS NULL`: a retracted (system-closed) row never blocks a fresh
+    // assertion over the same valid-time, so transaction-time remains the
+    // soft-delete axis (INV-7). This is HONEST because the endpoint keys are
+    // homogeneous NOT NULL FK uuids (DR-11/DR-11b per-(link, target) tables) —
+    // the constraint equates the actual typed referent, never a
+    // (target_type, target_id) discriminator (the polymorphic-FK smell).
+    //
+    // DR-16 (T21, #126): as-of-now is the dominant query class, so carry a
+    // PARTIAL index over the open (system_to IS NULL) rows, COVERING the
+    // valid-time endpoints (INCLUDE) so an as-of-now valid-time filter is an
+    // index-only scan. The sequenced (both-axes) class is deliberately NOT
+    // indexed (design §4.3).
 
     /// <summary>
     /// Builds the DDL for a reified <b>association</b>
@@ -1259,13 +1331,6 @@ internal static class SqlGenerator
                 nameof(association));
         }
 
-        // Two endpoint roles that normalize to the SAME {role}_id column would emit
-        // a duplicate column and fail at runtime with an opaque Postgres "column
-        // specified more than once". ToSnakeCase only lowercases/underscores, so
-        // roles that differ only by case or separators (e.g. "Owner" / "owner")
-        // collide after normalization. Surface a typed, actionable error here.
-        // The check runs on the DERIVED column (#130 R3a) so it is the identifier
-        // Postgres will actually see that is compared, never the raw name.
         var roleColumns = new HashSet<string>(StringComparer.Ordinal);
         foreach (var endpoint in association.AssociationEndpoints)
         {
@@ -1282,17 +1347,10 @@ internal static class SqlGenerator
 
         var qSchema = QuoteIdentifier(schema);
 
-        // #130 R3a: the association-object table, its endpoint FK targets and its
-        // {role}_id columns all derive through the same capped resolvers the
-        // attributed relate/unrelate plan (ResolveAssociationRelate) uses.
         var tableName = ObjectTableName(association.Name);
 
         var sb = new StringBuilder();
 
-        // DR-16 (T21, #126): btree_gist supplies the `=` operator class so the
-        // homogeneous uuid endpoint keys can participate in the temporal GiST
-        // EXCLUDE constraint alongside the tstzrange overlap operator (`&&`). Raw
-        // PostgreSQL extension only (INV-2).
         sb.AppendLine("CREATE EXTENSION IF NOT EXISTS btree_gist;");
         sb.AppendLine();
 
@@ -1300,17 +1358,9 @@ internal static class SqlGenerator
         sb.AppendLine("    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),");
         sb.AppendLine("    data jsonb NOT NULL,");
 
-        // Captured for the DR-16 temporal EXCLUDE: the role-disambiguated endpoint
-        // FK columns are the homogeneous, NOT NULL, FK-backed equality keys of the
-        // exclusion (DR-11 honesty — a real typed referent, not a discriminator).
         var endpointKeyColumns = new List<string>(association.AssociationEndpoints.Count);
         foreach (var endpoint in association.AssociationEndpoints)
         {
-            // QuoteIdentifier the {role}_id column so it stays identifier-identical
-            // with the DML in BuildAssociationRelateInsertSql (review M1):
-            // ToSnakeCase only lowercases/underscores — it does not neutralize a
-            // quote or space in a role name. Quoting in BOTH positions keeps the
-            // DDL column and the INSERT column the SAME physical identifier.
             var columnName = QuoteIdentifier(RoleColumnName(endpoint.Role));
             var endpointTable = ObjectTableName(endpoint.DescriptorName);
             endpointKeyColumns.Add(columnName);
@@ -1320,46 +1370,17 @@ internal static class SqlGenerator
 
         sb.AppendLine("    created_at timestamptz DEFAULT now(),");
 
-        // DR-16 (T20, #126): the XTDB bitemporal quartet, layered ADDITIVELY onto
-        // the reified-association object table. valid_* is the USER-asserted valid
-        // interval (when the relationship holds in the modeled world); system_* is
-        // the infra-DERIVED transaction interval (when the assertion was recorded).
-        // Both are half-open [from, to): the *_from columns are NOT NULL; the *_to
-        // columns are NULLABLE for an open interval (unbounded valid-time, or a
-        // currently-asserted / not-yet-retracted system-time). A retraction CLOSES
-        // system_to via an appended event — never a physical delete (INV-7).
-        // The *_from columns DEFAULT to now() so the existing (temporal-unaware)
-        // DR-4 attributed-relate INSERT (BuildAssociationRelateInsertSql) stays
-        // valid additively: a relate that does not assert a valid-time records the
-        // assertion moment as both valid_from and system_from. An explicit temporal
-        // insert overrides valid_from with the user-asserted instant. system_from
-        // is ALWAYS the infra-derived record moment.
         sb.AppendLine("    valid_from timestamptz NOT NULL DEFAULT now(),");
         sb.AppendLine("    valid_to timestamptz,");
         sb.AppendLine("    system_from timestamptz NOT NULL DEFAULT now(),");
         sb.AppendLine("    system_to timestamptz,");
 
-        // DR-16 (T21, #126): the temporal-integrity EXCLUDE constraint. Two
-        // CURRENTLY-asserted rows (system_to IS NULL) with the SAME endpoint pair
-        // (each key WITH =) and OVERLAPPING valid-time (tstzrange(valid_from,
-        // valid_to) WITH &&) are rejected. The exclusion is PARTIAL on
-        // `system_to IS NULL`: a retracted (system-closed) row never blocks a fresh
-        // assertion over the same valid-time, so transaction-time remains the
-        // soft-delete axis (INV-7). This is HONEST because the endpoint keys are
-        // homogeneous NOT NULL FK uuids (DR-11/DR-11b per-(link, target) tables) —
-        // the constraint equates the actual typed referent, never a
-        // (target_type, target_id) discriminator (the polymorphic-FK smell).
         var exclusionKeys = string.Join(", ", endpointKeyColumns.Select(c => $"{c} WITH ="));
         sb.AppendLine(
             $"    EXCLUDE USING gist ({exclusionKeys}, tstzrange(valid_from, valid_to) WITH &&) "
             + "WHERE (system_to IS NULL)");
         sb.AppendLine(");");
 
-        // DR-16 (T21, #126): as-of-now is the dominant query class, so carry a
-        // PARTIAL index over the open (system_to IS NULL) rows, COVERING the
-        // valid-time endpoints (INCLUDE) so an as-of-now valid-time filter is an
-        // index-only scan. The sequenced (both-axes) class is deliberately NOT
-        // indexed (design §4.3).
         var asOfNowIndex = QuoteIdentifier(PgIdentifier.Derive($"idx_{tableName}_as_of_now"));
         sb.Append(
             $"CREATE INDEX IF NOT EXISTS {asOfNowIndex} "
@@ -1407,6 +1428,13 @@ internal static class SqlGenerator
             + "WHERE system_from <= @asOfTx "
             + "AND (system_to IS NULL OR system_to > @asOfTx)";
     }
+
+    // The {role}_id endpoint FK columns are routed through QuoteIdentifier so
+    // they stay identifier-identical with the T8 association-object DDL
+    // (BuildAssociationObjectTableDdl), which now also quotes them (review
+    // M1). ToSnakeCase only lowercases/underscores — it does NOT neutralize a
+    // quote or space in a role name — so the column identifier must be quoted
+    // in BOTH the DDL and the DML to stay the SAME physical column.
 
     /// <summary>
     /// Builds the INSERT that materializes an ATTRIBUTED relation (DR-4/DR-8,
@@ -1475,12 +1503,6 @@ internal static class SqlGenerator
         var srcKey = EscapeStringLiteral(sourceKeyProperty);
         var tgtKey = EscapeStringLiteral(targetKeyProperty);
 
-        // The {role}_id endpoint FK columns are routed through QuoteIdentifier so
-        // they stay identifier-identical with the T8 association-object DDL
-        // (BuildAssociationObjectTableDdl), which now also quotes them (review
-        // M1). ToSnakeCase only lowercases/underscores — it does NOT neutralize a
-        // quote or space in a role name — so the column identifier must be quoted
-        // in BOTH the DDL and the DML to stay the SAME physical column.
         var qSourceColumn = QuoteIdentifier(sourceColumn);
         var qTargetColumn = QuoteIdentifier(targetColumn);
 

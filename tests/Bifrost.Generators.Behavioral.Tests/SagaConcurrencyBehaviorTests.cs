@@ -86,6 +86,10 @@ public sealed class SagaConcurrencyBehaviorTests
             .Because("the emit is unconditional: every generated saga is IRevisioned");
     }
 
+    // Exactly the frames Wolverine emits for an IRevisioned saga:
+    //   var expectedSagaRevision = 0L; if (saga != null) expectedSagaRevision = saga.Version + 1;
+    //   documentSession.UpdateRevision(saga, expectedSagaRevision);
+
     /// <summary>
     /// The mechanism, reproduced against a persisted generated saga document: two Marten
     /// sessions load the same saga, both mutate it, the first commits, and the second's
@@ -133,9 +137,6 @@ public sealed class SagaConcurrencyBehaviorTests
         seenByFirst.CompensationFailureMessage = "from-session-1";
         seenBySecond.CompensationFailureMessage = "from-session-2";
 
-        // Exactly the frames Wolverine emits for an IRevisioned saga:
-        //   var expectedSagaRevision = 0L; if (saga != null) expectedSagaRevision = saga.Version + 1;
-        //   documentSession.UpdateRevision(saga, expectedSagaRevision);
         first.UpdateRevision(seenByFirst, seenByFirst.Version + 1);
         await first.SaveChangesAsync();
 
@@ -155,6 +156,10 @@ public sealed class SagaConcurrencyBehaviorTests
             .Because("the winner's write stands; the loser's whole transaction was rejected, "
                 + "not silently applied over it");
     }
+
+    // Five steps per run: Start, the two lanes, Join, End.
+    //
+    // Every completed occurrence is accounted for exactly once per run.
 
     /// <summary>
     /// Many fork-join sagas driven through the real host at once. Each fork dispatches
@@ -186,7 +191,6 @@ public sealed class SagaConcurrencyBehaviorTests
                 new RoundTripForkState { WorkflowId = id }))
             .ToArray();
 
-        // Five steps per run: Start, the two lanes, Join, End.
         var wedged = await this.host.RunManyToTerminalAsync<RoundtripForkImportSaga>(
             workflowIds,
             startCommands,
@@ -197,7 +201,6 @@ public sealed class SagaConcurrencyBehaviorTests
             .Because("a saga that never reaches its terminal phase is a lost lane-status "
                 + "transition: the join readiness check never sees both lanes succeed");
 
-        // Every completed occurrence is accounted for exactly once per run.
         await Assert.That(this.host.Invocations.CountFor(nameof(RtForkImportStart)))
             .IsEqualTo(ConcurrentForkRuns);
         await Assert.That(this.host.Invocations.CountFor(nameof(RtForkImportLeft)))
@@ -211,6 +214,9 @@ public sealed class SagaConcurrencyBehaviorTests
         await Assert.That(this.host.Invocations.CountFor(nameof(RtForkImportEnd)))
             .IsEqualTo(ConcurrentForkRuns);
     }
+
+    // Saga creation legitimately calls Insert; the saga-mutating chains must all use
+    // the revision-guarded update.
 
     /// <summary>
     /// Wolverine's generated saga handler source calls <c>UpdateRevision</c>, not the
@@ -252,8 +258,6 @@ public sealed class SagaConcurrencyBehaviorTests
                     .Where(name => name is "Update" or "UpdateRevision" or "Store" or "Insert"));
         }
 
-        // Saga creation legitimately calls Insert; the saga-mutating chains must all use
-        // the revision-guarded update.
         await Assert.That(calledPersistenceMethods)
             .Contains("UpdateRevision")
             .Because("MartenPersistenceFrameProvider.DetermineUpdateFrame emits "
@@ -266,6 +270,13 @@ public sealed class SagaConcurrencyBehaviorTests
             .Because("the unguarded documentSession.Update(saga) is the last-write-wins path "
                 + "and must not survive alongside the revision-guarded one");
     }
+
+    // An `async` handler's real body lives in a compiler-generated nested state
+    // machine, so the outer method only calls Create/Start/get_Task. Walk nested
+    // types too or the scan sees nothing.
+    //
+    // The scan is opcode-approximate: a token-shaped byte sequence inside an
+    // operand does not resolve. Skip it rather than treating it as a call.
 
     /// <summary>
     /// Reads the names of every method CALLED from the given compiled type's methods, by
@@ -281,9 +292,6 @@ public sealed class SagaConcurrencyBehaviorTests
 
         var names = new HashSet<string>(StringComparer.Ordinal);
 
-        // An `async` handler's real body lives in a compiler-generated nested state
-        // machine, so the outer method only calls Create/Start/get_Task. Walk nested
-        // types too or the scan sees nothing.
         var methods = type
             .GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
             .Concat(type
@@ -322,8 +330,6 @@ public sealed class SagaConcurrencyBehaviorTests
                 }
                 catch (ArgumentException)
                 {
-                    // The scan is opcode-approximate: a token-shaped byte sequence inside an
-                    // operand does not resolve. Skip it rather than treating it as a call.
                 }
             }
         }

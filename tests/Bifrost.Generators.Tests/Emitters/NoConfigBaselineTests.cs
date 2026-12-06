@@ -87,6 +87,27 @@ public class NoConfigBaselineTests
         }
         """;
 
+    // Arrange & Act — run the FULL generator pipeline.
+    //
+    // Sanity: the pipeline did produce the core artifacts for a normal
+    // workflow, so the negative assertions below are meaningful (not asserting
+    // against empty strings because generation silently failed).
+    //
+    // Retry guard — no per-handler Wolverine error policy hook.
+    //
+    // Timeout guard — no TimeoutMessage-derived record, no timeout cascade.
+    //
+    // Compensation guard — no failure-handler trigger command, no
+    // CompensatingAction publish, no rollback worker dispatch.
+    //
+    // Confidence guard — no threshold comparison branch in the saga. The
+    // raw confidence value still flows as a telemetry span tag (emitted by
+    // the worker handler regardless of any gate), so the precise marker is
+    // the threshold-comparison branch the confidence gate lowers:
+    // "if (evt.Confidence is double confidenceScore && confidenceScore < t)".
+    //
+    // Context guard — no per-step context assembler emitted or wired in.
+
     /// <summary>
     /// A config-free workflow lowers NONE of the five resilience artifact
     /// families: no worker <c>Configure(HandlerChain)</c> (retry), no
@@ -100,43 +121,29 @@ public class NoConfigBaselineTests
     [Test]
     public async Task Emit_StepWithoutResilience_GeneratedOutputHasNoResilienceArtifacts()
     {
-        // Arrange & Act — run the FULL generator pipeline.
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithoutResilience);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "Saga.g.cs");
         var handlersSource = GeneratorTestHelper.GetGeneratedSource(result, "Handlers.g.cs");
         var commandsSource = GeneratorTestHelper.GetGeneratedSource(result, "Commands.g.cs");
         var assemblersSource = GeneratorTestHelper.GetGeneratedSource(result, "Assemblers.g.cs");
 
-        // Sanity: the pipeline did produce the core artifacts for a normal
-        // workflow, so the negative assertions below are meaningful (not asserting
-        // against empty strings because generation silently failed).
         await Assert.That(sagaSource).IsNotEmpty();
         await Assert.That(handlersSource).IsNotEmpty();
 
-        // Retry guard — no per-handler Wolverine error policy hook.
         await Assert.That(handlersSource).DoesNotContain("Configure(HandlerChain");
         await Assert.That(handlersSource).DoesNotContain("RetryTimes(");
         await Assert.That(handlersSource).DoesNotContain("RetryWithCooldown(");
 
-        // Timeout guard — no TimeoutMessage-derived record, no timeout cascade.
         await Assert.That(sagaSource).DoesNotContain(": TimeoutMessage");
         await Assert.That(sagaSource).DoesNotContain("Timeout(");
 
-        // Compensation guard — no failure-handler trigger command, no
-        // CompensatingAction publish, no rollback worker dispatch.
         await Assert.That(sagaSource).DoesNotContain("FailureHandlerCommand");
         await Assert.That(handlersSource).DoesNotContain("FailureHandlerCommand");
         await Assert.That(handlersSource).DoesNotContain("CompensatingAction");
 
-        // Confidence guard — no threshold comparison branch in the saga. The
-        // raw confidence value still flows as a telemetry span tag (emitted by
-        // the worker handler regardless of any gate), so the precise marker is
-        // the threshold-comparison branch the confidence gate lowers:
-        // "if (evt.Confidence is double confidenceScore && confidenceScore < t)".
         await Assert.That(sagaSource).DoesNotContain("confidenceScore <");
         await Assert.That(sagaSource).DoesNotContain("below threshold");
 
-        // Context guard — no per-step context assembler emitted or wired in.
         await Assert.That(assemblersSource).DoesNotContain("ContextAssembler");
         await Assert.That(handlersSource).DoesNotContain("ContextAssembler");
     }

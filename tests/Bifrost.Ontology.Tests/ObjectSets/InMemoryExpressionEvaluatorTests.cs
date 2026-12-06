@@ -86,15 +86,15 @@ public class InMemoryExpressionEvaluatorTests
     // DR-10 / #128 — polyglot SymbolKey identity (INV-8)
     // -----------------------------------------------------------------------
 
+    // INV-8: a SymbolKey is a first-class polyglot identity. Two descriptors
+    // sharing one SymbolKey would make the TargetSymbolKey reverse index
+    // ambiguous and misroute a SymbolKey-only traversal to whichever
+    // descriptor was processed last. The evaluator must refuse the graph
+    // loudly — symmetric with the globally-unique descriptor-name check —
+    // rather than silently last-writer-win.
     [Test]
     public async Task Constructor_DuplicateSymbolKeyAcrossDescriptors_Throws()
     {
-        // INV-8: a SymbolKey is a first-class polyglot identity. Two descriptors
-        // sharing one SymbolKey would make the TargetSymbolKey reverse index
-        // ambiguous and misroute a SymbolKey-only traversal to whichever
-        // descriptor was processed last. The evaluator must refuse the graph
-        // loudly — symmetric with the globally-unique descriptor-name check —
-        // rather than silently last-writer-win.
         const string sharedSymbolKey = "scip-typescript ./mod#User";
 
         var userDescriptor = new ObjectTypeDescriptor
@@ -277,11 +277,11 @@ public class InMemoryExpressionEvaluatorTests
                 ? rows
                 : [];
 
+    // Instance-anchored: source "A" is related to target "X" only; the
+    // unrelated "Y" is NOT returned even though it is the same target type.
     [Test]
     public async Task Evaluate_TraverseLink_ReturnsTargetTypeItems()
     {
-        // Instance-anchored: source "A" is related to target "X" only; the
-        // unrelated "Y" is NOT returned even though it is the same target type.
         var resolver = BuildTestResolver();
         var relations = BuildRelationResolver(
             "EvalSource", "A", "targets",
@@ -299,11 +299,11 @@ public class InMemoryExpressionEvaluatorTests
         await Assert.That(result[0].Label).IsEqualTo("X");
     }
 
+    // Instance-anchored: source "A" relates to both "X" and "Y"; the
+    // post-traversal filter narrows the related targets to "X".
     [Test]
     public async Task Evaluate_TraverseLink_ThenFilter_FiltersTargetItems()
     {
-        // Instance-anchored: source "A" relates to both "X" and "Y"; the
-        // post-traversal filter narrows the related targets to "X".
         var resolver = BuildTestResolver();
         var relations = BuildRelationResolver(
             "EvalSource", "A", "targets",
@@ -341,15 +341,16 @@ public class InMemoryExpressionEvaluatorTests
     // Task 9 tests — InterfaceNarrowExpression
     // -----------------------------------------------------------------------
 
+    // Seed both EvalSource (implements IEvalInterface) and EvalTarget (does not)
+    //
+    // Start from Root("EvalSource"), then narrow to IEvalInterface
     [Test]
     public async Task Evaluate_InterfaceNarrow_FiltersToImplementors()
     {
         var evaluator = new InMemoryExpressionEvaluator(_graph);
-        // Seed both EvalSource (implements IEvalInterface) and EvalTarget (does not)
         var sources = new List<EvalSource> { new() { Name = "S1", Value = 1 } };
         var resolver = BuildTestResolver(sources: sources);
 
-        // Start from Root("EvalSource"), then narrow to IEvalInterface
         var root = new RootExpression(typeof(EvalSource), "EvalSource");
         var narrow = new InterfaceNarrowExpression(root, typeof(IEvalInterface));
 
@@ -359,11 +360,11 @@ public class InMemoryExpressionEvaluatorTests
         await Assert.That(result[0]).IsTypeOf<EvalSource>();
     }
 
+    // EvalTarget does NOT implement IEvalInterface
     [Test]
     public async Task Evaluate_InterfaceNarrow_NoImplementors_ReturnsEmpty()
     {
         var evaluator = new InMemoryExpressionEvaluator(_graph);
-        // EvalTarget does NOT implement IEvalInterface
         var targets = new List<EvalTarget> { new() { Label = "T1" } };
         Func<string, IReadOnlyList<object>> resolver = name => name switch
         {
@@ -379,14 +380,18 @@ public class InMemoryExpressionEvaluatorTests
         await Assert.That(result).HasCount().EqualTo(0);
     }
 
+    // DR-3 (Task 10): instance-anchored traversal HONORS the source filter —
+    // it is anchored to exactly the source instances the upstream query
+    // selected. A filter that eliminates every source instance therefore
+    // yields an EMPTY traversal (the old schema-level behavior, which ignored
+    // the filter and returned all target-type items, was the #114 bug).
+    //
+    // matches nothing
+    //
+    // No source instance survived the filter, so no rows are followed.
     [Test]
     public async Task Evaluate_TraverseLink_WithFilterOnSource_HonorsSourceFilter()
     {
-        // DR-3 (Task 10): instance-anchored traversal HONORS the source filter —
-        // it is anchored to exactly the source instances the upstream query
-        // selected. A filter that eliminates every source instance therefore
-        // yields an EMPTY traversal (the old schema-level behavior, which ignored
-        // the filter and returned all target-type items, was the #114 bug).
         var resolver = BuildTestResolver();
         var relations = BuildRelationResolver(
             "EvalSource", "A", "targets",
@@ -395,13 +400,12 @@ public class InMemoryExpressionEvaluatorTests
         var evaluator = new InMemoryExpressionEvaluator(_graph, relations, idProjector: null);
 
         var root = new RootExpression(typeof(EvalSource), "EvalSource");
-        Expression<Func<EvalSource, bool>> predicate = s => s.Value > 9999; // matches nothing
+        Expression<Func<EvalSource, bool>> predicate = s => s.Value > 9999;
         var filter = new FilterExpression(root, predicate);
         var traverse = new TraverseLinkExpression(filter, "targets", typeof(EvalTarget));
 
         var result = evaluator.Evaluate<EvalTarget>(traverse, resolver);
 
-        // No source instance survived the filter, so no rows are followed.
         await Assert.That(result).HasCount().EqualTo(0);
     }
 
@@ -460,11 +464,11 @@ public class InMemoryExpressionEvaluatorTests
             .WithMessageContaining("SimilarityExpression evaluation is not supported");
     }
 
+    // Use a descriptor name that the resolver doesn't know about — returns empty
     [Test]
     public async Task Evaluate_UnknownDescriptor_ReturnsEmpty()
     {
         var evaluator = new InMemoryExpressionEvaluator(_graph);
-        // Use a descriptor name that the resolver doesn't know about — returns empty
         var root = new RootExpression(typeof(EvalSource), "UnknownType");
         Func<string, IReadOnlyList<object>> resolver = _ => [];
 

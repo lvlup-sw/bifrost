@@ -22,15 +22,18 @@ public class InMemoryPolymorphicRelationTests
     private const string BondPartition = "Bond";
     private const string LinkName = "Holdings";
 
+    // One source ("acc1") relates along "Holdings" to TWO targets in DIFFERENT
+    // descriptor partitions: a Stock row and a Bond row. Each row carries its
+    // own TargetDescriptor — the evaluator must resolve each from its own
+    // partition (no AssociationObjectId, so this is the node-endpoint hop).
+    //
+    // The traversal returns BOTH targets, each resolved from its own partition
+    // — the heterogeneous set is served, not refused.
     [Test]
     public async Task InMemoryRelate_PolymorphicTarget_RoutesToCorrectDescriptorPartition()
     {
         var graph = BuildPolymorphicTargetGraph();
 
-        // One source ("acc1") relates along "Holdings" to TWO targets in DIFFERENT
-        // descriptor partitions: a Stock row and a Bond row. Each row carries its
-        // own TargetDescriptor — the evaluator must resolve each from its own
-        // partition (no AssociationObjectId, so this is the node-endpoint hop).
         RelationResolver relations = (sd, si, ln) =>
             sd == Account && si == "acc1" && ln == LinkName
                 ?
@@ -53,8 +56,6 @@ public class InMemoryPolymorphicRelationTests
         var root = new RootExpression(typeof(AccountNode), Account);
         var traverse = new TraverseLinkExpression(root, LinkName, typeof(object));
 
-        // The traversal returns BOTH targets, each resolved from its own partition
-        // — the heterogeneous set is served, not refused.
         var result = evaluator.Evaluate<object>(traverse, resolver);
 
         await Assert.That(result).HasCount().EqualTo(2);
@@ -70,6 +71,9 @@ public class InMemoryPolymorphicRelationTests
         await Assert.That(bond!.Id).IsEqualTo("b1");
         await Assert.That(bond.Partition).IsEqualTo(BondPartition);
     }
+
+    // Declared target is the polymorphic ISecurity node — resolution
+    // does not collapse the heterogeneous rows onto one partition.
 
     // A graph whose Account.Holdings link targets the polymorphic ISecurity node
     // (not an association, no AssociationObjectId on the rows), with two concrete
@@ -89,8 +93,6 @@ public class InMemoryPolymorphicRelationTests
             IdAccessor = accountId,
             Links =
             [
-                // Declared target is the polymorphic ISecurity node — resolution
-                // does not collapse the heterogeneous rows onto one partition.
                 new LinkDescriptor(LinkName, SecurityInterface, LinkCardinality.OneToMany),
             ],
         };

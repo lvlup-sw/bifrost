@@ -54,13 +54,14 @@ public class WorkflowIdentityTests
         await Assert.That(() => new WorkflowIdentity("   ")).Throws<ArgumentException>();
     }
 
+    // U+00E9 (é) is outside the 0x20..0x7E printable ASCII subset.
+
     /// <summary>
     /// Non-ASCII characters violate the header-safe ASCII subset enforced by DR-8 row 6.
     /// </summary>
     [Test]
     public async Task WorkflowIdentity_NonAsciiValue_ThrowsArgumentException()
     {
-        // U+00E9 (é) is outside the 0x20..0x7E printable ASCII subset.
         await Assert.That(() => new WorkflowIdentity("workflow-é")).Throws<ArgumentException>();
     }
 

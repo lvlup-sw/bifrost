@@ -123,14 +123,14 @@ internal static class ResilienceParser
         return TryGetTimeSpan(expression, out value);
     }
 
+    // Unary minus over a numeric literal (e.g. WithRetry(-1)) — recognized so a negative
+    // (below-one) maxAttempts reaches the IR and trips the RetryMaxAttemptsBelowOne
+    // diagnostic (INV-5). Mirrors the unary-minus handling in TryGetDoubleLiteral. Without
+    // this, the negative literal never parsed and the whole RetryModel silently vanished.
     private static bool TryGetIntLiteral(ExpressionSyntax expression, out int value)
     {
         value = 0;
 
-        // Unary minus over a numeric literal (e.g. WithRetry(-1)) — recognized so a negative
-        // (below-one) maxAttempts reaches the IR and trips the RetryMaxAttemptsBelowOne
-        // diagnostic (INV-5). Mirrors the unary-minus handling in TryGetDoubleLiteral. Without
-        // this, the negative literal never parsed and the whole RetryModel silently vanished.
         if (expression is PrefixUnaryExpressionSyntax unary
             && unary.IsKind(SyntaxKind.UnaryMinusExpression)
             && TryGetIntLiteral(unary.Operand, out var operand))
@@ -150,6 +150,16 @@ internal static class ResilienceParser
         return false;
     }
 
+    // TimeSpan.Zero — a non-invocation member access. Recognized so an explicitly
+    // zero (non-positive) timeout reaches the IR and trips the non-positive-timeout diagnostic.
+    //
+    // Receiver must be the TimeSpan type (e.g. TimeSpan.FromSeconds(...)).
+    //
+    // F3: TimeSpan.From* throws OverflowException on an out-of-range argument (e.g.
+    // FromDays(1e18)) and ArgumentException on NaN. Constructing it directly let that escape
+    // and abort generation. Wrap the construction so an unparseable/out-of-range literal yields
+    // false — the caller then skips the value (no timeout) rather than crashing the generator.
+
     /// <summary>
     /// Parses a syntactic <c>TimeSpan.From*(...)</c> factory call into a concrete
     /// <see cref="TimeSpan"/> for the IR.
@@ -165,8 +175,6 @@ internal static class ResilienceParser
     {
         value = default;
 
-        // TimeSpan.Zero — a non-invocation member access. Recognized so an explicitly
-        // zero (non-positive) timeout reaches the IR and trips the non-positive-timeout diagnostic.
         if (expression is MemberAccessExpressionSyntax zeroAccess
             && zeroAccess.Expression is IdentifierNameSyntax zeroReceiver
             && zeroReceiver.Identifier.ValueText.Equals("TimeSpan", StringComparison.Ordinal)
@@ -182,7 +190,6 @@ internal static class ResilienceParser
             return false;
         }
 
-        // Receiver must be the TimeSpan type (e.g. TimeSpan.FromSeconds(...)).
         if (memberAccess.Expression is not IdentifierNameSyntax receiver
             || !receiver.Identifier.ValueText.Equals("TimeSpan", StringComparison.Ordinal))
         {
@@ -197,10 +204,6 @@ internal static class ResilienceParser
             return false;
         }
 
-        // F3: TimeSpan.From* throws OverflowException on an out-of-range argument (e.g.
-        // FromDays(1e18)) and ArgumentException on NaN. Constructing it directly let that escape
-        // and abort generation. Wrap the construction so an unparseable/out-of-range literal yields
-        // false — the caller then skips the value (no timeout) rather than crashing the generator.
         try
         {
             switch (factory)
@@ -231,12 +234,12 @@ internal static class ResilienceParser
         }
     }
 
+    // Unary minus over a numeric literal (e.g. TimeSpan.FromSeconds(-5)) — recognized so
+    // a negative (non-positive) duration reaches the IR and trips the non-positive-timeout diagnostic.
     private static bool TryGetDoubleLiteral(ExpressionSyntax expression, out double value)
     {
         value = 0;
 
-        // Unary minus over a numeric literal (e.g. TimeSpan.FromSeconds(-5)) — recognized so
-        // a negative (non-positive) duration reaches the IR and trips the non-positive-timeout diagnostic.
         if (expression is PrefixUnaryExpressionSyntax unary
             && unary.IsKind(SyntaxKind.UnaryMinusExpression)
             && TryGetDoubleLiteral(unary.Operand, out var operand))

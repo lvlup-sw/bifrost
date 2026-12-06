@@ -42,13 +42,18 @@ public class LedgerAllocationBenchmarks
     [Params(10, 100, 1000)]
     public int ExistingEntryCount { get; set; }
 
+    // Setup progress ledger
+    //
+    // Setup task ledger
+    //
+    // Create entries for append benchmarks
+
     /// <summary>
     /// Sets up the benchmark with pre-populated ledgers.
     /// </summary>
     [GlobalSetup]
     public void Setup()
     {
-        // Setup progress ledger
         _progressLedger = ProgressLedger.Create("task-ledger-allocation-test");
         for (var i = 0; i < ExistingEntryCount; i++)
         {
@@ -56,7 +61,6 @@ public class LedgerAllocationBenchmarks
             _progressLedger = (ProgressLedger)_progressLedger.WithEntry(entry);
         }
 
-        // Setup task ledger
         var tasks = new List<TaskEntry>();
         for (var i = 0; i < ExistingEntryCount; i++)
         {
@@ -67,7 +71,6 @@ public class LedgerAllocationBenchmarks
             "Allocation benchmark: Test memory usage per append operation",
             tasks);
 
-        // Create entries for append benchmarks
         _progressEntry = CreateProgressEntry(ExistingEntryCount);
         _taskEntry = TaskEntry.Create(
             description: "New task for allocation measurement",

@@ -9,14 +9,15 @@ namespace Strategos.Ontology.Npgsql.Tests;
 
 public class PgVectorServiceCollectionExtensionsTests
 {
+    // NpgsqlDataSource requires a builder to construct — cannot be mocked directly.
+    // Use a dummy connection string; the data source won't actually connect in these tests.
     private static NpgsqlDataSource CreateDataSource()
     {
-        // NpgsqlDataSource requires a builder to construct — cannot be mocked directly.
-        // Use a dummy connection string; the data source won't actually connect in these tests.
         var builder = new NpgsqlDataSourceBuilder("Host=localhost;Database=test_dummy");
         return builder.Build();
     }
 
+    // Register required dependencies
     [Test]
     [UnconditionalSuppressMessage("AOT", "IL2026:RequiresUnreferencedCode", Justification = "Test code.")]
     [UnconditionalSuppressMessage("AOT", "IL3050:RequiresDynamicCode", Justification = "Test code.")]
@@ -24,7 +25,6 @@ public class PgVectorServiceCollectionExtensionsTests
     {
         var services = new ServiceCollection();
 
-        // Register required dependencies
         using var ds = CreateDataSource();
         services.AddSingleton(ds);
         services.AddSingleton(Substitute.For<IEmbeddingProvider>());

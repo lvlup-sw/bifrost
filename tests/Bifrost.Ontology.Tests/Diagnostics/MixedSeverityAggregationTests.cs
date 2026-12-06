@@ -44,13 +44,17 @@ public class MixedSeverityAggregationTests
         }
     }
 
+    // Position (ingested mirror): carries "Symbol" with a mismatched
+    // type/kind ⇒ AONT202 (warning), and is missing "Quantity"
+    // entirely ⇒ AONT201 (error). A separate ingested orphan type
+    // "OrphanOrder" with no hand references ⇒ AONT204 (info).
+    //
+    // Fatal: AONT201 only.
+    //
+    // Non-fatal: AONT202 + AONT204.
     [Test]
     public async Task Build_AONT201PlusAONT202PlusAONT204_ThrowsWithErrorOnlyInDiagnostics_NonFatalCarriesWarningsAndInfo()
     {
-        // Position (ingested mirror): carries "Symbol" with a mismatched
-        // type/kind ⇒ AONT202 (warning), and is missing "Quantity"
-        // entirely ⇒ AONT201 (error). A separate ingested orphan type
-        // "OrphanOrder" with no hand references ⇒ AONT204 (info).
         var positionMirror = new ObjectTypeDescriptor
         {
             Name = "Position",
@@ -113,12 +117,10 @@ public class MixedSeverityAggregationTests
 
         await Assert.That(caught).IsNotNull();
 
-        // Fatal: AONT201 only.
         await Assert.That(caught!.Diagnostics.Any(d => d.Id == "AONT201")).IsTrue();
         await Assert.That(caught.Diagnostics.Any(d => d.Id == "AONT202")).IsFalse();
         await Assert.That(caught.Diagnostics.Any(d => d.Id == "AONT204")).IsFalse();
 
-        // Non-fatal: AONT202 + AONT204.
         await Assert.That(caught.NonFatalDiagnostics.Any(d => d.Id == "AONT202")).IsTrue();
         await Assert.That(caught.NonFatalDiagnostics.Any(d => d.Id == "AONT204")).IsTrue();
         await Assert.That(caught.NonFatalDiagnostics.Any(d => d.Id == "AONT201")).IsFalse();

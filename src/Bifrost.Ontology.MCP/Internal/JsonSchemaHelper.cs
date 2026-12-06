@@ -78,6 +78,11 @@ internal static class JsonSchemaHelper
         return JsonSerializer.SerializeToElement(node);
     }
 
+    // In the lambda assigned to TransformSchemaNode:
+    // Match the Answer branch's citations array by its JSON property name
+    // (NoAnswerRecorded.nearestRecords is a different name, so it is left
+    // alone). minItems: 1 advertises "no free-text uncited answer" (DR-11).
+
     /// <summary>
     /// Returns a JSON Schema for the <see cref="OntologyAnswerUnion"/> (DR-11),
     /// rewriting the root <c>anyOf</c> to <c>oneOf</c> (as <see cref="JsonSchemaForUnion{T}"/>
@@ -94,9 +99,6 @@ internal static class JsonSchemaHelper
         {
             TransformSchemaNode = static (context, node) =>
             {
-                // Match the Answer branch's citations array by its JSON property name
-                // (NoAnswerRecorded.nearestRecords is a different name, so it is left
-                // alone). minItems: 1 advertises "no free-text uncited answer" (DR-11).
                 if (context.PropertyInfo?.Name == "citations"
                     && node is JsonObject arraySchema
                     && arraySchema["type"] is JsonValue typeValue
@@ -120,6 +122,15 @@ internal static class JsonSchemaHelper
         return JsonSerializer.SerializeToElement(node);
     }
 
+    // Replace anyOf with oneOf in-place. The branch sub-schemas already
+    // carry the discriminator constants (e.g. resultKind="filter") that
+    // make a oneOf legal — at runtime exactly one branch matches.
+    //
+    // Positive root-shape assertion: a polymorphic type must yield a top-level
+    // 'oneOf' (after the rewrite). If it doesn't, JsonSchemaExporter's output
+    // shape has changed and our rewrite has silently no-op'd — fail loudly so the
+    // descriptor never ships a malformed schema.
+
     /// <summary>
     /// Rewrites the root <c>anyOf</c> emitted by <see cref="JsonSchemaExporter"/> for a
     /// polymorphic type to <c>oneOf</c> in place, then asserts a top-level <c>oneOf</c>
@@ -130,17 +141,10 @@ internal static class JsonSchemaHelper
     {
         if (node is JsonObject obj && obj["anyOf"] is JsonArray anyOf)
         {
-            // Replace anyOf with oneOf in-place. The branch sub-schemas already
-            // carry the discriminator constants (e.g. resultKind="filter") that
-            // make a oneOf legal — at runtime exactly one branch matches.
             obj.Remove("anyOf");
             obj["oneOf"] = anyOf.DeepClone();
         }
 
-        // Positive root-shape assertion: a polymorphic type must yield a top-level
-        // 'oneOf' (after the rewrite). If it doesn't, JsonSchemaExporter's output
-        // shape has changed and our rewrite has silently no-op'd — fail loudly so the
-        // descriptor never ships a malformed schema.
         if (node is not JsonObject after || after["oneOf"] is null)
         {
             throw new InvalidOperationException(

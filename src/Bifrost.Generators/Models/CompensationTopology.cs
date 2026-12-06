@@ -201,6 +201,10 @@ internal sealed class CompensationTopology
     public static bool UsesDerivedRuntime(WorkflowModel model) =>
         GetProgramKind(model) is CompensationProgramKind.Typed or CompensationProgramKind.Mixed;
 
+    // The same extracted phase may be visible through a containing construct as well
+    // as its more-specific child. Keep the deepest structural occurrence. Equal-depth
+    // duplicates are genuinely ambiguous and remain for fail-closed lookup.
+
     /// <summary>
     /// Builds a topology projection from the existing immutable workflow model.
     /// </summary>
@@ -218,9 +222,6 @@ internal sealed class CompensationTopology
         AddLoopOccurrences(model, candidates, issues);
         AddRootOccurrences(model, candidates, issues);
 
-        // The same extracted phase may be visible through a containing construct as well
-        // as its more-specific child. Keep the deepest structural occurrence. Equal-depth
-        // duplicates are genuinely ambiguous and remain for fail-closed lookup.
         var deepestCandidates = candidates
             .GroupBy(static occurrence => occurrence.PhaseName, StringComparer.Ordinal)
             .SelectMany(group =>

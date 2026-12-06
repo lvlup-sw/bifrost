@@ -28,15 +28,15 @@ namespace Strategos.Agents.Tests.Unit;
 [Property("Category", "Unit")]
 public sealed class DocumentationAndProseGateTests
 {
+    // The "Agent Steps" section's first fenced csharp block is the canonical
+    // trivial example. Find any fenced ```csharp block under that heading
+    // and assert its content (between the fences, exclusive) is ≤15 lines.
     [Test]
     public async Task Readme_TrivialExample_FitsInFifteenLinesIncludingUsings()
     {
         var readmePath = Path.Combine(RepoRoot(), "src", "Bifrost.Agents", "README.md");
         var content = await File.ReadAllTextAsync(readmePath);
 
-        // The "Agent Steps" section's first fenced csharp block is the canonical
-        // trivial example. Find any fenced ```csharp block under that heading
-        // and assert its content (between the fences, exclusive) is ≤15 lines.
         var match = Regex.Match(
             content,
             "###\\s+Agent Steps\\s*\\n.*?```csharp\\s*\\n(?<body>.*?)\\n```",
@@ -49,14 +49,14 @@ public sealed class DocumentationAndProseGateTests
         await Assert.That(lineCount).IsLessThanOrEqualTo(15);
     }
 
+    // Carve out the 2.7.0 section: from "## [2.7.0]" (NOT "## [2.7.0-preview.")
+    // up to (but not including) the next "## [" heading.
     [Test]
     public async Task Changelog_270Section_HasBreakingAgentStepContractEntry()
     {
         var changelogPath = Path.Combine(RepoRoot(), "CHANGELOG.md");
         var content = await File.ReadAllTextAsync(changelogPath);
 
-        // Carve out the 2.7.0 section: from "## [2.7.0]" (NOT "## [2.7.0-preview.")
-        // up to (but not including) the next "## [" heading.
         var sectionMatch = Regex.Match(
             content,
             "^##\\s+\\[2\\.7\\.0\\](?![\\.\\-])(?<body>.*?)(?=^##\\s+\\[)",
@@ -69,23 +69,26 @@ public sealed class DocumentationAndProseGateTests
         await Assert.That(section.Contains("Agent step contract")).IsTrue();
     }
 
+    // The README must demonstrate the generalized .WithToolSource(...) API and
+    // register BOTH an in-process AgentToolSource and an McpToolSource (T-017).
+    //
+    // The pre-rename surface must be gone from the prose.
     [Test]
     public async Task Readme_UsesWithToolSource_NotWithMcpToolSource()
     {
         var readmePath = Path.Combine(RepoRoot(), "src", "Bifrost.Agents", "README.md");
         var content = await File.ReadAllTextAsync(readmePath);
 
-        // The README must demonstrate the generalized .WithToolSource(...) API and
-        // register BOTH an in-process AgentToolSource and an McpToolSource (T-017).
         await Assert.That(content.Contains("WithToolSource", StringComparison.Ordinal)).IsTrue();
         await Assert.That(content.Contains("AgentToolSource", StringComparison.Ordinal)).IsTrue();
         await Assert.That(content.Contains("McpToolSource", StringComparison.Ordinal)).IsTrue();
 
-        // The pre-rename surface must be gone from the prose.
         await Assert.That(content.Contains("WithMcpToolSource", StringComparison.Ordinal)).IsFalse();
         await Assert.That(content.Contains("IMcpToolSource", StringComparison.Ordinal)).IsFalse();
     }
 
+    // Intra-development framing: IToolSource / AgentToolSource / WithToolSource
+    // documented as part of 2.7.0's agent surface (not a migration recipe).
     [Test]
     public async Task Changelog_DocumentsToolSourceIn270()
     {
@@ -100,20 +103,19 @@ public sealed class DocumentationAndProseGateTests
         await Assert.That(sectionMatch.Success).IsTrue();
 
         var section = sectionMatch.Groups["body"].Value;
-        // Intra-development framing: IToolSource / AgentToolSource / WithToolSource
-        // documented as part of 2.7.0's agent surface (not a migration recipe).
         await Assert.That(section.Contains("IToolSource", StringComparison.Ordinal)).IsTrue();
         await Assert.That(section.Contains("AgentToolSource", StringComparison.Ordinal)).IsTrue();
         await Assert.That(section.Contains("WithToolSource", StringComparison.Ordinal)).IsTrue();
     }
 
+    // T-017 grep gate: zero IMcpToolSource / WithMcpToolSource literals in
+    // excluding *.Tests projects (whose negative-assertion tests legitimately
+    // name the deleted symbols).
+
     // PRODUCTION source. Scope: src/Bifrost.Agents/ + src/Bifrost.Agents.Mcp/,
     [Test]
     public async Task ProductionSource_HasNoLegacyMcpToolSourceNames()
     {
-        // T-017 grep gate: zero IMcpToolSource / WithMcpToolSource literals in
-        // excluding *.Tests projects (whose negative-assertion tests legitimately
-        // name the deleted symbols).
         var root = RepoRoot();
         var productionDirs = new[]
         {
@@ -157,14 +159,14 @@ public sealed class DocumentationAndProseGateTests
             .Because("production source must use IToolSource / WithToolSource, not the deleted MCP-only names.");
     }
 
+    // T-018: the streaming section must demonstrate WithStreaming + IStreamingHandler
+    // and the example body must be ≤15 lines.
     [Test]
     public async Task Readme_HasStreamingExample()
     {
         var readmePath = Path.Combine(RepoRoot(), "src", "Bifrost.Agents", "README.md");
         var content = await File.ReadAllTextAsync(readmePath);
 
-        // T-018: the streaming section must demonstrate WithStreaming + IStreamingHandler
-        // and the example body must be ≤15 lines.
         var match = Regex.Match(
             content,
             "###\\s+Streaming Responses\\s*\\n.*?```csharp\\s*\\n(?<body>.*?)\\n```",
@@ -178,13 +180,13 @@ public sealed class DocumentationAndProseGateTests
         await Assert.That(lineCount).IsLessThanOrEqualTo(15);
     }
 
+    // T-019: AGAG007 + AGAG009 enumerated with their exception types; AGAG008 noted reserved.
     [Test]
     public async Task Readme_Diagnostics_EnumeratesAGAG007And009()
     {
         var readmePath = Path.Combine(RepoRoot(), "src", "Bifrost.Agents", "README.md");
         var content = await File.ReadAllTextAsync(readmePath);
 
-        // T-019: AGAG007 + AGAG009 enumerated with their exception types; AGAG008 noted reserved.
         await Assert.That(content.Contains("AGAG007", StringComparison.Ordinal)).IsTrue();
         await Assert.That(content.Contains("AgentToolSourceException", StringComparison.Ordinal)).IsTrue();
         await Assert.That(content.Contains("AGAG009", StringComparison.Ordinal)).IsTrue();
@@ -193,13 +195,14 @@ public sealed class DocumentationAndProseGateTests
         await Assert.That(content.Contains("reserved", StringComparison.OrdinalIgnoreCase)).IsTrue();
     }
 
+    // T-019 grep gate: quoted "AGAG0NN" literals appear ONLY in AgentDiagnostics.cs
+    // mention AGAG codes without quotes are fine. Mirrors check-agag-hygiene.sh but
+    // expressed in-process so it runs on every platform.
+
     // and exception-construction sites under src/Bifrost.Agents/. Comments that
     [Test]
     public async Task AgagLiterals_OnlyInDiagnosticsAndExceptionSites()
     {
-        // T-019 grep gate: quoted "AGAG0NN" literals appear ONLY in AgentDiagnostics.cs
-        // mention AGAG codes without quotes are fine. Mirrors check-agag-hygiene.sh but
-        // expressed in-process so it runs on every platform.
         var targetDir = Path.Combine(RepoRoot(), "src", "Bifrost.Agents");
         var literal = new Regex("\"AGAG[0-9]+\"");
 
@@ -253,10 +256,10 @@ public sealed class DocumentationAndProseGateTests
     // helpers
     // -------------------------------------------------------------------------
 
+    // Walk up from the test binary's location until we find global.json.
+    // Tests run from bin/Debug/netX/, so this terminates within a few hops.
     private static string RepoRoot()
     {
-        // Walk up from the test binary's location until we find global.json.
-        // Tests run from bin/Debug/netX/, so this terminates within a few hops.
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "global.json")))
         {
@@ -272,12 +275,12 @@ public sealed class DocumentationAndProseGateTests
         return dir.FullName;
     }
 
+    // The grep gates require bash; CI is Linux and macOS devs have bash.
+    // Windows-only contributors see a SKIP marker rather than a false GREEN.
     private static async Task RunShellGateAsync(string scriptName)
     {
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
-            // The grep gates require bash; CI is Linux and macOS devs have bash.
-            // Windows-only contributors see a SKIP marker rather than a false GREEN.
             Console.WriteLine($"[SKIP] {scriptName} requires bash; not available on Windows.");
             return;
         }

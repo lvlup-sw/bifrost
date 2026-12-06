@@ -54,6 +54,16 @@ public sealed class LowConfidenceChainTests
         this.host = host;
     }
 
+    // The chain's last step terminates the (default terminating) handler.
+    //
+    // The gated step ran once and diverted to the handler chain.
+    //
+    // Both handler steps ran exactly once...
+    //
+    // ...in order: A before B.
+    //
+    // The primary finish step was skipped (the gate diverted before it).
+
     /// <summary>
     /// Task 4.1: a step gated at confidence 0.85 returns 0.5 and declares a
     /// TWO-step OnLowConfidence chain
@@ -73,17 +83,13 @@ public sealed class LowConfidenceChainTests
 
         var completed = await this.host.RunWorkflowAsync<LowConfidenceChainSaga>(workflowId, startCommand);
 
-        // The chain's last step terminates the (default terminating) handler.
         await Assert.That(completed).IsTrue();
 
-        // The gated step ran once and diverted to the handler chain.
         await Assert.That(this.host.Invocations.CountFor(nameof(ChainClassifyStep))).IsEqualTo(1);
 
-        // Both handler steps ran exactly once...
         await Assert.That(this.host.Invocations.CountFor(nameof(ChainHandlerAStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(ChainHandlerBStep))).IsEqualTo(1);
 
-        // ...in order: A before B.
         var invocations = this.host.Invocations.Invocations.ToList();
         var indexA = invocations.IndexOf(nameof(ChainHandlerAStep));
         var indexB = invocations.IndexOf(nameof(ChainHandlerBStep));
@@ -91,9 +97,18 @@ public sealed class LowConfidenceChainTests
         await Assert.That(indexB).IsGreaterThanOrEqualTo(0);
         await Assert.That(indexA).IsLessThan(indexB);
 
-        // The primary finish step was skipped (the gate diverted before it).
         await Assert.That(this.host.Invocations.CountFor(nameof(ChainFinishStep))).IsEqualTo(0);
     }
+
+    // The main-flow finish step's MarkCompleted() ends the saga.
+    //
+    // The gated step ran once and diverted to the handler.
+    //
+    // The handler ran once...
+    //
+    // ...and the saga REJOINED the main flow: the finish step ran.
+    //
+    // Order: the handler ran before the rejoined main-flow finish step.
 
     /// <summary>
     /// Task 4.2: a step gated at confidence 0.85 returns 0.5 and declares a
@@ -114,19 +129,14 @@ public sealed class LowConfidenceChainTests
 
         var completed = await this.host.RunWorkflowAsync<LowConfidenceRejoinSaga>(workflowId, startCommand);
 
-        // The main-flow finish step's MarkCompleted() ends the saga.
         await Assert.That(completed).IsTrue();
 
-        // The gated step ran once and diverted to the handler.
         await Assert.That(this.host.Invocations.CountFor(nameof(RejoinClassifyStep))).IsEqualTo(1);
 
-        // The handler ran once...
         await Assert.That(this.host.Invocations.CountFor(nameof(RejoinHandlerStep))).IsEqualTo(1);
 
-        // ...and the saga REJOINED the main flow: the finish step ran.
         await Assert.That(this.host.Invocations.CountFor(nameof(RejoinFinishStep))).IsEqualTo(1);
 
-        // Order: the handler ran before the rejoined main-flow finish step.
         var invocations = this.host.Invocations.Invocations.ToList();
         var indexHandler = invocations.IndexOf(nameof(RejoinHandlerStep));
         var indexFinish = invocations.IndexOf(nameof(RejoinFinishStep));
@@ -134,6 +144,14 @@ public sealed class LowConfidenceChainTests
         await Assert.That(indexFinish).IsGreaterThanOrEqualTo(0);
         await Assert.That(indexHandler).IsLessThan(indexFinish);
     }
+
+    // The handler step's MarkCompleted() ends the saga.
+    //
+    // The gated step ran once and diverted to the handler.
+    //
+    // The handler ran once...
+    //
+    // ...and the workflow TERMINATED: the main-flow finish step did NOT run.
 
     /// <summary>
     /// Task 4.2 (back-compat default): a step gated at confidence 0.85 returns 0.5
@@ -153,16 +171,12 @@ public sealed class LowConfidenceChainTests
 
         var completed = await this.host.RunWorkflowAsync<LowConfidenceTerminatingSaga>(workflowId, startCommand);
 
-        // The handler step's MarkCompleted() ends the saga.
         await Assert.That(completed).IsTrue();
 
-        // The gated step ran once and diverted to the handler.
         await Assert.That(this.host.Invocations.CountFor(nameof(TermClassifyStep))).IsEqualTo(1);
 
-        // The handler ran once...
         await Assert.That(this.host.Invocations.CountFor(nameof(TermHandlerStep))).IsEqualTo(1);
 
-        // ...and the workflow TERMINATED: the main-flow finish step did NOT run.
         await Assert.That(this.host.Invocations.CountFor(nameof(TermFinishStep))).IsEqualTo(0);
     }
 }

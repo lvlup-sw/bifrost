@@ -69,6 +69,8 @@ internal static class ActionPredicateContractProjection
         return relations.Values.ToImmutableArray();
     }
 
+    // A negated relation is not a positive authorization requirement.
+    // Non-relation atoms and opaque predicates add no safe flat facade.
     private static IReadOnlyDictionary<string, ActionAuthorizationRequirement> MandatoryRelations(
         ActionPredicate predicate)
     {
@@ -117,8 +119,6 @@ internal static class ActionPredicateContractProjection
                 return intersection;
             }
 
-            // A negated relation is not a positive authorization requirement.
-            // Non-relation atoms and opaque predicates add no safe flat facade.
             default:
                 return ImmutableDictionary<string, ActionAuthorizationRequirement>.Empty;
         }

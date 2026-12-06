@@ -260,6 +260,9 @@ internal static class TopologyClosureInspector
         }
     }
 
+    // Branch path lambdas are wrapped by BranchCase.When/Otherwise before becoming direct
+    // arguments of the owned Branch call. No other factory wrapper is part of the closed
+    // topology grammar.
     private static bool IsOwnedCallbackInvocation(
         FluentDslParseContext context,
         InvocationExpressionSyntax invocation,
@@ -284,9 +287,6 @@ internal static class TopologyClosureInspector
             return IsOwnedCallbackInvocation(context, callbackHost, mainChain, visiting);
         }
 
-        // Branch path lambdas are wrapped by BranchCase.When/Otherwise before becoming direct
-        // arguments of the owned Branch call. No other factory wrapper is part of the closed
-        // topology grammar.
         if (!IsBranchCaseFactory(context, callbackHost)
             || !TryGetDirectExpressionHost(callbackHost, out var branchHost)
             || !TryGetDslOperation(context, branchHost, out var branchOperation)
@@ -298,6 +298,8 @@ internal static class TopologyClosureInspector
         return IsOwnedCallbackInvocation(context, branchHost, mainChain, visiting);
     }
 
+    // The nearest lambda must declare the root. A builder captured from an outer callback and
+    // used inside an unrelated nested lambda is data-dependent execution, not owned topology.
     private static bool TryGetRootParameter(
         FluentDslParseContext context,
         InvocationExpressionSyntax invocation,
@@ -325,8 +327,6 @@ internal static class TopologyClosureInspector
             return false;
         }
 
-        // The nearest lambda must declare the root. A builder captured from an outer callback and
-        // used inside an unrelated nested lambda is data-dependent execution, not owned topology.
         var nearestLambda = identifier.Ancestors().OfType<LambdaExpressionSyntax>().FirstOrDefault();
         if (nearestLambda is null
             || !GetLambdaParameters(nearestLambda).Any(parameterSyntax =>

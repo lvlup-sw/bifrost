@@ -47,12 +47,13 @@ internal sealed class ForkJoinBuilder<TState> : IForkJoinBuilder<TState>
         return CompleteJoin(configuration.ApplyTo(StepDefinition.Create(typeof(TJoinStep))));
     }
 
+    // Complete the fork point with the join step ID
+    //
+    // Register the fork point and join step with the workflow builder
     private IWorkflowBuilder<TState> CompleteJoin(StepDefinition joinStep)
     {
-        // Complete the fork point with the join step ID
         var completedForkPoint = _pendingForkPoint with { JoinStepId = joinStep.StepId };
 
-        // Register the fork point and join step with the workflow builder
         _workflowBuilder.CompleteForkJoin(completedForkPoint, joinStep);
 
         return _workflowBuilder;

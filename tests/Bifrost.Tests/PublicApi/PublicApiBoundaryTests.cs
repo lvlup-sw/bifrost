@@ -22,24 +22,27 @@ public sealed class PublicApiBoundaryTests
     private static string WorkflowPath { get; } = Path.Combine(
         FixturePaths.RepoRoot, ".github", "workflows", "public-api-drift.yml");
 
+    // Stable greppable marker pinning the documented boundary to #106.
+    //
+    // Entrypoint-only parsing rationale (seven signatures, not the graph).
+    //
+    // #167's local analyzer expansion does not silently redefine the
+    // historical downstream parser boundary.
+    //
+    // Continuation interfaces named from each end of the list.
     [Test]
     public async Task PublicApiGate_BoundaryDocumented()
     {
         var text = await File.ReadAllTextAsync(WorkflowPath);
 
-        // Stable greppable marker pinning the documented boundary to #106.
         await Assert.That(text).Contains("Gated surface boundary (#106)");
 
-        // Entrypoint-only parsing rationale (seven signatures, not the graph).
         await Assert.That(text).Contains("seven");
         await Assert.That(text).Contains("not the transitive type graph");
 
-        // #167's local analyzer expansion does not silently redefine the
-        // historical downstream parser boundary.
         await Assert.That(text).Contains("local analyzer allowlist");
         await Assert.That(text).Contains("WorkflowActionReference");
 
-        // Continuation interfaces named from each end of the list.
         await Assert.That(text).Contains("IForkPathBuilder");
         await Assert.That(text).Contains("IContextBuilder");
     }

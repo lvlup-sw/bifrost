@@ -86,10 +86,12 @@ public class EdgeFailureModeMatrixTests
     // Mode 1 — non-existent endpoint
     // -----------------------------------------------------------------------
 
+    // Only the source is stored; the target id resolves to no stored instance.
+    //
+    // Eager validation: no dangling row survives the failed relate.
     [Test]
     public async Task Relate_NonExistentEndpoint_ThrowsTypedError()
     {
-        // Only the source is stored; the target id resolves to no stored instance.
         var provider = SeededProvider("a");
         IObjectSetWriter writer = provider;
 
@@ -97,7 +99,6 @@ public class EdgeFailureModeMatrixTests
                 await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "ghost"))
             .Throws<RelationEndpointNotFoundException>();
 
-        // Eager validation: no dangling row survives the failed relate.
         var rows = provider.GetRelations(NodeDescriptor, "a", LinkName);
         await Assert.That(rows).IsEmpty();
     }
@@ -106,28 +107,30 @@ public class EdgeFailureModeMatrixTests
     // Mode 2 — self-loop
     // -----------------------------------------------------------------------
 
+    // "links_to" defaults to AllowsSelfLoop = false.
+    //
+    // The relate is REFUSED with a typed error — not silently dropped.
+    //
+    // No row exists: the self-loop neither succeeded nor silently vanished.
     [Test]
     public async Task SelfLoop_WhenLinkDisallows_ThrowsTypedError_NeverSilentDrop()
     {
-        // "links_to" defaults to AllowsSelfLoop = false.
         var provider = SeededProvider("a");
         IObjectSetWriter writer = provider;
 
-        // The relate is REFUSED with a typed error — not silently dropped.
         await Assert.That(async () =>
                 await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "a"))
             .Throws<SelfLoopNotAllowedException>();
 
-        // No row exists: the self-loop neither succeeded nor silently vanished.
         var rows = provider.GetRelations(NodeDescriptor, "a", LinkName);
         await Assert.That(rows).IsEmpty();
     }
 
+    // The companion to the disallowed case: when the link permits self-loops,
+    // (x, link, x) is a legitimate row — proving mode 2 is a POLICY, not a ban.
     [Test]
     public async Task SelfLoop_WhenLinkAllows_CreatesRow()
     {
-        // The companion to the disallowed case: when the link permits self-loops,
-        // (x, link, x) is a legitimate row — proving mode 2 is a POLICY, not a ban.
         var provider = SelfLoopAllowedProvider("a");
         IObjectSetWriter writer = provider;
 
@@ -142,12 +145,12 @@ public class EdgeFailureModeMatrixTests
     // Mode 3 — zero relations
     // -----------------------------------------------------------------------
 
+    // Three nodes are stored and "a" -> "b" is related, but we traverse from
+    // "c", which has NO relation rows. The result must be EMPTY — never the
+    // whole MatrixNode partition (the #114 type-level-fetch regression).
     [Test]
     public async Task Traverse_ZeroRelations_ReturnsEmpty_NotAllTargets()
     {
-        // Three nodes are stored and "a" -> "b" is related, but we traverse from
-        // "c", which has NO relation rows. The result must be EMPTY — never the
-        // whole MatrixNode partition (the #114 type-level-fetch regression).
         var provider = SeededProvider("a", "b", "c");
         IObjectSetWriter writer = provider;
         await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "b");
@@ -162,50 +165,61 @@ public class EdgeFailureModeMatrixTests
     // Mode 4 — ambiguous / unresolvable hop target without override
     // -----------------------------------------------------------------------
 
+    // M2 (honest parity): this asserts the IN-MEMORY provider's ACTUAL
+    // behavior, which DIVERGES from the Npgsql provider's for this mode — the
+    // two are NOT identical here, and the matrix no longer claims they are.
+    //
+    // An edge-view link whose target is NOT graph-resolvable (empty
+    // TargetTypeName, no TargetSymbolKey, no override) and whose source carries
+    // a relation row. The evaluator's graph-first hop resolution
+    // (TryResolveAssociationHopDescriptor) REFUSES to bind the hop to an
+    // association partition it cannot name from the graph — it never mis-routes
+    // the edge view to all MatrixEdge items. Crucially, the in-memory path then
+    // DEGRADES to the relation row's OWN stored far-node target
+    // (ResolveTargetEndpoints reads row.TargetDescriptor / row.TargetId) and
+    // does NOT throw: here the row's far endpoint is node "b", so the safe
+    // resolution yields exactly that far node.
+    //
+    // DIVERGENCE (review M2 / #128 follow-up): the Npgsql provider has no
+    // per-row stored target to degrade to (the SQL junction table records only
+    // surrogate target_id, not a TargetDescriptor name), so its
+    // ResolveHopTargetDescriptorName REFUSES the unresolvable hop with a typed
+    // InvalidOperationException instead of degrading. Both are SAFE (neither
+    // mis-routes), but they are not the SAME — see
+    // EdgeFailureModeMatrixNpgsqlTests.Traverse_AmbiguousMultiRegistrationWithoutOverride_ThrowsAtRuntime.
+    //
+    // Request the EDGE VIEW via the legacy CLR-typed hop, with NO descriptor
+    // override — the ambiguous/unresolvable case.
+    //
+    // The edge-view hop was REFUSED (no association partition resolvable from
+    // the graph), so NOT a single MatrixEdge association object came back; the
+    // result is the safe far-node degradation, never the mis-routed edge
+    // partition.
     [Test]
     public async Task Traverse_AmbiguousMultiRegistrationWithoutOverride_DegradesToStoredFarNode_NoThrow()
     {
-        // M2 (honest parity): this asserts the IN-MEMORY provider's ACTUAL
-        // behavior, which DIVERGES from the Npgsql provider's for this mode — the
-        // two are NOT identical here, and the matrix no longer claims they are.
-        //
-        // An edge-view link whose target is NOT graph-resolvable (empty
-        // TargetTypeName, no TargetSymbolKey, no override) and whose source carries
-        // a relation row. The evaluator's graph-first hop resolution
-        // (TryResolveAssociationHopDescriptor) REFUSES to bind the hop to an
-        // association partition it cannot name from the graph — it never mis-routes
-        // the edge view to all MatrixEdge items. Crucially, the in-memory path then
-        // DEGRADES to the relation row's OWN stored far-node target
-        // (ResolveTargetEndpoints reads row.TargetDescriptor / row.TargetId) and
-        // does NOT throw: here the row's far endpoint is node "b", so the safe
-        // resolution yields exactly that far node.
-        //
-        // DIVERGENCE (review M2 / #128 follow-up): the Npgsql provider has no
-        // per-row stored target to degrade to (the SQL junction table records only
-        // surrogate target_id, not a TargetDescriptor name), so its
-        // ResolveHopTargetDescriptorName REFUSES the unresolvable hop with a typed
-        // InvalidOperationException instead of degrading. Both are SAFE (neither
-        // mis-routes), but they are not the SAME — see
-        // EdgeFailureModeMatrixNpgsqlTests.Traverse_AmbiguousMultiRegistrationWithoutOverride_ThrowsAtRuntime.
         var (graph, resolver, items) = AmbiguousEdgeViewGraph();
         var evaluator = new InMemoryExpressionEvaluator(graph, resolver, idProjector: null);
 
         var root = new RootExpression(typeof(MatrixNode), NodeDescriptor);
         var filtered = new FilterExpression(root, (MatrixNode n) => n.Id == "a");
-        // Request the EDGE VIEW via the legacy CLR-typed hop, with NO descriptor
-        // override — the ambiguous/unresolvable case.
         var traverse = new TraverseLinkExpression(filtered, LinkName, typeof(MatrixEdge));
 
         var result = evaluator.Evaluate<object>(traverse, items);
 
-        // The edge-view hop was REFUSED (no association partition resolvable from
-        // the graph), so NOT a single MatrixEdge association object came back; the
-        // result is the safe far-node degradation, never the mis-routed edge
-        // partition.
         await Assert.That(result.Any(o => o is MatrixEdge)).IsFalse();
         await Assert.That(result.OfType<MatrixNode>().Select(n => n.Id)).Contains("b");
     }
 
+    // Node descriptor with an edge-view link whose target names NOTHING the
+    // graph can resolve: empty TargetTypeName, no TargetSymbolKey, no override.
+    //
+    // Two association descriptors backed by the SAME CLR type (MatrixEdge):
+    // the legacy single-registration CLR edge-view fallback is therefore
+    // AMBIGUOUS (matches != 1), so it must NOT pick either partition.
+    //
+    // The relate row names a far NODE endpoint ("b") with no association object
+    // id, so the safe (non-mis-routed) resolution is the far node.
     private static (OntologyGraph Graph, RelationResolver Resolver, Func<string, IReadOnlyList<object>> Items)
         AmbiguousEdgeViewGraph()
     {
@@ -216,8 +230,6 @@ public class EdgeFailureModeMatrixTests
             _ => null,
         };
 
-        // Node descriptor with an edge-view link whose target names NOTHING the
-        // graph can resolve: empty TargetTypeName, no TargetSymbolKey, no override.
         var node = new ObjectTypeDescriptor
         {
             Name = NodeDescriptor,
@@ -231,9 +243,6 @@ public class EdgeFailureModeMatrixTests
             ],
         };
 
-        // Two association descriptors backed by the SAME CLR type (MatrixEdge):
-        // the legacy single-registration CLR edge-view fallback is therefore
-        // AMBIGUOUS (matches != 1), so it must NOT pick either partition.
         var edgeA = AmbiguousAssociation("MatrixEdgeA", id);
         var edgeB = AmbiguousAssociation("MatrixEdgeB", id);
 
@@ -245,8 +254,6 @@ public class EdgeFailureModeMatrixTests
             crossDomainLinks: [],
             workflowChains: []);
 
-        // The relate row names a far NODE endpoint ("b") with no association object
-        // id, so the safe (non-mis-routed) resolution is the far node.
         var rows = new Dictionary<(string, string, string), IReadOnlyList<RelationRow>>(
             new TripleComparer())
         {

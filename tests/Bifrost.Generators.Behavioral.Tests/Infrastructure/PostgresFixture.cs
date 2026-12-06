@@ -74,6 +74,14 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
     private readonly PostgreSqlContainer? container;
     private readonly string? workerConnectionString;
 
+    // Ryuk (the reaper sidecar) is disabled under rootless podman (see
+    // ConfigurePodmanProvider), so cleanup is driven by WithCleanUp(true)
+    // + the explicit DisposeAsync below. WithAutoRemove(true) is NOT used:
+    // under podman the daemon removes the container on stop and then
+    // Testcontainers' own remove-on-dispose races it ("no such container",
+    // HTTP 500) — a noisy teardown error. A cleanly stopped (Exited)
+    // container is the harmless, standard Ryuk-disabled tradeoff.
+
     /// <summary>
     /// Initializes a new instance of the <see cref="PostgresFixture"/> class,
     /// configuring the Docker provider for rootless podman and building (but
@@ -97,13 +105,6 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
 
         ConfigurePodmanProvider();
 
-        // Ryuk (the reaper sidecar) is disabled under rootless podman (see
-        // ConfigurePodmanProvider), so cleanup is driven by WithCleanUp(true)
-        // + the explicit DisposeAsync below. WithAutoRemove(true) is NOT used:
-        // under podman the daemon removes the container on stop and then
-        // Testcontainers' own remove-on-dispose races it ("no such container",
-        // HTTP 500) — a noisy teardown error. A cleanly stopped (Exited)
-        // container is the harmless, standard Ryuk-disabled tradeoff.
         this.container = BuildWithRuntimeDiagnostics(() =>
             new PostgreSqlBuilder("postgres:16-alpine")
                 .WithCleanUp(true)
@@ -116,6 +117,9 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
     /// </summary>
     public string ConnectionString =>
         this.container is null ? this.workerConnectionString! : this.container.GetConnectionString();
+
+    // Protected CI has already provisioned an isolated PostgreSQL service.
+    // Missing or unreachable fixture inputs fail before any assertions run.
 
     /// <summary>
     /// Starts the single shared PostgreSQL container.
@@ -136,8 +140,6 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
             return;
         }
 
-        // Protected CI has already provisioned an isolated PostgreSQL service.
-        // Missing or unreachable fixture inputs fail before any assertions run.
         await using var connection = new Npgsql.NpgsqlConnection(this.ConnectionString);
         await connection.OpenAsync();
     }
@@ -197,6 +199,13 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
             DefaultPodmanSocketPath,
             File.Exists);
 
+    // A configured DOCKER_HOST is not the same as a reachable one — an explicit override
+    // pointing at a socket that is not there is the most confusing case of all, because
+    // the variable being set makes the environment LOOK configured. Probing the disk is
+    // not a handshake: an endpoint that is not on disk certainly cannot serve, while one
+    // that is may still fail for its own reasons, and a non-unix endpoint cannot be probed
+    // at all. The message says which of the three it is rather than guessing.
+
     /// <summary>
     /// Builds the container-runtime diagnostic from an explicitly supplied environment, so
     /// the message can be asserted without a container runtime being present either way.
@@ -221,12 +230,6 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
             ? (bool?)null
             : socketExists(dockerHostSocketPath);
 
-        // A configured DOCKER_HOST is not the same as a reachable one — an explicit override
-        // pointing at a socket that is not there is the most confusing case of all, because
-        // the variable being set makes the environment LOOK configured. Probing the disk is
-        // not a handshake: an endpoint that is not on disk certainly cannot serve, while one
-        // that is may still fail for its own reasons, and a non-unix endpoint cannot be probed
-        // at all. The message says which of the three it is rather than guessing.
         var endpointReachable = dockerHostSocketPresent
             ?? (!string.IsNullOrEmpty(dockerHost) || podmanSocketPresent);
 
@@ -281,6 +284,9 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
         return string.Join(Environment.NewLine, lines);
     }
 
+    // Deliberately NOT collapsed to null when empty: File.Exists("") is false (documented
+    // for zero-length paths), so `unix://` correctly probes as a missing socket.
+
     /// <summary>
     /// Extracts the on-disk socket path from a <c>unix://</c> <c>DOCKER_HOST</c> URI.
     /// </summary>
@@ -304,8 +310,6 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
             return null;
         }
 
-        // Deliberately NOT collapsed to null when empty: File.Exists("") is false (documented
-        // for zero-length paths), so `unix://` correctly probes as a missing socket.
         return dockerHost[UnixScheme.Length..];
     }
 
@@ -314,6 +318,18 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
     /// </summary>
     /// <returns>A value task that completes when the container is disposed.</returns>
     public ValueTask DisposeAsync() => this.container is null ? ValueTask.CompletedTask : this.container.DisposeAsync();
+
+    // Guard (a): an explicit override or a CI runner's Docker config wins.
+    //
+    // Guard (c): the rootless /run/user/<uid>/podman socket layout is
+    // Linux-specific. (b): only redirect if that socket actually exists, so
+    // a Docker-only Linux runner using default discovery is untouched.
+    //
+    // Ryuk (the Testcontainers resource reaper) commonly fails to start
+    // under rootless podman; disable it so the run is not blocked. Only
+    // applied alongside the podman redirect (and only when not already set),
+    // so a Docker host keeps its default Ryuk behavior. The container's own
+    // WithCleanUp(true) still removes the container on dispose.
 
     /// <summary>
     /// Points Testcontainers at the rootless podman socket and disables Ryuk —
@@ -324,15 +340,11 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
     /// </summary>
     private static void ConfigurePodmanProvider()
     {
-        // Guard (a): an explicit override or a CI runner's Docker config wins.
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOCKER_HOST")))
         {
             return;
         }
 
-        // Guard (c): the rootless /run/user/<uid>/podman socket layout is
-        // Linux-specific. (b): only redirect if that socket actually exists, so
-        // a Docker-only Linux runner using default discovery is untouched.
         if (!OperatingSystem.IsLinux() || !File.Exists(DefaultPodmanSocketPath))
         {
             return;
@@ -340,11 +352,6 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
 
         Environment.SetEnvironmentVariable("DOCKER_HOST", DefaultPodmanSocketUri);
 
-        // Ryuk (the Testcontainers resource reaper) commonly fails to start
-        // under rootless podman; disable it so the run is not blocked. Only
-        // applied alongside the podman redirect (and only when not already set),
-        // so a Docker host keeps its default Ryuk behavior. The container's own
-        // WithCleanUp(true) still removes the container on dispose.
         SetIfAbsent("TESTCONTAINERS_RYUK_DISABLED", "true");
     }
 

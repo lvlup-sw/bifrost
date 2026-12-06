@@ -109,10 +109,14 @@ public class DualProvider : IObjectSetProvider, IObjectSetWriter
 
 public class EmbeddingProviderRegistrationTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task UseEmbeddingProvider_RegistersSingleton()
     {
-        // Arrange
         var services = new ServiceCollection();
 
         services.AddOntology(options =>
@@ -123,20 +127,22 @@ public class EmbeddingProviderRegistrationTests
 
         var provider = services.BuildServiceProvider();
 
-        // Act
         var first = provider.GetService<IEmbeddingProvider>();
         var second = provider.GetService<IEmbeddingProvider>();
 
-        // Assert
         await Assert.That(first).IsNotNull();
         await Assert.That(first).IsTypeOf<StubEmbeddingProviderForDI>();
         await Assert.That(first).IsSameReferenceAs(second);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task UseObjectSetWriter_RegistersSingleton()
     {
-        // Arrange
         var services = new ServiceCollection();
 
         services.AddOntology(options =>
@@ -147,20 +153,24 @@ public class EmbeddingProviderRegistrationTests
 
         var provider = services.BuildServiceProvider();
 
-        // Act
         var first = provider.GetService<IObjectSetWriter>();
         var second = provider.GetService<IObjectSetWriter>();
 
-        // Assert
         await Assert.That(first).IsNotNull();
         await Assert.That(first).IsTypeOf<StubObjectSetWriterForDI>();
         await Assert.That(first).IsSameReferenceAs(second);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Verify they resolve to the same instance
     [Test]
     public async Task UseObjectSetProvider_WhenAlsoWriter_RegistersBothInterfaces()
     {
-        // Arrange
         var services = new ServiceCollection();
 
         services.AddOntology(options =>
@@ -171,16 +181,13 @@ public class EmbeddingProviderRegistrationTests
 
         var provider = services.BuildServiceProvider();
 
-        // Act
         var objectSetProvider = provider.GetService<IObjectSetProvider>();
         var writer = provider.GetService<IObjectSetWriter>();
 
-        // Assert
         await Assert.That(objectSetProvider).IsNotNull();
         await Assert.That(objectSetProvider).IsTypeOf<DualProvider>();
         await Assert.That(writer).IsNotNull();
         await Assert.That(writer).IsTypeOf<DualProvider>();
-        // Verify they resolve to the same instance
         await Assert.That(writer).IsSameReferenceAs(objectSetProvider);
     }
 }

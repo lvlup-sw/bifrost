@@ -21,20 +21,26 @@ public class SagaStartMethodEmitterTests
     // A. Guard Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Emit throws for null StringBuilder.
     /// </summary>
     [Test]
     public async Task Emit_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var model = CreateMinimalModel();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(null!, model))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Emit throws for null model.
@@ -42,11 +48,9 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(sb, null!))
             .Throws<ArgumentNullException>();
     }
@@ -55,24 +59,33 @@ public class SagaStartMethodEmitterTests
     // B. Method Signature Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates static Start method.
     /// </summary>
     [Test]
     public async Task Emit_ValidModel_GeneratesStaticStartMethod()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public static (");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit generates correct return type with saga and command.
@@ -80,18 +93,21 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_ValidModel_GeneratesCorrectReturnType()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("TestWorkflowSaga Saga, StartValidateStepCommand Command");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit generates Start method name.
@@ -99,18 +115,21 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_ValidModel_GeneratesStartMethodName()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains(") Start(");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit generates correct command parameter.
@@ -118,16 +137,13 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_ValidModel_GeneratesCommandParameter()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("StartTestWorkflowCommand command");
     }
 
@@ -135,22 +151,25 @@ public class SagaStartMethodEmitterTests
     // C. Guard Clause Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates guard clause for command parameter.
     /// </summary>
     [Test]
     public async Task Emit_ValidModel_GeneratesGuardClause()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("ArgumentNullException.ThrowIfNull(command, nameof(command))");
     }
 
@@ -158,24 +177,33 @@ public class SagaStartMethodEmitterTests
     // D. Saga Initialization Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates saga instantiation.
     /// </summary>
     [Test]
     public async Task Emit_ValidModel_GeneratesSagaInstantiation()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("var saga = new TestWorkflowSaga");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit sets WorkflowId from command.
@@ -183,18 +211,21 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_ValidModel_SetsWorkflowIdFromCommand()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("WorkflowId = command.WorkflowId");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit sets Phase to NotStarted.
@@ -202,18 +233,21 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_ValidModel_SetsPhaseToNotStarted()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("Phase = TestWorkflowPhase.NotStarted");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit sets StartedAt to UtcNow.
@@ -221,16 +255,13 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_ValidModel_SetsStartedAtToUtcNow()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("StartedAt = DateTimeOffset.UtcNow");
     }
 
@@ -238,24 +269,33 @@ public class SagaStartMethodEmitterTests
     // E. State Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit initializes State when StateTypeName is specified.
     /// </summary>
     [Test]
     public async Task Emit_WithStateType_InitializesState()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel(stateTypeName: "OrderState");
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("State = command.InitialState");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit does NOT initialize State when no StateTypeName.
@@ -263,16 +303,13 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_WithoutStateType_DoesNotInitializeState()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel(stateTypeName: null);
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).DoesNotContain("State = command.InitialState");
     }
 
@@ -280,24 +317,33 @@ public class SagaStartMethodEmitterTests
     // F. First Step Command Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates first step command.
     /// </summary>
     [Test]
     public async Task Emit_ValidModel_GeneratesFirstStepCommand()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("var stepCommand = saga.RecordStepStart(new StartValidateStepCommand(command.WorkflowId))");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit generates return statement.
@@ -305,16 +351,13 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_ValidModel_GeneratesReturnStatement()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("return (saga, stepCommand);");
     }
 
@@ -322,25 +365,34 @@ public class SagaStartMethodEmitterTests
     // G. XML Documentation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates XML documentation.
     /// </summary>
     [Test]
     public async Task Emit_ValidModel_GeneratesXmlDocumentation()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("/// <summary>");
         await Assert.That(result).Contains("/// </summary>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit generates param documentation.
@@ -348,18 +400,21 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_ValidModel_GeneratesParamDocumentation()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("/// <param name=\"command\">");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit generates returns documentation.
@@ -367,16 +422,13 @@ public class SagaStartMethodEmitterTests
     [Test]
     public async Task Emit_ValidModel_GeneratesReturnsDocumentation()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("/// <returns>");
     }
 
@@ -384,16 +436,18 @@ public class SagaStartMethodEmitterTests
     // H. Interface Implementation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that SagaStartMethodEmitter implements ISagaComponentEmitter.
     /// </summary>
     [Test]
     public async Task Class_ImplementsISagaComponentEmitter()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
 
-        // Assert
         ISagaComponentEmitter componentEmitter = emitter;
         await Assert.That(componentEmitter).IsNotNull();
     }

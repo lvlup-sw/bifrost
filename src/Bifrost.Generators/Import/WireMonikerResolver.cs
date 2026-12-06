@@ -117,6 +117,10 @@ internal static class WireMonikerResolver
         return WireMonikerResolution.Resolved(candidates[0]);
     }
 
+    // A moniker names a concrete step implementation, not an interface that extends the
+    // contract. The IWorkflowStep interface itself never lists itself in AllInterfaces, so
+    // it is excluded regardless.
+
     /// <summary>
     /// Enumerates every accessible <c>IWorkflowStep&lt;TState&gt;</c> implementation in the
     /// compilation symbol table whose simple name equals <paramref name="moniker"/>.
@@ -135,9 +139,6 @@ internal static class WireMonikerResolver
                 continue;
             }
 
-            // A moniker names a concrete step implementation, not an interface that extends the
-            // contract. The IWorkflowStep interface itself never lists itself in AllInterfaces, so
-            // it is excluded regardless.
             if (type.TypeKind == TypeKind.Interface)
             {
                 continue;

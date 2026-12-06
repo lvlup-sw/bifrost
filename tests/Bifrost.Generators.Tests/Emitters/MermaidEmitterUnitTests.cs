@@ -22,22 +22,31 @@ public class MermaidEmitterUnitTests
     // A. Basic Emission Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the emitter returns valid, non-empty source code.
     /// </summary>
     [Test]
     public async Task Emit_WithValidModel_ReturnsNonEmptyString()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).IsNotNull();
         await Assert.That(source.Length).IsGreaterThan(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the emitter includes the Mermaid state diagram header.
@@ -45,15 +54,18 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_IncludesMermaidHeader()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("stateDiagram-v2");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the emitter includes the workflow name as a comment.
@@ -61,13 +73,10 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_IncludesWorkflowNameComment()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("%% Workflow: process-order");
     }
 
@@ -75,21 +84,30 @@ public class MermaidEmitterUnitTests
     // B. Standard States Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the diagram includes the start transition to first step.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_IncludesNotStartedTransition()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("[*] --> ValidateOrder");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the diagram includes the completion transition.
@@ -97,15 +115,18 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_LinearWorkflow_IncludesCompletedTransition()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("SendConfirmation --> [*]");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the diagram includes the Failed state.
@@ -113,13 +134,10 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_LinearWorkflow_IncludesFailedState()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("state Failed");
     }
 
@@ -127,22 +145,31 @@ public class MermaidEmitterUnitTests
     // C. Linear Step Transition Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the diagram includes sequential transitions between steps.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_IncludesSequentialTransitions()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ValidateOrder --> ProcessPayment");
         await Assert.That(source).Contains("ProcessPayment --> SendConfirmation");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that each step has a transition to Failed.
@@ -150,13 +177,10 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_LinearWorkflow_StepsTransitionToFailed()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ValidateOrder --> Failed");
         await Assert.That(source).Contains("ProcessPayment --> Failed");
         await Assert.That(source).Contains("SendConfirmation --> Failed");
@@ -166,21 +190,30 @@ public class MermaidEmitterUnitTests
     // D. Validation Failure Transition Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ValidationFailed state is included when workflow has validation.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithValidation_IncludesValidationFailedState()
     {
-        // Arrange
         var model = CreateModelWithValidation();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("state ValidationFailed");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that steps with validation have a transition to ValidationFailed.
@@ -188,15 +221,18 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithValidation_ShowsValidationTransitions()
     {
-        // Arrange
         var model = CreateModelWithValidation();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ProcessPayment --> ValidationFailed : guard failed");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ValidationFailed state is NOT included when workflow has no validation.
@@ -204,13 +240,10 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithoutValidation_OmitsValidationFailedState()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).DoesNotContain("ValidationFailed");
     }
 
@@ -218,21 +251,30 @@ public class MermaidEmitterUnitTests
     // E. Loop Diagram Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that a loop includes a note with the loop name and max iterations.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithLoop_IncludesLoopNote()
     {
-        // Arrange
         var model = CreateModelWithLoop();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("note right of Refinement_Critique : Loop: Refinement (max 5)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that a loop includes the back-transition for continuation.
@@ -240,15 +282,18 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithLoop_ShowsLoopBackTransition()
     {
-        // Arrange
         var model = CreateModelWithLoop();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Refinement_Refine --> Refinement_Critique : continue");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that a loop includes the exit transition.
@@ -256,13 +301,10 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithLoop_ShowsExitTransition()
     {
-        // Arrange
         var model = CreateModelWithLoop();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Refinement_Refine --> Publish : exit");
     }
 
@@ -270,21 +312,30 @@ public class MermaidEmitterUnitTests
     // F. Branch Diagram Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that a branch includes a choice state.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithBranch_IncludesBranchChoice()
     {
-        // Arrange
         var model = CreateModelWithBranch();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("state BranchByStatus <<choice>>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - each arm enters its case's FIRST step, labelled with the case's path prefix
 
     /// <summary>
     /// Verifies that a branch includes case transitions with labels.
@@ -292,16 +343,21 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithBranch_ShowsBranchCaseTransitions()
     {
-        // Arrange
         var model = CreateModelWithBranch();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert - each arm enters its case's FIRST step, labelled with the case's path prefix
         await Assert.That(source).Contains("BranchByStatus --> ScoreClaim : Status_ClaimStatus_Auto");
         await Assert.That(source).Contains("BranchByStatus --> AssignAdjuster : Status_ClaimStatus_Manual");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - the interior of each case
+    //
+    // Assert - no edge from one case into the next
 
     /// <summary>
     /// Verifies that a multi-step case chains within itself and does not spill into the sibling
@@ -310,19 +366,21 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithBranch_ChainsWithinCaseNotAcrossCases()
     {
-        // Arrange
         var model = CreateModelWithBranch();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert - the interior of each case
         await Assert.That(source).Contains("ScoreClaim --> SettleClaim");
         await Assert.That(source).Contains("AssignAdjuster --> ReviewClaim");
 
-        // Assert - no edge from one case into the next
         await Assert.That(source).DoesNotContain("SettleClaim --> AssignAdjuster");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - each case rejoins from its own LAST step
 
     /// <summary>
     /// Verifies that non-terminal branches have rejoin transitions.
@@ -330,16 +388,19 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithBranch_ShowsRejoinTransition()
     {
-        // Arrange
         var model = CreateModelWithBranch();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert - each case rejoins from its own LAST step
         await Assert.That(source).Contains("SettleClaim --> CompleteClaim");
         await Assert.That(source).Contains("ReviewClaim --> CompleteClaim");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that terminal branches have completion transitions.
@@ -347,13 +408,10 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithTerminalBranch_ShowsTerminalPaths()
     {
-        // Arrange
         var model = CreateModelWithTerminalBranch();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ArchiveRecord --> [*]");
         await Assert.That(source).DoesNotContain("ArchiveRecord --> FinalizeRecord");
     }
@@ -362,6 +420,14 @@ public class MermaidEmitterUnitTests
     // F2. Fork Diagram Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - fan out
+    //
+    // Assert - fan in
+
     /// <summary>
     /// Verifies that a fork renders as a fork state fanning out to every path and a join state
     /// the paths converge on, rather than as a sequence of steps.
@@ -369,24 +435,26 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithFork_RendersPathsInParallel()
     {
-        // Arrange
         var model = CreateModelWithFork();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert - fan out
         await Assert.That(source).Contains("ValidateOrder --> Fork_ParallelOrder_Fork0");
         await Assert.That(source).Contains("state Fork_ParallelOrder_Fork0 <<fork>>");
         await Assert.That(source).Contains("Fork_ParallelOrder_Fork0 --> ProcessPayment");
         await Assert.That(source).Contains("Fork_ParallelOrder_Fork0 --> ReserveInventory");
 
-        // Assert - fan in
         await Assert.That(source).Contains("state Join_ParallelOrder_Fork0 <<join>>");
         await Assert.That(source).Contains("ProcessPayment --> Join_ParallelOrder_Fork0");
         await Assert.That(source).Contains("ReserveInventory --> Join_ParallelOrder_Fork0");
         await Assert.That(source).Contains("Join_ParallelOrder_Fork0 --> SynthesizeResults");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that fork paths are not drawn as a chain: no path runs into the next one, and the
@@ -395,13 +463,10 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithFork_DoesNotChainSiblingPaths()
     {
-        // Arrange
         var model = CreateModelWithFork();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).DoesNotContain("ProcessPayment --> ReserveInventory");
         await Assert.That(source).DoesNotContain("ValidateOrder --> ProcessPayment");
         await Assert.That(source).DoesNotContain("ReserveInventory --> SynthesizeResults");
@@ -411,6 +476,12 @@ public class MermaidEmitterUnitTests
     // F3. Colliding Loop Boundary Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - both loops are described, neither is dropped
+
     /// <summary>
     /// Verifies that a nested loop shape whose outer and inner bodies begin and end on the same
     /// step emits a diagram rather than failing the generator on a duplicate lookup key.
@@ -418,18 +489,23 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_NestedLoopsSharingBodyBoundaries_EmitsDiagram()
     {
-        // Arrange
         var model = CreateModelWithCollidingNestedLoops();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert - both loops are described, neither is dropped
         await Assert.That(source).Contains("note right of Outer_Inner_InspectStep : Loop: Outer (max 5)");
         await Assert.That(source).Contains("note right of Outer_Inner_InspectStep : Loop: Inner (max 3)");
         await Assert.That(source).Contains("Outer_Inner_InspectStep --> Outer_Inner_InspectStep : continue");
         await Assert.That(source).Contains("Outer_Inner_InspectStep --> PublishStep : exit");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - each loop continues back to its own first body step
+    //
+    // Assert - each loop exits to its own continuation step
 
     /// <summary>
     /// Verifies that two sibling loops ending on the same body step both contribute their own
@@ -438,17 +514,13 @@ public class MermaidEmitterUnitTests
     [Test]
     public async Task Emit_SiblingLoopsSharingLastBodyStep_EmitsBothLoops()
     {
-        // Arrange
         var model = CreateModelWithSiblingLoopsSharingLastBodyStep();
 
-        // Act
         var source = MermaidEmitter.Emit(model);
 
-        // Assert - each loop continues back to its own first body step
         await Assert.That(source).Contains("Shared_ReviewStep --> Draft_ComposeStep : continue");
         await Assert.That(source).Contains("Shared_ReviewStep --> Polish_TightenStep : continue");
 
-        // Assert - each loop exits to its own continuation step
         await Assert.That(source).Contains("Shared_ReviewStep --> PublishStep : exit");
         await Assert.That(source).Contains("Shared_ReviewStep --> ArchiveStep : exit");
     }
@@ -457,13 +529,14 @@ public class MermaidEmitterUnitTests
     // G. Guard Clause Tests
     // =============================================================================
 
+    // Arrange & Act & Assert
+
     /// <summary>
     /// Verifies that null model throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Emit_WithNullModel_ThrowsArgumentNullException()
     {
-        // Arrange & Act & Assert
         await Assert.That(() => MermaidEmitter.Emit(null!))
             .Throws<ArgumentNullException>();
     }

@@ -4,22 +4,23 @@ namespace Strategos.Ontology.Tests.Descriptors;
 
 public class LinkDescriptorTests
 {
+    // Assert
     [Test]
     public async Task LinkCardinality_HasExpectedValues()
     {
-        // Assert
         await Assert.That(Enum.IsDefined(LinkCardinality.OneToOne)).IsTrue();
         await Assert.That(Enum.IsDefined(LinkCardinality.OneToMany)).IsTrue();
         await Assert.That(Enum.IsDefined(LinkCardinality.ManyToMany)).IsTrue();
     }
 
+    // Arrange & Act
+    //
+    // Assert
     [Test]
     public async Task LinkDescriptor_Create_HasNameCardinalityAndTargetType()
     {
-        // Arrange & Act
         var descriptor = new LinkDescriptor("Orders", "TradeOrder", LinkCardinality.OneToMany);
 
-        // Assert
         await Assert.That(descriptor.Name).IsEqualTo("Orders");
         await Assert.That(descriptor.TargetTypeName).IsEqualTo("TradeOrder");
         await Assert.That(descriptor.Cardinality).IsEqualTo(LinkCardinality.OneToMany);
@@ -29,26 +30,28 @@ public class LinkDescriptorTests
     // closes #114): LinkDescriptor.EdgeProperties no longer exists. Edge
     // attributes now live on a reified Association<T>.
 
+    // Arrange & Act
+    //
+    // Assert
     [Test]
     public async Task LinkDescriptor_Description_DefaultsToNull()
     {
-        // Arrange & Act
         var descriptor = new LinkDescriptor("Orders", "TradeOrder", LinkCardinality.OneToMany);
 
-        // Assert
         await Assert.That(descriptor.Description).IsNull();
     }
 
+    // Arrange & Act
+    //
+    // Assert
     [Test]
     public async Task LinkDescriptor_WithDescription_StoresValue()
     {
-        // Arrange & Act
         var descriptor = new LinkDescriptor("Orders", "TradeOrder", LinkCardinality.OneToMany)
         {
             Description = "Orders placed against this position",
         };
 
-        // Assert
         await Assert.That(descriptor.Description).IsEqualTo("Orders placed against this position");
     }
 }

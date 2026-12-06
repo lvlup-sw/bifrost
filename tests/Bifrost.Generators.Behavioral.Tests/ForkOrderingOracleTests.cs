@@ -63,6 +63,8 @@ public sealed class ForkOrderingOracleTests
             .Because("pre-fork → both paths → join → terminal is the contract the fork must satisfy.");
     }
 
+    // Exactly the assertions the twin's count-only oracle made — all of them still hold.
+
     /// <summary>
     /// The terminal-before-join sequence passes every count assertion the twin makes, and is
     /// rejected only once ordering is considered.
@@ -85,7 +87,6 @@ public sealed class ForkOrderingOracleTests
             nameof(RtForkTwinEnd),
             nameof(RtForkTwinJoin));
 
-        // Exactly the assertions the twin's count-only oracle made — all of them still hold.
         await Assert.That(log.CountFor(nameof(RtForkTwinStart))).IsEqualTo(1);
         await Assert.That(log.CountFor(nameof(RtForkTwinLeft))).IsEqualTo(1);
         await Assert.That(log.CountFor(nameof(RtForkTwinRight))).IsEqualTo(1);

@@ -18,6 +18,14 @@ namespace Strategos.Generators.Helpers;
 /// </summary>
 internal static class BranchExtractor
 {
+    // Find all Branch() method calls
+    // Sort by source position to ensure branches are in workflow order
+    // This is critical for identifying consecutive branches (those immediately following other branches)
+    //
+    // Sort by End position for correct chain order (inner invocations have smaller End)
+    //
+    // Link consecutive branches and return only head branches
+
     /// <summary>
     /// Extracts branch models from the workflow DSL for saga handler generation.
     /// </summary>
@@ -28,12 +36,9 @@ internal static class BranchExtractor
     {
         ThrowHelper.ThrowIfNull(context, nameof(context));
 
-        // Find all Branch() method calls
-        // Sort by source position to ensure branches are in workflow order
-        // This is critical for identifying consecutive branches (those immediately following other branches)
         var branchInvocations = context.AllInvocations
             .Where(inv => SyntaxHelper.IsMethodCall(inv, "Branch"))
-            .OrderBy(inv => inv.Span.End) // Sort by End position for correct chain order (inner invocations have smaller End)
+            .OrderBy(inv => inv.Span.End)
             .ToList();
 
         if (branchInvocations.Count == 0)
@@ -55,9 +60,14 @@ internal static class BranchExtractor
             }
         }
 
-        // Link consecutive branches and return only head branches
         return LinkConsecutiveBranches(branches);
     }
+
+    // If this is a consecutive branch (empty PreviousStepName), just add it as-is
+    //
+    // This is a head branch - collect and link consecutive branches that follow it
+    //
+    // Add all the consecutive branches as-is (for step handler generation)
 
     /// <summary>
     /// Links consecutive branches together while preserving all branches in the output list.
@@ -98,7 +108,6 @@ internal static class BranchExtractor
         {
             var current = branches[i];
 
-            // If this is a consecutive branch (empty PreviousStepName), just add it as-is
             if (string.IsNullOrEmpty(current.PreviousStepName))
             {
                 result.Add(current);
@@ -106,11 +115,9 @@ internal static class BranchExtractor
                 continue;
             }
 
-            // This is a head branch - collect and link consecutive branches that follow it
             var (linkedHead, consecutiveBranches, nextIndex) = CollectAndLinkConsecutiveGroup(branches, i);
             result.Add(linkedHead);
 
-            // Add all the consecutive branches as-is (for step handler generation)
             result.AddRange(consecutiveBranches);
 
             i = nextIndex;
@@ -146,6 +153,13 @@ internal static class BranchExtractor
         return (linkedHead, consecutiveBranches, j);
     }
 
+    // Build the chain from the end backwards
+    // e.g., if we have [Branch1, Branch2, Branch3], we build:
+    // Branch2.NextConsecutiveBranch = Branch3
+    // Branch1.NextConsecutiveBranch = Branch2
+    //
+    // Link head to the chain
+
     /// <summary>
     /// Builds a linked chain of consecutive branches starting from the head branch.
     /// </summary>
@@ -159,20 +173,28 @@ internal static class BranchExtractor
             return headBranch;
         }
 
-        // Build the chain from the end backwards
-        // e.g., if we have [Branch1, Branch2, Branch3], we build:
-        // Branch2.NextConsecutiveBranch = Branch3
-        // Branch1.NextConsecutiveBranch = Branch2
         var linkedTail = consecutiveBranches[consecutiveBranches.Count - 1];
         for (var k = consecutiveBranches.Count - 2; k >= 0; k--)
         {
             linkedTail = consecutiveBranches[k] with { NextConsecutiveBranch = linkedTail };
         }
 
-        // Link head to the chain
         return headBranch with { NextConsecutiveBranch = linkedTail };
     }
 
+    // Skip branches that immediately follow a RepeatUntil loop
+    // These are handled by the loop exit handler via BranchOnExitId
+    //
+    // First argument: discriminator (lambda or method reference)
+    //
+    // Find previous step (the receiver of the Branch call)
+    //
+    // Find rejoin step (step after this branch in the chain)
+    //
+    // Determine the loop prefix for this branch (if inside a loop)
+    // Branch case steps need the same prefix as the branch's previous/rejoin steps
+    //
+    // Parse branch cases from remaining arguments
     private static bool TryParseBranch(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -189,31 +211,23 @@ internal static class BranchExtractor
             return false;
         }
 
-        // Skip branches that immediately follow a RepeatUntil loop
-        // These are handled by the loop exit handler via BranchOnExitId
         if (IsBranchAfterLoop(invocation))
         {
             return false;
         }
 
-        // First argument: discriminator (lambda or method reference)
         var discriminatorArg = arguments[0];
         if (!TryExtractDiscriminatorInfo(discriminatorArg, semanticModel, out var propertyPath, out var typeName, out var isEnum, out var isMethod))
         {
             return false;
         }
 
-        // Find previous step (the receiver of the Branch call)
         var previousStepName = FindPreviousStepName(invocation, semanticModel);
 
-        // Find rejoin step (step after this branch in the chain)
         var rejoinStepName = FindRejoinStepName(invocation, semanticModel);
 
-        // Determine the loop prefix for this branch (if inside a loop)
-        // Branch case steps need the same prefix as the branch's previous/rejoin steps
         var loopPrefix = DetermineLoopPrefix(invocation);
 
-        // Parse branch cases from remaining arguments
         var cases = new List<BranchCaseModel>();
         for (var i = 1; i < arguments.Count; i++)
         {
@@ -242,6 +256,9 @@ internal static class BranchExtractor
         return true;
     }
 
+    // Try to extract lambda: state => state.Property or state => state.Method()
+    //
+    // Try to extract method reference: DetermineOutcome (IdentifierNameSyntax)
     private static bool TryExtractDiscriminatorInfo(
         ArgumentSyntax discriminatorArg,
         SemanticModel semanticModel,
@@ -255,7 +272,6 @@ internal static class BranchExtractor
         isEnum = false;
         isMethod = false;
 
-        // Try to extract lambda: state => state.Property or state => state.Method()
         var lambda = discriminatorArg.Expression switch
         {
             SimpleLambdaExpressionSyntax simple => simple,
@@ -268,7 +284,6 @@ internal static class BranchExtractor
             return TryExtractLambdaDiscriminator(lambda, semanticModel, out propertyPath, out typeName, out isEnum, out isMethod);
         }
 
-        // Try to extract method reference: DetermineOutcome (IdentifierNameSyntax)
         if (discriminatorArg.Expression is IdentifierNameSyntax identifier)
         {
             return TryExtractMethodReferenceDiscriminator(identifier, semanticModel, out propertyPath, out typeName, out isEnum, out isMethod);
@@ -276,6 +291,10 @@ internal static class BranchExtractor
 
         return false;
     }
+
+    // Handle property access: state => state.GateRequiresHitl
+    //
+    // Handle method invocation on state: state => state.IsInCrisisMode()
 
     /// <summary>
     /// Extracts discriminator info from a lambda expression.
@@ -301,13 +320,11 @@ internal static class BranchExtractor
             _ => null
         };
 
-        // Handle property access: state => state.GateRequiresHitl
         if (body is MemberAccessExpressionSyntax memberAccess)
         {
             return TryExtractPropertyDiscriminator(memberAccess, semanticModel, out propertyPath, out typeName, out isEnum);
         }
 
-        // Handle method invocation on state: state => state.IsInCrisisMode()
         if (body is InvocationExpressionSyntax invocationBody &&
             invocationBody.Expression is MemberAccessExpressionSyntax invokedMember)
         {
@@ -342,6 +359,11 @@ internal static class BranchExtractor
         return !string.IsNullOrEmpty(propertyPath);
     }
 
+    // Extract method name with parentheses for proper code generation
+    // This generates: State.IsInCrisisMode() (like property but with method call syntax)
+    //
+    // Most method discriminators return bool
+
     /// <summary>
     /// Extracts discriminator info from a method invocation on state (state => state.IsInCrisisMode()).
     /// Treats as property-style access but includes () in the path for method call syntax.
@@ -354,10 +376,8 @@ internal static class BranchExtractor
         out string typeName,
         out bool isEnum)
     {
-        // Extract method name with parentheses for proper code generation
-        // This generates: State.IsInCrisisMode() (like property but with method call syntax)
         propertyPath = invokedMember.Name.Identifier.Text + "()";
-        typeName = "Boolean"; // Most method discriminators return bool
+        typeName = "Boolean";
         isEnum = false;
 
         var typeInfo = semanticModel.GetTypeInfo(invocationBody);
@@ -404,6 +424,10 @@ internal static class BranchExtractor
         return !string.IsNullOrEmpty(propertyPath);
     }
 
+    // Get the receiver of the Branch call (what .Branch() is called on)
+    //
+    // Check if the receiver is a RepeatUntil call
+
     /// <summary>
     /// Checks if this Branch invocation immediately follows a RepeatUntil loop.
     /// </summary>
@@ -411,12 +435,10 @@ internal static class BranchExtractor
     /// <returns>True if the Branch's receiver is a RepeatUntil call.</returns>
     private static bool IsBranchAfterLoop(InvocationExpressionSyntax branchInvocation)
     {
-        // Get the receiver of the Branch call (what .Branch() is called on)
         if (branchInvocation.Expression is MemberAccessExpressionSyntax memberAccess)
         {
             if (SyntaxHelper.StripTransparent(memberAccess.Expression) is InvocationExpressionSyntax previousInvocation)
             {
-                // Check if the receiver is a RepeatUntil call
                 return SyntaxHelper.IsMethodCall(previousInvocation, "RepeatUntil");
             }
         }
@@ -424,31 +446,35 @@ internal static class BranchExtractor
         return false;
     }
 
+    // Determine the loop prefix for this branch (if inside a loop)
+    //
+    // Walk backwards to find the previous step
+    //
+    // Phase name includes instance name and loop prefix so it matches the step list
+    //
+    // If the previous call is also a Branch, don't recurse - this branch follows another branch
+    // Return null to indicate this branch is part of a chain and should be evaluated
+    // after the previous branch's rejoin (handled by RejoinStepName chain)
+    //
+    // Recurse backwards if the previous call isn't a step and isn't a branch
     private static string? FindPreviousStepName(InvocationExpressionSyntax branchInvocation, SemanticModel semanticModel)
     {
-        // Determine the loop prefix for this branch (if inside a loop)
         var loopPrefix = DetermineLoopPrefix(branchInvocation);
 
-        // Walk backwards to find the previous step
         if (branchInvocation.Expression is MemberAccessExpressionSyntax memberAccess)
         {
             if (SyntaxHelper.StripTransparent(memberAccess.Expression) is InvocationExpressionSyntax previousInvocation)
             {
                 if (StepExtractor.TryGetRoutingPhaseName(previousInvocation, semanticModel, loopPrefix, out var phaseName))
                 {
-                    // Phase name includes instance name and loop prefix so it matches the step list
                     return phaseName;
                 }
 
-                // If the previous call is also a Branch, don't recurse - this branch follows another branch
-                // Return null to indicate this branch is part of a chain and should be evaluated
-                // after the previous branch's rejoin (handled by RejoinStepName chain)
                 if (SyntaxHelper.IsMethodCall(previousInvocation, "Branch"))
                 {
                     return null;
                 }
 
-                // Recurse backwards if the previous call isn't a step and isn't a branch
                 return FindPreviousStepName(previousInvocation, semanticModel);
             }
         }
@@ -456,16 +482,21 @@ internal static class BranchExtractor
         return null;
     }
 
+    // Determine if this branch is inside a loop and get the loop prefix
+    //
+    // Walk the chain of calls starting from this branch to find the next step
+    // For consecutive branches like .Branch(cond1).Branch(cond2).Then<Step>(),
+    // we need to walk through all the branches to find the final step
+    //
+    // If it's a step, we found the rejoin point
+    //
+    // If it's another branch, continue walking from that branch
     private static string? FindRejoinStepName(
         InvocationExpressionSyntax branchInvocation,
         SemanticModel semanticModel)
     {
-        // Determine if this branch is inside a loop and get the loop prefix
         var loopPrefix = DetermineLoopPrefix(branchInvocation);
 
-        // Walk the chain of calls starting from this branch to find the next step
-        // For consecutive branches like .Branch(cond1).Branch(cond2).Then<Step>(),
-        // we need to walk through all the branches to find the final step
         var currentInvocation = branchInvocation;
 
         while (currentInvocation is not null)
@@ -477,13 +508,11 @@ internal static class BranchExtractor
                 break;
             }
 
-            // If it's a step, we found the rejoin point
             if (StepExtractor.TryGetRoutingPhaseName(nextInvocation, semanticModel, loopPrefix, out var phaseName))
             {
                 return phaseName;
             }
 
-            // If it's another branch, continue walking from that branch
             if (SyntaxHelper.IsMethodCall(nextInvocation, "Branch"))
             {
                 currentInvocation = nextInvocation;
@@ -542,6 +571,15 @@ internal static class BranchExtractor
         return string.Join("_", loopNames);
     }
 
+    // The lambda's parent should be ArgumentSyntax -> ArgumentListSyntax -> InvocationExpressionSyntax (RepeatUntil)
+    //
+    // RepeatUntil has 4 arguments: condition, loopName, body, maxIterations
+    // The body is the 3rd argument (index 2)
+    //
+    // Check if this lambda is the body argument
+    //
+    // Extract the loop name from the second argument
+
     /// <summary>
     /// Finds the loop name if the given lambda is the body argument of a RepeatUntil call.
     /// </summary>
@@ -549,7 +587,6 @@ internal static class BranchExtractor
     /// <returns>The loop name, or null if not a RepeatUntil body.</returns>
     private static string? FindContainingLoopName(LambdaExpressionSyntax lambda)
     {
-        // The lambda's parent should be ArgumentSyntax -> ArgumentListSyntax -> InvocationExpressionSyntax (RepeatUntil)
         if (lambda.Parent is not ArgumentSyntax arg)
         {
             return null;
@@ -570,22 +607,18 @@ internal static class BranchExtractor
             return null;
         }
 
-        // RepeatUntil has 4 arguments: condition, loopName, body, maxIterations
-        // The body is the 3rd argument (index 2)
         var arguments = invocation.ArgumentList.Arguments;
         if (arguments.Count < 3)
         {
             return null;
         }
 
-        // Check if this lambda is the body argument
         var bodyArgIndex = 2;
         if (arguments.Count <= bodyArgIndex || arguments[bodyArgIndex] != arg)
         {
             return null;
         }
 
-        // Extract the loop name from the second argument
         var loopNameArg = arguments[1];
         if (loopNameArg.Expression is LiteralExpressionSyntax literal
             && literal.Kind() == SyntaxKind.StringLiteralExpression)
@@ -612,6 +645,11 @@ internal static class BranchExtractor
         return $"{prefix}_{stepName}";
     }
 
+    // Extract the case value and path builder argument from When() or Otherwise()
+    //
+    // Extract path builder lambda
+    //
+    // Extract steps from the path builder
     private static bool TryParseBranchCase(
         ArgumentSyntax caseArg,
         SemanticModel semanticModel,
@@ -626,13 +664,11 @@ internal static class BranchExtractor
             return false;
         }
 
-        // Extract the case value and path builder argument from When() or Otherwise()
         if (!TryExtractCaseArguments(caseInvocation, out var caseValueLiteral, out var pathBuilderArg))
         {
             return false;
         }
 
-        // Extract path builder lambda
         var pathLambda = pathBuilderArg.Expression switch
         {
             SimpleLambdaExpressionSyntax simple => simple,
@@ -645,7 +681,6 @@ internal static class BranchExtractor
             return false;
         }
 
-        // Extract steps from the path builder
         var stepNames = new List<string>();
         var isTerminal = false;
         ParseBranchPathBody(pathLambda, semanticModel, stepNames, ref isTerminal, cancellationToken);
@@ -665,6 +700,8 @@ internal static class BranchExtractor
 
         return true;
     }
+
+    // isWhen
 
     /// <summary>
     /// Extracts the case value literal and path builder argument from a When() or Otherwise() invocation.
@@ -699,7 +736,6 @@ internal static class BranchExtractor
             return true;
         }
 
-        // isWhen
         if (caseArgs.Count < 2)
         {
             return false;
@@ -710,25 +746,32 @@ internal static class BranchExtractor
         return true;
     }
 
+    // Enum value: ClaimType.Auto
+    //
+    // String literal: "pdf"
+    //
+    // Boolean: true/false
+    //
+    // Numeric: 1, 2, etc.
+    //
+    // Default fallback
     private static string ExtractCaseValueLiteral(ArgumentSyntax valueArg)
     {
         var expression = valueArg.Expression;
 
         return expression switch
         {
-            // Enum value: ClaimType.Auto
             MemberAccessExpressionSyntax memberAccess => memberAccess.ToString(),
-            // String literal: "pdf"
             LiteralExpressionSyntax literal when literal.Kind() == SyntaxKind.StringLiteralExpression => literal.Token.ValueText,
-            // Boolean: true/false
             LiteralExpressionSyntax literal when literal.Kind() == SyntaxKind.TrueLiteralExpression => "true",
             LiteralExpressionSyntax literal when literal.Kind() == SyntaxKind.FalseLiteralExpression => "false",
-            // Numeric: 1, 2, etc.
             LiteralExpressionSyntax literal when literal.Kind() == SyntaxKind.NumericLiteralExpression => literal.Token.ValueText,
-            // Default fallback
             _ => expression.ToString()
         };
     }
+
+    // Keep InstanceName ?? StepName. Loop prefix stays on BranchModel.LoopPrefix
+    // because BranchHandlerEmitter prefixes FirstStepName at emit time.
 
     /// <summary>
     /// Collects a branch case's own <c>Then&lt;T&gt;</c> steps and its <c>Complete()</c> declaration
@@ -766,8 +809,6 @@ internal static class BranchExtractor
 
             if (SyntaxHelper.IsMethodCall(inv, "Then"))
             {
-                // Keep InstanceName ?? StepName. Loop prefix stays on BranchModel.LoopPrefix
-                // because BranchHandlerEmitter prefixes FirstStepName at emit time.
                 if (StepExtractor.TryGetStepNameAndInstanceName(inv, semanticModel, out var stepName, out var instanceName))
                 {
                     stepNames.Add(instanceName ?? stepName);

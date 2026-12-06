@@ -61,6 +61,10 @@ public sealed class OntologyToolDiscovery
                 OpenWorldHint: false),
         };
 
+    // QueryResultUnion's [JsonPolymorphic] attributes drive a oneOf schema
+    // covering both QueryResult ("filter") and SemanticQueryResult ("semantic").
+    // JsonSchemaForUnion validates polymorphism and asserts the rewrite produced
+    // a top-level oneOf, so a JsonSchemaExporter output-shape regression fails loudly.
     [RequiresUnreferencedCode("OutputSchema generation reflects over QueryResultUnion.")]
     [RequiresDynamicCode("OutputSchema generation may require runtime code generation.")]
     private static OntologyToolDescriptor BuildQueryDescriptor(string domainNames, int objectTypeCount) =>
@@ -69,10 +73,6 @@ public sealed class OntologyToolDiscovery
             BuildQueryDescription(domainNames, objectTypeCount))
         {
             Title = "Query Ontology Objects",
-            // QueryResultUnion's [JsonPolymorphic] attributes drive a oneOf schema
-            // covering both QueryResult ("filter") and SemanticQueryResult ("semantic").
-            // JsonSchemaForUnion validates polymorphism and asserts the rewrite produced
-            // a top-level oneOf, so a JsonSchemaExporter output-shape regression fails loudly.
             OutputSchema = JsonSchemaHelper.JsonSchemaForUnion<QueryResultUnion>(),
             Annotations = new ToolAnnotations(
                 ReadOnlyHint: true,

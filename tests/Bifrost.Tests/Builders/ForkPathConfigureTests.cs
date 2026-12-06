@@ -22,6 +22,10 @@ namespace Strategos.Tests.Builders;
 [Property("Category", "Unit")]
 public class ForkPathConfigureTests
 {
+    // Arrange & Act
+    //
+    // Assert - the configured fork-path step carries its configuration
+
     /// <summary>
     /// Verifies that the configure-lambda overload attaches step configuration
     /// (retry/timeout/compensate) to the fork-path step in the workflow definition.
@@ -29,7 +33,6 @@ public class ForkPathConfigureTests
     [Test]
     public async Task ForkPath_ThenWithConfigure_AttachesStepConfiguration()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>()
             .Fork(
@@ -41,7 +44,6 @@ public class ForkPathConfigureTests
             .Join<TestJoinStep>()
             .Finally<TestFinalStep>();
 
-        // Assert - the configured fork-path step carries its configuration
         var configuredStep = workflow.ForkPoints[0].Paths[0].Steps[0];
         await Assert.That(configuredStep.Configuration).IsNotNull();
         await Assert.That(configuredStep.Configuration!.Retry).IsNotNull();
@@ -50,17 +52,19 @@ public class ForkPathConfigureTests
         await Assert.That(configuredStep.Configuration!.Compensation).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that the configure-lambda overload throws when the configure action is null.
     /// </summary>
     [Test]
     public async Task ForkPath_ThenWithNullConfigure_ThrowsArgumentNullException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStep1>();
 
-        // Act & Assert
         await Assert.That(() =>
             builder.Fork(
                 path => path.Then<TestStep2>((Action<IStepConfiguration<TestWorkflowState>>)null!),

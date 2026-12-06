@@ -34,6 +34,14 @@ public class InMemoryTraversalIdentityTests
     private const string EdgeRight = "EdgeRight"; // the link's DECLARED target
     private const string LinkName = "toEdge";
 
+    // DECLARED target is EdgeRight — the partition the hop must hit.
+    //
+    // SAME CLR type as EdgeRight.
+    //
+    // SAME CLR type as EdgeWrong.
+    //
+    // EdgeWrong is enumerated FIRST, so a typeof()-keyed lookup lands there.
+
     // Builds a graph where typeof(MultiEdge) is ambiguous: it backs both
     // EdgeWrong (enumerated first) and EdgeRight. The Origin link declares its
     // target as EdgeRight, so a graph-driven hop MUST route there; a
@@ -51,7 +59,6 @@ public class InMemoryTraversalIdentityTests
             IdAccessor = originId,
             Links =
             [
-                // DECLARED target is EdgeRight — the partition the hop must hit.
                 new LinkDescriptor(LinkName, EdgeRight, LinkCardinality.OneToMany),
             ],
         };
@@ -60,7 +67,7 @@ public class InMemoryTraversalIdentityTests
         {
             Name = EdgeWrong,
             DomainName = "multi",
-            ClrType = typeof(MultiEdge), // SAME CLR type as EdgeRight.
+            ClrType = typeof(MultiEdge),
             IdAccessor = edgeId,
             Kind = ObjectKind.Association,
             AssociationEndpoints =
@@ -74,7 +81,7 @@ public class InMemoryTraversalIdentityTests
         {
             Name = EdgeRight,
             DomainName = "multi",
-            ClrType = typeof(MultiEdge), // SAME CLR type as EdgeWrong.
+            ClrType = typeof(MultiEdge),
             IdAccessor = edgeId,
             Kind = ObjectKind.Association,
             AssociationEndpoints =
@@ -84,7 +91,6 @@ public class InMemoryTraversalIdentityTests
             ],
         };
 
-        // EdgeWrong is enumerated FIRST, so a typeof()-keyed lookup lands there.
         var objectTypes = new ObjectTypeDescriptor[] { origin, edgeWrong, edgeRight };
 
         return new OntologyGraph(
@@ -95,16 +101,20 @@ public class InMemoryTraversalIdentityTests
             workflowChains: []);
     }
 
+    // The relate row points at the EdgeRight partition (TargetDescriptor)
+    // and its association object id is "edge-right" — an id that exists ONLY
+    // in EdgeRight's partition. EdgeWrong's partition holds a DECOY with a
+    // different id, so a mis-routed hop yields the decoy or empty, never the
+    // correct edge.
+    //
+    // TraverseLink<MultiEdge>("toEdge"): requests the edge view. The hop
+    // target descriptor must be resolved from the link (EdgeRight), NOT from
+    // typeof(MultiEdge) (which would pick EdgeWrong, the first CLR match).
     [Test]
     public async Task Traverse_TargetClrTypeRegisteredUnderTwoDescriptors_RoutesToLinkDeclaredTarget()
     {
         var graph = BuildMultiRegistrationGraph();
 
-        // The relate row points at the EdgeRight partition (TargetDescriptor)
-        // and its association object id is "edge-right" — an id that exists ONLY
-        // in EdgeRight's partition. EdgeWrong's partition holds a DECOY with a
-        // different id, so a mis-routed hop yields the decoy or empty, never the
-        // correct edge.
         RelationResolver relations = (sd, si, ln) =>
             sd == Origin && si == "o1" && ln == LinkName
                 ? [new RelationRow(EdgeRight, "n/a", AssociationObjectId: "edge-right")]
@@ -121,9 +131,6 @@ public class InMemoryTraversalIdentityTests
         };
 
         var root = new RootExpression(typeof(OriginNode), Origin);
-        // TraverseLink<MultiEdge>("toEdge"): requests the edge view. The hop
-        // target descriptor must be resolved from the link (EdgeRight), NOT from
-        // typeof(MultiEdge) (which would pick EdgeWrong, the first CLR match).
         var traverse = new TraverseLinkExpression(root, LinkName, typeof(MultiEdge));
 
         var result = evaluator.Evaluate<MultiEdge>(traverse, resolver);
@@ -133,15 +140,18 @@ public class InMemoryTraversalIdentityTests
         await Assert.That(result[0].Partition).IsEqualTo(EdgeRight);
     }
 
+    // DR-10 keystone: when a NODE link is attributed by an association whose
+    // CLR type backs MULTIPLE descriptors, the caller disambiguates the edge
+    // partition with an explicit TargetDescriptorName. The CLR-type fallback
+    // is ambiguous here (two associations share typeof(MultiEdge)), so ONLY
+    // the override can pick the right partition — proving the override, not
+    // typeof, resolves the partition.
+    //
+    // The link declares the NODE target; the explicit descriptor name selects
+    // the EdgeRight association partition (NOT EdgeWrong, the first CLR match).
     [Test]
     public async Task Traverse_ExplicitTargetDescriptorName_DisambiguatesMultiRegistration()
     {
-        // DR-10 keystone: when a NODE link is attributed by an association whose
-        // CLR type backs MULTIPLE descriptors, the caller disambiguates the edge
-        // partition with an explicit TargetDescriptorName. The CLR-type fallback
-        // is ambiguous here (two associations share typeof(MultiEdge)), so ONLY
-        // the override can pick the right partition — proving the override, not
-        // typeof, resolves the partition.
         var graph = BuildNodeLinkAttributedGraph();
 
         RelationResolver relations = (sd, si, ln) =>
@@ -160,8 +170,6 @@ public class InMemoryTraversalIdentityTests
         };
 
         var root = new RootExpression(typeof(OriginNode), Origin);
-        // The link declares the NODE target; the explicit descriptor name selects
-        // the EdgeRight association partition (NOT EdgeWrong, the first CLR match).
         var traverse = new TraverseLinkExpression(root, LinkName, typeof(MultiEdge), EdgeRight);
 
         var result = evaluator.Evaluate<MultiEdge>(traverse, resolver);
@@ -171,17 +179,25 @@ public class InMemoryTraversalIdentityTests
         await Assert.That(result[0].Partition).IsEqualTo(EdgeRight);
     }
 
+    // DR-10 (INV-8): a link whose target is identified by TargetSymbolKey
+    // (no TargetTypeName, no loaded CLR type) must still resolve its partition
+    // from the graph — via the SymbolKey -> descriptor-name reverse index —
+    // not from typeof(TLinked). To prove the reverse index is the load-bearing
+    // path, the SymbolKey target is an ASSOCIATION and the row carries an
+    // AssociationObjectId: the edge object lives ONLY in the SymbolKey-named
+    // partition, so reaching it REQUIRES resolving that name from the symbol.
+    // The old CLR path could never match a ClrType == null association.
+    //
+    // TargetTypeName empty; the target is named ONLY by SymbolKey.
+    //
+    // SymbolKey-only: no loaded CLR identity.
+    //
+    // The far target is the Origin node "o2"; the EDGE object "edge1" lives in
+    // the SymbolKey-named "SymEdge" partition. Surfacing the edge view proves
+    // the SymbolKey was resolved to "SymEdge".
     [Test]
     public async Task Traverse_LinkTargetBySymbolKeyOnly_ResolvesPartitionFromGraph()
     {
-        // DR-10 (INV-8): a link whose target is identified by TargetSymbolKey
-        // (no TargetTypeName, no loaded CLR type) must still resolve its partition
-        // from the graph — via the SymbolKey -> descriptor-name reverse index —
-        // not from typeof(TLinked). To prove the reverse index is the load-bearing
-        // path, the SymbolKey target is an ASSOCIATION and the row carries an
-        // AssociationObjectId: the edge object lives ONLY in the SymbolKey-named
-        // partition, so reaching it REQUIRES resolving that name from the symbol.
-        // The old CLR path could never match a ClrType == null association.
         const string targetSymbol = "scip-typescript ./edge.ts#PolyEdge";
 
         Func<object, object?> originId = instance => ((OriginNode)instance).Key;
@@ -195,7 +211,6 @@ public class InMemoryTraversalIdentityTests
             IdAccessor = originId,
             Links =
             [
-                // TargetTypeName empty; the target is named ONLY by SymbolKey.
                 new LinkDescriptor(LinkName, string.Empty, LinkCardinality.OneToMany)
                 {
                     TargetSymbolKey = targetSymbol,
@@ -207,7 +222,7 @@ public class InMemoryTraversalIdentityTests
         {
             Name = "SymEdge",
             DomainName = "sym",
-            ClrType = null, // SymbolKey-only: no loaded CLR identity.
+            ClrType = null,
             SymbolKey = targetSymbol,
             LanguageId = "typescript",
             Source = DescriptorSource.Ingested,
@@ -229,9 +244,6 @@ public class InMemoryTraversalIdentityTests
             crossDomainLinks: [],
             workflowChains: []);
 
-        // The far target is the Origin node "o2"; the EDGE object "edge1" lives in
-        // the SymbolKey-named "SymEdge" partition. Surfacing the edge view proves
-        // the SymbolKey was resolved to "SymEdge".
         RelationResolver relations = (sd, si, ln) =>
             sd == Origin && si == "o1" && ln == LinkName
                 ? [new RelationRow(Origin, "o2", AssociationObjectId: "edge1")]
@@ -302,12 +314,20 @@ public class InMemoryTraversalIdentityTests
     // types only, so an interface name (aliased or not) is never a source.
     // -----------------------------------------------------------------------
 
+    // Arrange — the association is registered under "alias_edges", NOT its
+    // CLR name "AliasEdge". x --active--> y1 and x --inactive--> y2, each
+    // via an attributed relate whose edge object lives in "alias_edges".
+    //
+    // Act — edge view (the front end resolves it to "alias_edges"), filter on
+    // the edge attribute, then hop to the far endpoint. The far hop's SOURCE
+    // must resolve as "alias_edges" — the producing descriptor — which is the
+    // only name the evaluator's index knows; "AliasEdge" is not a descriptor.
+    //
+    // Assert — only the ACTIVE edge's far node: the edge filter survived the
+    // chained hop, and the hop routed through the aliased partition.
     [Test]
     public async Task ChainedHop_AfterAliasedAssociationHop_ResolvesSourceAsProducingDescriptor()
     {
-        // Arrange — the association is registered under "alias_edges", NOT its
-        // CLR name "AliasEdge". x --active--> y1 and x --inactive--> y2, each
-        // via an attributed relate whose edge object lives in "alias_edges".
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain<AliasedEdgeOntology>();
         var graph = graphBuilder.Build();
@@ -333,10 +353,6 @@ public class InMemoryTraversalIdentityTests
             AliasedEdgeOntology.EdgeDescriptor,
             new AliasEdge("e2", new AliasNode("x"), new AliasNode("y2"), "inactive"));
 
-        // Act — edge view (the front end resolves it to "alias_edges"), filter on
-        // the edge attribute, then hop to the far endpoint. The far hop's SOURCE
-        // must resolve as "alias_edges" — the producing descriptor — which is the
-        // only name the evaluator's index knows; "AliasEdge" is not a descriptor.
         var activeFar = await query
             .GetObjectSet<AliasNode>(nameof(AliasNode))
             .Where(n => n.Id == "x")
@@ -345,18 +361,22 @@ public class InMemoryTraversalIdentityTests
             .TraverseLink<AliasNode>("To")
             .ExecuteAsync();
 
-        // Assert — only the ACTIVE edge's far node: the edge filter survived the
-        // chained hop, and the hop routed through the aliased partition.
         var ids = activeFar.Items.Select(n => n.Id).ToList();
         await Assert.That(ids).IsEquivalentTo(new[] { "y1" });
     }
 
+    // Arrange — the interface is registered under "Narrowable", not its CLR
+    // name "INarrowable". x --link--> y; z is an UNRELATED node of the same
+    // type, so the result also proves the hop stayed instance-anchored.
+    //
+    // Act — narrow to the interface, then traverse. The traversal's SOURCE
+    // descriptor must resolve THROUGH the narrow to the root's "NarrowNode";
+    // neither "INarrowable" nor "Narrowable" is an object-type descriptor.
+    //
+    // Assert — exactly {y}: not the unrelated z, and no descriptor-not-found.
     [Test]
     public async Task ChainedHop_AfterAliasedInterfaceNarrow_ResolvesSourceThroughTheNarrow()
     {
-        // Arrange — the interface is registered under "Narrowable", not its CLR
-        // name "INarrowable". x --link--> y; z is an UNRELATED node of the same
-        // type, so the result also proves the hop stayed instance-anchored.
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain<NarrowableNodeOntology>();
         var graph = graphBuilder.Build();
@@ -376,9 +396,6 @@ public class InMemoryTraversalIdentityTests
         await writer.RelateAsync(
             nameof(NarrowNode), "x", NarrowableNodeOntology.LinkName, nameof(NarrowNode), "y");
 
-        // Act — narrow to the interface, then traverse. The traversal's SOURCE
-        // descriptor must resolve THROUGH the narrow to the root's "NarrowNode";
-        // neither "INarrowable" nor "Narrowable" is an object-type descriptor.
         var result = await query
             .GetObjectSet<NarrowNode>(nameof(NarrowNode))
             .Where(n => n.Id == "x")
@@ -386,10 +403,11 @@ public class InMemoryTraversalIdentityTests
             .TraverseLink<NarrowNode>(NarrowableNodeOntology.LinkName)
             .ExecuteAsync();
 
-        // Assert — exactly {y}: not the unrelated z, and no descriptor-not-found.
         var ids = result.Items.Select(n => n.Id).ToList();
         await Assert.That(ids).IsEquivalentTo(new[] { "y" });
     }
+
+    // Declared target is the NODE (Origin), not an association.
 
     // Graph where the Origin link declares a NODE target (Origin) but the relate
     // is attributed by an association whose CLR type backs TWO descriptors
@@ -408,7 +426,6 @@ public class InMemoryTraversalIdentityTests
             IdAccessor = originId,
             Links =
             [
-                // Declared target is the NODE (Origin), not an association.
                 new LinkDescriptor(LinkName, Origin, LinkCardinality.OneToMany),
             ],
         };

@@ -24,16 +24,20 @@ public class BranchBuilderTests
     // A. Then Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Then returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task Then_WithStepType_ReturnsBuilder()
     {
-        // Arrange
         IBranchBuilder<TestWorkflowState>? capturedBuilder = null;
 
-        // Act
         Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -47,9 +51,12 @@ public class BranchBuilderTests
                     }))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(capturedBuilder).IsNotNull();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Then adds steps to the branch path.
@@ -57,7 +64,6 @@ public class BranchBuilderTests
     [Test]
     public async Task Then_AddsStepToBranchPath()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -68,11 +74,14 @@ public class BranchBuilderTests
                     path => path.Then<AutoProcessStep>()))
             .Finally<CompleteStep>();
 
-        // Assert
         var branchPath = workflow.BranchPoints[0].Paths[0];
         await Assert.That(branchPath.Steps).HasCount().EqualTo(1);
         await Assert.That(branchPath.Steps[0].StepType).IsEqualTo(typeof(AutoProcessStep));
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that multiple Then calls can be chained.
@@ -80,7 +89,6 @@ public class BranchBuilderTests
     [Test]
     public async Task Then_MultipleCalls_CanBeChained()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -93,10 +101,13 @@ public class BranchBuilderTests
                         .Then<NotifyStep>()))
             .Finally<CompleteStep>();
 
-        // Assert
         var branchPath = workflow.BranchPoints[0].Paths[0];
         await Assert.That(branchPath.Steps).HasCount().EqualTo(2);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that multiple steps in branch have correct order.
@@ -104,7 +115,6 @@ public class BranchBuilderTests
     [Test]
     public async Task Then_MultipleCalls_MaintainsOrder()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -117,7 +127,6 @@ public class BranchBuilderTests
                         .Then<NotifyStep>()))
             .Finally<CompleteStep>();
 
-        // Assert
         var branchPath = workflow.BranchPoints[0].Paths[0];
         await Assert.That(branchPath.Steps[0].StepType).IsEqualTo(typeof(AutoProcessStep));
         await Assert.That(branchPath.Steps[1].StepType).IsEqualTo(typeof(NotifyStep));
@@ -127,13 +136,16 @@ public class BranchBuilderTests
     // B. Complete Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Complete marks the branch as terminal.
     /// </summary>
     [Test]
     public async Task Complete_MarksBranchAsTerminal()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -148,10 +160,13 @@ public class BranchBuilderTests
                     }))
             .Finally<CompleteStep>();
 
-        // Assert
         var branchPath = workflow.BranchPoints[0].Paths[0];
         await Assert.That(branchPath.IsTerminal).IsTrue();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that non-complete branch is not marked as terminal.
@@ -159,7 +174,6 @@ public class BranchBuilderTests
     [Test]
     public async Task NonCompleteBranch_IsNotTerminal()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -170,10 +184,14 @@ public class BranchBuilderTests
                     path => path.Then<AutoProcessStep>()))
             .Finally<CompleteStep>();
 
-        // Assert
         var branchPath = workflow.BranchPoints[0].Paths[0];
         await Assert.That(branchPath.IsTerminal).IsFalse();
     }
+
+    // Act
+    //
+    // Assert - Terminal branch should not contribute to rejoin
+    // With only terminal branches, there should be no rejoin
 
     /// <summary>
     /// Verifies that terminal branch does not set rejoin step.
@@ -181,7 +199,6 @@ public class BranchBuilderTests
     [Test]
     public async Task Complete_TerminalBranchDoesNotRejoin()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -196,10 +213,18 @@ public class BranchBuilderTests
                     }))
             .Finally<CompleteStep>();
 
-        // Assert - Terminal branch should not contribute to rejoin
-        // With only terminal branches, there should be no rejoin
         await Assert.That(workflow.BranchPoints[0].RejoinStepId).IsNull();
     }
+
+    // Act
+    //
+    // Assert
+    //
+    // First path is terminal
+    //
+    // Second path is not terminal
+    //
+    // Branch point should have rejoin (from non-terminal path)
 
     /// <summary>
     /// Verifies that mixed terminal and non-terminal branches work correctly.
@@ -207,7 +232,6 @@ public class BranchBuilderTests
     [Test]
     public async Task MixedBranches_TerminalAndNonTerminal()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -225,16 +249,12 @@ public class BranchBuilderTests
             .Then<NotifyStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         var branchPoint = workflow.BranchPoints[0];
 
-        // First path is terminal
         await Assert.That(branchPoint.Paths[0].IsTerminal).IsTrue();
 
-        // Second path is not terminal
         await Assert.That(branchPoint.Paths[1].IsTerminal).IsFalse();
 
-        // Branch point should have rejoin (from non-terminal path)
         await Assert.That(branchPoint.RejoinStepId).IsNotNull();
     }
 
@@ -242,21 +262,27 @@ public class BranchBuilderTests
     // C. BranchCase Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that When creates a non-default branch case.
     /// </summary>
     [Test]
     public async Task When_CreatesNonDefaultCase()
     {
-        // Act
         var branchCase = BranchCase<TestWorkflowState, ProcessingMode>.When(
             ProcessingMode.Auto,
             _ => { });
 
-        // Assert
         await Assert.That(branchCase.IsDefault).IsFalse();
         await Assert.That(branchCase.Value).IsEqualTo(ProcessingMode.Auto);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Otherwise creates a default branch case.
@@ -264,12 +290,12 @@ public class BranchBuilderTests
     [Test]
     public async Task Otherwise_CreatesDefaultCase()
     {
-        // Act
         var branchCase = BranchCase<TestWorkflowState, ProcessingMode>.Otherwise(_ => { });
 
-        // Assert
         await Assert.That(branchCase.IsDefault).IsTrue();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that When with null path builder throws ArgumentNullException.
@@ -277,12 +303,13 @@ public class BranchBuilderTests
     [Test]
     public async Task When_WithNullPathBuilder_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => BranchCase<TestWorkflowState, ProcessingMode>.When(
             ProcessingMode.Auto,
             null!))
             .Throws<ArgumentNullException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Otherwise with null path builder throws ArgumentNullException.
@@ -290,10 +317,13 @@ public class BranchBuilderTests
     [Test]
     public async Task Otherwise_WithNullPathBuilder_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => BranchCase<TestWorkflowState, ProcessingMode>.Otherwise(null!))
             .Throws<ArgumentNullException>();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that condition description is set correctly for When.
@@ -301,7 +331,6 @@ public class BranchBuilderTests
     [Test]
     public async Task When_SetsConditionDescription()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -312,10 +341,13 @@ public class BranchBuilderTests
                     path => path.Then<AutoProcessStep>()))
             .Finally<CompleteStep>();
 
-        // Assert
         var branchPath = workflow.BranchPoints[0].Paths[0];
         await Assert.That(branchPath.ConditionDescription).IsEqualTo("When Auto");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that condition description is set correctly for Otherwise.
@@ -323,7 +355,6 @@ public class BranchBuilderTests
     [Test]
     public async Task Otherwise_SetsConditionDescription()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -333,7 +364,6 @@ public class BranchBuilderTests
                     path => path.Then<ManualProcessStep>()))
             .Finally<CompleteStep>();
 
-        // Assert
         var branchPath = workflow.BranchPoints[0].Paths[0];
         await Assert.That(branchPath.ConditionDescription).IsEqualTo("Otherwise");
     }

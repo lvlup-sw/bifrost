@@ -64,6 +64,20 @@ internal sealed class SagaApprovalComponentEmitter : ISagaComponentEmitter
         }
     }
 
+    // An approved checkpoint resumes onto the next MAIN-FLOW step. Taking the entry at the
+    // next index instead resumes onto whatever happens to sit there — an appended fork-path,
+    // branch-case, failure-handler or handler-chain step — which bypasses that construct's
+    // own dispatch handler and leaves the workflow with no way forward. The skip set is the
+    // same shared classification the other successor scans consult.
+    //
+    // When that successor is a fork's JOIN, the handlers emitter must dispatch the fork
+    // itself rather than Start{Join}: join is main-flow (by design) and fork paths are
+    // not, so this scan lands on the join and the fork never starts (#182). ForkExtractor
+    // walks through an intervening AwaitApproval when recording ForkModel.PreviousStepName,
+    // so ForksByPreviousStep is keyed by the gated step — the same name as
+    // ApprovalModel.PrecedingStepName. The join-step lookup is the one that names the
+    // defect: the resume target is the join, and that is exactly when dispatch must change.
+
     /// <summary>
     /// Builds the approval resume context for a specific approval checkpoint.
     /// </summary>
@@ -74,19 +88,6 @@ internal sealed class SagaApprovalComponentEmitter : ISagaComponentEmitter
         SagaEmissionContext ctx,
         ApprovalModel approval)
     {
-        // An approved checkpoint resumes onto the next MAIN-FLOW step. Taking the entry at the
-        // next index instead resumes onto whatever happens to sit there — an appended fork-path,
-        // branch-case, failure-handler or handler-chain step — which bypasses that construct's
-        // own dispatch handler and leaves the workflow with no way forward. The skip set is the
-        // same shared classification the other successor scans consult.
-        //
-        // When that successor is a fork's JOIN, the handlers emitter must dispatch the fork
-        // itself rather than Start{Join}: join is main-flow (by design) and fork paths are
-        // not, so this scan lands on the join and the fork never starts (#182). ForkExtractor
-        // walks through an intervening AwaitApproval when recording ForkModel.PreviousStepName,
-        // so ForksByPreviousStep is keyed by the gated step — the same name as
-        // ApprovalModel.PrecedingStepName. The join-step lookup is the one that names the
-        // defect: the resume target is the join, and that is exactly when dispatch must change.
         var nextStepName = ctx.MainFlow.NextMainFlowStepNameAfter(approval.PrecedingStepName);
         ctx.ForksByPreviousStep.TryGetValue(approval.PrecedingStepName, out var forkAtCheckpoint);
         ctx.BranchesByPreviousStep.TryGetValue(approval.PrecedingStepName, out var branchAtCheckpoint);

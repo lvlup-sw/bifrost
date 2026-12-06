@@ -28,26 +28,33 @@ public class WorkflowBuilderLambdaStepTests
     // A. Basic Lambda Step Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Then with lambda returns builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task Then_WithLambda_ReturnsBuilder()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>();
 
-        // Act
         var result = builder.Then("ProcessData", (state, context, ct) =>
         {
             return Task.FromResult(StepResult<TestWorkflowState>.FromState(state));
         });
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IWorkflowBuilder<TestWorkflowState>>();
     }
+
+    // Act
+    //
+    // Assert - 3 steps: Validate, ProcessData (lambda), Complete
 
     /// <summary>
     /// Verifies that lambda step is included in workflow steps.
@@ -55,7 +62,6 @@ public class WorkflowBuilderLambdaStepTests
     [Test]
     public async Task Finally_WithLambdaStep_IncludesLambdaInSteps()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -65,9 +71,12 @@ public class WorkflowBuilderLambdaStepTests
             })
             .Finally<CompleteStep>();
 
-        // Assert - 3 steps: Validate, ProcessData (lambda), Complete
         await Assert.That(workflow.Steps).HasCount().EqualTo(3);
     }
+
+    // Act
+    //
+    // Assert - second step (index 1) should be the lambda
 
     /// <summary>
     /// Verifies that lambda step has correct step name.
@@ -75,7 +84,6 @@ public class WorkflowBuilderLambdaStepTests
     [Test]
     public async Task Finally_WithLambdaStep_HasCorrectStepName()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -85,9 +93,12 @@ public class WorkflowBuilderLambdaStepTests
             })
             .Finally<CompleteStep>();
 
-        // Assert - second step (index 1) should be the lambda
         await Assert.That(workflow.Steps[1].StepName).IsEqualTo("ProcessData");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that lambda step is marked as lambda type.
@@ -95,7 +106,6 @@ public class WorkflowBuilderLambdaStepTests
     [Test]
     public async Task Finally_WithLambdaStep_IsMarkedAsLambda()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -105,7 +115,6 @@ public class WorkflowBuilderLambdaStepTests
             })
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.Steps[1].IsLambdaStep).IsTrue();
     }
 
@@ -113,22 +122,28 @@ public class WorkflowBuilderLambdaStepTests
     // B. Guard Clause Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Then with null step name throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Then_WithNullStepName_ThrowsArgumentNullException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>();
 
-        // Act & Assert
         await Assert.That(() => builder.Then(null!, (state, context, ct) =>
         {
             return Task.FromResult(StepResult<TestWorkflowState>.FromState(state));
         })).Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Then with null lambda throws ArgumentNullException.
@@ -136,14 +151,16 @@ public class WorkflowBuilderLambdaStepTests
     [Test]
     public async Task Then_WithNullLambda_ThrowsArgumentNullException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>();
 
-        // Act & Assert
         await Assert.That(() => builder.Then("ProcessData", (StepDelegate<TestWorkflowState>)null!))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Then with lambda before StartWith throws InvalidOperationException.
@@ -151,10 +168,8 @@ public class WorkflowBuilderLambdaStepTests
     [Test]
     public async Task Then_WithLambdaBeforeStartWith_ThrowsInvalidOperationException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow");
 
-        // Act & Assert
         await Assert.That(() => builder.Then("ProcessData", (state, context, ct) =>
         {
             return Task.FromResult(StepResult<TestWorkflowState>.FromState(state));
@@ -165,13 +180,16 @@ public class WorkflowBuilderLambdaStepTests
     // C. Multiple Lambda Steps Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert - 4 steps: Validate, Step1, Step2, Complete
+
     /// <summary>
     /// Verifies that multiple lambda steps can be chained.
     /// </summary>
     [Test]
     public async Task Finally_WithMultipleLambdaSteps_IncludesAllSteps()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -185,11 +203,14 @@ public class WorkflowBuilderLambdaStepTests
             })
             .Finally<CompleteStep>();
 
-        // Assert - 4 steps: Validate, Step1, Step2, Complete
         await Assert.That(workflow.Steps).HasCount().EqualTo(4);
         await Assert.That(workflow.Steps[1].StepName).IsEqualTo("Step1");
         await Assert.That(workflow.Steps[2].StepName).IsEqualTo("Step2");
     }
+
+    // Act
+    //
+    // Assert - 5 steps: Validate, Process, CustomLogic, Process, Complete
 
     /// <summary>
     /// Verifies that lambda steps can be mixed with class-based steps.
@@ -197,7 +218,6 @@ public class WorkflowBuilderLambdaStepTests
     [Test]
     public async Task Finally_WithMixedSteps_WorksCorrectly()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -209,7 +229,6 @@ public class WorkflowBuilderLambdaStepTests
             .Then<ProcessStep>()
             .Finally<CompleteStep>();
 
-        // Assert - 5 steps: Validate, Process, CustomLogic, Process, Complete
         await Assert.That(workflow.Steps).HasCount().EqualTo(5);
         await Assert.That(workflow.Steps[0].IsLambdaStep).IsFalse();
         await Assert.That(workflow.Steps[2].IsLambdaStep).IsTrue();

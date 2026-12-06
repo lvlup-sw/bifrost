@@ -427,6 +427,16 @@ internal static class FluentDslParser
         return DiagnosticForkExtractor.Extract(context, diagnostics);
     }
 
+    // Find all RepeatUntil invocations
+    //
+    // RepeatUntil(condition, "name", body)
+    //
+    // Get loop name from second argument
+    //
+    // Get body lambda from third argument
+    //
+    // Check if body has any step invocations (StartWith, Then, Finally)
+
     /// <summary>
     /// Validates that all loops have non-empty bodies.
     /// Returns a list of loop names that have empty bodies.
@@ -446,7 +456,6 @@ internal static class FluentDslParser
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, cancellationToken);
         var emptyLoops = new List<string>();
 
-        // Find all RepeatUntil invocations
         foreach (var invocation in context.AllInvocations)
         {
             if (!SyntaxHelper.IsMethodCall(invocation, "RepeatUntil"))
@@ -454,14 +463,12 @@ internal static class FluentDslParser
                 continue;
             }
 
-            // RepeatUntil(condition, "name", body)
             var arguments = invocation.ArgumentList.Arguments;
             if (arguments.Count < 3)
             {
                 continue;
             }
 
-            // Get loop name from second argument
             var loopNameArg = arguments[1];
             if (loopNameArg.Expression is not LiteralExpressionSyntax literal)
             {
@@ -470,7 +477,6 @@ internal static class FluentDslParser
 
             var loopName = literal.Token.ValueText;
 
-            // Get body lambda from third argument
             var bodyArg = arguments[2];
             LambdaExpressionSyntax? bodyLambda = bodyArg.Expression switch
             {
@@ -484,7 +490,6 @@ internal static class FluentDslParser
                 continue;
             }
 
-            // Check if body has any step invocations (StartWith, Then, Finally)
             var bodyInvocations = InvocationChainWalker.CollectInvocationsInLambda(bodyLambda);
             var hasSteps = bodyInvocations.Any(inv =>
                 SyntaxHelper.IsMethodCall(inv, "StartWith")
@@ -499,6 +504,10 @@ internal static class FluentDslParser
 
         return emptyLoops;
     }
+
+    // Check if there's a Finally invocation
+    //
+    // Check if there are any step method invocations (StartWith, Then, or Finally)
 
     /// <summary>
     /// Validates that the workflow ends with Finally.
@@ -521,10 +530,8 @@ internal static class FluentDslParser
 
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, cancellationToken);
 
-        // Check if there's a Finally invocation
         var hasFinally = context.FinallyInvocation is not null;
 
-        // Check if there are any step method invocations (StartWith, Then, or Finally)
         var hasSteps = context.AllInvocations.Any(inv =>
             SyntaxHelper.IsMethodCall(inv, "StartWith")
             || SyntaxHelper.IsMethodCall(inv, "Then")
@@ -566,6 +573,10 @@ internal static class FluentDslParser
             : null;
     }
 
+    // Walk the chain and find the first step method
+    //
+    // Get the method name from the invocation's member access expression
+
     /// <summary>
     /// Validates that the workflow starts with StartWith and returns the first method name found.
     /// </summary>
@@ -587,7 +598,6 @@ internal static class FluentDslParser
 
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, cancellationToken);
 
-        // Walk the chain and find the first step method
         var nodes = InvocationChainWalker.WalkChain(context);
         var firstStepNode = nodes.FirstOrDefault(n => n.IsStepMethod);
 
@@ -596,7 +606,6 @@ internal static class FluentDslParser
             return (false, null);
         }
 
-        // Get the method name from the invocation's member access expression
         if (firstStepNode.Invocation.Expression is MemberAccessExpressionSyntax memberAccess)
         {
             var methodName = SyntaxHelper.GetMethodName(memberAccess);

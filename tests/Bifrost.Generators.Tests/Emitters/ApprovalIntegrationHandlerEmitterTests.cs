@@ -21,20 +21,26 @@ public class ApprovalIntegrationHandlerEmitterTests
     // A. Guard Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Emit throws for null StringBuilder.
     /// </summary>
     [Test]
     public async Task Emit_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var model = CreateMinimalModel();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(null!, model))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Emit throws for null model.
@@ -42,11 +48,9 @@ public class ApprovalIntegrationHandlerEmitterTests
     [Test]
     public async Task Emit_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(sb, null!))
             .Throws<ArgumentNullException>();
     }
@@ -55,22 +59,25 @@ public class ApprovalIntegrationHandlerEmitterTests
     // B. Class Generation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates handler class with correct name.
     /// </summary>
     [Test]
     public async Task Emit_GeneratesHandlerClass()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public sealed class TestWorkflowApprovalIntegrationHandler");
     }
 
@@ -78,24 +85,33 @@ public class ApprovalIntegrationHandlerEmitterTests
     // C. Dependency Injection Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit injects IHumanApprovalHandler.
     /// </summary>
     [Test]
     public async Task Emit_InjectsIHumanApprovalHandler()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("IHumanApprovalHandler approvalHandler");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit injects ILogger.
@@ -103,16 +119,13 @@ public class ApprovalIntegrationHandlerEmitterTests
     [Test]
     public async Task Emit_InjectsILogger()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("ILogger<TestWorkflowApprovalIntegrationHandler> logger");
     }
 
@@ -120,24 +133,33 @@ public class ApprovalIntegrationHandlerEmitterTests
     // D. Handler Method Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates handler for request approval event.
     /// </summary>
     [Test]
     public async Task Emit_GeneratesHandlerForRequestApprovalEvent()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("RequestManagerReviewApprovalEvent evt");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit injects IMessageContext.
@@ -145,18 +167,21 @@ public class ApprovalIntegrationHandlerEmitterTests
     [Test]
     public async Task EmitHandleAsync_InjectsIMessageContext()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("IMessageContext context");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit creates ApprovalRequest.
@@ -164,18 +189,21 @@ public class ApprovalIntegrationHandlerEmitterTests
     [Test]
     public async Task EmitHandleAsync_CreatesApprovalRequest()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("new ApprovalRequest");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit schedules timeout command.
@@ -183,19 +211,22 @@ public class ApprovalIntegrationHandlerEmitterTests
     [Test]
     public async Task EmitHandleAsync_SchedulesTimeoutCommand()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("context.ScheduleAsync(");
         await Assert.That(result).Contains("ManagerReviewApprovalTimeoutCommand");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the handler submits and times out the request id the saga issued,
@@ -204,20 +235,23 @@ public class ApprovalIntegrationHandlerEmitterTests
     [Test]
     public async Task EmitHandleAsync_UsesSagaIssuedRequestId()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("var requestId = evt.ApprovalRequestId;");
         await Assert.That(result).Contains("new ManagerReviewApprovalTimeoutCommand(evt.WorkflowId, requestId)");
         await Assert.That(result).DoesNotContain("SetManagerReviewPendingApprovalCommand");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit handles failure by returning rejected resume command.
@@ -225,16 +259,13 @@ public class ApprovalIntegrationHandlerEmitterTests
     [Test]
     public async Task EmitHandleAsync_OnFailure_ReturnsRejectedResumeCommand()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("ResumeManagerReviewApprovalCommand");
         await Assert.That(result).Contains("ApprovalDecision.Rejected");
     }
@@ -243,22 +274,25 @@ public class ApprovalIntegrationHandlerEmitterTests
     // E. No Approval Points Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates nothing when no approval points exist.
     /// </summary>
     [Test]
     public async Task Emit_NoApprovalPoints_GeneratesNothing()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).IsEmpty();
     }
 
@@ -266,13 +300,18 @@ public class ApprovalIntegrationHandlerEmitterTests
     // F. Multiple Approval Points Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit generates handlers for multiple approval points.
     /// </summary>
     [Test]
     public async Task Emit_MultipleApprovalPoints_GeneratesHandlersForEach()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var approvals = new List<ApprovalModel>
@@ -282,11 +321,9 @@ public class ApprovalIntegrationHandlerEmitterTests
         };
         var model = CreateModelWithApprovals(approvals);
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("RequestManagerReviewApprovalEvent");
         await Assert.That(result).Contains("RequestDirectorReviewApprovalEvent");
     }
@@ -295,22 +332,25 @@ public class ApprovalIntegrationHandlerEmitterTests
     // G. Namespace Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit uses correct namespace.
     /// </summary>
     [Test]
     public async Task Emit_UsesCorrectNamespace()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("namespace TestNamespace;");
     }
 
@@ -318,22 +358,25 @@ public class ApprovalIntegrationHandlerEmitterTests
     // H. Request ID Generation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - should create a unique ID combining workflow ID and timestamp
+
     /// <summary>
     /// Verifies that Emit generates unique request ID.
     /// </summary>
     [Test]
     public async Task EmitHandleAsync_GeneratesUniqueRequestId()
     {
-        // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateModelWithApproval();
 
-        // Act
         emitter.Emit(sb, model);
         var result = sb.ToString();
 
-        // Assert - should create a unique ID combining workflow ID and timestamp
         await Assert.That(result).Contains("requestId");
         await Assert.That(result).Contains("evt.WorkflowId");
     }

@@ -96,6 +96,14 @@ internal sealed record StepModel(
     /// </remarks>
     public bool IsTerminal => StepName is "CompleteStep" or "FailedStep" or "TerminateStep" or "AutoFailStep";
 
+    // Validate required parameters
+    //
+    // Validate optional instance name if provided
+    //
+    // Validate optional loop name if provided
+    //
+    // Validate validation predicate and message are both present or both absent
+
     /// <summary>
     /// Creates a new <see cref="StepModel"/> with validation of all parameters.
     /// </summary>
@@ -134,12 +142,10 @@ internal sealed record StepModel(
         WorkflowActionReferenceModel? action = null,
         WorkflowActionReferenceResolution actionResolution = WorkflowActionReferenceResolution.Missing)
     {
-        // Validate required parameters
         ThrowHelper.ThrowIfNull(stepName, nameof(stepName));
         IdentifierValidator.ValidateIdentifier(stepName, nameof(stepName));
         ThrowHelper.ThrowIfNullOrWhiteSpace(stepTypeName, nameof(stepTypeName));
 
-        // Validate optional instance name if provided
         if (instanceName is not null && !IdentifierValidator.IsValidIdentifier(instanceName))
         {
             throw new ArgumentException(
@@ -147,7 +153,6 @@ internal sealed record StepModel(
                 nameof(instanceName));
         }
 
-        // Validate optional loop name if provided
         if (loopName is not null && !IdentifierValidator.IsValidIdentifier(loopName))
         {
             throw new ArgumentException(
@@ -155,7 +160,6 @@ internal sealed record StepModel(
                 nameof(loopName));
         }
 
-        // Validate validation predicate and message are both present or both absent
         var hasPredicateValue = validationPredicate is not null;
         var hasMessageValue = validationErrorMessage is not null;
         if (hasPredicateValue != hasMessageValue)

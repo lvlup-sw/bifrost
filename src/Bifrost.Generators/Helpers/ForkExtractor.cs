@@ -34,6 +34,10 @@ namespace Strategos.Generators.Helpers;
 /// </remarks>
 internal static class ForkExtractor
 {
+    // Find all Fork() method calls
+    //
+    // Determine loop context for this fork invocation
+
     /// <summary>
     /// Extracts fork models from the workflow DSL for saga handler generation.
     /// </summary>
@@ -44,7 +48,6 @@ internal static class ForkExtractor
     {
         ThrowHelper.ThrowIfNull(context, nameof(context));
 
-        // Find all Fork() method calls
         var forkInvocations = context.AllInvocations
             .Where(inv => SyntaxHelper.IsMethodCall(inv, "Fork"))
             .ToList();
@@ -61,7 +64,6 @@ internal static class ForkExtractor
         {
             context.CancellationToken.ThrowIfCancellationRequested();
 
-            // Determine loop context for this fork invocation
             var loopPrefix = DetermineLoopPrefix(forkInvocation);
 
             if (TryParseFork(forkInvocation, context.SemanticModel, context.WorkflowName ?? string.Empty, forkIndex, context.AllInvocations, loopPrefix, out var forkModel, context.CancellationToken))
@@ -74,6 +76,15 @@ internal static class ForkExtractor
         return forks;
     }
 
+    // Fork requires at least 2 paths
+    //
+    // Find previous step (the receiver of the Fork call) and apply loop prefix
+    //
+    // Find join step (the Join call after this Fork) and apply loop prefix
+    //
+    // Parse fork paths from arguments, passing loop prefix for step names
+    //
+    // Fork must have at least 2 paths
     private static bool TryParseFork(
         InvocationExpressionSyntax forkInvocation,
         SemanticModel semanticModel,
@@ -89,17 +100,13 @@ internal static class ForkExtractor
         var arguments = forkInvocation.ArgumentList.Arguments;
         if (arguments.Count < 2)
         {
-            // Fork requires at least 2 paths
             return false;
         }
 
-        // Find previous step (the receiver of the Fork call) and apply loop prefix
         var previousStepName = ApplyPrefix(FindPreviousStepName(forkInvocation, semanticModel), loopPrefix);
 
-        // Find join step (the Join call after this Fork) and apply loop prefix
         var joinStepName = ApplyPrefix(FindJoinStepName(forkInvocation, allInvocations, semanticModel), loopPrefix);
 
-        // Parse fork paths from arguments, passing loop prefix for step names
         var paths = new List<ForkPathModel>();
         for (var i = 0; i < arguments.Count; i++)
         {
@@ -111,7 +118,6 @@ internal static class ForkExtractor
 
         if (paths.Count < 2)
         {
-            // Fork must have at least 2 paths
             return false;
         }
 
@@ -131,6 +137,14 @@ internal static class ForkExtractor
         return true;
     }
 
+    // Walk up ancestors to find all containing RepeatUntil lambda bodies
+    //
+    // Check if we're inside a lambda that's an argument to RepeatUntil
+    //
+    // Insert at beginning for correct order
+    //
+    // Join with underscore: OuterLoop_InnerLoop
+
     /// <summary>
     /// Determines the loop prefix for a fork invocation by walking up the syntax tree
     /// to find parent RepeatUntil lambda bodies.
@@ -139,19 +153,17 @@ internal static class ForkExtractor
     /// <returns>The combined loop prefix (e.g., "OuterLoop_InnerLoop"), or null if not inside a loop.</returns>
     private static string? DetermineLoopPrefix(InvocationExpressionSyntax forkInvocation)
     {
-        // Walk up ancestors to find all containing RepeatUntil lambda bodies
         var loopNames = new List<string>();
 
         var current = forkInvocation.Parent;
         while (current is not null)
         {
-            // Check if we're inside a lambda that's an argument to RepeatUntil
             if (current is LambdaExpressionSyntax lambda)
             {
                 var loopName = FindContainingLoopName(lambda);
                 if (loopName is not null)
                 {
-                    loopNames.Insert(0, loopName); // Insert at beginning for correct order
+                    loopNames.Insert(0, loopName);
                 }
             }
 
@@ -163,9 +175,23 @@ internal static class ForkExtractor
             return null;
         }
 
-        // Join with underscore: OuterLoop_InnerLoop
         return string.Join("_", loopNames);
     }
+
+    // The lambda should be inside an argument
+    //
+    // The argument should be inside an argument list
+    //
+    // The argument list should be part of an invocation
+    //
+    // Check if this is a RepeatUntil call
+    //
+    // RepeatUntil has format: .RepeatUntil(condition, "LoopName", body, maxIterations?)
+    // The loop name is the second argument (index 1)
+    //
+    // Check if our lambda is the body argument (third argument, index 2)
+    //
+    // Extract loop name from second argument
 
     /// <summary>
     /// Finds the loop name if this lambda is the body argument of a RepeatUntil call.
@@ -174,46 +200,38 @@ internal static class ForkExtractor
     /// <returns>The loop name, or null if not a RepeatUntil body.</returns>
     private static string? FindContainingLoopName(LambdaExpressionSyntax lambda)
     {
-        // The lambda should be inside an argument
         if (lambda.Parent is not ArgumentSyntax arg)
         {
             return null;
         }
 
-        // The argument should be inside an argument list
         if (arg.Parent is not ArgumentListSyntax argList)
         {
             return null;
         }
 
-        // The argument list should be part of an invocation
         if (argList.Parent is not InvocationExpressionSyntax invocation)
         {
             return null;
         }
 
-        // Check if this is a RepeatUntil call
         if (!SyntaxHelper.IsMethodCall(invocation, "RepeatUntil"))
         {
             return null;
         }
 
-        // RepeatUntil has format: .RepeatUntil(condition, "LoopName", body, maxIterations?)
-        // The loop name is the second argument (index 1)
         var arguments = invocation.ArgumentList.Arguments;
         if (arguments.Count < 3)
         {
             return null;
         }
 
-        // Check if our lambda is the body argument (third argument, index 2)
         var bodyArgIndex = 2;
         if (arguments.Count <= bodyArgIndex || arguments[bodyArgIndex] != arg)
         {
             return null;
         }
 
-        // Extract loop name from second argument
         var loopNameArg = arguments[1];
         if (loopNameArg.Expression is LiteralExpressionSyntax literal
             && literal.Kind() == SyntaxKind.StringLiteralExpression)
@@ -240,9 +258,11 @@ internal static class ForkExtractor
         return $"{prefix}_{stepName}";
     }
 
+    // Walk backwards to find the previous step
+    //
+    // Recurse backwards if the previous call isn't a step
     private static string? FindPreviousStepName(InvocationExpressionSyntax forkInvocation, SemanticModel semanticModel)
     {
-        // Walk backwards to find the previous step
         if (forkInvocation.Expression is MemberAccessExpressionSyntax memberAccess)
         {
             if (SyntaxHelper.StripTransparent(memberAccess.Expression) is InvocationExpressionSyntax previousInvocation)
@@ -252,7 +272,6 @@ internal static class ForkExtractor
                     return phaseName;
                 }
 
-                // Recurse backwards if the previous call isn't a step
                 return FindPreviousStepName(previousInvocation, semanticModel);
             }
         }
@@ -260,14 +279,14 @@ internal static class ForkExtractor
         return null;
     }
 
+    // Sequential forks each have their own Join. Every later Join is chained after an earlier
+    // Fork, so taking the first match in walk order binds both forks to the last Join and
+    // crashes saga emission (duplicate BuildForksByJoinStep key). Pick the nearest Join.
     private static string? FindJoinStepName(
         InvocationExpressionSyntax forkInvocation,
         IReadOnlyList<InvocationExpressionSyntax> allInvocations,
         SemanticModel semanticModel)
     {
-        // Sequential forks each have their own Join. Every later Join is chained after an earlier
-        // Fork, so taking the first match in walk order binds both forks to the last Join and
-        // crashes saga emission (duplicate BuildForksByJoinStep key). Pick the nearest Join.
         InvocationExpressionSyntax? nearestJoin = null;
         var nearestDistance = int.MaxValue;
 
@@ -327,6 +346,11 @@ internal static class ForkExtractor
         return false;
     }
 
+    // Extract path builder lambda: path => path.Then<Step>()
+    //
+    // Extract steps and failure handler from the path body. Steps are carried as configured
+    // StepModel records (mirroring the top-level/loop emitters' step model) so per-step
+    // configuration such as ValidateState is preserved on the fork path, not just the names.
     private static bool TryParseForkPath(
         ArgumentSyntax pathArg,
         int pathIndex,
@@ -337,7 +361,6 @@ internal static class ForkExtractor
     {
         pathModel = default!;
 
-        // Extract path builder lambda: path => path.Then<Step>()
         var pathLambda = pathArg.Expression switch
         {
             SimpleLambdaExpressionSyntax simple => simple,
@@ -350,9 +373,6 @@ internal static class ForkExtractor
             return false;
         }
 
-        // Extract steps and failure handler from the path body. Steps are carried as configured
-        // StepModel records (mirroring the top-level/loop emitters' step model) so per-step
-        // configuration such as ValidateState is preserved on the fork path, not just the names.
         var steps = new List<StepModel>();
         var hasFailureHandler = false;
         var isTerminalOnFailure = false;
@@ -375,6 +395,34 @@ internal static class ForkExtractor
         return true;
     }
 
+    // Find all invocations in the path body
+    // Reverse to get source order (outermost call first in chain)
+    //
+    // Find nested lambdas (for OnFailure handlers) to exclude their invocations from main path
+    //
+    // Collect every step's configure lambda — the Action<IStepConfiguration<TState>>
+    // argument passed to a path-level Then<TStep>(step => ...). A confidence-gated step
+    // declares .OnLowConfidence(alt => alt.Then<THandler>()) INSIDE that configure lambda,
+    // so the handler's nested Then is a descendant of the path lambda and would otherwise
+    // be captured as a spurious fork-path step (dispatching the handler as a path's first
+    // step instead of the real step). Excluding invocations inside configure lambdas keeps
+    // only the path's TOP-LEVEL fluent Then chain, mirroring how the top-level/loop parse
+    // walks the fluent chain rather than all descendants.
+    //
+    // Process Then calls in the main path (excluding those in failure handlers and in
+    // step configure lambdas).
+    //
+    // Skip invocations inside failure handler lambdas
+    //
+    // Skip Then invocations nested inside a step's configure lambda (e.g. the
+    // OnLowConfidence handler chain) — they are not fork-path steps.
+    //
+    // Build a configured StepModel for this fork-path step. The loop prefix is threaded
+    // into the StepModel as its LoopName, so StepModel.PhaseName yields the same prefixed
+    // phase name the emitters previously consumed, while per-step configuration
+    // (e.g. ValidateState) is preserved on the step rather than discarded.
+    //
+    // Avoid duplicates by phase name (can happen with nested calls)
     private static void ParseForkPathBody(
         LambdaExpressionSyntax pathLambda,
         SemanticModel semanticModel,
@@ -385,15 +433,12 @@ internal static class ForkExtractor
         List<string> failureHandlerStepNames,
         CancellationToken cancellationToken)
     {
-        // Find all invocations in the path body
-        // Reverse to get source order (outermost call first in chain)
         var allInvocations = pathLambda
             .DescendantNodes()
             .OfType<InvocationExpressionSyntax>()
             .Reverse()
             .ToList();
 
-        // Find nested lambdas (for OnFailure handlers) to exclude their invocations from main path
         var failureLambdas = new List<LambdaExpressionSyntax>();
         var onFailureInvocations = allInvocations
             .Where(inv => SyntaxHelper.IsMethodCall(inv, "OnFailure"))
@@ -415,14 +460,6 @@ internal static class ForkExtractor
             }
         }
 
-        // Collect every step's configure lambda — the Action<IStepConfiguration<TState>>
-        // argument passed to a path-level Then<TStep>(step => ...). A confidence-gated step
-        // declares .OnLowConfidence(alt => alt.Then<THandler>()) INSIDE that configure lambda,
-        // so the handler's nested Then is a descendant of the path lambda and would otherwise
-        // be captured as a spurious fork-path step (dispatching the handler as a path's first
-        // step instead of the real step). Excluding invocations inside configure lambdas keeps
-        // only the path's TOP-LEVEL fluent Then chain, mirroring how the top-level/loop parse
-        // walks the fluent chain rather than all descendants.
         var configureLambdas = new List<LambdaExpressionSyntax>();
         foreach (var inv in allInvocations)
         {
@@ -440,20 +477,15 @@ internal static class ForkExtractor
             }
         }
 
-        // Process Then calls in the main path (excluding those in failure handlers and in
-        // step configure lambdas).
         foreach (var inv in allInvocations)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Skip invocations inside failure handler lambdas
             if (failureLambdas.Any(lambda => lambda.Span.Contains(inv.Span)))
             {
                 continue;
             }
 
-            // Skip Then invocations nested inside a step's configure lambda (e.g. the
-            // OnLowConfidence handler chain) — they are not fork-path steps.
             if (configureLambdas.Any(lambda => lambda.Span.Contains(inv.Span)))
             {
                 continue;
@@ -461,13 +493,8 @@ internal static class ForkExtractor
 
             if (SyntaxHelper.IsMethodCall(inv, "Then"))
             {
-                // Build a configured StepModel for this fork-path step. The loop prefix is threaded
-                // into the StepModel as its LoopName, so StepModel.PhaseName yields the same prefixed
-                // phase name the emitters previously consumed, while per-step configuration
-                // (e.g. ValidateState) is preserved on the step rather than discarded.
                 if (StepExtractor.TryBuildConfiguredForkPathStepModel(inv, semanticModel, loopPrefix, out var stepModel))
                 {
-                    // Avoid duplicates by phase name (can happen with nested calls)
                     if (!steps.Any(s => string.Equals(s.PhaseName, stepModel.PhaseName, StringComparison.Ordinal)))
                     {
                         steps.Add(stepModel);

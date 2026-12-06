@@ -45,6 +45,7 @@ public sealed class AgentStepBuilderToolsTests
         await Assert.That(configuration.Tools).Contains(toolB);
     }
 
+    // Critical: the second WithTool() must NOT throw — collision detection is deferred to Build().
     [Test]
     public async Task WithTool_DuplicateToolName_ThrowsAgentDuplicateToolExceptionWithAGAG003AtBuildTime()
     {
@@ -56,7 +57,6 @@ public sealed class AgentStepBuilderToolsTests
         builder.WithUserPrompt(_ => "user");
         builder.WithApplyResult((state, _, _) => Task.FromResult(new StepResult<TestState>(state)));
 
-        // Critical: the second WithTool() must NOT throw — collision detection is deferred to Build().
         builder.WithTool(first);
         builder.WithTool(second);
 
@@ -66,10 +66,10 @@ public sealed class AgentStepBuilderToolsTests
         await Assert.That(ex.ToolName).IsEqualTo("collide");
     }
 
+    // DR-9: WithToolSource accumulates each registered source in order.
     [Test]
     public async Task WithToolSource_MultipleCalls_Accumulate()
     {
-        // DR-9: WithToolSource accumulates each registered source in order.
         var sourceA = new InProcessTestToolSource(Array.Empty<AIFunction>());
         var sourceB = new InProcessTestToolSource(Array.Empty<AIFunction>());
 
@@ -98,10 +98,10 @@ public sealed class AgentStepBuilderToolsTests
         await Assert.That(ex!.ParamName).IsEqualTo("source");
     }
 
+    // Clean break (DR-9): the old builder method must be gone — no [Obsolete] shim.
     [Test]
     public async Task WithMcpToolSource_DoesNotExist()
     {
-        // Clean break (DR-9): the old builder method must be gone — no [Obsolete] shim.
         var method = typeof(AgentStepBuilder<TestState, string>)
             .GetMethod("WithMcpToolSource", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         await Assert.That(method).IsNull();

@@ -106,11 +106,11 @@ public class OntologyGraphBuilderInterfaceValidationTests
             .WithExceptionType(typeof(OntologyCompositionException));
     }
 
+    // Workflow chains are phase 3 - for now, verify the infrastructure exists
+    // and returns empty when no chains are registered
     [Test]
     public async Task OntologyGraphBuilder_Build_ValidWorkflowChain_Succeeds()
     {
-        // Workflow chains are phase 3 - for now, verify the infrastructure exists
-        // and returns empty when no chains are registered
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain<TestTradingOntology>();
 
@@ -120,11 +120,11 @@ public class OntologyGraphBuilderInterfaceValidationTests
         await Assert.That(graph.WorkflowChains).HasCount().EqualTo(0);
     }
 
+    // Orphaned Produces<T> (no matching Consumes<T>) should not throw - warning only
+    // This validates the infrastructure handles graceful degradation
     [Test]
     public async Task OntologyGraphBuilder_Build_OrphanedProduces_DoesNotThrow()
     {
-        // Orphaned Produces<T> (no matching Consumes<T>) should not throw - warning only
-        // This validates the infrastructure handles graceful degradation
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain<TestProducerOntology>();
 

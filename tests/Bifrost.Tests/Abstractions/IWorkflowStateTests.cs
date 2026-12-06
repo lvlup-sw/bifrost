@@ -12,19 +12,25 @@ namespace Strategos.Tests.Abstractions;
 [Property("Category", "Unit")]
 public class IWorkflowStateTests
 {
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that IWorkflowState requires WorkflowId property.
     /// </summary>
     [Test]
     public async Task IWorkflowState_RequiresWorkflowIdProperty()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         IWorkflowState state = new TestWorkflowState { WorkflowId = workflowId };
 
-        // Assert
         await Assert.That(state.WorkflowId).IsEqualTo(workflowId);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that TestWorkflowState implements IWorkflowState.
@@ -32,12 +38,14 @@ public class IWorkflowStateTests
     [Test]
     public async Task TestWorkflowState_ImplementsIWorkflowState()
     {
-        // Arrange & Act
         var state = new TestWorkflowState { WorkflowId = Guid.NewGuid() };
 
-        // Assert
         await Assert.That(state).IsTypeOf<IWorkflowState>();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that a custom state implementation works correctly.
@@ -45,7 +53,6 @@ public class IWorkflowStateTests
     [Test]
     public async Task CustomState_ImplementsIWorkflowState()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         IWorkflowState state = new CustomWorkflowState
         {
@@ -53,7 +60,6 @@ public class IWorkflowStateTests
             CustomProperty = "test-value",
         };
 
-        // Assert
         await Assert.That(state.WorkflowId).IsEqualTo(workflowId);
     }
 }

@@ -17,11 +17,11 @@ public sealed class ResponseMetaHybridTests
         await Assert.That(meta.Hybrid).IsNull();
     }
 
+    // Backward-compat with 2.5.0 snapshots: when Hybrid is null the wire payload
+    // must not contain a "hybrid" key (design §6.5 hard requirement).
     [Test]
     public async Task JsonShape_HybridNull_KeyAbsent()
     {
-        // Backward-compat with 2.5.0 snapshots: when Hybrid is null the wire payload
-        // must not contain a "hybrid" key (design §6.5 hard requirement).
         var meta = new ResponseMeta("sha256:abc");
 
         var json = JsonSerializer.Serialize(meta);
@@ -30,6 +30,7 @@ public sealed class ResponseMetaHybridTests
         await Assert.That(json).DoesNotContain("\"hybrid\"");
     }
 
+    // Outer key (on ResponseMeta) plus inner Hybrid.Hybrid.
     [Test]
     public async Task JsonShape_HybridSet_KeyPresent()
     {
@@ -40,15 +41,14 @@ public sealed class ResponseMetaHybridTests
 
         var json = JsonSerializer.Serialize(meta);
 
-        // Outer key (on ResponseMeta) plus inner Hybrid.Hybrid.
         await Assert.That(json).Contains("\"hybrid\":{");
         await Assert.That(json).Contains("\"fusionMethod\":\"reciprocal\"");
     }
 
+    // Records' with-expression must keep OntologyVersion intact when extending Hybrid.
     [Test]
     public async Task With_HybridSet_PreservesOntologyVersion()
     {
-        // Records' with-expression must keep OntologyVersion intact when extending Hybrid.
         var baseMeta = new ResponseMeta("sha256:abc");
         var withHybrid = baseMeta with { Hybrid = new HybridMeta(Hybrid: false, Degraded: "sparse-failed") };
 

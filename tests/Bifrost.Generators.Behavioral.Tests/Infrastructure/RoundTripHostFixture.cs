@@ -149,6 +149,10 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
         return outcome.Completed;
     }
 
+    // One implementation of the completion oracle, shared with ApprovalHostFixture and
+    // FailureHandlerHostFixture. It previously lived here as a second copy; a correction to
+    // the acceptance predicate would have had to land in both, and only this one was pinned.
+
     /// <summary>
     /// Runs a generated workflow saga as <see cref="RunWorkflowAsync{TSaga}"/> does, and reports
     /// the full outcome: whether it completed, whether its document was removed, how many step
@@ -167,9 +171,6 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(startCommand, nameof(startCommand));
 
-        // One implementation of the completion oracle, shared with ApprovalHostFixture and
-        // FailureHandlerHostFixture. It previously lived here as a second copy; a correction to
-        // the acceptance predicate would have had to land in both, and only this one was pinned.
         var invocationCountBefore = this.Invocations.TotalCount;
         var outcome = await SagaCompletionProbe.RunAsync<TSaga>(
             this.RequireHost(),
@@ -232,6 +233,24 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
         };
     }
 
+    // In the lambda passed to UseWolverine:
+    // Isolate durable inbox/outbox from the previous host epoch. The same
+    // physical Postgres is reused; only the schema changes.
+    //
+    // The config family in both authoring forms (twin-equivalence), the fork family
+    // in both authoring forms (DR-15 twin equivalence; strategos#155 is fixed and
+    // strategos#180 is the host-isolation that lets the twin run in the class),
+    // and the onFailure import (bucket-(a) compile + runtime proof) — all lowered
+    // through the SAME saga emitters (INV-1).
+    //
+    // The C#-authored Branch shapes, registered on THIS host rather than a second
+    // Postgres container: one whose cases both rejoin a declared terminal, one mixing
+    // a rejoining case with a workflow-ending .Complete() case, and one carrying a
+    // confidence gate on the last step of each case kind.
+    //
+    // A handled command that starts nothing, so the harness's own completion oracle
+    // can be exercised against a run that demonstrably did no work. Registered by
+    // explicit type so nothing else is pulled into handler discovery.
     private async Task StartHostAsync(string? schemaName)
     {
         this.Invocations = new WorkflowInvocationLog();
@@ -241,8 +260,6 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
             {
                 if (schemaName is not null)
                 {
-                    // Isolate durable inbox/outbox from the previous host epoch. The same
-                    // physical Postgres is reused; only the schema changes.
                     opts.Durability.MessageStorageSchemaName = schemaName;
                 }
 
@@ -259,28 +276,16 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
                     .IntegrateWithWolverine()
                     .ApplyAllDatabaseChangesOnStartup();
 
-                // The config family in both authoring forms (twin-equivalence), the fork family
-                // in both authoring forms (DR-15 twin equivalence; strategos#155 is fixed and
-                // strategos#180 is the host-isolation that lets the twin run in the class),
-                // and the onFailure import (bucket-(a) compile + runtime proof) — all lowered
-                // through the SAME saga emitters (INV-1).
                 opts.Services.AddRoundtripForkImportWorkflow();
                 opts.Services.AddRoundtripForkTwinWorkflow();
                 opts.Services.AddRoundtripConfigImportWorkflow();
                 opts.Services.AddRoundtripConfigTwinWorkflow();
                 opts.Services.AddRoundtripOnFailureImportWorkflow();
 
-                // The C#-authored Branch shapes, registered on THIS host rather than a second
-                // Postgres container: one whose cases both rejoin a declared terminal, one mixing
-                // a rejoining case with a workflow-ending .Complete() case, and one carrying a
-                // confidence gate on the last step of each case kind.
                 opts.Services.AddRoundtripBranchWorkflow();
                 opts.Services.AddTerminalBranchWorkflow();
                 opts.Services.AddBranchCaseConfidenceWorkflow();
 
-                // A handled command that starts nothing, so the harness's own completion oracle
-                // can be exercised against a run that demonstrably did no work. Registered by
-                // explicit type so nothing else is pulled into handler discovery.
                 opts.Discovery.IncludeType(typeof(HarnessProbeCommand.Handler));
 
                 opts.Services.AddSingleton(this.Invocations);

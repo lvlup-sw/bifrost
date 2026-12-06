@@ -29,6 +29,50 @@ namespace Strategos.Generators.Emitters;
 /// </remarks>
 internal static class MermaidEmitter
 {
+    // Workflow name comment
+    //
+    // Mermaid state diagram header
+    //
+    // Start transition to the first MAIN-FLOW step
+    //
+    // A branch is dispatched by the step that precedes it. One that follows another branch
+    // carries no predecessor of its own; one a loop evaluates on exit is dispatched by the
+    // loop's last body step, because the loop rather than a step is what precedes it.
+    //
+    // Check if this step has validation
+    //
+    // Validation guard failure transition (before normal transition)
+    //
+    // A step that opens one or more loop bodies is annotated once per loop.
+    //
+    // Branch point: route through a choice state, one arm per case.
+    //
+    // Fork point: route through a fork state, one arm per parallel path, and declare the
+    // join state the paths converge on.
+    //
+    // Interior of a parallel path or a branch case: the next step of that same path.
+    //
+    // End of a parallel path: converge on the join state, not on a sibling path.
+    //
+    // End of a branch case: complete, or converge on the rejoin step.
+    //
+    // End of a loop body: continue back to the body's first step, or exit.
+    //
+    // The exit runs a branch, whose choice state is emitted with the branch.
+    //
+    // Terminal loop - exit to completion
+    //
+    // Main flow: only for a step no construct routed and that is on the main flow.
+    //
+    // Every step can transition to Failed
+    //
+    // Completion transition from the main flow's last step, unless a construct already said
+    // where that step goes.
+    //
+    // Failed state
+    //
+    // ValidationFailed state (only when workflow has validation guards)
+
     /// <summary>
     /// Generates the Mermaid state diagram source for the given workflow model.
     /// </summary>
@@ -42,13 +86,10 @@ internal static class MermaidEmitter
         var sb = new StringBuilder();
         var classification = MainFlowClassification.For(model);
 
-        // Workflow name comment
         sb.AppendLine($"%% Workflow: {model.WorkflowName}");
 
-        // Mermaid state diagram header
         sb.AppendLine("stateDiagram-v2");
 
-        // Start transition to the first MAIN-FLOW step
         var entryStepName = classification.NextMainFlowStepNameAfterIndex(-1);
         if (entryStepName is not null)
         {
@@ -58,9 +99,6 @@ internal static class MermaidEmitter
         var loopsByFirstBodyStep = GroupBy(model.Loops, l => l.FirstBodyStepName);
         var loopsByLastBodyStep = GroupBy(model.Loops, l => l.LastBodyStepName);
 
-        // A branch is dispatched by the step that precedes it. One that follows another branch
-        // carries no predecessor of its own; one a loop evaluates on exit is dispatched by the
-        // loop's last body step, because the loop rather than a step is what precedes it.
         var allBranches = EnumerateDispatchedBranches(model).ToList();
         var branchesByDispatchingStep = GroupBy(allBranches, entry => entry.DispatchingStepName);
 
@@ -80,23 +118,19 @@ internal static class MermaidEmitter
             var stepName = model.StepNames[i];
             var routed = false;
 
-            // Check if this step has validation
             var stepModel = model.Steps?.FirstOrDefault(s => s.StepName == stepName || s.PhaseName == stepName);
             var hasValidation = stepModel?.HasValidation ?? false;
 
-            // Validation guard failure transition (before normal transition)
             if (hasValidation)
             {
                 sb.AppendLine($"    {stepName} --> ValidationFailed : guard failed");
             }
 
-            // A step that opens one or more loop bodies is annotated once per loop.
             foreach (var loopAtFirst in Lookup(loopsByFirstBodyStep, stepName))
             {
                 sb.AppendLine($"    note right of {stepName} : Loop: {loopAtFirst.LoopName} (max {loopAtFirst.MaxIterations})");
             }
 
-            // Branch point: route through a choice state, one arm per case.
             foreach (var (branch, _) in Lookup(branchesByDispatchingStep, stepName))
             {
                 var choiceName = $"BranchBy{branch.DiscriminatorPropertyPath}";
@@ -110,8 +144,6 @@ internal static class MermaidEmitter
                 routed = true;
             }
 
-            // Fork point: route through a fork state, one arm per parallel path, and declare the
-            // join state the paths converge on.
             foreach (var fork in Lookup(forksByPreviousStep, stepName))
             {
                 var forkStateName = ForkStateName(fork);
@@ -130,21 +162,18 @@ internal static class MermaidEmitter
                 routed = true;
             }
 
-            // Interior of a parallel path or a branch case: the next step of that same path.
             if (classification.TryGetSuccessorWithinPath(stepName, out var pathSuccessor))
             {
                 sb.AppendLine($"    {stepName} --> {pathSuccessor}");
                 routed = true;
             }
 
-            // End of a parallel path: converge on the join state, not on a sibling path.
             foreach (var (fork, _) in Lookup(forkPathEnds, stepName))
             {
                 sb.AppendLine($"    {stepName} --> {JoinStateName(fork)}");
                 routed = true;
             }
 
-            // End of a branch case: complete, or converge on the rejoin step.
             foreach (var (parentBranch, branchCase) in Lookup(branchCasesByLastStep, stepName))
             {
                 if (branchCase.IsTerminal)
@@ -159,14 +188,12 @@ internal static class MermaidEmitter
                 }
             }
 
-            // End of a loop body: continue back to the body's first step, or exit.
             foreach (var loopAtLast in Lookup(loopsByLastBodyStep, stepName))
             {
                 sb.AppendLine($"    {stepName} --> {loopAtLast.FirstBodyStepName} : continue");
 
                 if (loopAtLast.BranchOnExit is not null)
                 {
-                    // The exit runs a branch, whose choice state is emitted with the branch.
                 }
                 else if (loopAtLast.ContinuationStepName is not null)
                 {
@@ -174,14 +201,12 @@ internal static class MermaidEmitter
                 }
                 else
                 {
-                    // Terminal loop - exit to completion
                     sb.AppendLine($"    {stepName} --> [*] : exit");
                 }
 
                 routed = true;
             }
 
-            // Main flow: only for a step no construct routed and that is on the main flow.
             if (!routed && !classification.IsOffMainFlow(stepName))
             {
                 var nextMainFlowStepName = classification.NextMainFlowStepNameAfterIndex(i);
@@ -196,22 +221,17 @@ internal static class MermaidEmitter
                 _ = routedSteps.Add(stepName);
             }
 
-            // Every step can transition to Failed
             sb.AppendLine($"    {stepName} --> Failed");
         }
 
-        // Completion transition from the main flow's last step, unless a construct already said
-        // where that step goes.
         var exitStepName = LastMainFlowStepName(model, classification);
         if (exitStepName is not null && !routedSteps.Contains(exitStepName))
         {
             sb.AppendLine($"    {exitStepName} --> [*]");
         }
 
-        // Failed state
         sb.AppendLine("    state Failed");
 
-        // ValidationFailed state (only when workflow has validation guards)
         if (model.HasAnyValidation)
         {
             sb.AppendLine("    state ValidationFailed");

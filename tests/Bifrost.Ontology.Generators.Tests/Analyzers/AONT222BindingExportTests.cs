@@ -130,15 +130,15 @@ public sealed class AONT222BindingExportTests
                 + "the same literal from the other side.");
     }
 
+    // The control is a deliberately key-less object type: AONT001 is an Error from
+    // the same analyzer that carries no NotConfigurable tag. It has to come from
+    // this analyzer, and it has to be genuinely silenceable, or "AONT222 survived"
+    // would only mean the suppression options never reached the analyzer at all.
     private static string Source(
         bool withCatalogAttribute,
         string binding = ".BoundToWorkflow(\"fulfill-order\")",
         bool includeConfigurableControl = false)
     {
-        // The control is a deliberately key-less object type: AONT001 is an Error from
-        // the same analyzer that carries no NotConfigurable tag. It has to come from
-        // this analyzer, and it has to be genuinely silenceable, or "AONT222 survived"
-        // would only mean the suppression options never reached the analyzer at all.
         var control = includeConfigurableControl
             ? """
 

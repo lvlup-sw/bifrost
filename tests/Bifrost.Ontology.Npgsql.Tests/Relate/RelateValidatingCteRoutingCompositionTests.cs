@@ -35,14 +35,24 @@ public class RelateValidatingCteRoutingCompositionTests
     private const string MonoLink = "WrittenBy"; // Account -> Author (single concrete target)
     private const string PolyLink = "Holdings";   // Account -> ISecurity (Stock | Bond)
 
+    // The exact two-step RelateAsync composes: route to the per-descriptor
+    // junction (DR-11b), then build the self-validating CTE against THAT table
+    // (DR-13). A relate to Stock must insert into account_holdings_stock and a
+    // relate to Bond into account_holdings_bond — each inside the validating CTE,
+    // never collapsed onto a single account_holdings table.
+    //
+    // DR-13: the statement is the validating CTE (snapshot-atomic existence
+    // probe + data-modifying insert), proving routing did not drop the CTE.
+    //
+    // DR-11b: the CTE's INSERT targets the resolved per-descriptor table — the
+    // composition point. Stock's CTE writes account_holdings_stock with an honest
+    // FK to the stock object table; Bond's writes account_holdings_bond.
+    //
+    // The two per-descriptor partitions are distinct — a polymorphic relate is
+    // never routed to a shared table by the validating CTE.
     [Test]
     public async Task Relate_PolymorphicLink_UsesValidatingCte_AgainstResolvedPerDescriptorTable()
     {
-        // The exact two-step RelateAsync composes: route to the per-descriptor
-        // junction (DR-11b), then build the self-validating CTE against THAT table
-        // (DR-13). A relate to Stock must insert into account_holdings_stock and a
-        // relate to Bond into account_holdings_bond — each inside the validating CTE,
-        // never collapsed onto a single account_holdings table.
         var graph = BuildPolymorphicGraph();
 
         var stockTable = SqlGenerator.JunctionTableNameFor(
@@ -58,15 +68,10 @@ public class RelateValidatingCteRoutingCompositionTests
         var bondSql = SqlGenerator.BuildValidatingRelateInsertSql(
             "public", bondTable, "account", "Id", "bond", "Id");
 
-        // DR-13: the statement is the validating CTE (snapshot-atomic existence
-        // probe + data-modifying insert), proving routing did not drop the CTE.
         await Assert.That(stockSql).Contains("AS src_exists");
         await Assert.That(stockSql).Contains("AS tgt_exists");
         await Assert.That(stockSql).Contains("ON CONFLICT (source_id, target_id) DO NOTHING");
 
-        // DR-11b: the CTE's INSERT targets the resolved per-descriptor table — the
-        // composition point. Stock's CTE writes account_holdings_stock with an honest
-        // FK to the stock object table; Bond's writes account_holdings_bond.
         await Assert.That(stockSql)
             .Contains("INSERT INTO \"public\".\"account_holdings_stock\" (source_id, target_id)");
         await Assert.That(stockSql).Contains("\"public\".\"stock\" WHERE data->>'Id' = @tgtId");
@@ -75,17 +80,15 @@ public class RelateValidatingCteRoutingCompositionTests
             .Contains("INSERT INTO \"public\".\"account_holdings_bond\" (source_id, target_id)");
         await Assert.That(bondSql).Contains("\"public\".\"bond\" WHERE data->>'Id' = @tgtId");
 
-        // The two per-descriptor partitions are distinct — a polymorphic relate is
-        // never routed to a shared table by the validating CTE.
         await Assert.That(stockTable).IsNotEqualTo(bondTable);
     }
 
+    // A monomorphic link keeps its single {source}_{snake(link)} table inside
+    // the validating CTE — DR-11b routing leaves the DR-7..DR-10 lockstep name
+    // unchanged, and the CTE composes against it (no per-descriptor suffix).
     [Test]
     public async Task Relate_MonomorphicLink_UsesValidatingCte_AgainstSingleSourceLinkTable()
     {
-        // A monomorphic link keeps its single {source}_{snake(link)} table inside
-        // the validating CTE — DR-11b routing leaves the DR-7..DR-10 lockstep name
-        // unchanged, and the CTE composes against it (no per-descriptor suffix).
         var graph = BuildPolymorphicGraph();
 
         var table = SqlGenerator.JunctionTableNameFor(

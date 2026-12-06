@@ -20,6 +20,8 @@ namespace Strategos.Tests.FixtureExport;
 [Property("Category", "FixtureExport")]
 public sealed class CorpusReliabilityAbsenceTests
 {
+    // Sanity: the corpus must be populated, else the gate passes vacuously.
+
     /// <summary>
     /// Serializes every corpus case through the authoring → wire path and asserts
     /// none contains the token <c>reliability</c> (case-insensitive) — no authoring
@@ -30,7 +32,6 @@ public sealed class CorpusReliabilityAbsenceTests
     {
         var cases = WorkflowCorpus.All();
 
-        // Sanity: the corpus must be populated, else the gate passes vacuously.
         await Assert.That(cases.Count).IsGreaterThanOrEqualTo(100)
             .Because("the #53 corpus must be populated for this absence gate to be meaningful.");
 

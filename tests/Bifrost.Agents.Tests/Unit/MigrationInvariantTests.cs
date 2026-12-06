@@ -22,11 +22,11 @@ namespace Strategos.Agents.Tests.Unit;
 [Property("Category", "Unit")]
 public sealed class MigrationInvariantTests
 {
+    // Use a post-T-007 type to grab the production assembly without
+    // referencing any of the to-be-deleted single-arity types directly.
     [Test]
     public async Task Strategos_Agents_Assembly_HasNoSingleArityIAgentStepOrAgentStepBase()
     {
-        // Use a post-T-007 type to grab the production assembly without
-        // referencing any of the to-be-deleted single-arity types directly.
         var assembly = typeof(Strategos.Agents.AgentStepBase<,>).Assembly;
 
         var singleArityInterfaces = assembly.GetTypes()

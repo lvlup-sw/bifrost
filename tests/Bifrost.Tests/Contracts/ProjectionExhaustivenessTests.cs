@@ -109,6 +109,9 @@ public class ProjectionExhaustivenessTests
             // projected by ToContract; see ProjectedWorkflowMembers proof below.)
         };
 
+    // A member must not be BOTH projected and excluded — that would mean
+    // the allow-list lies about a field that is actually carried.
+
     /// <summary>
     /// T-EX1 — every public init/get-settable <see cref="BuilderStep"/> member is
     /// either demonstrably projected (proven behaviorally) or on the documented
@@ -132,8 +135,6 @@ public class ProjectionExhaustivenessTests
                     "prove it surfaces in the emitted JSON) or add it to StepExclusions " +
                     "with a one-line justification.");
 
-            // A member must not be BOTH projected and excluded — that would mean
-            // the allow-list lies about a field that is actually carried.
             await Assert.That(isProjected && isExcluded).IsFalse()
                 .Because(
                     $"StepDefinition.{prop.Name} is on the exclusion allow-list yet its " +
@@ -223,6 +224,12 @@ public class ProjectionExhaustivenessTests
     // member names demonstrably surfaced in the emitted JSON.
     // -------------------------------------------------------------------------
 
+    // --- A typed (skill) step with every carried member at a sentinel value.
+    //
+    // Configuration surfaces structurally (its confidenceThreshold value).
+    //
+    // --- A lambda step proves the IsLambdaStep member surfaces (lambda:true).
+
     /// <summary>
     /// Builds a single step exercising every projectable StepDefinition member at
     /// a non-default value, projects + serializes it, and returns the set of
@@ -232,7 +239,6 @@ public class ProjectionExhaustivenessTests
     {
         var present = new HashSet<string>(StringComparer.Ordinal);
 
-        // --- A typed (skill) step with every carried member at a sentinel value.
         var config = new StepConfigurationDefinition
         {
             ConfidenceThreshold = 0.42,
@@ -252,11 +258,9 @@ public class ProjectionExhaustivenessTests
         Record(present, nameof(BuilderStep.StepName), typedJson, "ProbeStepName");
         Record(present, nameof(BuilderStep.InstanceName), typedJson, "ProbeInstance");
         Record(present, nameof(BuilderStep.IsTerminal), typedJson, "true");
-        // Configuration surfaces structurally (its confidenceThreshold value).
         Record(present, nameof(BuilderStep.Configuration), typedJson, "0.42");
         Record(present, nameof(BuilderStep.Action), typedJson, "ProbeAction");
 
-        // --- A lambda step proves the IsLambdaStep member surfaces (lambda:true).
         var lambdaStep = BuilderStep.CreateFromLambda(
             "ProbeLambda",
             (TestWorkflowState s, StepContext c, CancellationToken ct) =>
@@ -393,6 +397,11 @@ public class ProjectionExhaustivenessTests
         return (Wire.StepDefinition)method.Invoke(null, [step])!;
     }
 
+    // Include init/set-settable members (consumer-populatable state) AND
+    // public get-only computed members (e.g. StepTypeName) — the latter
+    // must still be accounted for (projected or justified), so a future
+    // computed member is not silently ignored.
+
     /// <summary>
     /// The public, externally-settable (init/set) data properties of a builder
     /// type — the surface a consumer can populate and therefore the surface the
@@ -408,10 +417,6 @@ public class ProjectionExhaustivenessTests
                 continue;
             }
 
-            // Include init/set-settable members (consumer-populatable state) AND
-            // public get-only computed members (e.g. StepTypeName) — the latter
-            // must still be accounted for (projected or justified), so a future
-            // computed member is not silently ignored.
             yield return prop;
         }
     }

@@ -6,150 +6,168 @@ namespace Strategos.Ontology.MCP.Tests;
 
 public class OntologyToolDiscoveryTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — should return exactly 4 tools (explore, query, action, validate)
     [Test]
     public async Task Discover_ReturnsOntologyTools()
     {
-        // Arrange
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var discovery = new OntologyToolDiscovery(graph);
 
-        // Act
         var tools = discovery.Discover();
 
-        // Assert — should return exactly 4 tools (explore, query, action, validate)
         await Assert.That(tools).HasCount().EqualTo(4);
         await Assert.That(tools.Select(t => t.Name)).Contains("ontology_validate");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Discover_IncludesQueryActionExplore()
     {
-        // Arrange
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var discovery = new OntologyToolDiscovery(graph);
 
-        // Act
         var tools = discovery.Discover();
         var toolNames = tools.Select(t => t.Name).ToList();
 
-        // Assert
         await Assert.That(toolNames).Contains("ontology_query");
         await Assert.That(toolNames).Contains("ontology_action");
         await Assert.That(toolNames).Contains("ontology_explore");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — enriched description should reference the ontology domains
     [Test]
     public async Task Discover_EnrichWithOntology_AddsSemanticMetadata()
     {
-        // Arrange
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var discovery = new OntologyToolDiscovery(graph);
 
-        // Act
         var tools = discovery.Discover();
         var exploreTool = tools.First(t => t.Name == "ontology_explore");
 
-        // Assert — enriched description should reference the ontology domains
         await Assert.That(exploreTool.Description).Contains("trading");
         await Assert.That(exploreTool.Description.Length).IsGreaterThan(0);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — should have constraint summaries for the constrained action
     [Test]
     public async Task Discover_ActionToolIncludesConstraintSummaries()
     {
-        // Arrange
         var graph = CreateConstrainedGraph();
         var discovery = new OntologyToolDiscovery(graph);
 
-        // Act
         var tools = discovery.Discover();
         var actionTool = tools.First(t => t.Name == "ontology_action");
 
-        // Assert — should have constraint summaries for the constrained action
         await Assert.That(actionTool.ConstraintSummaries).HasCount().GreaterThanOrEqualTo(1);
         await Assert.That(actionTool.ConstraintSummaries.Select(s => s.ActionName))
             .Contains("close_account");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — close_account has 2 hard (Requires + RequiresLink) and 1 soft (RequiresSoft)
     [Test]
     public async Task Discover_ConstraintSummary_CountsHardAndSoft()
     {
-        // Arrange
         var graph = CreateConstrainedGraph();
         var discovery = new OntologyToolDiscovery(graph);
 
-        // Act
         var tools = discovery.Discover();
         var actionTool = tools.First(t => t.Name == "ontology_action");
         var summary = actionTool.ConstraintSummaries
             .First(s => s.ActionName == "close_account");
 
-        // Assert — close_account has 2 hard (Requires + RequiresLink) and 1 soft (RequiresSoft)
         await Assert.That(summary.HardConstraintCount).IsEqualTo(2);
         await Assert.That(summary.SoftConstraintCount).IsEqualTo(1);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — descriptions should be populated and non-empty
     [Test]
     public async Task Discover_ConstraintSummary_IncludesDescriptions()
     {
-        // Arrange
         var graph = CreateConstrainedGraph();
         var discovery = new OntologyToolDiscovery(graph);
 
-        // Act
         var tools = discovery.Discover();
         var actionTool = tools.First(t => t.Name == "ontology_action");
         var summary = actionTool.ConstraintSummaries
             .First(s => s.ActionName == "close_account");
 
-        // Assert — descriptions should be populated and non-empty
         await Assert.That(summary.ConstraintDescriptions).HasCount().EqualTo(3);
         await Assert.That(summary.ConstraintDescriptions.All(d => !string.IsNullOrWhiteSpace(d)))
             .IsTrue();
     }
 
+    // Arrange — trading graph has no preconditions on its actions
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Discover_NoConstraints_EmptySummaries()
     {
-        // Arrange — trading graph has no preconditions on its actions
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var discovery = new OntologyToolDiscovery(graph);
 
-        // Act
         var tools = discovery.Discover();
         var actionTool = tools.First(t => t.Name == "ontology_action");
 
-        // Assert
         await Assert.That(actionTool.ConstraintSummaries).HasCount().EqualTo(0);
     }
 
+    // Arrange — even when the graph has constrained actions, explore tool should not carry them
+    //
+    // Act
+    //
+    // Assert — constraint summaries are only attached to ontology_action, not explore
     [Test]
     public async Task Discover_ExploreTool_HasEmptyConstraintSummaries()
     {
-        // Arrange — even when the graph has constrained actions, explore tool should not carry them
         var graph = CreateConstrainedGraph();
         var discovery = new OntologyToolDiscovery(graph);
 
-        // Act
         var tools = discovery.Discover();
         var exploreTool = tools.First(t => t.Name == "ontology_explore");
 
-        // Assert — constraint summaries are only attached to ontology_action, not explore
         await Assert.That(exploreTool.ConstraintSummaries).HasCount().EqualTo(0);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — description should mention semantic search capabilities
     [Test]
     public async Task Discover_QueryToolDescription_MentionsSemanticSearch()
     {
-        // Arrange
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var discovery = new OntologyToolDiscovery(graph);
 
-        // Act
         var tools = discovery.Discover();
         var queryTool = tools.First(t => t.Name == "ontology_query");
 
-        // Assert — description should mention semantic search capabilities
         await Assert.That(queryTool.Description).Contains("semantic search");
         await Assert.That(queryTool.Description).Contains("semanticQuery");
         await Assert.That(queryTool.Description).Contains("topK");
@@ -157,18 +175,20 @@ public class OntologyToolDiscoveryTests
         await Assert.That(queryTool.Description).Contains("distanceMetric");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — description should mention the count of constrained actions
     [Test]
     public async Task Discover_ActionDescription_IncludesConstraintCount()
     {
-        // Arrange
         var graph = CreateConstrainedGraph();
         var discovery = new OntologyToolDiscovery(graph);
 
-        // Act
         var tools = discovery.Discover();
         var actionTool = tools.First(t => t.Name == "ontology_action");
 
-        // Assert — description should mention the count of constrained actions
         await Assert.That(actionTool.Description).Contains("1 action(s)");
         await Assert.That(actionTool.Description).Contains("constraint rule(s)");
     }
@@ -358,6 +378,8 @@ public class ConstrainedDomainOntology : DomainOntology
 {
     public override string DomainName => "banking";
 
+    // In the lambda passed to Object:
+    // Action with 2 hard constraints and 1 soft constraint
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<TestAccount>(obj =>
@@ -367,7 +389,6 @@ public class ConstrainedDomainOntology : DomainOntology
             obj.Property(a => a.Balance);
             obj.HasMany<TestTransaction>("Transactions");
 
-            // Action with 2 hard constraints and 1 soft constraint
             obj.Action("close_account")
                 .Description("Close the account permanently")
                 .Accepts<TestCloseAccountRequest>()

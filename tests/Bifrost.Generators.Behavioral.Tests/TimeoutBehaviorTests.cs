@@ -45,6 +45,16 @@ public sealed class TimeoutBehaviorTests
         this.host = host;
     }
 
+    // The saga reached a terminal phase (its document was removed by
+    // MarkCompleted on the timeout/failure route).
+    //
+    // The kickoff and the slow step both ran (the slow step runs to completion
+    // — this is a deadline race, not hard cancellation).
+    //
+    // The decisive observation: the step AFTER the timed step never ran. The
+    // timeout routed the saga away from the happy path before its start
+    // command could be cascaded.
+
     /// <summary>
     /// Proves that when a step exceeds its timeout, the saga routes to the
     /// timeout/failure path while the slow step is still in flight: the step after
@@ -66,20 +76,22 @@ public sealed class TimeoutBehaviorTests
             workflowId,
             startCommand);
 
-        // The saga reached a terminal phase (its document was removed by
-        // MarkCompleted on the timeout/failure route).
         await Assert.That(reachedTerminal).IsTrue();
 
-        // The kickoff and the slow step both ran (the slow step runs to completion
-        // — this is a deadline race, not hard cancellation).
         await Assert.That(this.host.Invocations.CountFor(nameof(SlowKickoffStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(SlowTimedStep))).IsEqualTo(1);
 
-        // The decisive observation: the step AFTER the timed step never ran. The
-        // timeout routed the saga away from the happy path before its start
-        // command could be cascaded.
         await Assert.That(this.host.Invocations.CountFor(nameof(NeverReachedStep))).IsEqualTo(0);
     }
+
+    // The saga reached its terminal Completed phase (document removed).
+    //
+    // Every step ran exactly once: the fast step completed before its deadline
+    // and the saga chained forward to the follow-on step.
+    //
+    // No replays / double-runs: the late timeout message was a no-op (the saga
+    // was already gone, so Wolverine ignored the TimeoutMessage), and nothing
+    // re-ran the chain.
 
     /// <summary>
     /// Proves that when a step completes before its (generous) timeout, the saga
@@ -101,18 +113,12 @@ public sealed class TimeoutBehaviorTests
             workflowId,
             startCommand);
 
-        // The saga reached its terminal Completed phase (document removed).
         await Assert.That(reachedTerminal).IsTrue();
 
-        // Every step ran exactly once: the fast step completed before its deadline
-        // and the saga chained forward to the follow-on step.
         await Assert.That(this.host.Invocations.CountFor(nameof(FastKickoffStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(FastTimedStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(FollowOnStep))).IsEqualTo(1);
 
-        // No replays / double-runs: the late timeout message was a no-op (the saga
-        // was already gone, so Wolverine ignored the TimeoutMessage), and nothing
-        // re-ran the chain.
         await Assert.That(this.host.Invocations.TotalCount).IsEqualTo(3);
     }
 }

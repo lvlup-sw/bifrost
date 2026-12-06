@@ -72,6 +72,24 @@ public sealed class OntologyValidateTool
             Coverage: coverage);
     }
 
+    // Merge intent.KnownProperties with this action's Arguments so
+    // preconditions that read argument values (e.g. "quantity > 0")
+    // are evaluated. Both fields share the same key/value shape
+    // expected by the constraint evaluator; action arguments win on
+    // key collisions because they describe the *invocation* rather
+    // than the prior subject state.
+    //
+    // Domain-qualified lookup so a graph with two same-named types in
+    // different domains (e.g. trading.Order vs fulfillment.Order)
+    // returns the constraint set for the actual subject's type.
+    //
+    // The query returns a report per registered action on the object type.
+    // Narrow to the proposed action so we don't report constraints from
+    // other unrelated actions on the same object type.
+    //
+    // Don't silently swallow unknown/misspelled actions — that
+    // would let a typo produce Passed=true on what is actually
+    // an invalid intent. Surface as a hard violation.
     private (IReadOnlyList<ConstraintEvaluation> Hard, IReadOnlyList<ConstraintEvaluation> Soft)
         CollectConstraintViolations(DesignIntent intent)
     {
@@ -80,31 +98,16 @@ public sealed class OntologyValidateTool
 
         foreach (var action in intent.Actions)
         {
-            // Merge intent.KnownProperties with this action's Arguments so
-            // preconditions that read argument values (e.g. "quantity > 0")
-            // are evaluated. Both fields share the same key/value shape
-            // expected by the constraint evaluator; action arguments win on
-            // key collisions because they describe the *invocation* rather
-            // than the prior subject state.
             var facts = MergeKnownPropsAndArgs(intent.KnownProperties, action.Arguments);
 
-            // Domain-qualified lookup so a graph with two same-named types in
-            // different domains (e.g. trading.Order vs fulfillment.Order)
-            // returns the constraint set for the actual subject's type.
             var reports = _query.GetActionConstraintReport(
                 action.Subject.Domain,
                 action.Subject.ObjectTypeName,
                 facts);
 
-            // The query returns a report per registered action on the object type.
-            // Narrow to the proposed action so we don't report constraints from
-            // other unrelated actions on the same object type.
             var report = reports.FirstOrDefault(r => r.Action.Name == action.ActionName);
             if (report is null)
             {
-                // Don't silently swallow unknown/misspelled actions — that
-                // would let a typo produce Passed=true on what is actually
-                // an invalid intent. Surface as a hard violation.
                 hard.Add(BuildUnknownActionViolation(action));
                 continue;
             }
@@ -161,6 +164,9 @@ public sealed class OntologyValidateTool
         return properties.Count == 0 ? ActionFacts.Empty : new ActionFacts(properties);
     }
 
+    // An invocation argument still overrides a same-named known
+    // property. Unsupported values therefore make that fact
+    // unknown instead of leaking the earlier value through.
     private static void AddFacts(
         IDictionary<string, PredicateLiteral> destination,
         IReadOnlyDictionary<string, object?>? values)
@@ -178,9 +184,6 @@ public sealed class OntologyValidateTool
             }
             else
             {
-                // An invocation argument still overrides a same-named known
-                // property. Unsupported values therefore make that fact
-                // unknown instead of leaking the earlier value through.
                 destination.Remove(pair.Key);
             }
         }

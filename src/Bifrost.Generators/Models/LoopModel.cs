@@ -116,6 +116,10 @@ internal sealed record LoopModel(
     /// </remarks>
     public bool HasBranchOnExit => BranchOnExit is not null;
 
+    // Validate required parameters
+    //
+    // Validate optional parent loop name if provided
+
     /// <summary>
     /// Creates a new <see cref="LoopModel"/> with validation of all parameters.
     /// </summary>
@@ -141,7 +145,6 @@ internal sealed record LoopModel(
         string? branchOnExitId = null,
         BranchModel? branchOnExit = null)
     {
-        // Validate required parameters
         ThrowHelper.ThrowIfNull(loopName, nameof(loopName));
         IdentifierValidator.ValidateIdentifier(loopName, nameof(loopName));
         ThrowHelper.ThrowIfNullOrWhiteSpace(conditionId, nameof(conditionId));
@@ -153,7 +156,6 @@ internal sealed record LoopModel(
             throw new ArgumentException("Loop must have at least one body step.", nameof(bodySteps));
         }
 
-        // Validate optional parent loop name if provided
         if (parentLoopName is not null && !IdentifierValidator.IsValidIdentifier(parentLoopName))
         {
             throw new ArgumentException(

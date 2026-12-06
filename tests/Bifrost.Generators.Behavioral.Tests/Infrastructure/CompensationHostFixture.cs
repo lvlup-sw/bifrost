@@ -75,6 +75,26 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
     /// </summary>
     public IDocumentStore Store => this.Services.GetRequiredService<IDocumentStore>();
 
+    // In the lambda passed to UseWolverine:
+    // The generated compensation workflow: its CompensatedFailingStepHandler
+    // carries the static Configure(HandlerChain) retry + compensation policy
+    // lowered from .WithRetry(2).Compensate<RollbackStep>() (DR-3).
+    //
+    // #169 typed inverse fixture: A and B complete, C fails, and the
+    // generated durable journal derives UndoB then UndoA.
+    //
+    // A fork-join workflow, so a test can make two lane completions race
+    // for the SAME saga document. Each lane completion is a
+    // read-modify-write of that lane's ForkPathStatus followed by a join
+    // readiness check; under a last-write-wins Update the loser's status
+    // is clobbered and the join never fires. This is the JSON-imported
+    // fork rather than the C#-authored twin because the twin does not
+    // reach its terminal step (strategos#155).
+    //
+    // Inverse-deadline fixture: its first occurrence authors a one-second
+    // deadline through Compensate<T>(inverseAction, timeout) while its inverse
+    // takes twenty seconds, so the authored value decides the runtime outcome.
+
     /// <summary>
     /// Starts the shared Postgres container, then builds and starts the Wolverine
     /// host with Marten-backed saga storage and the generated compensation-workflow
@@ -97,27 +117,12 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
                     .IntegrateWithWolverine()
                     .ApplyAllDatabaseChangesOnStartup();
 
-                // The generated compensation workflow: its CompensatedFailingStepHandler
-                // carries the static Configure(HandlerChain) retry + compensation policy
-                // lowered from .WithRetry(2).Compensate<RollbackStep>() (DR-3).
                 opts.Services.AddCompensationProofWorkflow();
 
-                // #169 typed inverse fixture: A and B complete, C fails, and the
-                // generated durable journal derives UndoB then UndoA.
                 opts.Services.AddDerivedCompensationProofWorkflow();
 
-                // A fork-join workflow, so a test can make two lane completions race
-                // for the SAME saga document. Each lane completion is a
-                // read-modify-write of that lane's ForkPathStatus followed by a join
-                // readiness check; under a last-write-wins Update the loser's status
-                // is clobbered and the join never fires. This is the JSON-imported
-                // fork rather than the C#-authored twin because the twin does not
-                // reach its terminal step (strategos#155).
                 opts.Services.AddRoundtripForkImportWorkflow();
 
-                // Inverse-deadline fixture: its first occurrence authors a one-second
-                // deadline through Compensate<T>(inverseAction, timeout) while its inverse
-                // takes twenty seconds, so the authored value decides the runtime outcome.
                 opts.Services.AddCompensationDeadlineProofWorkflow();
 
                 opts.Services.AddSingleton(this.Invocations);
@@ -156,6 +161,8 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
         SagaCompletionProbe.RunDurableAsync<TSaga>(
             this.RequireHost(), this.Invocations, workflowId, startCommand, terminalStep,
             terminalBudget ?? TimeSpan.FromSeconds(60));
+
+    // Absence is only accepted once the batch has demonstrably DONE the work.
 
     /// <summary>
     /// Publishes generated start commands for several workflows at once and then
@@ -225,7 +232,6 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
                 pending = stillRunning;
             }
 
-            // Absence is only accepted once the batch has demonstrably DONE the work.
             if (pending.Count == 0 && this.Invocations.TotalCount >= expectedInvocations)
             {
                 return pending;

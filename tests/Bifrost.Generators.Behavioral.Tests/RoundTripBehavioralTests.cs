@@ -90,6 +90,15 @@ public sealed class RoundTripBehavioralTests
             .Because("recycle must start a replacement Wolverine host, not keep the polluted one.");
     }
 
+    // The JSON import ran the fork shape: pre-fork, both parallel paths, the join, the terminal —
+    // each exactly once (the fork-path steps are dispatched in parallel and gated at the join).
+    //
+    // The counts alone are identical whether the fork is real-parallel, degenerate-sequential, or
+    // a join that fired early — so assert the fork ORDERING from the invocation log: the pre-fork
+    // step precedes BOTH parallel paths, and the join is gated STRICTLY after both paths and before
+    // the terminal. A join that fired before both paths, or a terminal that ran before the join,
+    // fails here even though every count is still exactly one.
+
     /// <summary>
     /// The fork-join JSON import runs its five steps (pre-fork → {left ‖ right} → join → terminal) to
     /// completion on a real host, each exactly once — proving the bridged fork workflow lowered
@@ -110,8 +119,6 @@ public sealed class RoundTripBehavioralTests
                 "the JSON-imported fork-join saga must run to completion on a real host. "
                 + importOutcome.Diagnostic);
 
-        // The JSON import ran the fork shape: pre-fork, both parallel paths, the join, the terminal —
-        // each exactly once (the fork-path steps are dispatched in parallel and gated at the join).
         await Assert.That(this.host.Invocations.CountFor(nameof(RtForkImportStart))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(RtForkImportLeft))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(RtForkImportRight))).IsEqualTo(1);
@@ -121,16 +128,20 @@ public sealed class RoundTripBehavioralTests
         await Assert.That(this.host.Invocations.TotalCount).IsEqualTo(5)
             .Because("the imported fork-join workflow must run each of its five steps exactly once.");
 
-        // The counts alone are identical whether the fork is real-parallel, degenerate-sequential, or
-        // a join that fired early — so assert the fork ORDERING from the invocation log: the pre-fork
-        // step precedes BOTH parallel paths, and the join is gated STRICTLY after both paths and before
-        // the terminal. A join that fired before both paths, or a terminal that ran before the join,
-        // fails here even though every count is still exactly one.
         var violation = ForkOrderingOracle.FindViolation(this.host.Invocations.Invocations, ImportForkSteps);
 
         await Assert.That(violation).IsNull()
             .Because("the imported fork must run pre-fork → both parallel paths → join → terminal.");
     }
+
+    // Each authoring form runs its five fork steps exactly once — the behavioral equivalence
+    // (INV-1) of a JSON-imported fork and its C#-authored twin.
+    //
+    // Counts cannot see ordering. A fix that runs all five twin steps once but places the terminal
+    // BEFORE the join satisfies every assertion above — whichever step lands last calls
+    // MarkCompleted(), so the saga completes and its document is removed exactly as a correct run
+    // would. Equivalence to the import is a claim about the SHAPE of the run, so assert the shape:
+    // both authoring forms must obey pre-fork → both paths → join → terminal.
 
     /// <summary>
     /// DR-15 fork-join twin equivalence. The importable fork-join family proves a C#
@@ -170,8 +181,6 @@ public sealed class RoundTripBehavioralTests
                 "the C# fork-join twin must run to completion on a real host. "
                 + twinOutcome.Diagnostic);
 
-        // Each authoring form runs its five fork steps exactly once — the behavioral equivalence
-        // (INV-1) of a JSON-imported fork and its C#-authored twin.
         await Assert.That(this.host.Invocations.CountFor(nameof(RtForkImportStart))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(RtForkImportLeft))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(RtForkImportRight))).IsEqualTo(1);
@@ -187,11 +196,6 @@ public sealed class RoundTripBehavioralTests
         await Assert.That(this.host.Invocations.TotalCount).IsEqualTo(10)
             .Because("the imported fork-join workflow and its C# twin must run the identical number of steps.");
 
-        // Counts cannot see ordering. A fix that runs all five twin steps once but places the terminal
-        // BEFORE the join satisfies every assertion above — whichever step lands last calls
-        // MarkCompleted(), so the saga completes and its document is removed exactly as a correct run
-        // would. Equivalence to the import is a claim about the SHAPE of the run, so assert the shape:
-        // both authoring forms must obey pre-fork → both paths → join → terminal.
         var importViolation = ForkOrderingOracle.FindViolation(this.host.Invocations.Invocations, ImportForkSteps);
         var twinViolation = ForkOrderingOracle.FindViolation(this.host.Invocations.Invocations, TwinForkSteps);
 
@@ -200,6 +204,10 @@ public sealed class RoundTripBehavioralTests
         await Assert.That(twinViolation).IsNull()
             .Because("the C# twin must run the identical fork ordering, not merely the identical counts.");
     }
+
+    // The entry and terminal steps run exactly once; the retry-configured middle step is invoked
+    // ExpectedWorkInvocations times (InducedFailures failures + the succeeding attempt) — the
+    // observable proof the retry policy actually retried, IDENTICALLY across import and twin.
 
     /// <summary>
     /// The config (retry) JSON import runs IDENTICALLY to its C#-authored twin, and the retry policy is
@@ -228,9 +236,6 @@ public sealed class RoundTripBehavioralTests
         await Assert.That(twinCompleted).IsTrue()
             .Because("the C# retry-bearing twin must retry the flaky middle step and run to completion on a real host.");
 
-        // The entry and terminal steps run exactly once; the retry-configured middle step is invoked
-        // ExpectedWorkInvocations times (InducedFailures failures + the succeeding attempt) — the
-        // observable proof the retry policy actually retried, IDENTICALLY across import and twin.
         await Assert.That(this.host.Invocations.CountFor(nameof(RtConfigImportStart))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(RtConfigImportWork)))
             .IsEqualTo(RoundTripConfigRetry.ExpectedWorkInvocations)

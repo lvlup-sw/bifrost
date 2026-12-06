@@ -73,6 +73,18 @@ internal sealed class DiagnosticForkHandlerEmitter
 {
     private const string SchemaVersionLiteral = "fork.v1";
 
+    // Only route into the merged trigger site when the workflow actually declares a
+    // compensation / OnFailure path (that is what emits the Trigger command + its
+    // handler). A fork edge always names a seed, but a workflow with no rollback
+    // path has nowhere to route it, so the fork is still recorded/audited but seeds
+    // nothing — keeping the generated handler compilable in every configuration.
+    //
+    // The saga's own phase is the anchor authority; the command's anchor string is
+    // only the caller's claim about it.
+    //
+    // Anchor guard fall-through: no edge is anchored at the saga's current phase, or
+    // the command named a different anchor than the phase the saga is at.
+
     /// <summary>
     /// Emits the single <c>Handle(Fork{Pascal}Command)</c> decision-site handler that
     /// lowers every diagnostic-fork edge declared on the workflow.
@@ -96,11 +108,6 @@ internal sealed class DiagnosticForkHandlerEmitter
         var eventName = $"{model.PascalName}WorkflowForked";
         var triggerCommandName = $"Trigger{model.PascalName}FailureHandlerCommand";
 
-        // Only route into the merged trigger site when the workflow actually declares a
-        // compensation / OnFailure path (that is what emits the Trigger command + its
-        // handler). A fork edge always names a seed, but a workflow with no rollback
-        // path has nowhere to route it, so the fork is still recorded/audited but seeds
-        // nothing — keeping the generated handler compilable in every configuration.
         var canSeedCompensation = model.HasCompensation || model.HasFailureHandlers;
 
         sb.AppendLine();
@@ -162,8 +169,6 @@ internal sealed class DiagnosticForkHandlerEmitter
             sb.AppendLine();
         }
 
-        // The saga's own phase is the anchor authority; the command's anchor string is
-        // only the caller's claim about it.
         sb.AppendLine("        var currentPhase = Phase.ToString();");
         sb.AppendLine();
 
@@ -172,8 +177,6 @@ internal sealed class DiagnosticForkHandlerEmitter
             EmitEdgeBlock(sb, model, forks[i], i, eventName, triggerCommandName, canSeedCompensation);
         }
 
-        // Anchor guard fall-through: no edge is anchored at the saga's current phase, or
-        // the command named a different anchor than the phase the saga is at.
         sb.AppendLine("        logger.LogWarning(");
         sb.AppendLine("            \"Refusing diagnostic fork for workflow {WorkflowId}: anchor {Anchor} is not a declared fork anchor at the current phase {Phase}\",");
         sb.AppendLine("            WorkflowId,");
@@ -262,6 +265,29 @@ internal sealed class DiagnosticForkHandlerEmitter
         sb.AppendLine("    }");
     }
 
+    // 2.10.0 keyed this tally positionally (DiagnosticForkCount_{i}); 2.11.0 keys it by
+    // seed. A saga persisted before the rename carries only the positional value, so the
+    // bound is evaluated against the MAX of the two and the seed-keyed property is the
+    // only one written forward. Null when the positional name is itself a seed-keyed
+    // name, in which case only the current property exists.
+    //
+    // Every moniker below is authored in user DSL string literals (anchors, evidence
+    // field names, the compensation seed), so it may contain a double-quote or a
+    // backslash. Emit each as a SymbolDisplay.FormatLiteral quote-wrapped literal so a
+    // hostile value cannot break out of the generated string literal (M5) - the same
+    // pattern StepStartHandlerEmitter uses for the validation message.
+    //
+    // Saga-document persistence keeps no event history, so no evidence value can be
+    // checked against a durable workflow fact; the occurrence cannot be justified.
+    //
+    // Permitted-trigger + per-trigger durable-evidence guard (DR-8 occurrence
+    // chokepoint). The switch selects the fired trigger's own wire value and declared
+    // RequiredEvidenceFields, so each trigger requires its own evidence; the resolver
+    // then requires each of those values to be a recorded event in this stream.
+    //
+    // Per-edge maxForks bound (L3; the loop MaxIterations forced-exit precedent). Each
+    // edge counts against its OWN tally so a high-bound edge cannot starve a low-bound
+    // one out of a shared pool.
     private static void EmitEdgeBlock(
         StringBuilder sb,
         WorkflowModel model,
@@ -274,19 +300,9 @@ internal sealed class DiagnosticForkHandlerEmitter
         var countVar = fork.CountPropertyName;
         var admittedVar = $"edge{edgeIndex}Admitted";
 
-        // 2.10.0 keyed this tally positionally (DiagnosticForkCount_{i}); 2.11.0 keys it by
-        // seed. A saga persisted before the rename carries only the positional value, so the
-        // bound is evaluated against the MAX of the two and the seed-keyed property is the
-        // only one written forward. Null when the positional name is itself a seed-keyed
-        // name, in which case only the current property exists.
         var legacyCountVar = DiagnosticForkModel.LegacyPositionalCountPropertyName(
             model.DiagnosticForks!, edgeIndex);
 
-        // Every moniker below is authored in user DSL string literals (anchors, evidence
-        // field names, the compensation seed), so it may contain a double-quote or a
-        // backslash. Emit each as a SymbolDisplay.FormatLiteral quote-wrapped literal so a
-        // hostile value cannot break out of the generated string literal (M5) - the same
-        // pattern StepStartHandlerEmitter uses for the validation message.
         var seedLiteral = SymbolDisplay.FormatLiteral(fork.CompensationSeedMoniker, quote: true);
         var usesDerivedRuntime = CompensationTopology.UsesDerivedRuntime(model);
         CompensationOccurrence? compensationSeedOccurrence = null;
@@ -318,8 +334,6 @@ internal sealed class DiagnosticForkHandlerEmitter
 
         if (!model.IsEventSourced)
         {
-            // Saga-document persistence keeps no event history, so no evidence value can be
-            // checked against a durable workflow fact; the occurrence cannot be justified.
             sb.AppendLine("            // Durable-evidence guard (DR-8): a saga-document workflow keeps no event");
             sb.AppendLine("            // stream, so no evidence value can be verified as a recorded workflow fact.");
             sb.AppendLine("            logger.LogWarning(");
@@ -336,10 +350,6 @@ internal sealed class DiagnosticForkHandlerEmitter
         var fieldsVar = $"edge{edgeIndex}Fields";
         var evidenceVar = $"edge{edgeIndex}Evidence";
 
-        // Permitted-trigger + per-trigger durable-evidence guard (DR-8 occurrence
-        // chokepoint). The switch selects the fired trigger's own wire value and declared
-        // RequiredEvidenceFields, so each trigger requires its own evidence; the resolver
-        // then requires each of those values to be a recorded event in this stream.
         sb.AppendLine("            // Occurrence guard (DR-8): admit only a permitted trigger whose declared");
         sb.AppendLine("            // evidence fields each name an event already recorded in this workflow's");
         sb.AppendLine("            // stream. The audit record carries the verified ids, never the caller's map.");
@@ -379,9 +389,6 @@ internal sealed class DiagnosticForkHandlerEmitter
         sb.AppendLine("            }");
         sb.AppendLine();
 
-        // Per-edge maxForks bound (L3; the loop MaxIterations forced-exit precedent). Each
-        // edge counts against its OWN tally so a high-bound edge cannot starve a low-bound
-        // one out of a shared pool.
         sb.AppendLine("            // maxForks bound (per edge; the loop MaxIterations forced-exit precedent): once");
         sb.AppendLine("            // THIS edge's bound is reached, an overflowing fork routes to the blocked terminal.");
         if (legacyCountVar is null)

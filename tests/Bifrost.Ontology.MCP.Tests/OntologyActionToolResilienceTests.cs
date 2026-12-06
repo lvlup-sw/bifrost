@@ -29,14 +29,17 @@ public class OntologyActionToolResilienceTests
         _objectSetProvider = Substitute.For<IObjectSetProvider>();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - error should include available domains info
     [Test]
     public async Task UnknownObjectType_ErrorMessage_IncludesAvailableDomains()
     {
-        // Arrange
         var logger = NullLoggerFactory.Instance.CreateLogger<OntologyActionTool>();
         var tool = new OntologyActionTool(_graph, _actionDispatcher, _objectSetProvider, logger);
 
-        // Act
         var result = await tool.ExecuteAsync(
             principal: Principal,
             objectType: "NonExistentType",
@@ -45,18 +48,20 @@ public class OntologyActionToolResilienceTests
             domain: "trading",
             objectId: "p1");
 
-        // Assert - error should include available domains info
         await Assert.That(result.Results[0].Error).Contains("trading");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - error should include available actions
     [Test]
     public async Task UnknownAction_ErrorMessage_IncludesAvailableActions()
     {
-        // Arrange
         var logger = NullLoggerFactory.Instance.CreateLogger<OntologyActionTool>();
         var tool = new OntologyActionTool(_graph, _actionDispatcher, _objectSetProvider, logger);
 
-        // Act
         var result = await tool.ExecuteAsync(
             principal: Principal,
             objectType: "TestPosition",
@@ -65,14 +70,19 @@ public class OntologyActionToolResilienceTests
             domain: "trading",
             objectId: "p1");
 
-        // Assert - error should include available actions
         await Assert.That(result.Results[0].Error).Contains("execute_trade");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - should still return error result (not throw)
+    //
+    // Verify logger was called
     [Test]
     public async Task BatchDispatch_WhenExceptionThrown_LogsWarning()
     {
-        // Arrange
         var logger = Substitute.For<ILogger<OntologyActionTool>>();
         var tool = new OntologyActionTool(_graph, _actionDispatcher, _objectSetProvider, logger);
 
@@ -89,7 +99,6 @@ public class OntologyActionToolResilienceTests
             .DispatchAsync(Arg.Any<ActionContext>(), Arg.Any<object>(), Arg.Any<CancellationToken>())
             .Throws(new InvalidOperationException("Test exception"));
 
-        // Act
         var result = await tool.ExecuteAsync(
             principal: Principal,
             objectType: "TestPosition",
@@ -98,12 +107,10 @@ public class OntologyActionToolResilienceTests
             domain: "trading",
             filter: "Symbol == 'AAPL'");
 
-        // Assert - should still return error result (not throw)
         await Assert.That(result.Results).HasCount().EqualTo(1);
         await Assert.That(result.Results[0].IsSuccess).IsFalse();
         await Assert.That(result.Results[0].Error).Contains("Test exception");
 
-        // Verify logger was called
         logger.Received(1).Log(
             LogLevel.Warning,
             Arg.Any<EventId>(),
@@ -112,14 +119,15 @@ public class OntologyActionToolResilienceTests
             Arg.Any<Func<object, Exception?, string>>());
     }
 
+    // Arrange & Act - should not throw
+    //
+    // Assert - tool is created successfully
     [Test]
     public async Task Constructor_AcceptsLogger()
     {
-        // Arrange & Act - should not throw
         var logger = NullLoggerFactory.Instance.CreateLogger<OntologyActionTool>();
         var tool = new OntologyActionTool(_graph, _actionDispatcher, _objectSetProvider, logger);
 
-        // Assert - tool is created successfully
         await Assert.That(tool).IsNotNull();
     }
 }

@@ -39,6 +39,11 @@ public sealed class GateClassSchemaTests
         ("Rules", "rules"),
     ];
 
+    // A closed string enum: `type: string` + a bounded `enum` array.
+    //
+    // Exact values, in exact order (the wire contract is order-sensitive for
+    // cross-repo diffing; identity is by value).
+
     /// <summary>
     /// Asserts the emitted <c>GateClass.json</c> is a closed string enum whose
     /// values are EXACTLY the frozen snake_case tokens, in order — no more, no
@@ -53,7 +58,6 @@ public sealed class GateClassSchemaTests
 
         var root = await EventSchemas.LoadAsync("GateClass");
 
-        // A closed string enum: `type: string` + a bounded `enum` array.
         await Assert.That(root.TryGetProperty("type", out var type)).IsTrue()
             .Because("GateClass must be a scalar string enum.");
         await Assert.That(type.GetString()).IsEqualTo("string");
@@ -62,14 +66,18 @@ public sealed class GateClassSchemaTests
         await Assert.That(values.Count).IsEqualTo(Frozen.Length)
             .Because("GateClass is a CLOSED enum — exactly the frozen members, no more.");
 
-        // Exact values, in exact order (the wire contract is order-sensitive for
-        // cross-repo diffing; identity is by value).
         for (var i = 0; i < Frozen.Length; i++)
         {
             await Assert.That(values[i]).IsEqualTo(Frozen[i].Wire)
                 .Because($"GateClass wire value #{i} must be \"{Frozen[i].Wire}\".");
         }
     }
+
+    // The [JsonStringEnumMemberName] attribute pins the snake_case wire value.
+    //
+    // Serialize → snake_case wire string.
+    //
+    // Deserialize snake_case wire string → member.
 
     /// <summary>
     /// Reflects over the generated <c>Strategos.Contracts.Generated.GateClass</c>
@@ -97,7 +105,6 @@ public sealed class GateClassSchemaTests
             await Assert.That(members).Contains(name)
                 .Because($"GateClass must carry the member '{name}'.");
 
-            // The [JsonStringEnumMemberName] attribute pins the snake_case wire value.
             var field = enumType.GetField(name, BindingFlags.Public | BindingFlags.Static);
             await Assert.That(field).IsNotNull();
             var attr = field!.GetCustomAttribute<JsonStringEnumMemberNameAttribute>();
@@ -108,12 +115,10 @@ public sealed class GateClassSchemaTests
 
             var value = Enum.Parse(enumType, name);
 
-            // Serialize → snake_case wire string.
             var json = JsonSerializer.Serialize(value, enumType, options);
             await Assert.That(json).IsEqualTo($"\"{wire}\"")
                 .Because($"GateClass.{name} must serialize to \"{wire}\" (by value, not ordinal).");
 
-            // Deserialize snake_case wire string → member.
             var back = JsonSerializer.Deserialize($"\"{wire}\"", enumType, options);
             await Assert.That(back!.ToString()).IsEqualTo(name)
                 .Because($"\"{wire}\" must deserialize back to GateClass.{name}.");

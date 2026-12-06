@@ -37,6 +37,12 @@ namespace Strategos.Generators.Tests.Helpers;
 [Property("Category", "Unit")]
 public sealed class StepExtractorConfigTests
 {
+    // Arrange
+    //
+    // Act - the entry step declared via StartWith<First>(s => s.WithRetry(2))
+    //
+    // Assert - the configure lambda on StartWith reaches the entry step's IR
+
     /// <summary>
     /// Verifies that <c>.WithRetry(2)</c> declared inline on the entry step via the new
     /// <c>StartWith&lt;First&gt;(step =&gt; step.WithRetry(2))</c> overload populates the
@@ -45,16 +51,19 @@ public sealed class StepExtractorConfigTests
     [Test]
     public async Task StepExtractor_StartWithConfigure_PopulatesFirstStepResilience()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(StartWithFinallyConfigWorkflow);
 
-        // Act - the entry step declared via StartWith<First>(s => s.WithRetry(2))
         var firstStep = stepModels.Single(s => s.StepName == "First");
 
-        // Assert - the configure lambda on StartWith reaches the entry step's IR
         await Assert.That(firstStep.Retry).IsNotNull();
         await Assert.That(firstStep.Retry!.MaxAttempts).IsEqualTo(2);
     }
+
+    // Arrange
+    //
+    // Act - the terminal step declared via Finally<Last>(s => s.WithTimeout(...))
+    //
+    // Assert - the configure lambda on Finally reaches the terminal step's IR
 
     /// <summary>
     /// Verifies that <c>.WithTimeout(TimeSpan.FromSeconds(5))</c> declared inline on the
@@ -64,16 +73,19 @@ public sealed class StepExtractorConfigTests
     [Test]
     public async Task StepExtractor_FinallyConfigure_PopulatesTerminalStepResilience()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(StartWithFinallyConfigWorkflow);
 
-        // Act - the terminal step declared via Finally<Last>(s => s.WithTimeout(...))
         var lastStep = stepModels.Single(s => s.StepName == "Last");
 
-        // Assert - the configure lambda on Finally reaches the terminal step's IR
         await Assert.That(lastStep.Timeout).IsNotNull();
         await Assert.That(lastStep.Timeout!.Timeout).IsEqualTo(TimeSpan.FromSeconds(5));
     }
+
+    // Arrange
+    //
+    // Act - the entry step declared via StartWith<First>("Entry", s => s.WithRetry(4))
+    //
+    // Assert - both the instance name and the resilience config reach the IR
 
     /// <summary>
     /// Verifies that the named-instance + configure overload
@@ -85,13 +97,10 @@ public sealed class StepExtractorConfigTests
     [Test]
     public async Task StepExtractor_StartWithNamedConfigure_CarriesInstanceNameAndResilience()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(StartWithNamedConfigWorkflow);
 
-        // Act - the entry step declared via StartWith<First>("Entry", s => s.WithRetry(4))
         var firstStep = stepModels.Single(s => s.StepName == "First");
 
-        // Assert - both the instance name and the resilience config reach the IR
         await Assert.That(firstStep.InstanceName).IsEqualTo("Entry");
         await Assert.That(firstStep.Retry).IsNotNull();
         await Assert.That(firstStep.Retry!.MaxAttempts).IsEqualTo(4);

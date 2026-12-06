@@ -20,31 +20,35 @@ public class ObjectSetIncludeTests
         return Task.CompletedTask;
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task ObjectSet_Include_SetsInclusionOnExpression()
     {
-        // Arrange
         var set = new ObjectSet<string>(new ActionSubject("tests", typeof(string).Name), _provider, _dispatcher, _eventProvider);
 
-        // Act
         var included = set.Include(ObjectSetInclusion.Properties);
 
-        // Assert
         await Assert.That(included.Expression).IsTypeOf<IncludeExpression>();
         var includeExpr = (IncludeExpression)included.Expression;
         await Assert.That(includeExpr.Inclusion).IsEqualTo(ObjectSetInclusion.Properties);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task ObjectSet_Include_Schema_IncludesPropertiesActionsLinksInterfaces()
     {
-        // Arrange
         var set = new ObjectSet<string>(new ActionSubject("tests", typeof(string).Name), _provider, _dispatcher, _eventProvider);
 
-        // Act
         var included = set.Include(ObjectSetInclusion.Schema);
 
-        // Assert
         var includeExpr = (IncludeExpression)included.Expression;
         var inclusion = includeExpr.Inclusion;
         await Assert.That(inclusion.HasFlag(ObjectSetInclusion.Properties)).IsTrue();
@@ -53,16 +57,18 @@ public class ObjectSetIncludeTests
         await Assert.That(inclusion.HasFlag(ObjectSetInclusion.Interfaces)).IsTrue();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task ObjectSet_Include_Full_IncludesEverything()
     {
-        // Arrange
         var set = new ObjectSet<string>(new ActionSubject("tests", typeof(string).Name), _provider, _dispatcher, _eventProvider);
 
-        // Act
         var included = set.Include(ObjectSetInclusion.Full);
 
-        // Assert
         var includeExpr = (IncludeExpression)included.Expression;
         var inclusion = includeExpr.Inclusion;
         await Assert.That(inclusion.HasFlag(ObjectSetInclusion.Properties)).IsTrue();

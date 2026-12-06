@@ -48,14 +48,27 @@ public class EdgeFailureModeMatrixTests
     // Mode 1 — non-existent endpoint, typed error on BOTH providers.
     // =======================================================================
 
+    // --- IN-MEMORY: eager endpoint validation throws the typed error and
+    //     leaves no dangling row. Executed here (no DB). ---
+    //
+    // only the source exists
+    //
+    // --- NPGSQL: the self-validating relate CTE (DR-13/R4) is a SINGLE
+    //     statement that RETURNS the endpoint-existence flags the provider
+    //     reads to raise the SAME typed RelationEndpointNotFoundException. A
+    //     missing endpoint resolves zero rows in its CTE, so src_exists /
+    //     tgt_exists report the absence atomically with the (zero-row) insert —
+    //     never a silent no-op. The flag-returning shape is the structural
+    //     guarantee that the typed error can be raised; assert it. ---
+    //
+    // The insert is a data-modifying CTE over the resolved endpoints, so a
+    // missing endpoint yields ZERO inserted rows — no dangling row, ever.
     [Test]
     public async Task Relate_NonexistentEndpoint_TypedError_BothProviders()
     {
-        // --- IN-MEMORY: eager endpoint validation throws the typed error and
-        //     leaves no dangling row. Executed here (no DB). ---
         var graph = BuildSelfLinkGraph(allowsSelfLoop: false);
         var inMemory = new InMemoryObjectSetProvider(graph);
-        inMemory.Seed(new FmNode("a"), "a", NodeDescriptor); // only the source exists
+        inMemory.Seed(new FmNode("a"), "a", NodeDescriptor);
         IObjectSetWriter writer = inMemory;
 
         await Assert.That(async () =>
@@ -63,13 +76,6 @@ public class EdgeFailureModeMatrixTests
             .Throws<RelationEndpointNotFoundException>();
         await Assert.That(inMemory.GetRelations(NodeDescriptor, "a", LinkName)).IsEmpty();
 
-        // --- NPGSQL: the self-validating relate CTE (DR-13/R4) is a SINGLE
-        //     statement that RETURNS the endpoint-existence flags the provider
-        //     reads to raise the SAME typed RelationEndpointNotFoundException. A
-        //     missing endpoint resolves zero rows in its CTE, so src_exists /
-        //     tgt_exists report the absence atomically with the (zero-row) insert —
-        //     never a silent no-op. The flag-returning shape is the structural
-        //     guarantee that the typed error can be raised; assert it. ---
         var junction = SqlGenerator.JunctionTableNameFor(
             PgVectorObjectSetProvider.ResolveRelateJunction(graph, NodeDescriptor, LinkName, NodeDescriptor));
         var sql = SqlGenerator.BuildValidatingRelateInsertSql(
@@ -77,8 +83,6 @@ public class EdgeFailureModeMatrixTests
 
         await Assert.That(sql).Contains("AS src_exists");
         await Assert.That(sql).Contains("AS tgt_exists");
-        // The insert is a data-modifying CTE over the resolved endpoints, so a
-        // missing endpoint yields ZERO inserted rows — no dangling row, ever.
         await Assert.That(sql).Contains("ON CONFLICT (source_id, target_id) DO NOTHING");
     }
 
@@ -86,14 +90,26 @@ public class EdgeFailureModeMatrixTests
     // Mode 2 — polymorphic traversal reads the right partition, never wrong rows.
     // =======================================================================
 
+    // --- IN-MEMORY: a single Holdings traversal carrying a Stock row and a
+    //     Bond row resolves EACH from its OWN partition — never a wrong-row
+    //     leak (a stock id never resolves a bond, and vice versa). ---
+    //
+    // Exactly the two correctly-partitioned rows — never a cross-partition leak.
+    //
+    // --- NPGSQL: each fanned-out hop reads ONLY its own per-descriptor
+    //     junction + object table. The Stock hop's SQL references the stock
+    //     tables and NOT the bond tables, so a polymorphic read can never
+    //     silently pull rows from the wrong partition. ---
+    //
+    // The Stock partition's read NEVER touches the Bond partition.
+    //
+    // And the UNION read covers BOTH partitions (so nothing is silently
+    // dropped), each still scoped to its own tables.
     [Test]
     public async Task PolymorphicTraversal_WrongPartition_NeverSilent()
     {
         var graph = BuildPolymorphicGraph();
 
-        // --- IN-MEMORY: a single Holdings traversal carrying a Stock row and a
-        //     Bond row resolves EACH from its OWN partition — never a wrong-row
-        //     leak (a stock id never resolves a bond, and vice versa). ---
         RelationResolver relations = (sd, si, ln) =>
             sd == Account && si == "acc1" && ln == PolyLink
                 ?
@@ -116,15 +132,10 @@ public class EdgeFailureModeMatrixTests
             new RootExpression(typeof(AccountRow), Account), PolyLink, typeof(object));
         var result = evaluator.Evaluate<object>(traverse, resolver);
 
-        // Exactly the two correctly-partitioned rows — never a cross-partition leak.
         await Assert.That(result.OfType<StockRow>().Select(s => s.Id)).Contains("s1");
         await Assert.That(result.OfType<BondRow>().Select(b => b.Id)).Contains("b1");
         await Assert.That(result).HasCount().EqualTo(2);
 
-        // --- NPGSQL: each fanned-out hop reads ONLY its own per-descriptor
-        //     junction + object table. The Stock hop's SQL references the stock
-        //     tables and NOT the bond tables, so a polymorphic read can never
-        //     silently pull rows from the wrong partition. ---
         var hops = PgVectorObjectSetProvider.ResolveTraversalHops(
             graph, Account, PolyLink, targetDescriptorOverride: null);
 
@@ -136,12 +147,9 @@ public class EdgeFailureModeMatrixTests
 
         await Assert.That(stockSql).Contains("\"public\".\"account_holdings_stock\" j");
         await Assert.That(stockSql).Contains("\"public\".\"stock\" t");
-        // The Stock partition's read NEVER touches the Bond partition.
         await Assert.That(stockSql).DoesNotContain("account_holdings_bond");
         await Assert.That(stockSql).DoesNotContain("\"bond\"");
 
-        // And the UNION read covers BOTH partitions (so nothing is silently
-        // dropped), each still scoped to its own tables.
         var unionSql = SqlGenerator.BuildPolymorphicTraversalSql("public", hops);
         await Assert.That(unionSql).Contains("\"public\".\"account_holdings_stock\" j");
         await Assert.That(unionSql).Contains("\"public\".\"account_holdings_bond\" j");
@@ -152,32 +160,35 @@ public class EdgeFailureModeMatrixTests
     // Mode 3 — as-of read of a non-bitemporal association degrades gracefully.
     // =======================================================================
 
+    // A "non-bitemporal" association is one asserted WITHOUT a valid-time: the
+    // DR-4 attributed-relate INSERT sets neither *_from nor *_to, so the table
+    // defaults valid_from/system_from to now() and leaves *_to NULL — an
+    // always-open interval. The as-of-transaction-time read must therefore:
+    //   - return the row whenever @asOfTx is at/after the assertion
+    //     (system_from <= @asOfTx), AND
+    //   - never error on the open interval (system_to IS NULL).
+    //
+    // It reads the quartet columns back (a pure projection — no mutation, INV-7).
+    //
+    // The system-time bound is half-open and TOLERATES the open interval: a
+    // non-retracted (system_to IS NULL) row is visible, so a never-temporally-
+    // managed association degrades to "always current" rather than vanishing or
+    // erroring.
+    //
+    // The anchor binds via @asOfTx (deterministic point-in-time), never now()
+    // — so an as-of read of a non-bitemporal row before its assertion instant
+    // is a well-defined EMPTY set, not an error.
     [Test]
     public async Task AsOf_NonBitemporalAssociation_DegradesGracefully()
     {
-        // A "non-bitemporal" association is one asserted WITHOUT a valid-time: the
-        // DR-4 attributed-relate INSERT sets neither *_from nor *_to, so the table
-        // defaults valid_from/system_from to now() and leaves *_to NULL — an
-        // always-open interval. The as-of-transaction-time read must therefore:
-        //   - return the row whenever @asOfTx is at/after the assertion
-        //     (system_from <= @asOfTx), AND
-        //   - never error on the open interval (system_to IS NULL).
         var sql = SqlGenerator.BuildAsOfTransactionTimeSql("public", "supersedes");
 
-        // It reads the quartet columns back (a pure projection — no mutation, INV-7).
         await Assert.That(sql).Contains("valid_from");
         await Assert.That(sql).Contains("system_to");
 
-        // The system-time bound is half-open and TOLERATES the open interval: a
-        // non-retracted (system_to IS NULL) row is visible, so a never-temporally-
-        // managed association degrades to "always current" rather than vanishing or
-        // erroring.
         await Assert.That(sql).Contains("system_from <= @asOfTx");
         await Assert.That(sql).Contains("system_to IS NULL OR system_to > @asOfTx");
 
-        // The anchor binds via @asOfTx (deterministic point-in-time), never now()
-        // — so an as-of read of a non-bitemporal row before its assertion instant
-        // is a well-defined EMPTY set, not an error.
         await Assert.That(sql).DoesNotContain("now()");
         await Assert.That(sql).Contains("@asOfTx");
     }

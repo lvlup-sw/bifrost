@@ -16,16 +16,17 @@ public sealed class HostingInvariantGuardTests
 {
     private static Assembly HostingAssembly => typeof(OntologyServerToolFactory).Assembly;
 
+    // Static classes surface as abstract+sealed; sealing is inapplicable and the C# compiler
+    // forbids the `sealed` modifier on them, so they are not candidates for this guard.
+    //
+    // Compiler-generated closures/iterators (display classes, the async/iterator state
+    // machines behind the handler lambdas and NoEventStreamProvider) are not authored types.
     [Test]
     public async Task HostingConcreteTypes_AreSealed()
     {
         var unsealed = HostingAssembly.GetTypes()
             .Where(t => t.IsClass)
-            // Static classes surface as abstract+sealed; sealing is inapplicable and the C# compiler
-            // forbids the `sealed` modifier on them, so they are not candidates for this guard.
             .Where(t => !(t.IsAbstract && t.IsSealed))
-            // Compiler-generated closures/iterators (display classes, the async/iterator state
-            // machines behind the handler lambdas and NoEventStreamProvider) are not authored types.
             .Where(t => t.GetCustomAttribute<System.Runtime.CompilerServices.CompilerGeneratedAttribute>() is null)
             .Where(t => !t.IsSealed)
             .Select(t => t.FullName)

@@ -14,18 +14,19 @@ namespace Strategos.Infrastructure.Tests.ArtifactStores;
 [Property("Category", "Unit")]
 public sealed class InMemoryArtifactStoreLruTests
 {
+    // Arrange & Act
+    //
+    // Assert - no exception
+
     /// <summary>
     /// Verifies that the store accepts ILogger and IOptions constructor parameters.
     /// </summary>
     [Test]
     public void Constructor_WithLoggerAndOptions_DoesNotThrow()
     {
-        // Arrange & Act
         var store = new InMemoryArtifactStore(
             NullLogger<InMemoryArtifactStore>.Instance,
             Options.Create(new InMemoryArtifactStoreOptions()));
-
-        // Assert - no exception
     }
 
     /// <summary>
@@ -48,20 +49,26 @@ public sealed class InMemoryArtifactStoreLruTests
         await Assert.That(options.MaxCapacity).IsEqualTo(500);
     }
 
+    // Arrange - small capacity for testing
+    //
+    // Act - store 10 items (capacity is 5)
+    //
+    // Assert - recent items should be retrievable
+    //
+    // Assert - oldest items should have been evicted
+
     /// <summary>
     /// Verifies that the store evicts oldest items when capacity is exceeded.
     /// </summary>
     [Test]
     public async Task StoreAsync_ExceedsCapacity_EvictsOldestItems()
     {
-        // Arrange - small capacity for testing
         var store = new InMemoryArtifactStore(
             NullLogger<InMemoryArtifactStore>.Instance,
             Options.Create(new InMemoryArtifactStoreOptions { MaxCapacity = 5 }));
 
         var uris = new List<Uri>();
 
-        // Act - store 10 items (capacity is 5)
         for (int i = 0; i < 10; i++)
         {
             var artifact = new TestArtifact { Data = $"data-{i}" };
@@ -69,16 +76,20 @@ public sealed class InMemoryArtifactStoreLruTests
             uris.Add(uri);
         }
 
-        // Assert - recent items should be retrievable
         var lastUri = uris[^1];
         var lastResult = await store.RetrieveAsync<TestArtifact>(lastUri, CancellationToken.None);
         await Assert.That(lastResult.Data).IsEqualTo("data-9");
 
-        // Assert - oldest items should have been evicted
         var firstUri = uris[0];
         await Assert.That(async () => await store.RetrieveAsync<TestArtifact>(firstUri, CancellationToken.None))
             .Throws<KeyNotFoundException>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the store still works with basic store/retrieve when using LRU.
@@ -86,20 +97,23 @@ public sealed class InMemoryArtifactStoreLruTests
     [Test]
     public async Task StoreAndRetrieve_WithLru_RoundTrips()
     {
-        // Arrange
         var store = new InMemoryArtifactStore(
             NullLogger<InMemoryArtifactStore>.Instance,
             Options.Create(new InMemoryArtifactStoreOptions { MaxCapacity = 100 }));
 
         var artifact = new TestArtifact { Data = "hello-lru" };
 
-        // Act
         var uri = await store.StoreAsync(artifact, "test", CancellationToken.None);
         var result = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.Data).IsEqualTo("hello-lru");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that delete works correctly with the LRU store.
@@ -107,7 +121,6 @@ public sealed class InMemoryArtifactStoreLruTests
     [Test]
     public async Task DeleteAsync_WithLru_RemovesItem()
     {
-        // Arrange
         var store = new InMemoryArtifactStore(
             NullLogger<InMemoryArtifactStore>.Instance,
             Options.Create(new InMemoryArtifactStoreOptions { MaxCapacity = 100 }));
@@ -115,10 +128,8 @@ public sealed class InMemoryArtifactStoreLruTests
         var artifact = new TestArtifact { Data = "to-delete" };
         var uri = await store.StoreAsync(artifact, "test", CancellationToken.None);
 
-        // Act
         await store.DeleteAsync(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(async () => await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None))
             .Throws<KeyNotFoundException>();
     }

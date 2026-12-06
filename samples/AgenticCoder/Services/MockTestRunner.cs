@@ -17,6 +17,10 @@ namespace AgenticCoder.Services;
 /// </remarks>
 public sealed class MockTestRunner : ITestRunner
 {
+    // Check for common FizzBuzz implementation issues
+    //
+    // Check that 15 is checked before 3 and 5
+
     /// <inheritdoc/>
     public Task<TestResults> RunTestsAsync(
         string code,
@@ -25,13 +29,11 @@ public sealed class MockTestRunner : ITestRunner
     {
         var failures = new List<string>();
 
-        // Check for common FizzBuzz implementation issues
         if (!code.Contains("% 15") && !code.Contains("%15"))
         {
             failures.Add("Test_FizzBuzz_MultipleOf15_ReturnsFizzBuzz: Expected 'FizzBuzz' but got 'Fizz'");
         }
 
-        // Check that 15 is checked before 3 and 5
         var indexOf15 = code.IndexOf("% 15", StringComparison.Ordinal);
         if (indexOf15 < 0)
         {

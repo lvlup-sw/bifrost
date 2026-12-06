@@ -40,6 +40,12 @@ namespace Strategos.Generators.Tests.Builders;
 [Property("Category", "Unit")]
 public sealed class BranchFailureConfigExpressibilityTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that <c>.WithRetry(2)</c> declared via the new branch-builder configure overload
     /// (<c>Then&lt;TStep&gt;(step =&gt; step.WithRetry(2))</c>) populates the branch step's
@@ -48,16 +54,19 @@ public sealed class BranchFailureConfigExpressibilityTests
     [Test]
     public async Task BranchBuilder_ThenWithConfig_StepModelCarriesRetry()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(BranchConfigWorkflow);
 
-        // Act
         var branchStep = stepModels.Single(s => s.StepName == "EscalateClaim");
 
-        // Assert
         await Assert.That(branchStep.Retry).IsNotNull();
         await Assert.That(branchStep.Retry!.MaxAttempts).IsEqualTo(2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that <c>.WithRetry(2)</c> declared via the failure-handler-builder configure
@@ -74,16 +83,13 @@ public sealed class BranchFailureConfigExpressibilityTests
     [Test]
     public async Task FailureHandlerBuilder_ThenWithConfig_StepModelCarriesRetry()
     {
-        // Arrange
         var context = CreateWorkflowParseContext(FailureHandlerConfigWorkflow, "failure-config");
 
-        // Act
         var handlers = FailureHandlerExtractor.Extract(context);
         var recoveryStep = handlers
             .SelectMany(h => h.Steps ?? [])
             .Single(s => s.StepName == "RefundPayment");
 
-        // Assert
         await Assert.That(recoveryStep.Retry).IsNotNull();
         await Assert.That(recoveryStep.Retry!.MaxAttempts).IsEqualTo(2);
     }

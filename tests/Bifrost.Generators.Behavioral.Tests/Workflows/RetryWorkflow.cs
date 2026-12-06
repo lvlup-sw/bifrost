@@ -85,14 +85,15 @@ public sealed class RetryFlakyStep(WorkflowInvocationLog log) : IWorkflowStep<Re
 {
     private readonly WorkflowInvocationLog log = log;
 
+    // Record FIRST, then decide based on this invocation's attempt number.
+    // CountFor reflects all prior recordings plus this one.
+
     /// <inheritdoc />
     public Task<StepResult<RetryState>> ExecuteAsync(
         RetryState state,
         StepContext context,
         CancellationToken cancellationToken)
     {
-        // Record FIRST, then decide based on this invocation's attempt number.
-        // CountFor reflects all prior recordings plus this one.
         this.log.Record(nameof(RetryFlakyStep));
         var attempt = this.log.CountFor(nameof(RetryFlakyStep));
 

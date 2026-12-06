@@ -32,6 +32,10 @@ public sealed class PlanImplementation : IWorkflowStep<CoderState>
         _analyzer = analyzer;
     }
 
+    // Re-analyze to get requirements
+    //
+    // Create the implementation plan
+
     /// <inheritdoc/>
     public async Task<StepResult<CoderState>> ExecuteAsync(
         CoderState state,
@@ -40,10 +44,8 @@ public sealed class PlanImplementation : IWorkflowStep<CoderState>
     {
         ArgumentNullException.ThrowIfNull(state, nameof(state));
 
-        // Re-analyze to get requirements
         var analysis = await _analyzer.AnalyzeTaskAsync(state.TaskDescription, cancellationToken);
 
-        // Create the implementation plan
         var plan = await _planner.CreatePlanAsync(
             state.TaskDescription,
             analysis.Requirements,

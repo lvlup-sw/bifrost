@@ -7,10 +7,10 @@ namespace Strategos.Ontology.Tests.Exceptions;
 
 public class OntologyCompositionExceptionTests
 {
+    // Preserves backward compatibility with the pre-DR-10 single-message ctor.
     [Test]
     public async Task Ctor_LegacyMessageOnly_ExposesEmptyDiagnostics()
     {
-        // Preserves backward compatibility with the pre-DR-10 single-message ctor.
         var ex = new OntologyCompositionException("AONT040: duplicate type");
 
         await Assert.That(ex.Message).IsEqualTo("AONT040: duplicate type");

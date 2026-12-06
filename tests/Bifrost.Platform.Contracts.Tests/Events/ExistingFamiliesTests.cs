@@ -19,6 +19,12 @@ namespace Strategos.Contracts.Tests.Events;
 [NotInParallel("tsp-compile")]
 public class ExistingFamiliesTests
 {
+    // ── Coding-attempt lifecycle ──────────────────────────────────────
+    //
+    // ── Task lifecycle ────────────────────────────────────────────────
+    //
+    // The coding-attempt outcome is a closed set (union of literals).
+
     /// <summary>
     /// Compiles the contracts <c>.tsp</c> and asserts the coding-attempt and
     /// task lifecycle data models are emitted with their characteristic fields.
@@ -29,19 +35,16 @@ public class ExistingFamiliesTests
         var result = await TspToolchain.CompileAsync();
         await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Output);
 
-        // ── Coding-attempt lifecycle ──────────────────────────────────────
         await AssertHasRequired("CodingAttemptStartedData", "taskId", "attemptNumber", "containerId");
         await AssertHasRequired("CodingAttemptCompletedData", "taskId", "attemptNumber", "outcome");
         await AssertHasRequired("TaskProgressedData", "taskId", "tddPhase");
         await AssertHasRequired("TaskTestResultData", "taskId", "passed", "failed");
         await AssertHasRequired("ContainerDestroyedData", "taskId", "containerId", "totalDuration", "totalTokens");
 
-        // ── Task lifecycle ────────────────────────────────────────────────
         await AssertHasRequired("TaskCompletedData", "taskId");
         await AssertHasRequired("TaskFailedData", "taskId", "error");
         await AssertHasRequired("TaskEscalationData", "taskId", "escalationTarget", "suggestedAction");
 
-        // The coding-attempt outcome is a closed set (union of literals).
         var completed = await EventSchemas.LoadAsync("CodingAttemptCompletedData");
         var outcome = completed.GetProperty("properties").GetProperty("outcome");
         var outcomeVals = EventSchemas.EnumValues(outcome);

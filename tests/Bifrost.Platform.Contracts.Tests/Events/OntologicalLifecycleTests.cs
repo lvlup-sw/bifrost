@@ -22,6 +22,20 @@ namespace Strategos.Contracts.Tests.Events;
 [NotInParallel("tsp-compile")]
 public class OntologicalLifecycleTests
 {
+    // ── RecordStatus enum (ADR §2.5 lifecycle states) ─────────────────
+    //
+    // ── DelegationPolicy enum ─────────────────────────────────────────
+    //
+    // ── Intent events (ADR §4.1) ──────────────────────────────────────
+    //
+    // ── Composite record + layers ─────────────────────────────────────
+    //
+    // OntologicalRecordData.status references the RecordStatus enum.
+    //
+    // ── Emitter: enums become C# enums (the T8 emitter extension) ─────
+    //
+    // And a record that references an enum uses the enum type, not string.
+
     /// <summary>
     /// Compiles the contracts <c>.tsp</c> and asserts the ADR §4.1 ontological
     /// lifecycle models + enums emit the expected JSON Schema, and the emitter
@@ -33,7 +47,6 @@ public class OntologicalLifecycleTests
         var result = await TspToolchain.CompileAsync();
         await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Output);
 
-        // ── RecordStatus enum (ADR §2.5 lifecycle states) ─────────────────
         var status = await EventSchemas.LoadAsync("RecordStatus");
         await Assert.That(status.GetProperty("type").GetString()).IsEqualTo("string");
         var statusVals = EventSchemas.EnumValues(status);
@@ -42,30 +55,25 @@ public class OntologicalLifecycleTests
             await Assert.That(statusVals).Contains(v).Because($"RecordStatus must admit '{v}'.");
         }
 
-        // ── DelegationPolicy enum ─────────────────────────────────────────
         var policy = await EventSchemas.LoadAsync("DelegationPolicy");
         var policyVals = EventSchemas.EnumValues(policy);
         await Assert.That(policyVals.Count).IsGreaterThan(0)
             .Because("DelegationPolicy must be a non-empty enum.");
 
-        // ── Intent events (ADR §4.1) ──────────────────────────────────────
         await AssertRequired("IntentProposedData", "recordId", "featureId", "processLayer", "delegationPolicy", "ontologyVersion");
         await AssertRequired("IntentEnrichedData", "recordId", "featureId", "domainLayer");
         await AssertRequired("IntentCompletedData", "recordId", "featureId", "tasksCompleted", "tasksFailed");
 
-        // ── Composite record + layers ─────────────────────────────────────
         await AssertRequired("OntologicalRecordData", "id", "featureId", "status", "processLayer");
         await AssertRequired("ProcessLayerData", "designRef", "delegationPolicy");
         await AssertRequired("DomainLayerData", "affectedNodes");
 
-        // OntologicalRecordData.status references the RecordStatus enum.
         var record = await EventSchemas.LoadAsync("OntologicalRecordData");
         var statusProp = record.GetProperty("properties").GetProperty("status");
         var statusRefVals = EventSchemas.EnumValues(statusProp);
         await Assert.That(statusRefVals).Contains("proposed")
             .Because("OntologicalRecordData.status must resolve to the RecordStatus enum.");
 
-        // ── Emitter: enums become C# enums (the T8 emitter extension) ─────
         var asm = typeof(ContractsMarker).Assembly;
         var recordStatusType = asm.GetTypes().FirstOrDefault(t => t.Name == "RecordStatus");
         await Assert.That(recordStatusType).IsNotNull()
@@ -80,7 +88,6 @@ public class OntologicalLifecycleTests
         await Assert.That(policyType?.IsEnum).IsEqualTo(true)
             .Because("DelegationPolicy must be a generated C# enum.");
 
-        // And a record that references an enum uses the enum type, not string.
         var ontoRecordType = asm.GetTypes().FirstOrDefault(t => t.Name == "OntologicalRecordData");
         await Assert.That(ontoRecordType).IsNotNull();
         var statusClrProp = ontoRecordType!.GetProperty("Status");

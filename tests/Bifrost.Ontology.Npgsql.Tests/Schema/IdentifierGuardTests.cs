@@ -28,41 +28,49 @@ public class IdentifierGuardTests
 {
     private const int PostgresIdentifierByteLimit = 63;
 
+    // A junction name comfortably over the 63-byte limit.
+    //
+    // 1. The derived identifier fits Postgres' 63-byte cap, so it can never be
+    //    silently truncated (and thus never collide) by the server.
+    //
+    // 2. It is shorter than the input — the over-long name WAS truncated, not
+    //    passed through unchanged.
+    //
+    // 3. The suffix is a deterministic hash of the FULL name: deriving the same
+    //    input twice yields the same identifier (so DDL and DML never drift).
+    //
+    // 4. A name already within the limit passes through verbatim — short,
+    //    honest identifiers are not gratuitously hashed.
     [Test]
     public async Task IdentifierGuard_NameExceeds63Bytes_TruncatesWithDeterministicHashSuffix()
     {
-        // A junction name comfortably over the 63-byte limit.
         var longName = new string('a', 80);
 
         var derived = JunctionIdentifier.Derive(longName);
 
-        // 1. The derived identifier fits Postgres' 63-byte cap, so it can never be
-        //    silently truncated (and thus never collide) by the server.
         await Assert.That(Encoding.UTF8.GetByteCount(derived))
             .IsLessThanOrEqualTo(PostgresIdentifierByteLimit);
 
-        // 2. It is shorter than the input — the over-long name WAS truncated, not
-        //    passed through unchanged.
         await Assert.That(derived.Length).IsLessThan(longName.Length);
 
-        // 3. The suffix is a deterministic hash of the FULL name: deriving the same
-        //    input twice yields the same identifier (so DDL and DML never drift).
         var again = JunctionIdentifier.Derive(longName);
         await Assert.That(derived).IsEqualTo(again);
 
-        // 4. A name already within the limit passes through verbatim — short,
-        //    honest identifiers are not gratuitously hashed.
         var shortName = "document_written_by";
         await Assert.That(JunctionIdentifier.Derive(shortName)).IsEqualTo(shortName);
     }
 
+    // Two DISTINCT over-long junction names whose first 63 bytes are IDENTICAL
+    // — exactly the case Postgres' silent truncation would collapse into one
+    // table. The deterministic hash suffix is derived from the FULL name, so
+    // the two derived identifiers must differ.
+    //
+    // Both fit the byte cap.
+    //
+    // The two distinct inputs derive DISTINCT identifiers — no silent collision.
     [Test]
     public async Task IdentifierGuard_TwoLongDistinctDescriptors_DoNotCollide()
     {
-        // Two DISTINCT over-long junction names whose first 63 bytes are IDENTICAL
-        // — exactly the case Postgres' silent truncation would collapse into one
-        // table. The deterministic hash suffix is derived from the FULL name, so
-        // the two derived identifiers must differ.
         var sharedPrefix = new string('x', 70);
         var first = sharedPrefix + "_alpha";
         var second = sharedPrefix + "_beta";
@@ -70,41 +78,41 @@ public class IdentifierGuardTests
         var derivedFirst = JunctionIdentifier.Derive(first);
         var derivedSecond = JunctionIdentifier.Derive(second);
 
-        // Both fit the byte cap.
         await Assert.That(Encoding.UTF8.GetByteCount(derivedFirst))
             .IsLessThanOrEqualTo(PostgresIdentifierByteLimit);
         await Assert.That(Encoding.UTF8.GetByteCount(derivedSecond))
             .IsLessThanOrEqualTo(PostgresIdentifierByteLimit);
 
-        // The two distinct inputs derive DISTINCT identifiers — no silent collision.
         await Assert.That(derivedFirst).IsNotEqualTo(derivedSecond);
     }
 
+    // F7: force the residual collision MECHANICALLY (no brute-force search). The
+    // two-arg Derive throws OntologySchemaIdentifierException when two DISTINCT
+    // inputs derive the SAME identifier. A deterministic such pair:
+    //   N    = an over-long name (> 63 bytes), and
+    //   D    = Derive(N), which is exactly 63 ASCII bytes (54-byte truncated
+    //          prefix + '_' + 8 hex chars).
+    // Derive(N) == D by construction, and because D already fits the 63-byte cap
+    // Derive(D) returns D verbatim — so Derive(N) == Derive(D) == D while N != D.
+    // That is precisely the (first != second) AND (derivedFirst == derivedSecond)
+    // condition the guard rejects.
+    //
+    // Sanity: the derived identifier is a DISTINCT input that sits within the cap
+    // (so it passes through verbatim) yet collides with longName's derivation.
+    //
+    // The two distinct inputs derive the same identifier — the guard makes it a
+    // loud, typed, catchable error rather than a silent table merge.
     [Test]
     public async Task IdentifierGuard_TwoInputsDerivingSameIdentifier_ThrowsTyped()
     {
-        // F7: force the residual collision MECHANICALLY (no brute-force search). The
-        // two-arg Derive throws OntologySchemaIdentifierException when two DISTINCT
-        // inputs derive the SAME identifier. A deterministic such pair:
-        //   N    = an over-long name (> 63 bytes), and
-        //   D    = Derive(N), which is exactly 63 ASCII bytes (54-byte truncated
-        //          prefix + '_' + 8 hex chars).
-        // Derive(N) == D by construction, and because D already fits the 63-byte cap
-        // Derive(D) returns D verbatim — so Derive(N) == Derive(D) == D while N != D.
-        // That is precisely the (first != second) AND (derivedFirst == derivedSecond)
-        // condition the guard rejects.
         var longName = new string('a', 80);
         var derivedLong = JunctionIdentifier.Derive(longName);
 
-        // Sanity: the derived identifier is a DISTINCT input that sits within the cap
-        // (so it passes through verbatim) yet collides with longName's derivation.
         await Assert.That(derivedLong).IsNotEqualTo(longName);
         await Assert.That(Encoding.UTF8.GetByteCount(derivedLong))
             .IsLessThanOrEqualTo(PostgresIdentifierByteLimit);
         await Assert.That(JunctionIdentifier.Derive(derivedLong)).IsEqualTo(derivedLong);
 
-        // The two distinct inputs derive the same identifier — the guard makes it a
-        // loud, typed, catchable error rather than a silent table merge.
         await Assert.That(() => JunctionIdentifier.Derive(longName, derivedLong))
             .Throws<OntologySchemaIdentifierException>();
     }
@@ -120,14 +128,20 @@ public class IdentifierGuardTests
     private const string GuardDomain = "guard";
     private const string ShortTarget = "GuardTarget";
 
+    // A long source descriptor + a long link: the raw {source}_{link} junction
+    // name is over the 63-byte cap while both vertex names stay within it, so
+    // ONLY the junction identifier is derived — and it must be derived
+    // identically by the DDL, the relate/unrelate write path and the
+    // traversal read path.
+    //
+    // DDL — both junction DDL builders create the DERIVED table.
+    //
+    // Relate / unrelate DML — the write path names the SAME derived table.
+    //
+    // Traversal DML — the read path (the pre-#130 drift site) names it too.
     [Test]
     public async Task LongMonomorphicJunction_DdlRelateUnrelateAndTraversal_NameTheSameDerivedTable()
     {
-        // A long source descriptor + a long link: the raw {source}_{link} junction
-        // name is over the 63-byte cap while both vertex names stay within it, so
-        // ONLY the junction identifier is derived — and it must be derived
-        // identically by the DDL, the relate/unrelate write path and the
-        // traversal read path.
         var sourceName = "GuardSource" + new string('a', 29);
         var linkName = "GuardLink" + new string('b', 31);
         var graph = BuildLinkGraph(sourceName, linkName, ShortTarget);
@@ -143,7 +157,6 @@ public class IdentifierGuardTests
         var expected = PgIdentifier.Derive(rawJunction);
         await Assert.That(expected).IsNotEqualTo(rawJunction);
 
-        // DDL — both junction DDL builders create the DERIVED table.
         var ddl = SqlGenerator.BuildJunctionTableDdl("public", sourceTable, linkName, targetTable);
         await Assert.That(ddl).Contains($"CREATE TABLE IF NOT EXISTS \"public\".\"{expected}\"");
         await Assert.That(ddl).DoesNotContain(rawJunction);
@@ -154,7 +167,6 @@ public class IdentifierGuardTests
         var resolvedDdl = SqlGenerator.BuildJunctionTableDdlForResolvedTargets("public", [junction]);
         await Assert.That(resolvedDdl[0]).Contains($"CREATE TABLE IF NOT EXISTS \"public\".\"{expected}\"");
 
-        // Relate / unrelate DML — the write path names the SAME derived table.
         var relateName = SqlGenerator.JunctionTableNameFor(junction);
         await Assert.That(relateName).IsEqualTo(expected);
 
@@ -166,7 +178,6 @@ public class IdentifierGuardTests
             "public", relateName, junction.SourceTable, "Id", junction.TargetTable, "Id");
         await Assert.That(unrelateSql).Contains($"\"public\".\"{expected}\"");
 
-        // Traversal DML — the read path (the pre-#130 drift site) names it too.
         await Assert.That(SqlGenerator.JunctionTableName(sourceTable, linkName)).IsEqualTo(expected);
 
         var hop = PgVectorObjectSetProvider.ResolveTraversalHop(
@@ -179,13 +190,13 @@ public class IdentifierGuardTests
         await Assert.That(traversalSql).DoesNotContain(rawJunction);
     }
 
+    // A long association descriptor AND a long endpoint descriptor: the
+    // association-object table, its as-of-now index and the endpoint's FK
+    // target are all over the cap and must all be derived — identically by
+    // the DDL and by the attributed-relate plan the DML is built from.
     [Test]
     public async Task LongAssociationDescriptor_DdlAndRelateDml_NameTheSameDerivedTableAndIndex()
     {
-        // A long association descriptor AND a long endpoint descriptor: the
-        // association-object table, its as-of-now index and the endpoint's FK
-        // target are all over the cap and must all be derived — identically by
-        // the DDL and by the attributed-relate plan the DML is built from.
         var assocName = "GuardEmployment" + new string('c', 55);
         var leftName = "GuardLeft" + new string('d', 61);
         var graph = BuildAssociationGraph(assocName, "From", leftName, "To", ShortTarget);
@@ -230,13 +241,16 @@ public class IdentifierGuardTests
         await Assert.That(asOf).Contains($"FROM \"public\".\"{expectedTable}\"");
     }
 
+    // A long vertex descriptor: every table-name resolver the provider routes
+    // through (read path, explicit-name write path, schema bootstrap, relate
+    // endpoint, default overload) must agree on ONE derived identifier, and
+    // the vertex DDL must create that table with capped index names.
+    //
+    // The embedding index is named from the (already-capped) table name and
+    // must itself stay within the cap.
     [Test]
     public async Task LongVertexDescriptor_EveryTableNameResolverAndTheDdl_UseTheSameDerivedTable()
     {
-        // A long vertex descriptor: every table-name resolver the provider routes
-        // through (read path, explicit-name write path, schema bootstrap, relate
-        // endpoint, default overload) must agree on ONE derived identifier, and
-        // the vertex DDL must create that table with capped index names.
         var vertexName = "GuardVertex" + new string('e', 60);
         var raw = TypeMapper.ToSnakeCase(vertexName);
         await Assert.That(Encoding.UTF8.GetByteCount(raw)).IsGreaterThan(PostgresIdentifierByteLimit);
@@ -261,21 +275,23 @@ public class IdentifierGuardTests
             "public", expected, 3, PgVectorIndexType.Hnsw, keyPropertyName: "Id");
         await Assert.That(ddl).Contains($"CREATE TABLE IF NOT EXISTS \"public\".\"{expected}\"");
 
-        // The embedding index is named from the (already-capped) table name and
-        // must itself stay within the cap.
         var embeddingIndex = PgIdentifier.Derive($"idx_{expected}_embedding");
         await Assert.That(Encoding.UTF8.GetByteCount(embeddingIndex))
             .IsLessThanOrEqualTo(PostgresIdentifierByteLimit);
         await Assert.That(ddl).Contains($"CREATE INDEX IF NOT EXISTS \"{embeddingIndex}\"");
     }
 
+    // Two roles whose {role}_id columns are over the cap and IDENTICAL in their
+    // first 63 bytes — exactly what PostgreSQL would silently collapse into a
+    // duplicate column. The derived columns must be distinct, capped, and the
+    // same in the DDL and the attributed-relate DML.
+    //
+    // Roles that normalize to the SAME column (a case-only difference) are
+    // still refused with the typed normalization-collision error — the guard
+    // compares DERIVED columns, so it can never let two roles silently merge.
     [Test]
     public async Task LongEndpointRoles_SharingA63BytePrefix_DeriveDistinctCappedColumnsInDdlAndDml()
     {
-        // Two roles whose {role}_id columns are over the cap and IDENTICAL in their
-        // first 63 bytes — exactly what PostgreSQL would silently collapse into a
-        // duplicate column. The derived columns must be distinct, capped, and the
-        // same in the DDL and the attributed-relate DML.
         var sharedRole = "GuardRole" + new string('f', 56);
         var roleA = sharedRole + "Alpha";
         var roleB = sharedRole + "Beta";
@@ -314,9 +330,6 @@ public class IdentifierGuardTests
             plan.TargetKeyProperty);
         await Assert.That(insert).Contains($"(id, data, \"{expectedA}\", \"{expectedB}\")");
 
-        // Roles that normalize to the SAME column (a case-only difference) are
-        // still refused with the typed normalization-collision error — the guard
-        // compares DERIVED columns, so it can never let two roles silently merge.
         var colliding = new ObjectTypeDescriptor
         {
             Name = "GuardCollide",

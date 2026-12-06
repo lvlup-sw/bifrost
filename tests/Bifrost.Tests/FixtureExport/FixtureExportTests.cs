@@ -19,6 +19,16 @@ namespace Strategos.Tests.FixtureExport;
 [NotInParallel("fixture-export")]
 public class FixtureExportTests
 {
+    // ≥100 fixtures.
+    //
+    // All eight combinator tags are covered, each non-empty.
+    //
+    // The artifacts are actually on disk: every manifest entry maps to a file.
+    //
+    // The index.json manifest is present and parseable.
+    //
+    // A spot-checked fixture is valid wire JSON pinned to schemaVersion 1.0.
+
     /// <summary>
     /// Exports the corpus and asserts ≥100 fixtures across all eight combinator
     /// tags, each from a real builder invocation, written to disk with a
@@ -31,11 +41,9 @@ public class FixtureExportTests
 
         var manifest = FixtureExporter.Export(cases, FixturePaths.BuilderFixturesDir);
 
-        // ≥100 fixtures.
         await Assert.That(manifest.Count).IsGreaterThanOrEqualTo(100)
             .Because("the corpus must yield at least 100 fixtures.");
 
-        // All eight combinator tags are covered, each non-empty.
         await Assert.That(manifest.Tags.Count).IsEqualTo(8);
         foreach (var tag in WorkflowCorpus.Tags)
         {
@@ -43,7 +51,6 @@ public class FixtureExportTests
                 .Because($"tag {tag} must have at least one fixture.");
         }
 
-        // The artifacts are actually on disk: every manifest entry maps to a file.
         foreach (var entry in manifest.Fixtures)
         {
             var path = Path.Combine(FixturePaths.BuilderFixturesDir, entry.Path);
@@ -51,14 +58,12 @@ public class FixtureExportTests
                 .Because($"fixture {entry.Name} must be written to {path}.");
         }
 
-        // The index.json manifest is present and parseable.
         var indexPath = Path.Combine(FixturePaths.BuilderFixturesDir, "index.json");
         await Assert.That(File.Exists(indexPath)).IsTrue();
         using var index = JsonDocument.Parse(await File.ReadAllTextAsync(indexPath));
         await Assert.That(index.RootElement.GetProperty("count").GetInt32())
             .IsEqualTo(manifest.Count);
 
-        // A spot-checked fixture is valid wire JSON pinned to schemaVersion 1.0.
         var sample = manifest.Fixtures[0];
         using var fixtureDoc = JsonDocument.Parse(
             await File.ReadAllTextAsync(Path.Combine(FixturePaths.BuilderFixturesDir, sample.Path)));

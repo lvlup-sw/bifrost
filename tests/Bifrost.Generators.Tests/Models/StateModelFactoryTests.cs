@@ -13,34 +13,39 @@ namespace Strategos.Generators.Tests.Models;
 /// </summary>
 public sealed class StateModelFactoryTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task StatePropertyModel_Create_WithValidParameters_ReturnsModel()
     {
-        // Arrange
         var name = "Items";
         var typeName = "IReadOnlyList<string>";
         var kind = StatePropertyKind.Append;
 
-        // Act
         var model = StatePropertyModel.Create(
             name: name,
             typeName: typeName,
             kind: kind);
 
-        // Assert
         await Assert.That(model.Name).IsEqualTo(name);
         await Assert.That(model.TypeName).IsEqualTo(typeName);
         await Assert.That(model.Kind).IsEqualTo(kind);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task StatePropertyModel_Create_WithNullName_ThrowsArgumentNullException()
     {
-        // Arrange
         string? name = null;
         var typeName = "string";
 
-        // Act
         var exception = Assert.Throws<ArgumentNullException>(() =>
         {
             StatePropertyModel.Create(
@@ -49,18 +54,22 @@ public sealed class StateModelFactoryTests
                 kind: StatePropertyKind.Standard);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Hyphen not valid
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task StatePropertyModel_Create_WithInvalidName_ThrowsArgumentException()
     {
-        // Arrange
-        var name = "Invalid-Name"; // Hyphen not valid
+        var name = "Invalid-Name";
         var typeName = "string";
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             StatePropertyModel.Create(
@@ -69,18 +78,20 @@ public sealed class StateModelFactoryTests
                 kind: StatePropertyKind.Standard);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task StatePropertyModel_Create_WithEmptyTypeName_ThrowsArgumentException()
     {
-        // Arrange
         var name = "Items";
         var typeName = "";
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             StatePropertyModel.Create(
@@ -89,14 +100,17 @@ public sealed class StateModelFactoryTests
                 kind: StatePropertyKind.Standard);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task StateModel_Create_WithValidParameters_ReturnsModel()
     {
-        // Arrange
         var typeName = "OrderState";
         var @namespace = "MyCompany.Workflows";
         var properties = new List<StatePropertyModel>
@@ -105,28 +119,29 @@ public sealed class StateModelFactoryTests
             StatePropertyModel.Create("TotalAmount", "decimal", StatePropertyKind.Standard)
         };
 
-        // Act
         var model = StateModel.Create(
             typeName: typeName,
             @namespace: @namespace,
             properties: properties);
 
-        // Assert
         await Assert.That(model.TypeName).IsEqualTo(typeName);
         await Assert.That(model.Namespace).IsEqualTo(@namespace);
         await Assert.That(model.Properties.Count).IsEqualTo(2);
         await Assert.That(model.ReducerClassName).IsEqualTo("OrderStateReducer");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task StateModel_Create_WithNullTypeName_ThrowsArgumentNullException()
     {
-        // Arrange
         string? typeName = null;
         var @namespace = "MyCompany.Workflows";
         var properties = new List<StatePropertyModel>();
 
-        // Act
         var exception = Assert.Throws<ArgumentNullException>(() =>
         {
             StateModel.Create(
@@ -135,19 +150,23 @@ public sealed class StateModelFactoryTests
                 properties: properties);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Starts with number
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task StateModel_Create_WithInvalidTypeName_ThrowsArgumentException()
     {
-        // Arrange
-        var typeName = "123Invalid"; // Starts with number
+        var typeName = "123Invalid";
         var @namespace = "MyCompany.Workflows";
         var properties = new List<StatePropertyModel>();
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             StateModel.Create(
@@ -156,19 +175,21 @@ public sealed class StateModelFactoryTests
                 properties: properties);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task StateModel_Create_WithEmptyNamespace_ThrowsArgumentException()
     {
-        // Arrange
         var typeName = "OrderState";
         var @namespace = "";
         var properties = new List<StatePropertyModel>();
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             StateModel.Create(
@@ -177,7 +198,6 @@ public sealed class StateModelFactoryTests
                 properties: properties);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 }

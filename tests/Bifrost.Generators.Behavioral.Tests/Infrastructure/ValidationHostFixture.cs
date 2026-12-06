@@ -54,6 +54,12 @@ public sealed class ValidationHostFixture : IAsyncInitializer, IAsyncDisposable
     /// </summary>
     public WorkflowInvocationLog Invocations { get; } = new();
 
+    // In the lambda passed to UseWolverine:
+    // The generated validation workflow: its ValidationGuardedStep start
+    // handler carries the yield-based Guard-Then-Dispatch guard lowered from
+    // .ValidateState(s => s.IsAuthorized, "..."). When the guard fails it sets
+    // Phase = ValidationFailed and yield-breaks before dispatching the worker.
+
     /// <summary>
     /// Starts the shared Postgres container, then builds and starts the Wolverine
     /// host with Marten-backed saga storage and the generated validation-workflow
@@ -76,10 +82,6 @@ public sealed class ValidationHostFixture : IAsyncInitializer, IAsyncDisposable
                     .IntegrateWithWolverine()
                     .ApplyAllDatabaseChangesOnStartup();
 
-                // The generated validation workflow: its ValidationGuardedStep start
-                // handler carries the yield-based Guard-Then-Dispatch guard lowered from
-                // .ValidateState(s => s.IsAuthorized, "..."). When the guard fails it sets
-                // Phase = ValidationFailed and yield-breaks before dispatching the worker.
                 opts.Services.AddValidationProofWorkflow();
 
                 opts.Services.AddSingleton(this.Invocations);
@@ -87,6 +89,10 @@ public sealed class ValidationHostFixture : IAsyncInitializer, IAsyncDisposable
             })
             .StartAsync();
     }
+
+    // The generated saga exposes `public string CurrentPhaseName => Phase.ToString();`
+    // (SagaPropertiesEmitter), so we can read the terminal phase name without
+    // referencing the generated phase enum type.
 
     /// <summary>
     /// Publishes the generated start command and awaits all synchronously-tracked
@@ -131,9 +137,6 @@ public sealed class ValidationHostFixture : IAsyncInitializer, IAsyncDisposable
             return null;
         }
 
-        // The generated saga exposes `public string CurrentPhaseName => Phase.ToString();`
-        // (SagaPropertiesEmitter), so we can read the terminal phase name without
-        // referencing the generated phase enum type.
         var phaseNameProperty = typeof(TSaga).GetProperty("CurrentPhaseName")
             ?? throw new InvalidOperationException(
                 $"Generated saga '{typeof(TSaga).Name}' is missing the CurrentPhaseName property.");

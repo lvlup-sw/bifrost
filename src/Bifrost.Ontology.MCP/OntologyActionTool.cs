@@ -78,6 +78,9 @@ public sealed class OntologyActionTool
         _confirmationVerifier = confirmationVerifier;
     }
 
+    // Safe: resolvedDomain is non-null here because objectTypeDescriptor is non-null,
+    // which requires resolvedDomain to be non-null (null resolvedDomain yields null descriptor).
+
     /// <summary>
     /// Executes an action on a single object or a filtered set of objects.
     /// </summary>
@@ -128,8 +131,6 @@ public sealed class OntologyActionTool
                 CurrentMeta());
         }
 
-        // Safe: resolvedDomain is non-null here because objectTypeDescriptor is non-null,
-        // which requires resolvedDomain to be non-null (null resolvedDomain yields null descriptor).
         var validDomain = resolvedDomain!;
 
         if (actionDescriptor.RequiresConfirmation && _confirmationVerifier is null)
@@ -200,6 +201,13 @@ public sealed class OntologyActionTool
         false,
         Error: $"Action '{action.Name}' on '{objectType}' requires a server-side confirmation that this call does not have.");
 
+    // The MCP protocol passes the ontology descriptor name as the objectType parameter,
+    // which is exactly what RootExpression needs to dispatch against the correct descriptor
+    // partition when the same CLR type is registered under multiple names. See D2 tests in
+    // OntologyActionToolTests.ExecuteAsync_BatchWithExplicitDescriptorName_*.
+    //
+    // Read one object past the limit so an oversized batch is refused whole rather
+    // than dispatched to an arbitrary subset.
     private async Task<ActionToolResult> DispatchBatchAsync(
         ActionPrincipal principal,
         string domain,
@@ -210,10 +218,6 @@ public sealed class OntologyActionTool
         CancellationToken ct)
     {
         var clrType = _graph.GetObjectType(domain, objectType)?.ClrType ?? typeof(object);
-        // The MCP protocol passes the ontology descriptor name as the objectType parameter,
-        // which is exactly what RootExpression needs to dispatch against the correct descriptor
-        // partition when the same CLR type is registered under multiple names. See D2 tests in
-        // OntologyActionToolTests.ExecuteAsync_BatchWithExplicitDescriptorName_*.
         ObjectSetExpression expression = new RootExpression(clrType, objectType);
 
         if (filter is not null)
@@ -221,8 +225,6 @@ public sealed class OntologyActionTool
             expression = new RawFilterExpression(expression, filter);
         }
 
-        // Read one object past the limit so an oversized batch is refused whole rather
-        // than dispatched to an arbitrary subset.
         var paged = new PageExpression(expression, offset: 0, limit: MaxBatchSize + 1);
         var queryResult = await _objectSetProvider.ExecuteAsync<object>(paged, ct);
         if (queryResult.Items.Count > MaxBatchSize)

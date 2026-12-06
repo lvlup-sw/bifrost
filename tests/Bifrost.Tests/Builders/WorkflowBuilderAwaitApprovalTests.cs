@@ -41,23 +41,29 @@ public class WorkflowBuilderAwaitApprovalTests
     // A. Basic AwaitApproval Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AwaitApproval returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task AwaitApproval_ReturnsBuilder()
     {
-        // Act
         var result = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .AwaitApproval<ManagerApprover>(approval => approval
                 .WithContext("Please approve"));
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IWorkflowBuilder<TestWorkflowState>>();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AwaitApproval adds an approval point to the workflow.
@@ -65,7 +71,6 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_AddsApprovalPointToWorkflow()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -73,9 +78,12 @@ public class WorkflowBuilderAwaitApprovalTests
                 .WithContext("Please approve"))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.ApprovalPoints).HasCount().EqualTo(1);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that approval point captures the correct approver type.
@@ -83,7 +91,6 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_CapturesApproverType()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -91,9 +98,12 @@ public class WorkflowBuilderAwaitApprovalTests
                 .WithContext("Please approve"))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.ApprovalPoints[0].ApproverType).IsEqualTo(typeof(ManagerApprover));
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that approval point captures the preceding step ID.
@@ -101,7 +111,6 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_CapturesPrecedingStep()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -109,10 +118,13 @@ public class WorkflowBuilderAwaitApprovalTests
                 .WithContext("Please approve"))
             .Finally<CompleteStep>();
 
-        // Assert
         var validateStepId = workflow.Steps[0].StepId;
         await Assert.That(workflow.ApprovalPoints[0].PrecedingStepId).IsEqualTo(validateStepId);
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that AwaitApproval with null configure throws ArgumentNullException.
@@ -120,15 +132,15 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_WithNullConfigure_ThrowsArgumentNullException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>();
 
-        // Act & Assert
         await Assert.That(() => builder.AwaitApproval<ManagerApprover>(null!))
             .Throws<ArgumentNullException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that AwaitApproval before StartWith throws InvalidOperationException.
@@ -136,7 +148,6 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_BeforeStartWith_ThrowsInvalidOperationException()
     {
-        // Act & Assert
         await Assert.That(() =>
         {
             Workflow<TestWorkflowState>
@@ -149,13 +160,16 @@ public class WorkflowBuilderAwaitApprovalTests
     // B. Multiple Approval Points Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that multiple approval points can be added to a workflow.
     /// </summary>
     [Test]
     public async Task AwaitApproval_MultipleCalls_AddsMultipleApprovalPoints()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -166,9 +180,12 @@ public class WorkflowBuilderAwaitApprovalTests
                 .WithContext("Director review"))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.ApprovalPoints).HasCount().EqualTo(2);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that multiple approval points have correct preceding steps.
@@ -176,7 +193,6 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_MultipleCalls_HasCorrectPrecedingSteps()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -187,7 +203,6 @@ public class WorkflowBuilderAwaitApprovalTests
                 .WithContext("Director review"))
             .Finally<CompleteStep>();
 
-        // Assert
         var validateStepId = workflow.Steps[0].StepId;
         var processStepId = workflow.Steps[1].StepId;
 
@@ -199,13 +214,16 @@ public class WorkflowBuilderAwaitApprovalTests
     // C. Configuration Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that approval configuration captures static context.
     /// </summary>
     [Test]
     public async Task AwaitApproval_WithContext_CapturesStaticContext()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -213,10 +231,13 @@ public class WorkflowBuilderAwaitApprovalTests
                 .WithContext("Please review this request"))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.ApprovalPoints[0].Configuration.StaticContext)
             .IsEqualTo("Please review this request");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that approval configuration captures timeout.
@@ -224,7 +245,6 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_WithTimeout_CapturesTimeout()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -233,10 +253,13 @@ public class WorkflowBuilderAwaitApprovalTests
                 .WithTimeout(TimeSpan.FromHours(4)))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.ApprovalPoints[0].Configuration.Timeout)
             .IsEqualTo(TimeSpan.FromHours(4));
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that approval configuration captures options.
@@ -244,7 +267,6 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_WithOptions_CapturesOptions()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -254,11 +276,14 @@ public class WorkflowBuilderAwaitApprovalTests
                 .WithOption("reject", "Reject", "Reject this request"))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.ApprovalPoints[0].Configuration.Options).HasCount().EqualTo(2);
         await Assert.That(workflow.ApprovalPoints[0].Configuration.Options[0].OptionId).IsEqualTo("approve");
         await Assert.That(workflow.ApprovalPoints[0].Configuration.Options[1].OptionId).IsEqualTo("reject");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that approval configuration captures escalation handler.
@@ -266,7 +291,6 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_OnTimeout_CapturesEscalationHandler()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -275,10 +299,13 @@ public class WorkflowBuilderAwaitApprovalTests
                 .OnTimeout(escalation => escalation.Complete()))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.ApprovalPoints[0].EscalationHandler).IsNotNull();
         await Assert.That(workflow.ApprovalPoints[0].EscalationHandler!.IsTerminal).IsTrue();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that approval configuration captures rejection handler.
@@ -286,7 +313,6 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_OnRejection_CapturesRejectionHandler()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -297,10 +323,15 @@ public class WorkflowBuilderAwaitApprovalTests
                     .Complete()))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.ApprovalPoints[0].RejectionHandler).IsNotNull();
         await Assert.That(workflow.ApprovalPoints[0].RejectionHandler!.Steps).HasCount().EqualTo(1);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that configured rejection and escalation occurrences retain both their
@@ -309,11 +340,9 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task AwaitApproval_ConfiguredHandlers_PreserveStepConfigurationAndActions()
     {
-        // Arrange
         var escalationAction = new WorkflowActionReference("orders", "Order", "escalate");
         var rejectionAction = new WorkflowActionReference("orders", "Order", "reject");
 
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -326,7 +355,6 @@ public class WorkflowBuilderAwaitApprovalTests
                     .Performs(rejectionAction))))
             .Finally<CompleteStep>();
 
-        // Assert
         var approval = workflow.ApprovalPoints.Single();
         var escalation = approval.EscalationHandler!.Steps.Single();
         var rejection = approval.RejectionHandler!.Steps.Single();
@@ -347,13 +375,16 @@ public class WorkflowBuilderAwaitApprovalTests
     // D. Chaining Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Then can be called after AwaitApproval.
     /// </summary>
     [Test]
     public async Task Then_AfterAwaitApproval_Works()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -362,10 +393,13 @@ public class WorkflowBuilderAwaitApprovalTests
             .Then<ProcessStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.Steps).HasCount().EqualTo(3);
         await Assert.That(workflow.Steps[1].StepType).IsEqualTo(typeof(ProcessStep));
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Branch can be called after AwaitApproval.
@@ -373,7 +407,6 @@ public class WorkflowBuilderAwaitApprovalTests
     [Test]
     public async Task Branch_AfterAwaitApproval_Works()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -388,7 +421,6 @@ public class WorkflowBuilderAwaitApprovalTests
                     path => path.Then<ManualProcessStep>()))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.BranchPoints).HasCount().EqualTo(1);
     }
 }

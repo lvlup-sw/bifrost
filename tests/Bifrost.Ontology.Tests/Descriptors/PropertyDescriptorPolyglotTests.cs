@@ -20,12 +20,12 @@ public class PropertyDescriptorPolyglotTests
         await Assert.That(descriptor.Source).IsEqualTo(DescriptorSource.HandAuthored);
     }
 
+    // For reference-typed properties whose target type is identified
+    // by SCIP rather than CLR (ingestion path), ReferenceSymbolKey
+    // rides alongside PropertyType.
     [Test]
     public async Task Ctor_ReferenceTypeBySymbolKey_StoresSymbolKey()
     {
-        // For reference-typed properties whose target type is identified
-        // by SCIP rather than CLR (ingestion path), ReferenceSymbolKey
-        // rides alongside PropertyType.
         var descriptor = new PropertyDescriptor("Owner", typeof(object))
         {
             ReferenceSymbolKey = "scip-typescript . ./src/user.ts#User",

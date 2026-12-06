@@ -16,6 +16,16 @@ namespace Strategos.Contracts.Tests.Pipeline;
 [Property("Category", "Pipeline")]
 public sealed class JourneyResultTests
 {
+    // outcome → JourneyOutcomeStatus enum.
+    //
+    // journeyOutcomes → IReadOnlyList<JourneyOutcome> (was the WorkflowRef[] bug).
+    //
+    // budgetConsumed → BudgetConsumedV1.
+    //
+    // provenanceRef → string.
+    //
+    // nextActions → IReadOnlyList<NextAction>.
+
     /// <summary>
     /// Asserts the result envelope carries the SMQ <c>_meta</c>/<c>_perf</c> blocks,
     /// the <c>outcome</c> enum, a read-only <c>journeyOutcomes</c> list typed as
@@ -33,30 +43,25 @@ public sealed class JourneyResultTests
         await MergeGateDecisionTests.AssertHasBlock(result, "MergeQueueMetaV1", "_meta");
         await MergeGateDecisionTests.AssertHasBlock(result, "PerfMetaV1", "_perf");
 
-        // outcome → JourneyOutcomeStatus enum.
         var outcome = result.GetProperty("Outcome");
         await Assert.That(outcome).IsNotNull();
         await Assert.That(outcome!.PropertyType.Name).IsEqualTo("JourneyOutcomeStatus")
             .Because("outcome is typed as the JourneyOutcomeStatus enum.");
 
-        // journeyOutcomes → IReadOnlyList<JourneyOutcome> (was the WorkflowRef[] bug).
         var outcomes = result.GetProperty("JourneyOutcomes");
         await Assert.That(outcomes).IsNotNull();
         await Assert.That(outcomes!.PropertyType.GetGenericTypeDefinition()).IsEqualTo(typeof(IReadOnlyList<>));
         await Assert.That(outcomes.PropertyType.GetGenericArguments()[0].Name).IsEqualTo("JourneyOutcome")
             .Because("journey outcomes are JourneyOutcome records, not WorkflowRef (the #63 bug).");
 
-        // budgetConsumed → BudgetConsumedV1.
         var budget = result.GetProperty("BudgetConsumed");
         await Assert.That(budget).IsNotNull();
         await Assert.That(budget!.PropertyType.Name).IsEqualTo("BudgetConsumedV1");
 
-        // provenanceRef → string.
         var provenance = result.GetProperty("ProvenanceRef");
         await Assert.That(provenance).IsNotNull();
         await Assert.That(provenance!.PropertyType).IsEqualTo(typeof(string));
 
-        // nextActions → IReadOnlyList<NextAction>.
         var nextActions = result.GetProperty("NextActions");
         await Assert.That(nextActions).IsNotNull();
         await Assert.That(nextActions!.PropertyType.GetGenericTypeDefinition()).IsEqualTo(typeof(IReadOnlyList<>));

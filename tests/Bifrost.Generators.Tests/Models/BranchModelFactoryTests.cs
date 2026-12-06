@@ -13,23 +13,25 @@ namespace Strategos.Generators.Tests.Models;
 /// </summary>
 public sealed class BranchModelFactoryTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task BranchCaseModel_Create_WithValidParameters_ReturnsModel()
     {
-        // Arrange
         var caseValueLiteral = "OrderStatus.Approved";
         var branchPathPrefix = "Approved";
         var stepNames = new[] { "Approved_Process", "Approved_Complete" };
         var isTerminal = false;
 
-        // Act
         var model = BranchCaseModel.Create(
             caseValueLiteral: caseValueLiteral,
             branchPathPrefix: branchPathPrefix,
             stepNames: stepNames,
             isTerminal: isTerminal);
 
-        // Assert
         await Assert.That(model.CaseValueLiteral).IsEqualTo(caseValueLiteral);
         await Assert.That(model.BranchPathPrefix).IsEqualTo(branchPathPrefix);
         await Assert.That(model.StepNames).IsEquivalentTo(stepNames);
@@ -38,15 +40,18 @@ public sealed class BranchModelFactoryTests
         await Assert.That(model.LastStepName).IsEqualTo("Approved_Complete");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task BranchCaseModel_Create_WithEmptyStepNames_ThrowsArgumentException()
     {
-        // Arrange
         var caseValueLiteral = "OrderStatus.Approved";
         var branchPathPrefix = "Approved";
         var stepNames = Array.Empty<string>();
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             BranchCaseModel.Create(
@@ -56,19 +61,21 @@ public sealed class BranchModelFactoryTests
                 isTerminal: false);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task BranchCaseModel_Create_WithEmptyCaseValue_ThrowsArgumentException()
     {
-        // Arrange
         var caseValueLiteral = "";
         var branchPathPrefix = "Approved";
         var stepNames = new[] { "Approved_Process" };
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             BranchCaseModel.Create(
@@ -78,14 +85,17 @@ public sealed class BranchModelFactoryTests
                 isTerminal: false);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task BranchModel_Create_WithValidParameters_ReturnsModel()
     {
-        // Arrange
         var branchId = "ProcessOrder-OrderStatus";
         var previousStepName = "ValidateOrder";
         var discriminatorPropertyPath = "Status";
@@ -98,7 +108,6 @@ public sealed class BranchModelFactoryTests
         };
         var rejoinStepName = "FinalStep";
 
-        // Act
         var model = BranchModel.Create(
             branchId: branchId,
             previousStepName: previousStepName,
@@ -109,7 +118,6 @@ public sealed class BranchModelFactoryTests
             cases: cases,
             rejoinStepName: rejoinStepName);
 
-        // Assert
         await Assert.That(model.BranchId).IsEqualTo(branchId);
         await Assert.That(model.PreviousStepName).IsEqualTo(previousStepName);
         await Assert.That(model.DiscriminatorPropertyPath).IsEqualTo(discriminatorPropertyPath);
@@ -120,20 +128,25 @@ public sealed class BranchModelFactoryTests
         await Assert.That(model.HasRejoinPoint).IsTrue();
     }
 
+    // Arrange
+    //
+    // Has invalid segment
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task BranchModel_Create_WithInvalidPropertyPath_ThrowsArgumentException()
     {
-        // Arrange
         var branchId = "ProcessOrder-OrderStatus";
         var previousStepName = "ValidateOrder";
-        var discriminatorPropertyPath = "Invalid.123.Path"; // Has invalid segment
+        var discriminatorPropertyPath = "Invalid.123.Path";
         var discriminatorTypeName = "OrderStatus";
         var cases = new List<BranchCaseModel>
         {
             BranchCaseModel.Create("OrderStatus.Approved", "Approved", new[] { "Approved_Ship" }, false)
         };
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             BranchModel.Create(
@@ -146,21 +159,23 @@ public sealed class BranchModelFactoryTests
                 cases: cases);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task BranchModel_Create_WithEmptyCases_ThrowsArgumentException()
     {
-        // Arrange
         var branchId = "ProcessOrder-OrderStatus";
         var previousStepName = "ValidateOrder";
         var discriminatorPropertyPath = "Status";
         var discriminatorTypeName = "OrderStatus";
         var cases = new List<BranchCaseModel>();
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             BranchModel.Create(
@@ -173,14 +188,17 @@ public sealed class BranchModelFactoryTests
                 cases: cases);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task BranchModel_Create_WithEmptyBranchId_ThrowsArgumentException()
     {
-        // Arrange
         var branchId = "";
         var previousStepName = "ValidateOrder";
         var discriminatorPropertyPath = "Status";
@@ -190,7 +208,6 @@ public sealed class BranchModelFactoryTests
             BranchCaseModel.Create("OrderStatus.Approved", "Approved", new[] { "Approved_Ship" }, false)
         };
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             BranchModel.Create(
@@ -203,7 +220,6 @@ public sealed class BranchModelFactoryTests
                 cases: cases);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 }

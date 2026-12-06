@@ -45,6 +45,7 @@ public sealed class StrategosFunctionsChatClientToolSourceInjectionTests
         await Assert.That(source.GetToolsAsyncCount).IsEqualTo(1);
     }
 
+    // Resolved exactly once even though there were two requests.
     [Test]
     public async Task ToolSource_ResolvedAtMostOnce_Cached()
     {
@@ -65,10 +66,10 @@ public sealed class StrategosFunctionsChatClientToolSourceInjectionTests
             options: null,
             cancellationToken: CancellationToken.None);
 
-        // Resolved exactly once even though there were two requests.
         await Assert.That(source.GetToolsAsyncCount).IsEqualTo(1);
     }
 
+    // Merge order: host, Strategos, then sources in registration order.
     [Test]
     public async Task TwoToolSources_BothResolved_MergedByPrecedence()
     {
@@ -100,20 +101,21 @@ public sealed class StrategosFunctionsChatClientToolSourceInjectionTests
         await Assert.That(captured!.Tools).IsNotNull();
         await Assert.That(captured.Tools!.Count).IsEqualTo(4);
 
-        // Merge order: host, Strategos, then sources in registration order.
         await Assert.That(captured.Tools![0]).IsSameReferenceAs((AITool)hostTool);
         await Assert.That(captured.Tools[1]).IsSameReferenceAs((AITool)strategosTool);
         await Assert.That(captured.Tools[2]).IsSameReferenceAs((AITool)sourceOneTool);
         await Assert.That(captured.Tools[3]).IsSameReferenceAs((AITool)sourceTwoTool);
     }
 
+    // Host vs source collision — host wins.
+    //
+    // Strategos vs source collision — Strategos wins.
     [Test]
     public async Task HostTool_WinsOverSourceTool_OnNameCollision()
     {
         ChatOptions? captured = null;
         var inner = CapturingClient(o => captured = o);
 
-        // Host vs source collision — host wins.
         var hostShared = AIFunctionFactory.Create(() => "from-host", name: "shared_name");
         var sourceShared = AIFunctionFactory.Create(() => "from-source", name: "shared_name");
 
@@ -132,7 +134,6 @@ public sealed class StrategosFunctionsChatClientToolSourceInjectionTests
         await Assert.That(captured!.Tools!.Count).IsEqualTo(1);
         await Assert.That(captured.Tools![0]).IsSameReferenceAs((AITool)hostShared);
 
-        // Strategos vs source collision — Strategos wins.
         captured = null;
         var stratShared = AIFunctionFactory.Create(() => "from-strategos", name: "shared_name2");
         var sourceShared2 = AIFunctionFactory.Create(() => "from-source", name: "shared_name2");
@@ -153,11 +154,11 @@ public sealed class StrategosFunctionsChatClientToolSourceInjectionTests
         await Assert.That(captured.Tools![0]).IsSameReferenceAs((AITool)stratShared);
     }
 
+    // DR-9: each source's own exception propagates unchanged — the MCP adapter
+    // already surfaces AgentMcpException (AGAG004); the middleware does NOT reclassify.
     [Test]
     public async Task GetResponseAsync_McpSourceFailure_PropagatesAgentMcpExceptionUnchanged()
     {
-        // DR-9: each source's own exception propagates unchanged — the MCP adapter
-        // already surfaces AgentMcpException (AGAG004); the middleware does NOT reclassify.
         var inner = OkClient();
 
         var innerEx = new AgentMcpException("handshake failed", redactedEndpoint: "http://host/mcp");
@@ -174,12 +175,20 @@ public sealed class StrategosFunctionsChatClientToolSourceInjectionTests
         await Assert.That(caught).IsSameReferenceAs(innerEx);
     }
 
+    // T1 / #85: a foreign IToolSource (not an AgentException thrower) whose message
+    // embeds credentials must NOT leak them. The boundary must wrap in
+    // AgentToolSourceException (AGAG007) and redact URI user-info.
+    //
+    // #85 leak guard (CodeRabbit, PR #94): redacting only the outer Message is
+    // insufficient — Exception.ToString() recurses into InnerException, so a raw
+    // foreign exception retained as the inner re-surfaces the credential. The full
+    // string projection must therefore stay clean.
+    //
+    // A non-null inner is retained for diagnosis, but redacted and carrying only the
+    // original exception type name (no secret).
     [Test]
     public async Task ResolveTools_ForeignSourceThrows_WrapsInAgentToolSourceExceptionWithRedactedMessage()
     {
-        // T1 / #85: a foreign IToolSource (not an AgentException thrower) whose message
-        // embeds credentials must NOT leak them. The boundary must wrap in
-        // AgentToolSourceException (AGAG007) and redact URI user-info.
         var inner = OkClient();
         var source = new ForeignThrowingToolSource();
         var client = new StrategosFunctionsChatClient(inner, Array.Empty<AIFunction>(), new IToolSource[] { source });
@@ -196,25 +205,23 @@ public sealed class StrategosFunctionsChatClientToolSourceInjectionTests
         await Assert.That(caught.Message).DoesNotContain("s3cr3t");
         await Assert.That(caught.Message).DoesNotContain("alice:s3cr3t");
 
-        // #85 leak guard (CodeRabbit, PR #94): redacting only the outer Message is
-        // insufficient — Exception.ToString() recurses into InnerException, so a raw
-        // foreign exception retained as the inner re-surfaces the credential. The full
-        // string projection must therefore stay clean.
         await Assert.That(caught.ToString()).DoesNotContain("s3cr3t");
         await Assert.That(caught.ToString()).DoesNotContain("alice:s3cr3t");
 
-        // A non-null inner is retained for diagnosis, but redacted and carrying only the
-        // original exception type name (no secret).
         await Assert.That(caught.InnerException).IsNotNull();
         await Assert.That(caught.InnerException!.Message).DoesNotContain("s3cr3t");
         await Assert.That(caught.InnerException.Message).Contains(nameof(InvalidOperationException));
     }
 
+    // T2 / #85: a conforming source that already throws an AgentToolSourceException
+    // must be propagated UNCHANGED — not wrapped in a second AGAG007 layer.
+    //
+    // Must be the exact same instance — not a re-wrapper.
+    //
+    // Must not have an outer AGAG007-wrapping-AGAG007 nesting.
     [Test]
     public async Task ResolveTools_AgentExceptionSource_PropagatesUnchanged()
     {
-        // T2 / #85: a conforming source that already throws an AgentToolSourceException
-        // must be propagated UNCHANGED — not wrapped in a second AGAG007 layer.
         var inner = OkClient();
         var originalEx = new AgentToolSourceException("boom", "CustomSource");
         var source = new AgentExceptionThrowingToolSource(originalEx);
@@ -226,17 +233,17 @@ public sealed class StrategosFunctionsChatClientToolSourceInjectionTests
                 options: null,
                 cancellationToken: CancellationToken.None));
 
-        // Must be the exact same instance — not a re-wrapper.
         await Assert.That(caught).IsSameReferenceAs(originalEx);
-        // Must not have an outer AGAG007-wrapping-AGAG007 nesting.
         await Assert.That(caught!.InnerException).IsNull();
     }
 
+    // T3 / #85: cancellation propagates through the boundary unwrapped —
+    // NOT wrapped in AgentToolSourceException.
+    //
+    // Cancellation must escape as-is — not wrapped in AgentToolSourceException.
     [Test]
     public async Task ResolveTools_SourceThrowsOperationCanceled_PropagatesUnwrapped()
     {
-        // T3 / #85: cancellation propagates through the boundary unwrapped —
-        // NOT wrapped in AgentToolSourceException.
         var inner = OkClient();
         var source = new InProcessTestToolSource(new OperationCanceledException("cancelled"));
         var client = new StrategosFunctionsChatClient(inner, Array.Empty<AIFunction>(), new IToolSource[] { source });
@@ -248,7 +255,6 @@ public sealed class StrategosFunctionsChatClientToolSourceInjectionTests
                 cancellationToken: CancellationToken.None));
 
         await Assert.That(caught).IsNotNull();
-        // Cancellation must escape as-is — not wrapped in AgentToolSourceException.
         await Assert.That(caught!.Message).IsEqualTo("cancelled");
     }
 

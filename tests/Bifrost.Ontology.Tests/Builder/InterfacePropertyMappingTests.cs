@@ -49,6 +49,8 @@ public class InterfacePropertyMappingMissingViaOntology : DomainOntology
 {
     public override string DomainName => "test";
 
+    // In the lambda passed to Object:
+    // Only maps one property, missing Score
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Interface<IMappableInterface>("Mappable", iface =>
@@ -62,7 +64,6 @@ public class InterfacePropertyMappingMissingViaOntology : DomainOntology
             obj.Key(e => e.Name);
             obj.Property(e => e.Name).Required();
             obj.Property(e => e.Rating);
-            // Only maps one property, missing Score
             obj.Implements<IMappableInterface>(map =>
             {
                 map.Via(e => e.Name, i => i.DisplayName);
@@ -75,6 +76,8 @@ public class InterfacePropertyMappingNameMatchOntology : DomainOntology
 {
     public override string DomainName => "test";
 
+    // In the lambda passed to Object > the lambda passed to Implements:
+    // No Via() needed because property names match directly
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Interface<IIdentifiable>("IIdentifiable", iface =>
@@ -89,7 +92,6 @@ public class InterfacePropertyMappingNameMatchOntology : DomainOntology
             obj.Property(p => p.Symbol).Required();
             obj.Implements<IIdentifiable>(map =>
             {
-                // No Via() needed because property names match directly
             });
         });
     }

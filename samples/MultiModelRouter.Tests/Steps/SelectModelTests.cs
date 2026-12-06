@@ -20,13 +20,18 @@ namespace MultiModelRouter.Tests.Steps;
 [Property("Category", "Unit")]
 public class SelectModelTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the step selects a model using the agent selector.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_SelectsModelUsingAgentSelector()
     {
-        // Arrange
         var selector = Substitute.For<IAgentSelector>();
         selector.SelectAgentAsync(Arg.Any<AgentSelectionContext>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(Result<AgentSelection>.Success(new AgentSelection
@@ -46,12 +51,16 @@ public class SelectModelTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(SelectModel), "Select");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.SelectedModel).IsEqualTo("gpt-4");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the step includes confidence from the selection.
@@ -59,7 +68,6 @@ public class SelectModelTests
     [Test]
     public async Task ExecuteAsync_IncludesSelectionConfidence()
     {
-        // Arrange
         var selector = Substitute.For<IAgentSelector>();
         selector.SelectAgentAsync(Arg.Any<AgentSelectionContext>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(Result<AgentSelection>.Success(new AgentSelection
@@ -79,12 +87,18 @@ public class SelectModelTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(SelectModel), "Select");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.Confidence).IsEqualTo(0.85m);
     }
+
+    // Arrange
+    //
+    // Low confidence triggers fallback
+    //
+    // Act
+    //
+    // Assert - should fall back to the expensive model (gpt-4)
 
     /// <summary>
     /// Verifies that the step falls back to expensive model on low confidence.
@@ -92,7 +106,6 @@ public class SelectModelTests
     [Test]
     public async Task ExecuteAsync_LowConfidence_FallsBackToExpensiveModel()
     {
-        // Arrange
         var selector = Substitute.For<IAgentSelector>();
         selector.SelectAgentAsync(Arg.Any<AgentSelectionContext>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(Result<AgentSelection>.Success(new AgentSelection
@@ -100,7 +113,7 @@ public class SelectModelTests
                 SelectedAgentId = "local-model",
                 TaskCategory = TaskCategory.General,
                 SampledTheta = 0.3,
-                SelectionConfidence = 0.2, // Low confidence triggers fallback
+                SelectionConfidence = 0.2,
             })));
 
         var step = new SelectModel(selector, confidenceThreshold: 0.5m);
@@ -112,12 +125,16 @@ public class SelectModelTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(SelectModel), "Select");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert - should fall back to the expensive model (gpt-4)
         await Assert.That(result.UpdatedState.SelectedModel).IsEqualTo(SelectModel.FallbackModel);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the step preserves original state properties.
@@ -125,7 +142,6 @@ public class SelectModelTests
     [Test]
     public async Task ExecuteAsync_PreservesOriginalState()
     {
-        // Arrange
         var selector = Substitute.For<IAgentSelector>();
         selector.SelectAgentAsync(Arg.Any<AgentSelectionContext>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(Result<AgentSelection>.Success(new AgentSelection
@@ -146,10 +162,8 @@ public class SelectModelTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(SelectModel), "Select");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.WorkflowId).IsEqualTo(workflowId);
         await Assert.That(result.UpdatedState.UserQuery).IsEqualTo("Test query");
         await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Technical);

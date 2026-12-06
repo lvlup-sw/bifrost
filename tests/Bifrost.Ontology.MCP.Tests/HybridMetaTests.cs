@@ -7,11 +7,11 @@ namespace Strategos.Ontology.MCP.Tests;
 /// </summary>
 public sealed class HybridMetaTests
 {
+    // Positional record; all optional params default to null. Hybrid=false
+    // represents the degraded shapes (no-keyword-provider, sparse-failed) per §6.5.
     [Test]
     public async Task Defaults_HybridFalse_FusionMethodNull_AllOptionalsNull()
     {
-        // Positional record; all optional params default to null. Hybrid=false
-        // represents the degraded shapes (no-keyword-provider, sparse-failed) per §6.5.
         var meta = new HybridMeta(Hybrid: false);
 
         await Assert.That(meta.Hybrid).IsFalse();
@@ -22,6 +22,9 @@ public sealed class HybridMetaTests
         await Assert.That(meta.BmSaturationThreshold).IsNull();
     }
 
+    // Pinned wire keys from design §6.5.
+    //
+    // Degraded is null on healthy shape; null-optionals must be omitted.
     [Test]
     public async Task JsonShape_HealthyReciprocal_EmitsExpectedKeys()
     {
@@ -35,20 +38,18 @@ public sealed class HybridMetaTests
 
         var json = JsonSerializer.Serialize(meta);
 
-        // Pinned wire keys from design §6.5.
         await Assert.That(json).Contains("\"hybrid\":true");
         await Assert.That(json).Contains("\"fusionMethod\":\"reciprocal\"");
         await Assert.That(json).Contains("\"denseTopScore\":0.91");
         await Assert.That(json).Contains("\"sparseTopScore\":17.4");
         await Assert.That(json).Contains("\"bmSaturationThreshold\":18");
-        // Degraded is null on healthy shape; null-optionals must be omitted.
         await Assert.That(json).DoesNotContain("\"degraded\"");
     }
 
+    // Degraded shape: only "hybrid" and "degraded" keys present (per §6.5 example).
     [Test]
     public async Task JsonShape_OmitsNullOptionals()
     {
-        // Degraded shape: only "hybrid" and "degraded" keys present (per §6.5 example).
         var meta = new HybridMeta(
             Hybrid: false,
             Degraded: "sparse-failed");

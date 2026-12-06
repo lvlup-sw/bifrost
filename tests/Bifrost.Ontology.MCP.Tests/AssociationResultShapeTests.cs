@@ -12,20 +12,25 @@ namespace Strategos.Ontology.MCP.Tests;
 /// </summary>
 public sealed class AssociationResultShapeTests
 {
+    // Arrange — a graph with both a plain entity (TestPosition) and a reified
+    // association (TestCounterparty between two entities).
+    //
+    // Act — the objectTypes scope must tag each item with its ObjectKind so an
+    // association is distinguishable from a plain entity IN THE RESULT SHAPE.
+    //
+    // Assert — every item carries an "objectKind"; the entity is "Entity", the
+    // association is "Association" and additionally surfaces its endpoints.
+    //
+    // The association row carries its endpoints (distinct from a plain object,
+    // which has none). Endpoints name their type by descriptor (INV-8).
     [Test]
     public async Task ExploreResult_AssociationDistinctFromObject_InResultShape()
     {
-        // Arrange — a graph with both a plain entity (TestPosition) and a reified
-        // association (TestCounterparty between two entities).
         var graph = TestOntologyGraphFactory.CreateAssociationGraph();
         var tool = new OntologyExploreTool(graph);
 
-        // Act — the objectTypes scope must tag each item with its ObjectKind so an
-        // association is distinguishable from a plain entity IN THE RESULT SHAPE.
         var result = tool.Explore(scope: "objectTypes", domain: "trading");
 
-        // Assert — every item carries an "objectKind"; the entity is "Entity", the
-        // association is "Association" and additionally surfaces its endpoints.
         var byName = result.Items.ToDictionary(i => i["name"]?.ToString() ?? "");
 
         await Assert.That(byName.ContainsKey("TestParty")).IsTrue();
@@ -35,8 +40,6 @@ public sealed class AssociationResultShapeTests
         var assoc = byName["TestCounterparty"];
         await Assert.That(assoc["objectKind"]?.ToString()).IsEqualTo("Association");
 
-        // The association row carries its endpoints (distinct from a plain object,
-        // which has none). Endpoints name their type by descriptor (INV-8).
         await Assert.That(assoc.ContainsKey("endpoints")).IsTrue();
         var endpoints = (IReadOnlyList<Dictionary<string, object?>>)assoc["endpoints"]!;
         await Assert.That(endpoints.Count).IsEqualTo(2);
@@ -47,14 +50,23 @@ public sealed class AssociationResultShapeTests
         await Assert.That(roles).IsEquivalentTo(new[] { "Buyer", "Seller" });
     }
 
+    // Arrange
+    //
+    // An AssociationQueryResult is a QueryResultUnion branch DISTINCT from the
+    // plain QueryResult, carrying edge endpoints rather than plain object items.
+    //
+    // Assert — it is a QueryResultUnion (same union as QueryResult), so the
+    // query tool can return either branch.
+    //
+    // INV-3: _meta envelope present and stamped from the graph.
+    //
+    // INV-3: the union still produces a valid oneOf OutputSchema covering the
+    // new branch (the schema export must not regress when a branch is added).
     [Test]
     public async Task Result_CarriesMetaAndOutputSchema()
     {
-        // Arrange
         var graph = TestOntologyGraphFactory.CreateAssociationGraph();
 
-        // An AssociationQueryResult is a QueryResultUnion branch DISTINCT from the
-        // plain QueryResult, carrying edge endpoints rather than plain object items.
         var edges = new List<AssociationEdgeRow>
         {
             new("TestCounterparty", "TestParty", "p1", "TestParty", "p2")
@@ -64,28 +76,23 @@ public sealed class AssociationResultShapeTests
         };
         var result = new AssociationQueryResult("TestCounterparty", edges, ResponseMeta.ForGraph(graph));
 
-        // Assert — it is a QueryResultUnion (same union as QueryResult), so the
-        // query tool can return either branch.
         QueryResultUnion union = result;
         await Assert.That(union).IsNotNull();
 
-        // INV-3: _meta envelope present and stamped from the graph.
         await Assert.That(result.Meta).IsNotNull();
         await Assert.That(result.Meta.OntologyVersion).StartsWith("sha256:");
 
-        // INV-3: the union still produces a valid oneOf OutputSchema covering the
-        // new branch (the schema export must not regress when a branch is added).
         var schema = JsonSchemaHelper.JsonSchemaForUnion<QueryResultUnion>();
         var raw = schema.GetRawText();
         await Assert.That(raw).Contains("oneOf");
         await Assert.That(raw).Contains("association");
     }
 
+    // The wire shape must carry the resultKind discriminator (so a client
+    // dispatches the branch) and the _meta envelope.
     [Test]
     public async Task AssociationQueryResult_SerializesWithDiscriminatorAndMeta()
     {
-        // The wire shape must carry the resultKind discriminator (so a client
-        // dispatches the branch) and the _meta envelope.
         var graph = TestOntologyGraphFactory.CreateAssociationGraph();
         var edges = new List<AssociationEdgeRow>
         {

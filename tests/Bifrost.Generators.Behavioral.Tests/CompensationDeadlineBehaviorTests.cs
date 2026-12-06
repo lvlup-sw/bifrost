@@ -55,6 +55,17 @@ public sealed class CompensationDeadlineBehaviorTests
         this.host = host;
     }
 
+    // Comfortably above the authored deadline and the inverse's own duration, and
+    // far below the generated default deadline: a saga that had taken the default
+    // would have COMPLETED (and been deleted) inside this window instead.
+    //
+    // The rollback really was dispatched — the timeout did not fire on an empty journal.
+    //
+    // The failing step's own inverse never runs: it never completed forward.
+    //
+    // The authored deadline is strictly shorter than the inverse it bounds; if that ever
+    // stopped being true this test would pass for the wrong reason.
+
     /// <summary>
     /// Runs the deadline-proof workflow: its forward step completes, its terminal step
     /// fails, and the derived rollback dispatches an inverse that outlives the authored
@@ -77,9 +88,6 @@ public sealed class CompensationDeadlineBehaviorTests
             workflowId,
             startCommand,
             saga => saga.CompensationOutcomeUnknown,
-            // Comfortably above the authored deadline and the inverse's own duration, and
-            // far below the generated default deadline: a saga that had taken the default
-            // would have COMPLETED (and been deleted) inside this window instead.
             TimeSpan.FromSeconds(60));
 
         await Assert.That(settled).IsNotNull()
@@ -91,17 +99,13 @@ public sealed class CompensationDeadlineBehaviorTests
             .IsEqualTo("Inverse outcome unknown after timeout.")
             .Because("the retained saga must name the rollback timeout as the reason");
 
-        // The rollback really was dispatched — the timeout did not fire on an empty journal.
         await Assert.That(this.host.Invocations.CountFor(nameof(DeadlineForwardStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(DeadlineSlowUndoStep)))
             .IsGreaterThanOrEqualTo(1);
 
-        // The failing step's own inverse never runs: it never completed forward.
         await Assert.That(this.host.Invocations.CountFor(nameof(DeadlineUnreachedUndoStep)))
             .IsEqualTo(0);
 
-        // The authored deadline is strictly shorter than the inverse it bounds; if that ever
-        // stopped being true this test would pass for the wrong reason.
         await Assert.That(CompensationDeadlineProofWorkflowDefinition.AuthoredInverseDeadline)
             .IsLessThan(DeadlineSlowUndoStep.InverseDuration);
     }

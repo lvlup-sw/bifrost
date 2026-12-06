@@ -31,6 +31,12 @@ namespace Strategos.Generators.Tests.Emitters;
 [Property("Category", "Unit")]
 public class RetryLoweringTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - the FlakyStepHandler carries the per-handler retry policy.
+
     /// <summary>
     /// A bare <c>.WithRetry(2)</c> (no delay) lowers to a static
     /// <c>Configure(HandlerChain ...)</c> method that calls
@@ -39,7 +45,6 @@ public class RetryLoweringTests
     [Test]
     public async Task Emit_StepWithWithRetry2_GeneratesConfigureWithRetryTimes()
     {
-        // Arrange
         var step = StepModel.Create(
             "FlakyStep",
             "TestNamespace.FlakyStep",
@@ -47,13 +52,17 @@ public class RetryLoweringTests
 
         var model = ModelWithStep(step);
 
-        // Act
         var source = WorkerHandlerEmitter.Emit(model);
 
-        // Assert - the FlakyStepHandler carries the per-handler retry policy.
         await Assert.That(source).Contains("public static void Configure(HandlerChain");
         await Assert.That(source).Contains("RetryTimes(2)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - a delayed retry uses the cooldown overload, not RetryTimes.
 
     /// <summary>
     /// A <c>.WithRetry(n, delay)</c> lowers to <c>RetryWithCooldown(...)</c>
@@ -62,7 +71,6 @@ public class RetryLoweringTests
     [Test]
     public async Task Emit_StepWithWithRetryAndDelay_GeneratesRetryWithCooldown()
     {
-        // Arrange
         var step = StepModel.Create(
             "FlakyStep",
             "TestNamespace.FlakyStep",
@@ -70,14 +78,18 @@ public class RetryLoweringTests
 
         var model = ModelWithStep(step);
 
-        // Act
         var source = WorkerHandlerEmitter.Emit(model);
 
-        // Assert - a delayed retry uses the cooldown overload, not RetryTimes.
         await Assert.That(source).Contains("public static void Configure(HandlerChain");
         await Assert.That(source).Contains("RetryWithCooldown(");
         await Assert.That(source).DoesNotContain("RetryTimes(");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - no per-handler policy hook is emitted when retry is absent.
 
     /// <summary>
     /// A step without any retry policy emits NO <c>Configure</c> method, so the
@@ -86,14 +98,11 @@ public class RetryLoweringTests
     [Test]
     public async Task Emit_StepWithoutRetry_GeneratesNoConfigureMethod()
     {
-        // Arrange
         var step = StepModel.Create("PlainStep", "TestNamespace.PlainStep");
         var model = ModelWithStep(step);
 
-        // Act
         var source = WorkerHandlerEmitter.Emit(model);
 
-        // Assert - no per-handler policy hook is emitted when retry is absent.
         await Assert.That(source).DoesNotContain("Configure(HandlerChain");
     }
 

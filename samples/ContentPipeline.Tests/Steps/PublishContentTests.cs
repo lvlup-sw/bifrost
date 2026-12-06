@@ -22,18 +22,26 @@ public class PublishContentTests
     private readonly IPublishingService _mockPublishingService = Substitute.For<IPublishingService>();
     private readonly TimeProvider _mockTimeProvider = Substitute.For<TimeProvider>();
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that PublishContent implements IWorkflowStep interface.
     /// </summary>
     [Test]
     public async Task PublishContent_ImplementsIWorkflowStep()
     {
-        // Arrange & Act
         var step = new PublishContent(_mockPublishingService, _mockTimeProvider);
 
-        // Assert
         await Assert.That(step).IsAssignableTo<IWorkflowStep<ContentState>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync calls publishing service.
@@ -41,7 +49,6 @@ public class PublishContentTests
     [Test]
     public async Task ExecuteAsync_WithApprovedContent_CallsPublishingService()
     {
-        // Arrange
         var step = new PublishContent(_mockPublishingService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var decision = new ApprovalDecision(true, null, "editor-1", timestamp);
@@ -58,15 +65,19 @@ public class PublishContentTests
             .Returns("https://example.com/articles/test-article");
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await _mockPublishingService.Received(1).PublishAsync(
             state.Title,
             state.Draft,
             Arg.Any<CancellationToken>());
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync updates state with published URL.
@@ -74,7 +85,6 @@ public class PublishContentTests
     [Test]
     public async Task ExecuteAsync_Success_UpdatesStateWithPublishedUrl()
     {
-        // Arrange
         var step = new PublishContent(_mockPublishingService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var decision = new ApprovalDecision(true, null, "editor-1", timestamp);
@@ -92,13 +102,17 @@ public class PublishContentTests
             .Returns(expectedUrl);
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.PublishedUrl).IsEqualTo(expectedUrl);
         await Assert.That(result.UpdatedState.PublishedAt).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync adds audit entry.
@@ -106,7 +120,6 @@ public class PublishContentTests
     [Test]
     public async Task ExecuteAsync_Success_AddsAuditEntry()
     {
-        // Arrange
         var step = new PublishContent(_mockPublishingService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var decision = new ApprovalDecision(true, null, "editor-1", timestamp);
@@ -123,14 +136,18 @@ public class PublishContentTests
             .Returns("https://example.com/article");
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.AuditEntries).HasCount().EqualTo(1);
         await Assert.That(result.UpdatedState.AuditEntries[0].Action).IsEqualTo("Content Published");
         await Assert.That(result.UpdatedState.AuditEntries[0].Actor).IsEqualTo("System");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteAsync skips publishing if not approved.
@@ -138,7 +155,6 @@ public class PublishContentTests
     [Test]
     public async Task ExecuteAsync_NotApproved_SkipsPublishing()
     {
-        // Arrange
         var step = new PublishContent(_mockPublishingService, _mockTimeProvider);
         var timestamp = DateTimeOffset.UtcNow;
         var decision = new ApprovalDecision(false, "Rejected", "editor-1", timestamp);
@@ -153,10 +169,8 @@ public class PublishContentTests
 
         _mockTimeProvider.GetUtcNow().Returns(timestamp);
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await _mockPublishingService.DidNotReceive().PublishAsync(
             Arg.Any<string>(),
             Arg.Any<string>(),

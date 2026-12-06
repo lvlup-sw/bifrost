@@ -42,6 +42,10 @@ public class BeliefStoreAllocationBenchmarks
     private string _newCategory = null!;
     private int _updateCounter;
 
+    // Pre-populate a belief for cache-hit testing
+    //
+    // Agent IDs for update testing
+
     /// <summary>
     /// Sets up the benchmark by pre-populating beliefs for cache-hit scenarios.
     /// </summary>
@@ -50,17 +54,17 @@ public class BeliefStoreAllocationBenchmarks
     {
         _store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
-        // Pre-populate a belief for cache-hit testing
         _cachedAgentId = "agent-cached";
         _cachedCategory = "code";
         var belief = AgentBelief.CreatePrior(_cachedAgentId, _cachedCategory);
         _store.SaveBeliefAsync(belief, CancellationToken.None).GetAwaiter().GetResult();
 
-        // Agent IDs for update testing
         _newAgentId = "agent-update";
         _newCategory = "test";
         _updateCounter = 0;
     }
+
+    // Create a fresh agent/category for each iteration to test AddOrUpdate path
 
     /// <summary>
     /// Resets state before each iteration for update benchmarks.
@@ -68,7 +72,6 @@ public class BeliefStoreAllocationBenchmarks
     [IterationSetup(Target = nameof(UpdateBeliefAsync_Allocations))]
     public void IterationSetup()
     {
-        // Create a fresh agent/category for each iteration to test AddOrUpdate path
         _updateCounter++;
         _newAgentId = $"agent-update-{_updateCounter:D6}";
     }

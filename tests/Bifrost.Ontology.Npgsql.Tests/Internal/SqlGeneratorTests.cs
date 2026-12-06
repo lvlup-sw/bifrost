@@ -181,12 +181,17 @@ public class SqlGeneratorTests
     // DB-free: they assert generated-SQL strings only.
     // -----------------------------------------------------------------------
 
+    // A key-property name carrying a single quote — e.g. an injection probe
+    // "Id' OR '1'='1" — must be doubled inside the data->>'...' literal, not
+    // interpolated raw (which would terminate the literal early).
+    //
+    // The embedded quote is doubled: the literal stays a single, closed token.
+    //
+    // The raw, un-doubled form must NOT survive — that would break out of the
+    // literal.
     [Test]
     public async Task BuildRelateInsertSql_KeyPropertyWithQuote_EscapesLiteral()
     {
-        // A key-property name carrying a single quote — e.g. an injection probe
-        // "Id' OR '1'='1" — must be doubled inside the data->>'...' literal, not
-        // interpolated raw (which would terminate the literal early).
         var sql = SqlGenerator.BuildRelateInsertSql(
             schema: "public",
             junctionTableName: "person_authored",
@@ -195,10 +200,7 @@ public class SqlGeneratorTests
             targetTableName: "document",
             targetKeyProperty: "DocId");
 
-        // The embedded quote is doubled: the literal stays a single, closed token.
         await Assert.That(sql).Contains("data->>'Id'' OR ''1''=''1' = @srcId");
-        // The raw, un-doubled form must NOT survive — that would break out of the
-        // literal.
         await Assert.That(sql).DoesNotContain("data->>'Id' OR '1'='1'");
     }
 
@@ -238,12 +240,17 @@ public class SqlGeneratorTests
         await Assert.That(sql).Contains("data->>'Key''inj' = @associationId");
     }
 
+    // A role carrying a space snake_cases to a name with an embedded space —
+    // an UNQUOTED column would be a syntax error / split token. The column
+    // identifier must be quote-delimited.
+    //
+    // The role snake_cases to "lead engineer" (space preserved) and is
+    // quote-delimited as a column identifier.
+    //
+    // The bare, unquoted form must NOT appear — that would be invalid SQL.
     [Test]
     public async Task BuildAssociationObjectTableDdl_RoleWithSpace_QuotesColumnIdentifier()
     {
-        // A role carrying a space snake_cases to a name with an embedded space —
-        // an UNQUOTED column would be a syntax error / split token. The column
-        // identifier must be quote-delimited.
         var association = new ObjectTypeDescriptor("Employment", typeof(object), "hr")
         {
             Kind = ObjectKind.Association,
@@ -256,19 +263,20 @@ public class SqlGeneratorTests
 
         var ddl = SqlGenerator.BuildAssociationObjectTableDdl("public", association);
 
-        // The role snake_cases to "lead engineer" (space preserved) and is
-        // quote-delimited as a column identifier.
         await Assert.That(ddl).Contains("\"lead engineer_id\" uuid NOT NULL");
-        // The bare, unquoted form must NOT appear — that would be invalid SQL.
         await Assert.That(ddl).DoesNotContain("lead engineer_id uuid");
     }
 
+    // The {role}_id INSERT columns must be quoted (identifier-identical with
+    // the DDL) and the key-property literals must be quote-escaped — so a
+    // role with a space and a key with a quote are both neutralized.
+    //
+    // Role columns are quote-delimited and identifier-identical with the DDL.
+    //
+    // The key literal's embedded quote is doubled.
     [Test]
     public async Task BuildAssociationRelateInsertSql_RoleColumnAndKey_QuotedAndEscaped()
     {
-        // The {role}_id INSERT columns must be quoted (identifier-identical with
-        // the DDL) and the key-property literals must be quote-escaped — so a
-        // role with a space and a key with a quote are both neutralized.
         var sql = SqlGenerator.BuildAssociationRelateInsertSql(
             schema: "public",
             associationTableName: "employment",
@@ -279,19 +287,19 @@ public class SqlGeneratorTests
             targetTableName: "company",
             targetKeyProperty: "CompanyCode");
 
-        // Role columns are quote-delimited and identifier-identical with the DDL.
         await Assert.That(sql).Contains("(id, data, \"lead engineer_id\", \"employer_id\")");
-        // The key literal's embedded quote is doubled.
         await Assert.That(sql).Contains("data->>'Pe''rsonId' = @srcId");
     }
 
+    // The keystone M1 invariant: whatever the DDL declares as the {role}_id
+    // column, the INSERT must reference the SAME physical identifier. Build
+    // both from one descriptor and assert the DDL's quoted column tokens
+    // appear verbatim in the INSERT's column list.
+    //
+    // Both the DDL and the INSERT use the SAME quoted column identifiers.
     [Test]
     public async Task AssociationDdlAndInsert_RoleColumns_AreIdentifierIdentical()
     {
-        // The keystone M1 invariant: whatever the DDL declares as the {role}_id
-        // column, the INSERT must reference the SAME physical identifier. Build
-        // both from one descriptor and assert the DDL's quoted column tokens
-        // appear verbatim in the INSERT's column list.
         var association = new ObjectTypeDescriptor("Reporting", typeof(object), "hr")
         {
             Kind = ObjectKind.Association,
@@ -314,7 +322,6 @@ public class SqlGeneratorTests
             targetTableName: "person",
             targetKeyProperty: "PersonId");
 
-        // Both the DDL and the INSERT use the SAME quoted column identifiers.
         await Assert.That(ddl).Contains("\"manager_id\" uuid NOT NULL");
         await Assert.That(ddl).Contains("\"report_id\" uuid NOT NULL");
         await Assert.That(insert).Contains("(id, data, \"manager_id\", \"report_id\")");

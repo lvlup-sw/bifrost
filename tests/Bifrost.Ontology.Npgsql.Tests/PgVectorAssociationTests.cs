@@ -38,15 +38,30 @@ public class PgVectorAssociationTests
     // the serialized association attributes in data jsonb.
     // -----------------------------------------------------------------------
 
+    // An Employment association reifies the relation between a Person
+    // (role "Employee", source) and a Company (role "Employer", target).
+    // The INSERT writes one row into the association-object table: a fresh
+    // id, the association attributes as data jsonb, and one {role}_id FK per
+    // endpoint resolved from each endpoint's BUSINESS id via the same
+    // data->>'key' subquery t9's junction relate uses.
+    //
+    // Inserts into the association-object table: id, data jsonb, both
+    // endpoint FK columns named for the roles, QUOTE-DELIMITED so they stay
+    // identifier-identical with the T8 association-object DDL (review M1).
+    //
+    // The association id + attributes bind via parameters, never interpolated.
+    //
+    // Each endpoint FK resolves the endpoint row's surrogate id uuid from its
+    // object table by the BUSINESS id in data jsonb — using THIS endpoint's
+    // own key property (INV-8: identity by descriptor, never a shared
+    // assumption), parameterized, never interpolated.
+    //
+    // Parameterized — the business ids never appear as literals.
+    //
+    // INV-2: raw Npgsql/pgvector — no event-store machinery.
     [Test]
     public async Task BuildAssociationRelateInsertSql_InsertsAssociationRowWithEndpointFks()
     {
-        // An Employment association reifies the relation between a Person
-        // (role "Employee", source) and a Company (role "Employer", target).
-        // The INSERT writes one row into the association-object table: a fresh
-        // id, the association attributes as data jsonb, and one {role}_id FK per
-        // endpoint resolved from each endpoint's BUSINESS id via the same
-        // data->>'key' subquery t9's junction relate uses.
         var sql = SqlGenerator.BuildAssociationRelateInsertSql(
             schema: "public",
             associationTableName: "employment",
@@ -57,39 +72,29 @@ public class PgVectorAssociationTests
             targetTableName: "company",
             targetKeyProperty: "CompanyCode");
 
-        // Inserts into the association-object table: id, data jsonb, both
-        // endpoint FK columns named for the roles, QUOTE-DELIMITED so they stay
-        // identifier-identical with the T8 association-object DDL (review M1).
         await Assert.That(sql).Contains("INSERT INTO \"public\".\"employment\" (id, data, \"employee_id\", \"employer_id\")");
 
-        // The association id + attributes bind via parameters, never interpolated.
         await Assert.That(sql).Contains("@id");
         await Assert.That(sql).Contains("@data::jsonb");
 
-        // Each endpoint FK resolves the endpoint row's surrogate id uuid from its
-        // object table by the BUSINESS id in data jsonb — using THIS endpoint's
-        // own key property (INV-8: identity by descriptor, never a shared
-        // assumption), parameterized, never interpolated.
         await Assert.That(sql).Contains("\"public\".\"person\"");
         await Assert.That(sql).Contains("\"public\".\"company\"");
         await Assert.That(sql).Contains("data->>'PersonId' = @srcId");
         await Assert.That(sql).Contains("data->>'CompanyCode' = @tgtId");
 
-        // Parameterized — the business ids never appear as literals.
         await Assert.That(sql).Contains("@srcId");
         await Assert.That(sql).Contains("@tgtId");
 
-        // INV-2: raw Npgsql/pgvector — no event-store machinery.
         await Assert.That(sql).DoesNotContain("Marten");
         await Assert.That(sql).DoesNotContain("Wolverine");
     }
 
+    // A self-association (both endpoints the same object type) must still
+    // route each endpoint to its own role-named FK column — the role
+    // disambiguates which surrogate id lands where.
     [Test]
     public async Task BuildAssociationRelateInsertSql_SelfAssociation_DistinctRoleColumns()
     {
-        // A self-association (both endpoints the same object type) must still
-        // route each endpoint to its own role-named FK column — the role
-        // disambiguates which surrogate id lands where.
         var sql = SqlGenerator.BuildAssociationRelateInsertSql(
             schema: "public",
             associationTableName: "reporting",
@@ -109,13 +114,17 @@ public class PgVectorAssociationTests
     // (A) Attributed unrelate -> DELETE the association row by its id
     // -----------------------------------------------------------------------
 
+    // The attributed unrelate removes the single association row whose
+    // BUSINESS id (the data jsonb key field) equals the parameter-bound
+    // associationId. Removing a row that does not exist deletes zero rows —
+    // a no-op (no throw), mirroring the in-memory store's posture.
+    //
+    // Parameterized.
+    //
+    // INV-2.
     [Test]
     public async Task BuildAssociationUnrelateDeleteSql_DeletesAssociationRowByBusinessId()
     {
-        // The attributed unrelate removes the single association row whose
-        // BUSINESS id (the data jsonb key field) equals the parameter-bound
-        // associationId. Removing a row that does not exist deletes zero rows —
-        // a no-op (no throw), mirroring the in-memory store's posture.
         var sql = SqlGenerator.BuildAssociationUnrelateDeleteSql(
             schema: "public",
             associationTableName: "employment",
@@ -124,10 +133,8 @@ public class PgVectorAssociationTests
         await Assert.That(sql).Contains("DELETE FROM \"public\".\"employment\"");
         await Assert.That(sql).Contains("data->>'EmploymentId' = @associationId");
 
-        // Parameterized.
         await Assert.That(sql).Contains("@associationId");
 
-        // INV-2.
         await Assert.That(sql).DoesNotContain("Marten");
         await Assert.That(sql).DoesNotContain("Wolverine");
     }
@@ -141,6 +148,8 @@ public class PgVectorAssociationTests
     // NpgsqlDataSource.
     // -----------------------------------------------------------------------
 
+    // Source endpoint is the association endpoint whose descriptor matches
+    // srcDescriptor; its FK column is the role-named {role}_id.
     [Test]
     public async Task ResolveAssociationRelate_MapsEndpointsToRoleColumns_FromGraph()
     {
@@ -155,8 +164,6 @@ public class PgVectorAssociationTests
             tgtDescriptor: "AssocCompany");
 
         await Assert.That(plan.AssociationTable).IsEqualTo("employment");
-        // Source endpoint is the association endpoint whose descriptor matches
-        // srcDescriptor; its FK column is the role-named {role}_id.
         await Assert.That(plan.SourceColumn).IsEqualTo("employee_id");
         await Assert.That(plan.SourceTable).IsEqualTo("assoc_person");
         await Assert.That(plan.SourceKeyProperty).IsEqualTo("Id");
@@ -178,12 +185,12 @@ public class PgVectorAssociationTests
             .WithExceptionType(typeof(InvalidOperationException));
     }
 
+    // An attributed relate whose src/tgt descriptor is not one of the
+    // association's declared endpoints is a caller error — refuse rather
+    // than mis-route the FK.
     [Test]
     public async Task ResolveAssociationRelate_EndpointNotAnAssociationEndpoint_Throws()
     {
-        // An attributed relate whose src/tgt descriptor is not one of the
-        // association's declared endpoints is a caller error — refuse rather
-        // than mis-route the FK.
         var graph = new OntologyGraphBuilder()
             .AddDomain<AssocDomainOntology>()
             .Build();
@@ -194,11 +201,11 @@ public class PgVectorAssociationTests
             .WithExceptionType(typeof(InvalidOperationException));
     }
 
+    // The resolver output feeds the SQL builder unchanged: pin the full
+    // provider dispatch -> SQL path the production attributed RelateAsync walks.
     [Test]
     public async Task ResolveAssociationRelate_FeedsInsertSql_EndToEnd()
     {
-        // The resolver output feeds the SQL builder unchanged: pin the full
-        // provider dispatch -> SQL path the production attributed RelateAsync walks.
         var graph = new OntologyGraphBuilder()
             .AddDomain<AssocDomainOntology>()
             .Build();
@@ -227,15 +234,15 @@ public class PgVectorAssociationTests
     // the provider is graph-less rather than refusing the operation outright.
     // -----------------------------------------------------------------------
 
+    // The attributed relate path is implemented: a graph-less provider can't
+    // resolve the association endpoints, so it throws InvalidOperationException
+    // (the same graph-required posture as the plain relate path) — NOT the old
+    // NotSupportedException stub.
     [Test]
     public async Task AttributedRelate_NoLongerThrowsNotSupported()
     {
         var provider = CreateGraphlessProvider();
 
-        // The attributed relate path is implemented: a graph-less provider can't
-        // resolve the association endpoints, so it throws InvalidOperationException
-        // (the same graph-required posture as the plain relate path) — NOT the old
-        // NotSupportedException stub.
         await Assert.That(async () => await provider.RelateAsync(
                 "AssocPerson", "p1", "Employs", "AssocCompany", "c1",
                 "Employment", new AssocEmployment { Id = "e1" }))
@@ -261,13 +268,24 @@ public class PgVectorAssociationTests
     // predicate in the same statement.
     // -----------------------------------------------------------------------
 
+    // A single query over the association-object table that ranks by vector
+    // distance AND filters by an edge attribute stored in the association's
+    // data jsonb. The edge-attribute predicate is a data->> filter (e.g.
+    // "Strength" above a threshold) threaded as the similarity WHERE clause.
+    //
+    // Similarity half: vector distance projection + order + top-K.
+    //
+    // Edge-attribute half: the data->> predicate coexists in the SAME query's
+    // WHERE clause — one composed statement, not two round trips.
+    //
+    // The vector distance and the edge-attribute filter are both present.
+    //
+    // Parameterized — the edge-attribute value never appears as a literal.
+    //
+    // INV-2.
     [Test]
     public async Task Query_AssociationWithPgVectorColumn_ComposesSimilarityAndEdgeAttributeFilter()
     {
-        // A single query over the association-object table that ranks by vector
-        // distance AND filters by an edge attribute stored in the association's
-        // data jsonb. The edge-attribute predicate is a data->> filter (e.g.
-        // "Strength" above a threshold) threaded as the similarity WHERE clause.
         var edgeAttrFilter = "data->>'Strength' = @strength";
         var sql = SqlGenerator.BuildSimilarityQuery(
             schema: "public",
@@ -275,23 +293,17 @@ public class PgVectorAssociationTests
             metric: DistanceMetric.Cosine,
             whereClause: edgeAttrFilter);
 
-        // Similarity half: vector distance projection + order + top-K.
         await Assert.That(sql).Contains("(embedding <=> @query) AS distance");
         await Assert.That(sql).Contains("FROM \"public\".\"employment\"");
         await Assert.That(sql).Contains("ORDER BY distance LIMIT @topK");
 
-        // Edge-attribute half: the data->> predicate coexists in the SAME query's
-        // WHERE clause — one composed statement, not two round trips.
         await Assert.That(sql).Contains("WHERE data->>'Strength' = @strength");
 
-        // The vector distance and the edge-attribute filter are both present.
         await Assert.That(sql).Contains("<=>");
         await Assert.That(sql).Contains("data->>'Strength'");
 
-        // Parameterized — the edge-attribute value never appears as a literal.
         await Assert.That(sql).Contains("@strength");
 
-        // INV-2.
         await Assert.That(sql).DoesNotContain("Marten");
         await Assert.That(sql).DoesNotContain("Wolverine");
     }
@@ -300,13 +312,13 @@ public class PgVectorAssociationTests
     // Helpers
     // -----------------------------------------------------------------------
 
+    // A direct, graph-less provider instance: enough to exercise the
+    // attributed relate/unrelate ENTRY point (which now reaches the graph
+    // resolver and fails with a typed InvalidOperationException), without a
+    // live NpgsqlDataSource — no SQL is executed on these paths because the
+    // graph-required guard trips first.
     private static PgVectorObjectSetProvider CreateGraphlessProvider()
     {
-        // A direct, graph-less provider instance: enough to exercise the
-        // attributed relate/unrelate ENTRY point (which now reaches the graph
-        // resolver and fails with a typed InvalidOperationException), without a
-        // live NpgsqlDataSource — no SQL is executed on these paths because the
-        // graph-required guard trips first.
         var dataSource = global::Npgsql.NpgsqlDataSource.Create(
             "Host=localhost;Database=unused;Username=unused;Password=unused");
         var embeddingProvider = Substitute.For<IEmbeddingProvider>();

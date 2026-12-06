@@ -16,6 +16,16 @@ namespace Strategos.Generators.Helpers;
 /// </summary>
 internal static class StateTypeExtractor
 {
+    // Look for .Create("...") method call
+    //
+    // The receiver should be Workflow<TState> - look for the generic type argument
+    //
+    // Get the first type argument (the state type)
+    //
+    // Resolve the symbol to get the type name
+    //
+    // Fallback to syntax-based name
+
     /// <summary>
     /// Extracts the state type name from the workflow definition (e.g., "OrderState" from Workflow&lt;OrderState&gt;).
     /// </summary>
@@ -28,7 +38,6 @@ internal static class StateTypeExtractor
 
         context.CancellationToken.ThrowIfCancellationRequested();
 
-        // Look for .Create("...") method call
         var createInvocation = context.AllInvocations
             .FirstOrDefault(inv => SyntaxHelper.IsMethodCall(inv, "Create"));
 
@@ -37,29 +46,27 @@ internal static class StateTypeExtractor
             return null;
         }
 
-        // The receiver should be Workflow<TState> - look for the generic type argument
         if (memberAccess.Expression is GenericNameSyntax genericName)
         {
-            // Get the first type argument (the state type)
             var typeArgument = genericName.TypeArgumentList.Arguments.FirstOrDefault();
             if (typeArgument is null)
             {
                 return null;
             }
 
-            // Resolve the symbol to get the type name
             var symbolInfo = context.SemanticModel.GetSymbolInfo(typeArgument);
             if (symbolInfo.Symbol is INamedTypeSymbol namedType)
             {
                 return namedType.Name;
             }
 
-            // Fallback to syntax-based name
             return SyntaxHelper.GetTypeNameFromSyntax(typeArgument);
         }
 
         return null;
     }
+
+    // Walk the type and its base types for a public, non-static Phase property.
 
     /// <summary>
     /// Determines whether the workflow's state type exposes a public instance
@@ -107,7 +114,6 @@ internal static class StateTypeExtractor
             return false;
         }
 
-        // Walk the type and its base types for a public, non-static Phase property.
         for (var current = namedType; current is not null; current = current.BaseType)
         {
             foreach (var member in current.GetMembers("Phase"))

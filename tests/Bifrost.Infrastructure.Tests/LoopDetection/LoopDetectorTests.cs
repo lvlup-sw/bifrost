@@ -166,16 +166,18 @@ public class LoopDetectorTests
     // A. Guard Clause Tests (Phase 2)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that DetectAsync throws ArgumentNullException when ledger is null.
     /// </summary>
     [Test]
     public async Task DetectAsync_NullLedger_ThrowsArgumentNullException()
     {
-        // Arrange
         var detector = CreateLoopDetector();
 
-        // Act & Assert
         await Assert.That(async () => await detector.DetectAsync(null!))
             .ThrowsException()
             .WithExceptionType(typeof(ArgumentNullException));
@@ -185,23 +187,34 @@ public class LoopDetectorTests
     // B. Empty/Insufficient Data Tests (Phase 3)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that an empty ledger returns no loop detected with zero confidence.
     /// </summary>
     [Test]
     public async Task DetectAsync_EmptyLedger_ReturnsNoLoop()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledger = CreateEmptyLedger();
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsFalse();
         await Assert.That(result.Confidence).IsEqualTo(0.0);
     }
+
+    // Arrange
+    //
+    // Default window size is 5
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ledgers with fewer entries than window size return no loop.
@@ -213,14 +226,11 @@ public class LoopDetectorTests
     [Arguments(4)]
     public async Task DetectAsync_InsufficientEntries_ReturnsNoLoop(int entryCount)
     {
-        // Arrange
-        var detector = CreateLoopDetector(); // Default window size is 5
+        var detector = CreateLoopDetector();
         var ledger = CreateLedgerWithDistinctEntries(entryCount);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsFalse();
         await Assert.That(result.DetectedType).IsNull();
     }
@@ -229,24 +239,35 @@ public class LoopDetectorTests
     // C. ExactRepetition Detection Tests (Phase 4)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that all duplicate actions in window detects ExactRepetition loop.
     /// </summary>
     [Test]
     public async Task DetectAsync_AllDuplicateActions_DetectsExactRepetition()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledger = CreateLedgerWithRepeatedAction("stuck_action", 5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.ExactRepetition);
         await Assert.That(result.RecommendedStrategy).IsEqualTo(LoopRecoveryStrategy.InjectVariation);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    // With all duplicates: repetition_score = 1.0
+    // Minimum contribution from repetition alone: 0.4 * 1.0 = 0.4
 
     /// <summary>
     /// Verifies that all duplicate actions returns max repetition score contribution.
@@ -254,18 +275,19 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_AllDuplicateActions_ReturnsMaxRepetitionScore()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledger = CreateLedgerWithRepeatedAction("stuck_action", 5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
-        // With all duplicates: repetition_score = 1.0
-        // Minimum contribution from repetition alone: 0.4 * 1.0 = 0.4
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.4);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - some repetition detected but not maximal
 
     /// <summary>
     /// Verifies that partial duplicates return proportional confidence.
@@ -273,7 +295,6 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_PartialDuplicates_ReturnsProportionalScore()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var entries = new[]
         {
@@ -285,10 +306,8 @@ public class LoopDetectorTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - some repetition detected but not maximal
         await Assert.That(result.Confidence).IsGreaterThan(0.0);
         await Assert.That(result.Confidence).IsLessThan(1.0);
     }
@@ -297,24 +316,33 @@ public class LoopDetectorTests
     // D. NoProgress Detection Tests (Phase 5)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that all no-progress entries detects NoProgress loop.
     /// </summary>
     [Test]
     public async Task DetectAsync_AllNoProgress_DetectsNoProgressLoop()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledger = CreateLedgerWithNoProgress(5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.NoProgress);
         await Assert.That(result.RecommendedStrategy).IsEqualTo(LoopRecoveryStrategy.Decompose);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - should trigger loop detection
 
     /// <summary>
     /// Verifies that no-progress entries contribute to confidence score.
@@ -322,16 +350,19 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_AllNoProgress_ReturnsSignificantConfidence()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledger = CreateLedgerWithNoProgress(5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should trigger loop detection
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.7);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - some no-progress but not full, confidence should be moderate
 
     /// <summary>
     /// Verifies that mixed progress entries return proportional no-progress contribution.
@@ -339,7 +370,6 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_MixedProgress_ReturnsProportionalNoProgressScore()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var entries = new[]
         {
@@ -351,10 +381,8 @@ public class LoopDetectorTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - some no-progress but not full, confidence should be moderate
         await Assert.That(result.Confidence).IsGreaterThan(0.0);
         await Assert.That(result.Confidence).IsLessThan(0.7);
     }
@@ -396,24 +424,33 @@ public class LoopDetectorTests
         return CreateLedgerWithEntries(entries);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that A-B-A-B-A pattern detects Oscillation loop.
     /// </summary>
     [Test]
     public async Task DetectAsync_AlternatingPattern_DetectsOscillation()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledger = CreateLedgerWithOscillation();
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.Oscillation);
         await Assert.That(result.RecommendedStrategy).IsEqualTo(LoopRecoveryStrategy.Synthesize);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - oscillation should trigger recovery
 
     /// <summary>
     /// Verifies that oscillation pattern returns significant confidence.
@@ -421,16 +458,21 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_AlternatingPattern_ReturnsSignificantConfidence()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledger = CreateLedgerWithOscillation();
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - oscillation should trigger recovery
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.7);
     }
+
+    // Arrange
+    //
+    // Need larger window for 3-way pattern
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that A-B-C-A-B-C pattern also detects Oscillation.
@@ -438,16 +480,13 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_ThreeWayOscillation_DetectsOscillation()
     {
-        // Arrange
         var options = LoopDetectionOptions.CreateProductionDefaults();
-        options.WindowSize = 6; // Need larger window for 3-way pattern
+        options.WindowSize = 6;
         var detector = CreateLoopDetector(options);
         var ledger = CreateLedgerWithThreeWayOscillation();
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.Oscillation);
     }
@@ -491,25 +530,37 @@ public class LoopDetectorTests
         }
     }
 
+    // Arrange
+    //
+    // Different actions but similar outputs
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that high semantic similarity detects SemanticRepetition loop.
     /// </summary>
     [Test]
     public async Task DetectAsync_HighSemanticSimilarity_DetectsSemanticRepetition()
     {
-        // Arrange
         var similarityCalculator = new ConfigurableSemanticSimilarityCalculator(0.95);
         var detector = CreateLoopDetector(similarityCalculator: similarityCalculator);
-        var ledger = CreateLedgerWithDistinctEntries(5); // Different actions but similar outputs
+        var ledger = CreateLedgerWithDistinctEntries(5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.SemanticRepetition);
         await Assert.That(result.RecommendedStrategy).IsEqualTo(LoopRecoveryStrategy.ForceRotation);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - semantic component: 0.3 * 0.95 = 0.285
+    // With other components, should exceed threshold
 
     /// <summary>
     /// Verifies that semantic similarity contributes to confidence score.
@@ -517,18 +568,20 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_HighSemanticSimilarity_ReturnsSemanticScoreContribution()
     {
-        // Arrange
         var similarityCalculator = new ConfigurableSemanticSimilarityCalculator(0.95);
         var detector = CreateLoopDetector(similarityCalculator: similarityCalculator);
         var ledger = CreateLedgerWithDistinctEntries(5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - semantic component: 0.3 * 0.95 = 0.285
-        // With other components, should exceed threshold
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.7);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - should not be SemanticRepetition
 
     /// <summary>
     /// Verifies that low semantic similarity does not trigger SemanticRepetition.
@@ -536,15 +589,12 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_LowSemanticSimilarity_DoesNotDetectSemanticRepetition()
     {
-        // Arrange
         var similarityCalculator = new ConfigurableSemanticSimilarityCalculator(0.3);
         var detector = CreateLoopDetector(similarityCalculator: similarityCalculator);
         var ledger = CreateLedgerWithDistinctEntries(5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should not be SemanticRepetition
         await Assert.That(result.DetectedType).IsNotEqualTo(LoopType.SemanticRepetition);
     }
 
@@ -568,25 +618,41 @@ public class LoopDetectorTests
         return CreateLedgerWithEntries(entries);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - frustration should increase confidence
+
     /// <summary>
     /// Verifies that high frustration contributes to confidence score.
     /// </summary>
     [Test]
     public async Task DetectAsync_HighFrustration_IncreasesConfidence()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledgerWithFrustration = CreateLedgerWithFrustration();
         var ledgerWithoutFrustration = CreateLedgerWithDistinctEntries(5);
 
-        // Act
         var resultWithFrustration = await detector.DetectAsync(ledgerWithFrustration);
         var resultWithoutFrustration = await detector.DetectAsync(ledgerWithoutFrustration);
 
-        // Assert - frustration should increase confidence
         await Assert.That(resultWithFrustration.Confidence)
             .IsGreaterThan(resultWithoutFrustration.Confidence);
     }
+
+    // Arrange
+    //
+    // No signal
+    //
+    // No signal
+    //
+    // No signal
+    //
+    // Act
+    //
+    // Assert - 2/5 = 40% frustration, contributes 0.1 * 0.4 = 0.04 to confidence
+    // Combined with 0.2 repetition * 0.4 = 0.08, total should be around 0.12
 
     /// <summary>
     /// Verifies that frustration score is proportional to signal ratio.
@@ -594,23 +660,19 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_PartialFrustration_ReturnsProportionalScore()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var entries = new[]
         {
             CreateEntry("action_a", signal: CreateHelpSignal()),
-            CreateEntry("action_b"), // No signal
+            CreateEntry("action_b"),
             CreateEntry("action_c", signal: CreateFailureSignal()),
-            CreateEntry("action_d"), // No signal
-            CreateEntry("action_e") // No signal
+            CreateEntry("action_d"),
+            CreateEntry("action_e")
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - 2/5 = 40% frustration, contributes 0.1 * 0.4 = 0.04 to confidence
-        // Combined with 0.2 repetition * 0.4 = 0.08, total should be around 0.12
         await Assert.That(result.Confidence).IsGreaterThan(0.08);
         await Assert.That(result.Confidence).IsLessThan(0.5);
     }
@@ -619,23 +681,36 @@ public class LoopDetectorTests
     // H. Edge Case Tests (Phase 9)
     // =============================================================================
 
+    // Arrange
+    //
+    // Exactly window size
+    //
+    // Act
+    //
+    // Assert - should process and return valid result
+
     /// <summary>
     /// Verifies that entries at exactly window size are processed.
     /// </summary>
     [Test]
     public async Task DetectAsync_ExactWindowSize_ProcessesCorrectly()
     {
-        // Arrange
         var detector = CreateLoopDetector();
-        var ledger = CreateLedgerWithDistinctEntries(5); // Exactly window size
+        var ledger = CreateLedgerWithDistinctEntries(5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should process and return valid result
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.0);
         await Assert.That(result.Confidence).IsLessThanOrEqualTo(1.0);
     }
+
+    // Arrange
+    //
+    // Create 10 entries but window size is 5
+    //
+    // Act
+    //
+    // Assert - should only consider last 5 entries
 
     /// <summary>
     /// Verifies that entries beyond window size only consider recent entries.
@@ -643,17 +718,19 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_MoreThanWindowSize_UsesOnlyRecentEntries()
     {
-        // Arrange
         var detector = CreateLoopDetector();
-        // Create 10 entries but window size is 5
         var ledger = CreateLedgerWithDistinctEntries(10);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should only consider last 5 entries
         await Assert.That(result.DiagnosticMessage).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - should process with custom window size
 
     /// <summary>
     /// Verifies that custom window size is respected.
@@ -661,18 +738,24 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_CustomWindowSize_RespectsConfiguration()
     {
-        // Arrange
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 3;
         var detector = CreateLoopDetector(options);
         var ledger = CreateLedgerWithDistinctEntries(3);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should process with custom window size
         await Assert.That(result.LoopDetected).IsFalse();
     }
+
+    // Arrange
+    //
+    // Lower threshold
+    //
+    // Act
+    //
+    // Assert - lower threshold may trigger detection
+    // With 2/5 repetition = 0.4, confidence = 0.4 * 0.4 = 0.16 + other factors
 
     /// <summary>
     /// Verifies that custom recovery threshold is respected.
@@ -680,9 +763,8 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_CustomRecoveryThreshold_RespectsConfiguration()
     {
-        // Arrange
         var options = LoopDetectionOptions.CreateProductionDefaults();
-        options.RecoveryThreshold = 0.3; // Lower threshold
+        options.RecoveryThreshold = 0.3;
         var detector = CreateLoopDetector(options);
         var entries = new[]
         {
@@ -694,11 +776,8 @@ public class LoopDetectorTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - lower threshold may trigger detection
-        // With 2/5 repetition = 0.4, confidence = 0.4 * 0.4 = 0.16 + other factors
         await Assert.That(result.Confidence).IsGreaterThan(0.0);
     }
 
@@ -706,24 +785,33 @@ public class LoopDetectorTests
     // I. Performance Optimization Tests - Skip Semantic Similarity (A.4)
     // =============================================================================
 
+    // Arrange - use a throwing calculator to verify it's not called
+    //
+    // Act - should not throw because semantic similarity is skipped
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that semantic similarity is skipped when exact repetition score is 1.0.
     /// </summary>
     [Test]
     public async Task DetectAsync_ExactRepetition_SkipsSemanticSimilarity()
     {
-        // Arrange - use a throwing calculator to verify it's not called
         var throwingCalculator = new ThrowingSemanticSimilarityCalculator();
         var detector = CreateLoopDetector(similarityCalculator: throwingCalculator);
         var ledger = CreateLedgerWithRepeatedAction("stuck_action", 5);
 
-        // Act - should not throw because semantic similarity is skipped
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.ExactRepetition);
     }
+
+    // Arrange - use a throwing calculator to verify it's not called
+    //
+    // Act - should not throw because semantic similarity is skipped
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that semantic similarity is skipped when no-progress score is 1.0.
@@ -731,15 +819,12 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_PerfectNoProgress_SkipsSemanticSimilarity()
     {
-        // Arrange - use a throwing calculator to verify it's not called
         var throwingCalculator = new ThrowingSemanticSimilarityCalculator();
         var detector = CreateLoopDetector(similarityCalculator: throwingCalculator);
         var ledger = CreateLedgerWithNoProgress(5);
 
-        // Act - should not throw because semantic similarity is skipped
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.NoProgress);
     }
@@ -748,15 +833,23 @@ public class LoopDetectorTests
     // J. String Comparison Correctness Tests (A.5)
     // =============================================================================
 
+    // Build the string from char array to ensure it's not interned
+
     /// <summary>
     /// Creates a non-interned string by building it at runtime.
     /// This ensures the string is not in the intern pool.
     /// </summary>
     private static string CreateNonInternedString(string value)
     {
-        // Build the string from char array to ensure it's not interned
         return new string(value.ToCharArray());
     }
+
+    // Arrange - create entries with non-interned action strings
+    // These strings have the same value but are different object references
+    //
+    // Act
+    //
+    // Assert - should detect oscillation pattern even with non-interned strings
 
     /// <summary>
     /// Verifies that oscillation detection works with non-interned strings.
@@ -765,8 +858,6 @@ public class LoopDetectorTests
     [Test]
     public async Task CalculateOscillationScore_NonInternedStrings_DetectsPattern()
     {
-        // Arrange - create entries with non-interned action strings
-        // These strings have the same value but are different object references
         var detector = CreateLoopDetector();
         var entries = new[]
         {
@@ -778,10 +869,8 @@ public class LoopDetectorTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should detect oscillation pattern even with non-interned strings
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.Oscillation);
     }
@@ -790,6 +879,16 @@ public class LoopDetectorTests
     // K. LINQ Optimization Tests (A.6)
     // =============================================================================
 
+    // Arrange - create a ledger with many repeated actions
+    //
+    // Create 10 entries where 7 have the same action (70% repetition)
+    //
+    // Act
+    //
+    // Assert - repetition score should be 7/10 = 0.7, contributing 0.4 * 0.7 = 0.28
+    // Use 0.27 to account for floating-point precision
+    // This verifies the optimized calculation path works correctly
+
     /// <summary>
     /// Verifies that repetition score calculation works correctly with large entry sets.
     /// This tests the optimized LINQ path that avoids intermediate list allocation.
@@ -797,12 +896,10 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_LargeEntrySet_CalculatesRepetitionCorrectly()
     {
-        // Arrange - create a ledger with many repeated actions
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 10;
         var detector = CreateLoopDetector(options);
 
-        // Create 10 entries where 7 have the same action (70% repetition)
         var entries = new List<ProgressEntry>();
         for (var i = 0; i < 7; i++)
         {
@@ -816,12 +913,8 @@ public class LoopDetectorTests
 
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - repetition score should be 7/10 = 0.7, contributing 0.4 * 0.7 = 0.28
-        // Use 0.27 to account for floating-point precision
-        // This verifies the optimized calculation path works correctly
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.27);
     }
 
@@ -843,25 +936,35 @@ public class LoopDetectorTests
         }
     }
 
+    // Arrange - use a calculator that respects cancellation
+    //
+    // Distinct entries won't hit early returns
+    //
+    // Act & Assert - the semantic similarity calculator should throw
+
     /// <summary>
     /// Verifies that DetectAsync respects cancellation token when passed to semantic similarity calculator.
     /// </summary>
     [Test]
     public async Task DetectAsync_CancelledToken_ThrowsWhenCalculatingSemanticSimilarity()
     {
-        // Arrange - use a calculator that respects cancellation
         var calculator = new CancellationAwareSemanticSimilarityCalculator();
         var detector = CreateLoopDetector(similarityCalculator: calculator);
-        var ledger = CreateLedgerWithDistinctEntries(5); // Distinct entries won't hit early returns
+        var ledger = CreateLedgerWithDistinctEntries(5);
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
-        // Act & Assert - the semantic similarity calculator should throw
         await Assert.That(async () =>
                 await detector.DetectAsync(ledger, cts.Token))
             .ThrowsException()
             .WithExceptionType(typeof(OperationCanceledException));
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that DetectAsync completes successfully with a valid (non-cancelled) token.
@@ -869,15 +972,12 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_ValidToken_CompletesSuccessfully()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledger = CreateLedgerWithDistinctEntries(5);
         using var cts = new CancellationTokenSource();
 
-        // Act
         var result = await detector.DetectAsync(ledger, cts.Token);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result.DiagnosticMessage).IsNotNull();
     }
@@ -886,22 +986,31 @@ public class LoopDetectorTests
     // M. Additional Repetition Detection Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - unique actions should not trigger ExactRepetition
+
     /// <summary>
     /// Verifies that repetition is not detected when all actions are unique.
     /// </summary>
     [Test]
     public async Task DetectAsync_AllUniqueActions_DoesNotDetectRepetition()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledger = CreateLedgerWithDistinctEntries(5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - unique actions should not trigger ExactRepetition
         await Assert.That(result.DetectedType).IsNotEqualTo(LoopType.ExactRepetition);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - 50% repetition = 0.5, contributing 0.4 * 0.5 = 0.2
 
     /// <summary>
     /// Verifies that repetition threshold boundary (50%) returns expected score.
@@ -909,7 +1018,6 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_HalfDuplicates_ReturnsExpectedScore()
     {
-        // Arrange
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 4;
         var detector = CreateLoopDetector(options);
@@ -922,12 +1030,16 @@ public class LoopDetectorTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - 50% repetition = 0.5, contributing 0.4 * 0.5 = 0.2
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.19);
     }
+
+    // Arrange - 4 out of 5 same action = 80% repetition
+    //
+    // Act
+    //
+    // Assert - repetition = 0.8, contribution = 0.4 * 0.8 = 0.32
 
     /// <summary>
     /// Verifies that confidence calculation for repetition matches expected formula.
@@ -935,7 +1047,6 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_KnownRepetitionRatio_CalculatesCorrectConfidence()
     {
-        // Arrange - 4 out of 5 same action = 80% repetition
         var detector = CreateLoopDetector();
         var entries = new[]
         {
@@ -947,12 +1058,16 @@ public class LoopDetectorTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - repetition = 0.8, contribution = 0.4 * 0.8 = 0.32
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.31);
     }
+
+    // Arrange - entries exactly equal to window size
+    //
+    // Act
+    //
+    // Assert - should process and detect repetition
 
     /// <summary>
     /// Verifies that window size boundary (exactly at threshold) processes correctly.
@@ -960,16 +1075,13 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_WindowSizeBoundary_ProcessesCorrectly()
     {
-        // Arrange - entries exactly equal to window size
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 3;
         var detector = CreateLoopDetector(options);
         var ledger = CreateLedgerWithRepeatedAction("repeated", 3);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should process and detect repetition
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.ExactRepetition);
     }
@@ -978,13 +1090,18 @@ public class LoopDetectorTests
     // N. Additional Oscillation Detection Tests
     // =============================================================================
 
+    // Arrange - create non-repeating, non-oscillating pattern
+    //
+    // Act
+    //
+    // Assert - random pattern should not detect oscillation
+
     /// <summary>
     /// Verifies that random actions do not trigger oscillation detection.
     /// </summary>
     [Test]
     public async Task DetectAsync_RandomActions_DoesNotDetectOscillation()
     {
-        // Arrange - create non-repeating, non-oscillating pattern
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 6;
         var detector = CreateLoopDetector(options);
@@ -999,12 +1116,17 @@ public class LoopDetectorTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - random pattern should not detect oscillation
         await Assert.That(result.DetectedType).IsNotEqualTo(LoopType.Oscillation);
     }
+
+    // Arrange - perfect A-B oscillation
+    //
+    // Act
+    //
+    // Assert - perfect oscillation should have significant confidence
+    // Oscillation threshold is 0.8 for detection, and confidence includes oscillation boost
 
     /// <summary>
     /// Verifies that oscillation confidence scoring is proportional to pattern match.
@@ -1012,7 +1134,6 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_StrongOscillation_ReturnsHighConfidence()
     {
-        // Arrange - perfect A-B oscillation
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 6;
         var detector = CreateLoopDetector(options);
@@ -1027,14 +1148,17 @@ public class LoopDetectorTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - perfect oscillation should have significant confidence
-        // Oscillation threshold is 0.8 for detection, and confidence includes oscillation boost
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.7);
     }
+
+    // Arrange - A-B-C-D-A-B-C-D pattern
+    //
+    // Act
+    //
+    // Assert - should detect oscillation pattern
 
     /// <summary>
     /// Verifies oscillation detection with a 4-period repeating pattern.
@@ -1042,7 +1166,6 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_FourPeriodOscillation_DetectsPattern()
     {
-        // Arrange - A-B-C-D-A-B-C-D pattern
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 8;
         var detector = CreateLoopDetector(options);
@@ -1059,10 +1182,8 @@ public class LoopDetectorTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should detect oscillation pattern
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.Oscillation);
     }
@@ -1071,13 +1192,18 @@ public class LoopDetectorTests
     // O. SpanOwner Path Tests
     // =============================================================================
 
+    // Arrange - large window to exercise SpanOwner path
+    //
+    // Act
+    //
+    // Assert - should detect oscillation pattern using SpanOwner path
+
     /// <summary>
     /// Verifies that large window (10+) uses SpanOwner efficiently for oscillation detection.
     /// </summary>
     [Test]
     public async Task DetectAsync_LargeWindow_UsesSpanOwnerPath()
     {
-        // Arrange - large window to exercise SpanOwner path
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 12;
         var detector = CreateLoopDetector(options);
@@ -1090,13 +1216,17 @@ public class LoopDetectorTests
 
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should detect oscillation pattern using SpanOwner path
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.Oscillation);
     }
+
+    // Arrange - small window that may use stackalloc-style path
+    //
+    // Act
+    //
+    // Assert - should process correctly
 
     /// <summary>
     /// Verifies that small window (less than 8) still works correctly.
@@ -1104,7 +1234,6 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_SmallWindow_ProcessesCorrectly()
     {
-        // Arrange - small window that may use stackalloc-style path
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 4;
         var detector = CreateLoopDetector(options);
@@ -1117,12 +1246,16 @@ public class LoopDetectorTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should process correctly
         await Assert.That(result.LoopDetected).IsTrue();
     }
+
+    // Arrange - very large window to stress test SpanOwner
+    //
+    // Act
+    //
+    // Assert - should complete without error and detect pattern
 
     /// <summary>
     /// Verifies that very large window (100+) handles correctly without memory issues.
@@ -1130,7 +1263,6 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_VeryLargeWindow_HandlesCorrectly()
     {
-        // Arrange - very large window to stress test SpanOwner
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 100;
         var detector = CreateLoopDetector(options);
@@ -1143,13 +1275,17 @@ public class LoopDetectorTests
 
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - should complete without error and detect pattern
         await Assert.That(result).IsNotNull();
         await Assert.That(result.LoopDetected).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act - run multiple detections concurrently
+    //
+    // Assert - all should complete and detect loops
 
     /// <summary>
     /// Verifies that multiple concurrent detections work correctly.
@@ -1158,23 +1294,26 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_MultipleConcurrentDetections_AllComplete()
     {
-        // Arrange
         var detector = CreateLoopDetector();
         var ledgers = Enumerable.Range(0, 5)
             .Select(_ => CreateLedgerWithRepeatedAction("concurrent_action", 5))
             .ToArray();
 
-        // Act - run multiple detections concurrently
         var tasks = ledgers.Select(l => detector.DetectAsync(l)).ToArray();
         var results = await Task.WhenAll(tasks);
 
-        // Assert - all should complete and detect loops
         foreach (var result in results)
         {
             await Assert.That(result.LoopDetected).IsTrue();
             await Assert.That(result.DetectedType).IsEqualTo(LoopType.ExactRepetition);
         }
     }
+
+    // Arrange
+    //
+    // Act - run detection multiple times
+    //
+    // Assert - if we got here without OutOfMemoryException, SpanOwner disposed correctly
 
     /// <summary>
     /// Verifies that memory is not retained after detection completes.
@@ -1183,7 +1322,6 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_AfterCompletion_MemoryNotRetained()
     {
-        // Arrange
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 50;
         var detector = CreateLoopDetector(options);
@@ -1196,14 +1334,12 @@ public class LoopDetectorTests
 
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
-        // Act - run detection multiple times
         for (var i = 0; i < 10; i++)
         {
             var result = await detector.DetectAsync(ledger);
             await Assert.That(result).IsNotNull();
         }
 
-        // Assert - if we got here without OutOfMemoryException, SpanOwner disposed correctly
         await Assert.That(true).IsTrue();
     }
 
@@ -1211,26 +1347,37 @@ public class LoopDetectorTests
     // P. DetermineLoopType Tests
     // =============================================================================
 
+    // Arrange - high semantic similarity, low repetition
+    //
+    // Lower threshold
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that when semantic score dominates, SemanticRepetition is detected.
     /// </summary>
     [Test]
     public async Task DetectAsync_SemanticScoreDominant_ReturnsSemanticRepetition()
     {
-        // Arrange - high semantic similarity, low repetition
         var options = LoopDetectionOptions.CreateProductionDefaults();
-        options.RecoveryThreshold = 0.4; // Lower threshold
+        options.RecoveryThreshold = 0.4;
         var similarityCalculator = new ConfigurableSemanticSimilarityCalculator(0.85);
         var detector = CreateLoopDetector(options, similarityCalculator);
         var ledger = CreateLedgerWithDistinctEntries(5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.SemanticRepetition);
     }
+
+    // Arrange - all entries show no progress
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that when no-progress score dominates, NoProgress is detected.
@@ -1238,14 +1385,11 @@ public class LoopDetectorTests
     [Test]
     public async Task DetectAsync_NoProgressDominant_ReturnsNoProgress()
     {
-        // Arrange - all entries show no progress
         var detector = CreateLoopDetector();
         var ledger = CreateLedgerWithNoProgress(5);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.NoProgress);
     }

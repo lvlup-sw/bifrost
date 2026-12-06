@@ -19,6 +19,11 @@ namespace Strategos.Contracts.Tests.Diagnostics;
 [NotInParallel("tsp-compile")]
 public sealed class AgwfCodegenGuardTests
 {
+    // The catalog JSON + generated enum/constants live under Generated/
+    // (already covered). The reference page is emitted to docs/diagnostics,
+    // OUTSIDE the Contracts tree — the guard's diff set must include it so a
+    // hand-edit to agwf.md fails CI.
+
     /// <summary>
     /// Verifies the guard workflow regenerates AND diffs the AGWF artifact paths,
     /// including the externally-emitted <c>docs/diagnostics</c> reference.
@@ -33,14 +38,18 @@ public sealed class AgwfCodegenGuardTests
 
         var yaml = await File.ReadAllTextAsync(workflow);
 
-        // The catalog JSON + generated enum/constants live under Generated/
-        // (already covered). The reference page is emitted to docs/diagnostics,
-        // OUTSIDE the Contracts tree — the guard's diff set must include it so a
-        // hand-edit to agwf.md fails CI.
         await Assert.That(yaml).Contains("docs/diagnostics")
             .Because("the guard must diff the externally-emitted AGWF reference page.");
         await Assert.That(yaml).Contains("Generated");
     }
+
+    // Simulate a hand-edit: someone bumps a severity by hand.
+    //
+    // Regenerate the full pipeline into a clean temp output dir.
+    //
+    // The guard's diff (regenerated vs hand-edited working tree) is non-empty.
+    //
+    // And regeneration is idempotent against the committed catalog.
 
     /// <summary>
     /// Regenerates the AGWF artifacts into a temp <c>Generated/</c> dir from the
@@ -54,13 +63,11 @@ public sealed class AgwfCodegenGuardTests
             RepoLayout.ContractsProjectDir, "Generated", "agwf-catalog.json");
         var committed = await File.ReadAllTextAsync(committedCatalog);
 
-        // Simulate a hand-edit: someone bumps a severity by hand.
         var handEdited = committed.Replace(
             "\"severity\": \"error\"", "\"severity\": \"warning\"", StringComparison.Ordinal);
         await Assert.That(handEdited).IsNotEqualTo(committed)
             .Because("the simulated hand-edit must change the catalog (flips a severity).");
 
-        // Regenerate the full pipeline into a clean temp output dir.
         var tempOut = Directory.CreateTempSubdirectory("agwf-guard-").FullName;
         try
         {
@@ -77,11 +84,9 @@ public sealed class AgwfCodegenGuardTests
             var regenerated = await File.ReadAllTextAsync(
                 Path.Combine(tempOut, "agwf-catalog.json"));
 
-            // The guard's diff (regenerated vs hand-edited working tree) is non-empty.
             await Assert.That(regenerated).IsNotEqualTo(handEdited)
                 .Because("the codegen-guard must detect the hand-edited catalog as a divergence.");
 
-            // And regeneration is idempotent against the committed catalog.
             await Assert.That(regenerated).IsEqualTo(committed)
                 .Because("regeneration must reproduce the committed agwf-catalog.json verbatim.");
         }

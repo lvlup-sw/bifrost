@@ -32,6 +32,10 @@ namespace Strategos.Generators.Behavioral.Tests;
 [Property("Category", "WorkflowIr")]
 public sealed class JsonWorkflowImportTests
 {
+    // ImportGateSaga is emitted by the generator ONLY from import-gate.workflow.json (there is
+    // no C# ImportGate definition). Referencing it here forces it to have compiled — the
+    // required semantic check that the bridge lowered a valid saga through the shared emitters.
+
     /// <summary>
     /// The gate-bearing JSON import compiled into a real saga type through the import front-end.
     /// </summary>
@@ -39,9 +43,6 @@ public sealed class JsonWorkflowImportTests
     [Test]
     public async Task ImportedGateWorkflow_GeneratedSagaType_Exists()
     {
-        // ImportGateSaga is emitted by the generator ONLY from import-gate.workflow.json (there is
-        // no C# ImportGate definition). Referencing it here forces it to have compiled — the
-        // required semantic check that the bridge lowered a valid saga through the shared emitters.
         var sagaType = typeof(ImportGateSaga);
 
         await Assert.That(sagaType.Name).IsEqualTo("ImportGateSaga");
@@ -66,6 +67,9 @@ public sealed class JsonWorkflowImportTests
             .Because("the bridge must infer the workflow state type from the step's IWorkflowStep<ImportState>, not default to object.");
     }
 
+    // The generated Add{Pascal}Workflow() extension — compiled from the JSON import — registers
+    // the imported saga's step types and worker handlers.
+
     /// <summary>
     /// The generated DI extension for the imported workflow registers its step types (resolvable
     /// with the shared invocation log), exactly as a C#-authored workflow's does.
@@ -77,8 +81,6 @@ public sealed class JsonWorkflowImportTests
         var services = new ServiceCollection();
         services.AddSingleton(new WorkflowInvocationLog());
 
-        // The generated Add{Pascal}Workflow() extension — compiled from the JSON import — registers
-        // the imported saga's step types and worker handlers.
         services.AddImportGateWorkflow();
 
         using var provider = services.BuildServiceProvider();
@@ -114,6 +116,15 @@ public sealed class JsonWorkflowImportHostTests
         this.host = host;
     }
 
+    // Both sagas reached their terminal phase (MarkCompleted() removed each saga document).
+    //
+    // The gate-bearing import ran all three steps exactly once — the gate step ran as an
+    // ordinary step (DR-3: it is inert).
+    //
+    // The gate-free twin ran the same three-step shape.
+    //
+    // Identical behavior: three steps each, six total, no replays.
+
     /// <summary>
     /// The gate-bearing JSON import runs its three steps to completion exactly as its gate-free C#
     /// twin — behaviorally identical, proving the JSON workflow lowered through the same execution
@@ -135,24 +146,19 @@ public sealed class JsonWorkflowImportHostTests
             twinId,
             new StartImportTwinCommand(twinId, new ImportState { WorkflowId = twinId }));
 
-        // Both sagas reached their terminal phase (MarkCompleted() removed each saga document).
         await Assert.That(gateCompleted).IsTrue()
             .Because("the JSON-imported gate-bearing saga must run to completion on a real host.");
         await Assert.That(twinCompleted).IsTrue()
             .Because("the gate-free C# twin must run to completion on a real host.");
 
-        // The gate-bearing import ran all three steps exactly once — the gate step ran as an
-        // ordinary step (DR-3: it is inert).
         await Assert.That(this.host.Invocations.CountFor(nameof(ImportGatePrepareStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(ImportGateDecisionStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(ImportGateFinishStep))).IsEqualTo(1);
 
-        // The gate-free twin ran the same three-step shape.
         await Assert.That(this.host.Invocations.CountFor(nameof(ImportTwinPrepareStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(ImportTwinDecisionStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(ImportTwinFinishStep))).IsEqualTo(1);
 
-        // Identical behavior: three steps each, six total, no replays.
         await Assert.That(this.host.Invocations.TotalCount).IsEqualTo(6)
             .Because("the imported gate-bearing workflow and its gate-free twin must run the identical number of steps.");
     }

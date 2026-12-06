@@ -38,6 +38,10 @@ public class ConcurrentDictVsBitFasterBenchmarks
     private string[] _keys = null!;
     private int _keyIndex;
 
+    // Generate keys for lookup patterns
+    //
+    // Pre-populate caches with half the keys
+
     /// <summary>
     /// Sets up cache instances and test keys before benchmarks.
     /// </summary>
@@ -48,7 +52,6 @@ public class ConcurrentDictVsBitFasterBenchmarks
         _concurrentLru = new ConcurrentLru<string, CacheEntry>(CacheCapacity);
         _concurrentLfu = new ConcurrentLfu<string, CacheEntry>(CacheCapacity);
 
-        // Generate keys for lookup patterns
         var random = new Random(42);
         _keys = new string[KeyRange];
         for (int i = 0; i < KeyRange; i++)
@@ -56,7 +59,6 @@ public class ConcurrentDictVsBitFasterBenchmarks
             _keys[i] = $"key-{i:D6}";
         }
 
-        // Pre-populate caches with half the keys
         for (int i = 0; i < KeyRange / 2; i++)
         {
             var key = _keys[i];

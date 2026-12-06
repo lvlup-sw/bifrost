@@ -32,6 +32,7 @@ internal static class ParserTestHelper
     public static IReadOnlyList<StepModel> ExtractStepModelsValidated(string source) =>
         ExtractStepModelsCore(source, validateCompilation: true);
 
+    // Find the class with the Workflow attribute
     private static IReadOnlyList<StepModel> ExtractStepModelsCore(
         string source,
         bool validateCompilation)
@@ -54,7 +55,6 @@ internal static class ParserTestHelper
         var semanticModel = compilation.GetSemanticModel(syntaxTree);
         var root = syntaxTree.GetRoot();
 
-        // Find the class with the Workflow attribute
         var workflowClass = root
             .DescendantNodes()
             .OfType<TypeDeclarationSyntax>()
@@ -69,6 +69,8 @@ internal static class ParserTestHelper
 
         return FluentDslParser.ExtractStepModels(workflowClass, semanticModel, CancellationToken.None);
     }
+
+    // Find the class with the Workflow attribute
 
     /// <summary>
     /// Extracts loop models from the provided source code using the FluentDslParser.
@@ -92,7 +94,6 @@ internal static class ParserTestHelper
         var semanticModel = compilation.GetSemanticModel(syntaxTree);
         var root = syntaxTree.GetRoot();
 
-        // Find the class with the Workflow attribute
         var workflowClass = root
             .DescendantNodes()
             .OfType<TypeDeclarationSyntax>()
@@ -107,6 +108,8 @@ internal static class ParserTestHelper
 
         return FluentDslParser.ExtractLoopModels(workflowClass, semanticModel, workflowName, CancellationToken.None);
     }
+
+    // Find the class with the Workflow attribute
 
     /// <summary>
     /// Extracts branch models from the provided source code using the FluentDslParser.
@@ -130,7 +133,6 @@ internal static class ParserTestHelper
         var semanticModel = compilation.GetSemanticModel(syntaxTree);
         var root = syntaxTree.GetRoot();
 
-        // Find the class with the Workflow attribute
         var workflowClass = root
             .DescendantNodes()
             .OfType<TypeDeclarationSyntax>()
@@ -222,6 +224,7 @@ internal static class ParserTestHelper
         string workflowName = "TestWorkflow") =>
         CreateParseContextCore(source, workflowName, validateCompilation: true);
 
+    // Find any type declaration (not just ones with Workflow attribute)
     private static FluentDslParseContext CreateParseContextCore(
         string source,
         string workflowName,
@@ -245,7 +248,6 @@ internal static class ParserTestHelper
         var semanticModel = compilation.GetSemanticModel(syntaxTree);
         var root = syntaxTree.GetRoot();
 
-        // Find any type declaration (not just ones with Workflow attribute)
         var typeDeclaration = root
             .DescendantNodes()
             .OfType<TypeDeclarationSyntax>()
@@ -258,6 +260,8 @@ internal static class ParserTestHelper
 
         return FluentDslParseContext.Create(typeDeclaration, semanticModel, workflowName, CancellationToken.None);
     }
+
+    // Find the class with the Workflow attribute
 
     /// <summary>
     /// Extracts approval models from the provided source code using the FluentDslParser.
@@ -281,7 +285,6 @@ internal static class ParserTestHelper
         var semanticModel = compilation.GetSemanticModel(syntaxTree);
         var root = syntaxTree.GetRoot();
 
-        // Find the class with the Workflow attribute
         var workflowClass = root
             .DescendantNodes()
             .OfType<TypeDeclarationSyntax>()
@@ -297,11 +300,17 @@ internal static class ParserTestHelper
         return FluentDslParser.ExtractApprovalModels(workflowClass, semanticModel, workflowName, CancellationToken.None);
     }
 
+    // Add core runtime references
+    //
+    // Add loaded assemblies (filtering out dynamic ones)
+    //
+    // Ignore assemblies that can't be loaded as references
+    //
+    // Add the Workflow library reference
     private static List<MetadataReference> GetMetadataReferences()
     {
         var references = new List<MetadataReference>();
 
-        // Add core runtime references
         var runtimePath = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
 
         var coreAssemblies = new[]
@@ -321,7 +330,6 @@ internal static class ParserTestHelper
             }
         }
 
-        // Add loaded assemblies (filtering out dynamic ones)
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
             if (!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
@@ -332,12 +340,10 @@ internal static class ParserTestHelper
                 }
                 catch
                 {
-                    // Ignore assemblies that can't be loaded as references
                 }
             }
         }
 
-        // Add the Workflow library reference
         var workflowAssembly = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(workflowAssembly.Location))
         {

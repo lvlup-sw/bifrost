@@ -24,22 +24,31 @@ public class FailureBuilderTests
     // A. Then Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Then returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task Then_WithStepType_ReturnsBuilder()
     {
-        // Arrange
         var builder = new FailureBuilder<TestWorkflowState>();
 
-        // Act
         var result = builder.Then<LogFailureStep>();
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IFailureBuilder<TestWorkflowState>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Then adds a step to the internal collection.
@@ -47,16 +56,19 @@ public class FailureBuilderTests
     [Test]
     public async Task Then_WithStepType_AddsStepToCollection()
     {
-        // Arrange
         var builder = new FailureBuilder<TestWorkflowState>();
 
-        // Act
         builder.Then<LogFailureStep>();
 
-        // Assert
         await Assert.That(builder.Steps).HasCount().EqualTo(1);
         await Assert.That(builder.Steps[0].StepType).IsEqualTo(typeof(LogFailureStep));
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that multiple Then calls can be chained.
@@ -64,18 +76,21 @@ public class FailureBuilderTests
     [Test]
     public async Task Then_MultipleCalls_CanBeChained()
     {
-        // Arrange
         var builder = new FailureBuilder<TestWorkflowState>();
 
-        // Act
         var result = builder
             .Then<LogFailureStep>()
             .Then<NotifyAdminStep>();
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(builder.Steps).HasCount().EqualTo(2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that steps are added in order.
@@ -83,15 +98,12 @@ public class FailureBuilderTests
     [Test]
     public async Task Then_MultipleCalls_PreservesOrder()
     {
-        // Arrange
         var builder = new FailureBuilder<TestWorkflowState>();
 
-        // Act
         builder
             .Then<LogFailureStep>()
             .Then<NotifyAdminStep>();
 
-        // Assert
         await Assert.That(builder.Steps[0].StepType).IsEqualTo(typeof(LogFailureStep));
         await Assert.That(builder.Steps[1].StepType).IsEqualTo(typeof(NotifyAdminStep));
     }
@@ -100,22 +112,29 @@ public class FailureBuilderTests
     // B. Complete Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Complete marks the builder as terminal.
     /// </summary>
     [Test]
     public async Task Complete_MarksAsTerminal()
     {
-        // Arrange
         var builder = new FailureBuilder<TestWorkflowState>();
         builder.Then<LogFailureStep>();
 
-        // Act
         builder.Complete();
 
-        // Assert
         await Assert.That(builder.IsTerminal).IsTrue();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that IsTerminal is false by default.
@@ -123,12 +142,16 @@ public class FailureBuilderTests
     [Test]
     public async Task IsTerminal_ByDefault_IsFalse()
     {
-        // Arrange & Act
         var builder = new FailureBuilder<TestWorkflowState>();
 
-        // Assert
         await Assert.That(builder.IsTerminal).IsFalse();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Complete can be called after Then chain.
@@ -136,16 +159,13 @@ public class FailureBuilderTests
     [Test]
     public async Task Complete_AfterThenChain_MarksAsTerminal()
     {
-        // Arrange
         var builder = new FailureBuilder<TestWorkflowState>();
 
-        // Act
         builder
             .Then<LogFailureStep>()
             .Then<NotifyAdminStep>();
         builder.Complete();
 
-        // Assert
         await Assert.That(builder.IsTerminal).IsTrue();
         await Assert.That(builder.Steps).HasCount().EqualTo(2);
     }
@@ -154,18 +174,26 @@ public class FailureBuilderTests
     // C. Steps Collection Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Steps collection is empty by default.
     /// </summary>
     [Test]
     public async Task Steps_ByDefault_IsEmpty()
     {
-        // Arrange & Act
         var builder = new FailureBuilder<TestWorkflowState>();
 
-        // Assert
         await Assert.That(builder.Steps).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Steps collection is read-only.
@@ -173,14 +201,11 @@ public class FailureBuilderTests
     [Test]
     public async Task Steps_ReturnsReadOnlyCollection()
     {
-        // Arrange
         var builder = new FailureBuilder<TestWorkflowState>();
         builder.Then<LogFailureStep>();
 
-        // Act
         var steps = builder.Steps;
 
-        // Assert
         await Assert.That(steps).IsTypeOf<IReadOnlyList<StepDefinition>>();
     }
 }

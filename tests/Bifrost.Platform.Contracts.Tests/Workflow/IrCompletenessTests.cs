@@ -50,6 +50,12 @@ public class IrCompletenessTests
         "TypedContractRefV1",
     ];
 
+    // The bundled schema is the equivalence-gate target (T23): a single
+    // self-contained document rooted at WorkflowDefinitionV1 with a stable $id.
+    //
+    // The bundle is rooted at WorkflowDefinitionV1 and carries the sub-defs
+    // under definitions (a self-contained document for offline validation).
+
     /// <summary>
     /// Asserts all 21 sub-definition schemas are emitted and the bundled
     /// workflow schema exists with a stable <c>$id</c>.
@@ -69,8 +75,6 @@ public class IrCompletenessTests
                 .Because($"sub-definition {name} must emit a schema document.");
         }
 
-        // The bundled schema is the equivalence-gate target (T23): a single
-        // self-contained document rooted at WorkflowDefinitionV1 with a stable $id.
         var bundlePath = Path.Combine(
             RepoLayout.ContractsProjectDir, "schemas", "workflow-definition-v1.schema.json");
         await Assert.That(File.Exists(bundlePath)).IsTrue()
@@ -83,8 +87,6 @@ public class IrCompletenessTests
         await Assert.That(id.GetString()!).Contains("workflow-definition-v1")
             .Because("the $id must identify the workflow IR v1 contract.");
 
-        // The bundle is rooted at WorkflowDefinitionV1 and carries the sub-defs
-        // under definitions (a self-contained document for offline validation).
         await Assert.That(root.TryGetProperty("definitions", out var defs)).IsTrue();
         await Assert.That(defs.TryGetProperty("WorkflowDefinitionV1", out _)).IsTrue()
             .Because("the bundle must define the IR root under definitions.");

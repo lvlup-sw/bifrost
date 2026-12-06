@@ -21,23 +21,32 @@ public class DefaultBeliefPriorFactoryTests
     // A. Default Factory Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that default factory returns Beta(2, 2) prior.
     /// </summary>
     [Test]
     public async Task CreatePrior_DefaultFactory_ReturnsBeta2_2()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory();
         var features = TaskFeatures.CreateDefault();
 
-        // Act
         var belief = factory.CreatePrior("agent-1", features);
 
-        // Assert
         await Assert.That(belief.Alpha).IsEqualTo(AgentBelief.DefaultPriorAlpha);
         await Assert.That(belief.Beta).IsEqualTo(AgentBelief.DefaultPriorBeta);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that default factory uses correct agent ID.
@@ -45,16 +54,19 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task CreatePrior_DefaultFactory_SetsAgentId()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory();
         var features = TaskFeatures.CreateDefault();
 
-        // Act
         var belief = factory.CreatePrior("agent-123", features);
 
-        // Assert
         await Assert.That(belief.AgentId).IsEqualTo("agent-123");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that default factory uses task category from features.
@@ -62,16 +74,19 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task CreatePrior_DefaultFactory_UsesTaskCategoryFromFeatures()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory();
         var features = TaskFeatures.CreateForCategory(TaskCategory.CodeGeneration);
 
-        // Act
         var belief = factory.CreatePrior("agent-1", features);
 
-        // Assert
         await Assert.That(belief.TaskCategory).IsEqualTo(TaskCategory.CodeGeneration.ToString());
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that default factory sets observation count to zero.
@@ -79,14 +94,11 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task CreatePrior_DefaultFactory_SetsObservationCountToZero()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory();
         var features = TaskFeatures.CreateDefault();
 
-        // Act
         var belief = factory.CreatePrior("agent-1", features);
 
-        // Assert
         await Assert.That(belief.ObservationCount).IsEqualTo(0);
     }
 
@@ -94,23 +106,32 @@ public class DefaultBeliefPriorFactoryTests
     // B. Custom Alpha/Beta Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that factory with custom alpha/beta uses configured values.
     /// </summary>
     [Test]
     public async Task CreatePrior_WithCustomAlphaBeta_UsesConfiguredValues()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory(alpha: 3.0, beta: 5.0);
         var features = TaskFeatures.CreateDefault();
 
-        // Act
         var belief = factory.CreatePrior("agent-1", features);
 
-        // Assert
         await Assert.That(belief.Alpha).IsEqualTo(3.0);
         await Assert.That(belief.Beta).IsEqualTo(5.0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that factory with alpha=1, beta=1 creates uniform prior.
@@ -118,18 +139,21 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task CreatePrior_WithUniformPrior_ReturnsAlpha1Beta1()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory(alpha: 1.0, beta: 1.0);
         var features = TaskFeatures.CreateDefault();
 
-        // Act
         var belief = factory.CreatePrior("agent-1", features);
 
-        // Assert
         await Assert.That(belief.Alpha).IsEqualTo(1.0);
         await Assert.That(belief.Beta).IsEqualTo(1.0);
         await Assert.That(belief.Mean).IsEqualTo(0.5);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that factory with optimistic prior (alpha > beta).
@@ -137,18 +161,21 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task CreatePrior_WithOptimisticPrior_ReturnsHigherAlpha()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory(alpha: 5.0, beta: 2.0);
         var features = TaskFeatures.CreateDefault();
 
-        // Act
         var belief = factory.CreatePrior("agent-1", features);
 
-        // Assert
         await Assert.That(belief.Alpha).IsEqualTo(5.0);
         await Assert.That(belief.Beta).IsEqualTo(2.0);
         await Assert.That(belief.Mean).IsGreaterThan(0.5);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that factory with pessimistic prior (beta > alpha).
@@ -156,14 +183,11 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task CreatePrior_WithPessimisticPrior_ReturnsHigherBeta()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory(alpha: 2.0, beta: 5.0);
         var features = TaskFeatures.CreateDefault();
 
-        // Act
         var belief = factory.CreatePrior("agent-1", features);
 
-        // Assert
         await Assert.That(belief.Alpha).IsEqualTo(2.0);
         await Assert.That(belief.Beta).IsEqualTo(5.0);
         await Assert.That(belief.Mean).IsLessThan(0.5);
@@ -173,16 +197,19 @@ public class DefaultBeliefPriorFactoryTests
     // C. Validation Tests
     // =============================================================================
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that factory throws on negative alpha.
     /// </summary>
     [Test]
     public async Task Constructor_NegativeAlpha_ThrowsArgumentOutOfRangeException()
     {
-        // Act & Assert
         await Assert.That(() => new DefaultBeliefPriorFactory(alpha: -1.0, beta: 2.0))
             .Throws<ArgumentOutOfRangeException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that factory throws on negative beta.
@@ -190,10 +217,11 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task Constructor_NegativeBeta_ThrowsArgumentOutOfRangeException()
     {
-        // Act & Assert
         await Assert.That(() => new DefaultBeliefPriorFactory(alpha: 2.0, beta: -1.0))
             .Throws<ArgumentOutOfRangeException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that factory throws on zero alpha.
@@ -201,10 +229,11 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task Constructor_ZeroAlpha_ThrowsArgumentOutOfRangeException()
     {
-        // Act & Assert
         await Assert.That(() => new DefaultBeliefPriorFactory(alpha: 0.0, beta: 2.0))
             .Throws<ArgumentOutOfRangeException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that factory throws on zero beta.
@@ -212,10 +241,13 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task Constructor_ZeroBeta_ThrowsArgumentOutOfRangeException()
     {
-        // Act & Assert
         await Assert.That(() => new DefaultBeliefPriorFactory(alpha: 2.0, beta: 0.0))
             .Throws<ArgumentOutOfRangeException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that CreatePrior throws on null agentId.
@@ -223,14 +255,16 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task CreatePrior_NullAgentId_ThrowsArgumentNullException()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory();
         var features = TaskFeatures.CreateDefault();
 
-        // Act & Assert
         await Assert.That(() => factory.CreatePrior(null!, features))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that CreatePrior throws on null features.
@@ -238,10 +272,8 @@ public class DefaultBeliefPriorFactoryTests
     [Test]
     public async Task CreatePrior_NullFeatures_ThrowsArgumentNullException()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory();
 
-        // Act & Assert
         await Assert.That(() => factory.CreatePrior("agent-1", null!))
             .Throws<ArgumentNullException>();
     }
@@ -249,6 +281,12 @@ public class DefaultBeliefPriorFactoryTests
     // =============================================================================
     // D. Category-Specific Tests
     // =============================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that different task categories produce appropriate priors.
@@ -263,14 +301,11 @@ public class DefaultBeliefPriorFactoryTests
     [Arguments(TaskCategory.TextGeneration)]
     public async Task CreatePrior_AllCategories_SetsCorrectTaskCategory(TaskCategory category)
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory();
         var features = TaskFeatures.CreateForCategory(category);
 
-        // Act
         var belief = factory.CreatePrior("agent-1", features);
 
-        // Assert
         await Assert.That(belief.TaskCategory).IsEqualTo(category.ToString());
     }
 
@@ -278,16 +313,18 @@ public class DefaultBeliefPriorFactoryTests
     // E. Interface Implementation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that factory implements IBeliefPriorFactory.
     /// </summary>
     [Test]
     public async Task DefaultBeliefPriorFactory_ImplementsInterface()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory();
 
-        // Assert
         await Assert.That(factory).IsAssignableTo<IBeliefPriorFactory>();
     }
 
@@ -295,21 +332,24 @@ public class DefaultBeliefPriorFactoryTests
     // F. Determinism Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that same inputs produce same outputs (except timestamp).
     /// </summary>
     [Test]
     public async Task CreatePrior_SameInput_ReturnsSameAlphaBeta()
     {
-        // Arrange
         var factory = new DefaultBeliefPriorFactory();
         var features = TaskFeatures.CreateForCategory(TaskCategory.CodeGeneration);
 
-        // Act
         var belief1 = factory.CreatePrior("agent-1", features);
         var belief2 = factory.CreatePrior("agent-1", features);
 
-        // Assert
         await Assert.That(belief1.Alpha).IsEqualTo(belief2.Alpha);
         await Assert.That(belief1.Beta).IsEqualTo(belief2.Beta);
         await Assert.That(belief1.AgentId).IsEqualTo(belief2.AgentId);

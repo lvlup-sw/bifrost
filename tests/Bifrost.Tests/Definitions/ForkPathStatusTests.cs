@@ -23,15 +23,18 @@ public class ForkPathStatusTests
     // A. Enum Value Tests
     // =============================================================================
 
+    // Assert
+
     /// <summary>
     /// Verifies that ForkPathStatus.Pending is defined.
     /// </summary>
     [Test]
     public async Task ForkPathStatus_Pending_IsDefined()
     {
-        // Assert
         await Assert.That(Enum.IsDefined(typeof(ForkPathStatus), ForkPathStatus.Pending)).IsTrue();
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that ForkPathStatus.InProgress is defined.
@@ -39,9 +42,10 @@ public class ForkPathStatusTests
     [Test]
     public async Task ForkPathStatus_InProgress_IsDefined()
     {
-        // Assert
         await Assert.That(Enum.IsDefined(typeof(ForkPathStatus), ForkPathStatus.InProgress)).IsTrue();
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that ForkPathStatus.Success is defined.
@@ -49,9 +53,10 @@ public class ForkPathStatusTests
     [Test]
     public async Task ForkPathStatus_Success_IsDefined()
     {
-        // Assert
         await Assert.That(Enum.IsDefined(typeof(ForkPathStatus), ForkPathStatus.Success)).IsTrue();
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that ForkPathStatus.Failed is defined.
@@ -59,9 +64,10 @@ public class ForkPathStatusTests
     [Test]
     public async Task ForkPathStatus_Failed_IsDefined()
     {
-        // Assert
         await Assert.That(Enum.IsDefined(typeof(ForkPathStatus), ForkPathStatus.Failed)).IsTrue();
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that ForkPathStatus.FailedWithRecovery is defined.
@@ -69,9 +75,12 @@ public class ForkPathStatusTests
     [Test]
     public async Task ForkPathStatus_FailedWithRecovery_IsDefined()
     {
-        // Assert
         await Assert.That(Enum.IsDefined(typeof(ForkPathStatus), ForkPathStatus.FailedWithRecovery)).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ForkPathStatus has exactly 5 values.
@@ -79,10 +88,8 @@ public class ForkPathStatusTests
     [Test]
     public async Task ForkPathStatus_HasExpectedValueCount()
     {
-        // Arrange
         var values = Enum.GetValues<ForkPathStatus>();
 
-        // Assert
         await Assert.That(values).HasCount().EqualTo(5);
     }
 }

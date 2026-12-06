@@ -23,10 +23,16 @@ public class OntologyActionToolTests
         _tool = new OntologyActionTool(_graph, _actionDispatcher, _objectSetProvider);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Verify dispatcher was called with the correct context
     [Test]
     public async Task OntologyAction_SingleObject_DispatchesToActionDispatcher()
     {
-        // Arrange
         var expectedResult = new ActionResult(true, Result: new { TradeId = "t1" });
         _actionDispatcher
             .DispatchAsync(Arg.Any<ActionContext>(), Arg.Any<object>(), Arg.Any<CancellationToken>())
@@ -34,7 +40,6 @@ public class OntologyActionToolTests
 
         var request = new { Symbol = "AAPL", Quantity = 100 };
 
-        // Act
         var result = await _tool.ExecuteAsync(
             principal: Principal,
             objectType: "TestPosition",
@@ -43,11 +48,9 @@ public class OntologyActionToolTests
             domain: "trading",
             objectId: "p1");
 
-        // Assert
         await Assert.That(result.Results).HasCount().EqualTo(1);
         await Assert.That(result.Results[0].IsSuccess).IsTrue();
 
-        // Verify dispatcher was called with the correct context
         await _actionDispatcher.Received(1).DispatchAsync(
             Arg.Is<ActionContext>(ctx =>
                 ctx.Domain == "trading"
@@ -59,10 +62,14 @@ public class OntologyActionToolTests
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — should dispatch to each matched object
     [Test]
     public async Task OntologyAction_WithFilter_AppliesBatch()
     {
-        // Arrange
         var testItems = new List<object>
         {
             new TestPosition { Id = "p1", Symbol = "AAPL" },
@@ -79,7 +86,6 @@ public class OntologyActionToolTests
 
         var request = new { Quantity = 50 };
 
-        // Act
         var result = await _tool.ExecuteAsync(
             principal: Principal,
             objectType: "TestPosition",
@@ -88,7 +94,6 @@ public class OntologyActionToolTests
             domain: "trading",
             filter: "Symbol == 'AAPL'");
 
-        // Assert — should dispatch to each matched object
         await Assert.That(result.Results).HasCount().EqualTo(2);
         await _actionDispatcher.Received(2).DispatchAsync(
             Arg.Any<ActionContext>(),
@@ -96,10 +101,14 @@ public class OntologyActionToolTests
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — the expression passed to ObjectSetProvider must be a RawFilterExpression
     [Test]
     public async Task ExecuteAsync_BatchWithFilter_PassesFilterToObjectSet()
     {
-        // Arrange
         var testItems = new List<object>
         {
             new TestPosition { Id = "p1", Symbol = "AAPL" },
@@ -121,7 +130,6 @@ public class OntologyActionToolTests
         var request = new { Quantity = 50 };
         var filterText = "Symbol == 'AAPL'";
 
-        // Act
         await _tool.ExecuteAsync(
             principal: Principal,
             objectType: "TestPosition",
@@ -130,7 +138,6 @@ public class OntologyActionToolTests
             domain: "trading",
             filter: filterText);
 
-        // Assert — the expression passed to ObjectSetProvider must be a RawFilterExpression
         await Assert.That(capturedExpression).IsNotNull();
         await Assert.That(capturedExpression).IsTypeOf<RawFilterExpression>();
 
@@ -139,10 +146,12 @@ public class OntologyActionToolTests
         await Assert.That(rawFilter.Source).IsTypeOf<RootExpression>();
     }
 
+    // Act
+    //
+    // Assert
     [Test]
     public async Task OntologyAction_UnknownAction_ReturnsError()
     {
-        // Act
         var result = await _tool.ExecuteAsync(
             principal: Principal,
             objectType: "TestPosition",
@@ -151,16 +160,17 @@ public class OntologyActionToolTests
             domain: "trading",
             objectId: "p1");
 
-        // Assert
         await Assert.That(result.Results).HasCount().EqualTo(1);
         await Assert.That(result.Results[0].IsSuccess).IsFalse();
         await Assert.That(result.Results[0].Error).Contains("nonexistent_action");
     }
 
+    // Act
+    //
+    // Assert
     [Test]
     public async Task OntologyAction_UnknownObjectType_ReturnsError()
     {
-        // Act
         var result = await _tool.ExecuteAsync(
             principal: Principal,
             objectType: "NonExistentType",
@@ -169,19 +179,23 @@ public class OntologyActionToolTests
             domain: "trading",
             objectId: "p1");
 
-        // Assert
         await Assert.That(result.Results).HasCount().EqualTo(1);
         await Assert.That(result.Results[0].IsSuccess).IsFalse();
         await Assert.That(result.Results[0].Error).Contains("NonExistentType");
     }
 
+    // Arrange — register TestPosition under an explicit descriptor name (differs
+    // from typeof(TestPosition).Name). The batch dispatch path must use the
+    // descriptor name on the root expression so the provider targets the correct
+    // partition, not the CLR type name.
+    //
+    // Act — batch dispatch (no objectId, so DispatchBatchAsync is reached)
+    //
+    // Assert — the RootExpression must carry the explicit descriptor name,
+    // not typeof(TestPosition).Name.
     [Test]
     public async Task ExecuteAsync_BatchWithExplicitDescriptorName_ThreadsNameIntoRootExpression()
     {
-        // Arrange — register TestPosition under an explicit descriptor name (differs
-        // from typeof(TestPosition).Name). The batch dispatch path must use the
-        // descriptor name on the root expression so the provider targets the correct
-        // partition, not the CLR type name.
         var graphBuilder = new OntologyGraphBuilder();
         graphBuilder.AddDomain<ActionExplicitNameTestDomain>();
         var graph = graphBuilder.Build();
@@ -199,7 +213,6 @@ public class OntologyActionToolTests
                 return new ObjectSetResult<object>([], 0, ObjectSetInclusion.Properties);
             });
 
-        // Act — batch dispatch (no objectId, so DispatchBatchAsync is reached)
         var result = await tool.ExecuteAsync(
             principal: Principal,
             objectType: "trading_documents",
@@ -207,8 +220,6 @@ public class OntologyActionToolTests
             request: new { },
             domain: "explicit-name-test");
 
-        // Assert — the RootExpression must carry the explicit descriptor name,
-        // not typeof(TestPosition).Name.
         await Assert.That(capturedExpression).IsNotNull();
         await Assert.That(capturedExpression!.RootObjectTypeName).IsEqualTo("trading_documents");
 

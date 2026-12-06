@@ -43,6 +43,12 @@ public sealed class RecordFeedback : IWorkflowStep<RouterState>
         _agentSelector = agentSelector;
     }
 
+    // If no feedback provided, skip recording
+    //
+    // Map QueryCategory to TaskCategory for consistent belief keys
+    //
+    // Record outcome to update Thompson Sampling beliefs
+
     /// <inheritdoc/>
     public async Task<StepResult<RouterState>> ExecuteAsync(
         RouterState state,
@@ -52,7 +58,6 @@ public sealed class RecordFeedback : IWorkflowStep<RouterState>
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(context);
 
-        // If no feedback provided, skip recording
         if (state.Feedback is null)
         {
             return StepResult<RouterState>.FromState(state);
@@ -68,10 +73,8 @@ public sealed class RecordFeedback : IWorkflowStep<RouterState>
             ? AgentOutcome.Succeeded(confidence: (double)state.Confidence)
             : AgentOutcome.Failed(confidence: (double)state.Confidence);
 
-        // Map QueryCategory to TaskCategory for consistent belief keys
         var taskCategory = MapToTaskCategory(state.Category);
 
-        // Record outcome to update Thompson Sampling beliefs
         await _agentSelector.RecordOutcomeAsync(
             state.SelectedModel,
             taskCategory.ToString(),

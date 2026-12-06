@@ -18,16 +18,18 @@ public class NamingHelperTests
     // A. GetStartCommandName Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that GetStartCommandName returns correct format.
     /// </summary>
     [Test]
     public async Task GetStartCommandName_ReturnsCorrectFormat()
     {
-        // Act
         var result = NamingHelper.GetStartCommandName("ProcessOrder");
 
-        // Assert
         await Assert.That(result).IsEqualTo("StartProcessOrderCommand");
     }
 
@@ -35,16 +37,18 @@ public class NamingHelperTests
     // B. GetStartStepCommandName Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that GetStartStepCommandName returns correct format.
     /// </summary>
     [Test]
     public async Task GetStartStepCommandName_ReturnsCorrectFormat()
     {
-        // Act
         var result = NamingHelper.GetStartStepCommandName("ValidateOrder");
 
-        // Assert
         await Assert.That(result).IsEqualTo("StartValidateOrderCommand");
     }
 
@@ -52,16 +56,18 @@ public class NamingHelperTests
     // C. GetExecuteCommandName Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that GetExecuteCommandName returns correct format.
     /// </summary>
     [Test]
     public async Task GetExecuteCommandName_ReturnsCorrectFormat()
     {
-        // Act
         var result = NamingHelper.GetExecuteCommandName("ValidateOrder");
 
-        // Assert
         await Assert.That(result).IsEqualTo("ExecuteValidateOrderCommand");
     }
 
@@ -69,16 +75,18 @@ public class NamingHelperTests
     // D. GetWorkerCommandName Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that GetWorkerCommandName returns correct format.
     /// </summary>
     [Test]
     public async Task GetWorkerCommandName_ReturnsCorrectFormat()
     {
-        // Act
         var result = NamingHelper.GetWorkerCommandName("ValidateOrder");
 
-        // Assert
         await Assert.That(result).IsEqualTo("ExecuteValidateOrderWorkerCommand");
     }
 
@@ -86,16 +94,18 @@ public class NamingHelperTests
     // E. GetCompletedEventName Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that GetCompletedEventName returns correct format.
     /// </summary>
     [Test]
     public async Task GetCompletedEventName_ReturnsCorrectFormat()
     {
-        // Act
         var result = NamingHelper.GetCompletedEventName("ValidateOrder");
 
-        // Assert
         await Assert.That(result).IsEqualTo("ValidateOrderCompleted");
     }
 
@@ -103,18 +113,24 @@ public class NamingHelperTests
     // F. GetSagaClassName Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that GetSagaClassName with version 1 returns unversioned name.
     /// </summary>
     [Test]
     public async Task GetSagaClassName_Version1_ReturnsUnversionedName()
     {
-        // Act
         var result = NamingHelper.GetSagaClassName("ProcessOrder", 1);
 
-        // Assert
         await Assert.That(result).IsEqualTo("ProcessOrderSaga");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GetSagaClassName with version > 1 returns versioned name.
@@ -122,12 +138,14 @@ public class NamingHelperTests
     [Test]
     public async Task GetSagaClassName_Version2_ReturnsVersionedName()
     {
-        // Act
         var result = NamingHelper.GetSagaClassName("ProcessOrder", 2);
 
-        // Assert
         await Assert.That(result).IsEqualTo("ProcessOrderSagaV2");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GetSagaClassName with high version returns versioned name.
@@ -135,10 +153,8 @@ public class NamingHelperTests
     [Test]
     public async Task GetSagaClassName_HighVersion_ReturnsVersionedName()
     {
-        // Act
         var result = NamingHelper.GetSagaClassName("ProcessOrder", 10);
 
-        // Assert
         await Assert.That(result).IsEqualTo("ProcessOrderSagaV10");
     }
 
@@ -146,22 +162,28 @@ public class NamingHelperTests
     // G. GetReducerTypeName Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that GetReducerTypeName returns correct format.
     /// </summary>
     [Test]
     public async Task GetReducerTypeName_ReturnsCorrectFormat()
     {
-        // Act
         var result = NamingHelper.GetReducerTypeName("OrderState");
 
-        // Assert
         await Assert.That(result).IsEqualTo("OrderStateReducer");
     }
 
     // =============================================================================
     // G2. GetSimpleTypeName Tests
     // =============================================================================
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GetSimpleTypeName strips the namespace from a fully qualified
@@ -170,12 +192,14 @@ public class NamingHelperTests
     [Test]
     public async Task GetSimpleTypeName_FullyQualified_ReturnsSimpleName()
     {
-        // Act
         var result = NamingHelper.GetSimpleTypeName("MyApp.Steps.RollbackStep");
 
-        // Assert
         await Assert.That(result).IsEqualTo("RollbackStep");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GetSimpleTypeName returns an unqualified name unchanged.
@@ -183,12 +207,14 @@ public class NamingHelperTests
     [Test]
     public async Task GetSimpleTypeName_Unqualified_ReturnsInput()
     {
-        // Act
         var result = NamingHelper.GetSimpleTypeName("RollbackStep");
 
-        // Assert
         await Assert.That(result).IsEqualTo("RollbackStep");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GetSimpleTypeName returns a VALID identifier for a fully
@@ -200,15 +226,17 @@ public class NamingHelperTests
     [Test]
     public async Task GetSimpleTypeName_QualifiedGenericWithQualifiedArg_ReturnsValidOuterName()
     {
-        // Act
         var result = NamingHelper.GetSimpleTypeName("Ns.Foo<Ns.Bar>");
 
-        // Assert
         await Assert.That(result).IsEqualTo("Foo");
         await Assert.That(result).DoesNotContain(">");
         await Assert.That(result).DoesNotContain("<");
         await Assert.That(result).DoesNotContain(".");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GetSimpleTypeName strips the generic-argument suffix from a
@@ -217,12 +245,14 @@ public class NamingHelperTests
     [Test]
     public async Task GetSimpleTypeName_QualifiedGenericWithSimpleArg_ReturnsOuterName()
     {
-        // Act
         var result = NamingHelper.GetSimpleTypeName("MyApp.Steps.Wrapper<Payload>");
 
-        // Assert
         await Assert.That(result).IsEqualTo("Wrapper");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GetSimpleTypeName strips the generic-argument suffix from an
@@ -231,10 +261,8 @@ public class NamingHelperTests
     [Test]
     public async Task GetSimpleTypeName_UnqualifiedGeneric_ReturnsOuterName()
     {
-        // Act
         var result = NamingHelper.GetSimpleTypeName("Wrapper<Payload>");
 
-        // Assert
         await Assert.That(result).IsEqualTo("Wrapper");
     }
 

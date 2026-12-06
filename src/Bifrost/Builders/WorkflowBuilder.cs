@@ -71,6 +71,8 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
         return StartWithInternal<TStep>(instanceName, configure);
     }
 
+    // Route any configure lambda through the SAME WithConfiguration path Then(configure)
+    // uses, so the entry step carries its per-step resilience into the IR.
     private IWorkflowBuilder<TState> StartWithInternal<TStep>(
         string? instanceName,
         Action<IStepConfiguration<TState>>? configure)
@@ -83,8 +85,6 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
 
         var step = StepDefinition.Create(typeof(TStep), customName: null, instanceName: instanceName);
 
-        // Route any configure lambda through the SAME WithConfiguration path Then(configure)
-        // uses, so the entry step carries its per-step resilience into the IR.
         if (configure is not null)
         {
             var configBuilder = new StepConfigurationBuilder<TState>();
@@ -115,6 +115,13 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
         return ThenInternal<TStep>(instanceName);
     }
 
+    // Handle pending branch rejoins
+    //
+    // Create transitions from each branch's last step to this step
+    //
+    // Update branch point with rejoin step
+    //
+    // Create transition from previous step to this step
     private IWorkflowBuilder<TState> ThenInternal<TStep>(string? instanceName)
         where TStep : class, IWorkflowStep<TState>
     {
@@ -126,19 +133,16 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
         var step = StepDefinition.Create(typeof(TStep), customName: null, instanceName: instanceName);
         _steps.Add(step);
 
-        // Handle pending branch rejoins
         if (_pendingBranchRejoins.Count > 0)
         {
             foreach (var (branchPointId, lastStepIds) in _pendingBranchRejoins)
             {
-                // Create transitions from each branch's last step to this step
                 foreach (var lastStepId in lastStepIds)
                 {
                     var rejoinTransition = TransitionDefinition.Create(lastStepId, step.StepId);
                     _transitions.Add(rejoinTransition);
                 }
 
-                // Update branch point with rejoin step
                 var branchPointIndex = _branchPoints.FindIndex(bp => bp.BranchPointId == branchPointId);
                 if (branchPointIndex >= 0)
                 {
@@ -151,7 +155,6 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
         }
         else
         {
-            // Create transition from previous step to this step
             var transition = TransitionDefinition.Create(_lastStep!.StepId, step.StepId);
             _transitions.Add(transition);
         }
@@ -160,6 +163,18 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
 
         return this;
     }
+
+    // Build the step configuration
+    //
+    // Create step with configuration
+    //
+    // Handle pending branch rejoins
+    //
+    // Create transitions from each branch's last step to this step
+    //
+    // Update branch point with rejoin step
+    //
+    // Create transition from previous step to this step
 
     /// <inheritdoc/>
     public IWorkflowBuilder<TState> Then<TStep>(Action<IStepConfiguration<TState>> configure)
@@ -172,28 +187,23 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
             throw new InvalidOperationException("StartWith must be called before Then.");
         }
 
-        // Build the step configuration
         var configBuilder = new StepConfigurationBuilder<TState>();
         configure(configBuilder);
 
-        // Create step with configuration
         var step = configBuilder.ApplyTo(StepDefinition.Create(typeof(TStep)));
 
         _steps.Add(step);
 
-        // Handle pending branch rejoins
         if (_pendingBranchRejoins.Count > 0)
         {
             foreach (var (branchPointId, lastStepIds) in _pendingBranchRejoins)
             {
-                // Create transitions from each branch's last step to this step
                 foreach (var lastStepId in lastStepIds)
                 {
                     var rejoinTransition = TransitionDefinition.Create(lastStepId, step.StepId);
                     _transitions.Add(rejoinTransition);
                 }
 
-                // Update branch point with rejoin step
                 var branchPointIndex = _branchPoints.FindIndex(bp => bp.BranchPointId == branchPointId);
                 if (branchPointIndex >= 0)
                 {
@@ -206,7 +216,6 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
         }
         else
         {
-            // Create transition from previous step to this step
             var transition = TransitionDefinition.Create(_lastStep!.StepId, step.StepId);
             _transitions.Add(transition);
         }
@@ -215,6 +224,16 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
 
         return this;
     }
+
+    // Create lambda step definition
+    //
+    // Handle pending branch rejoins
+    //
+    // Create transitions from each branch's last step to this step
+    //
+    // Update branch point with rejoin step
+    //
+    // Create transition from previous step to this step
 
     /// <inheritdoc/>
     public IWorkflowBuilder<TState> Then(string stepName, StepDelegate<TState> stepDelegate)
@@ -228,23 +247,19 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
             throw new InvalidOperationException("StartWith must be called before Then.");
         }
 
-        // Create lambda step definition
         var step = StepDefinition.CreateFromLambda(stepName, stepDelegate);
         _steps.Add(step);
 
-        // Handle pending branch rejoins
         if (_pendingBranchRejoins.Count > 0)
         {
             foreach (var (branchPointId, lastStepIds) in _pendingBranchRejoins)
             {
-                // Create transitions from each branch's last step to this step
                 foreach (var lastStepId in lastStepIds)
                 {
                     var rejoinTransition = TransitionDefinition.Create(lastStepId, step.StepId);
                     _transitions.Add(rejoinTransition);
                 }
 
-                // Update branch point with rejoin step
                 var branchPointIndex = _branchPoints.FindIndex(bp => bp.BranchPointId == branchPointId);
                 if (branchPointIndex >= 0)
                 {
@@ -257,7 +272,6 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
         }
         else
         {
-            // Create transition from previous step to this step
             var transition = TransitionDefinition.Create(_lastStep!.StepId, step.StepId);
             _transitions.Add(transition);
         }
@@ -283,6 +297,20 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
         return FinallyInternal<TStep>(configure);
     }
 
+    // Create and add terminal step
+    //
+    // Route any configure lambda through the SAME WithConfiguration path Then(configure)
+    // uses, so the terminal step carries its per-step resilience into the IR.
+    //
+    // Handle pending branch rejoins
+    //
+    // Create transitions from each branch's last step to terminal step
+    //
+    // Update branch point with rejoin step
+    //
+    // Create transition from last step to terminal step
+    //
+    // Build the workflow definition
     private WorkflowDefinition<TState> FinallyInternal<TStep>(Action<IStepConfiguration<TState>>? configure)
         where TStep : class, IWorkflowStep<TState>
     {
@@ -291,11 +319,8 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
             throw new InvalidOperationException("StartWith must be called before Finally.");
         }
 
-        // Create and add terminal step
         var terminalStep = StepDefinition.Create(typeof(TStep)).AsTerminal();
 
-        // Route any configure lambda through the SAME WithConfiguration path Then(configure)
-        // uses, so the terminal step carries its per-step resilience into the IR.
         if (configure is not null)
         {
             var configBuilder = new StepConfigurationBuilder<TState>();
@@ -305,19 +330,16 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
 
         _steps.Add(terminalStep);
 
-        // Handle pending branch rejoins
         if (_pendingBranchRejoins.Count > 0)
         {
             foreach (var (branchPointId, lastStepIds) in _pendingBranchRejoins)
             {
-                // Create transitions from each branch's last step to terminal step
                 foreach (var lastStepId in lastStepIds)
                 {
                     var rejoinTransition = TransitionDefinition.Create(lastStepId, terminalStep.StepId);
                     _transitions.Add(rejoinTransition);
                 }
 
-                // Update branch point with rejoin step
                 var branchPointIndex = _branchPoints.FindIndex(bp => bp.BranchPointId == branchPointId);
                 if (branchPointIndex >= 0)
                 {
@@ -330,12 +352,10 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
         }
         else
         {
-            // Create transition from last step to terminal step
             var transition = TransitionDefinition.Create(_lastStep!.StepId, terminalStep.StepId);
             _transitions.Add(transition);
         }
 
-        // Build the workflow definition
         var definition = WorkflowDefinition<TState>.Create(_name);
 
         foreach (var step in _steps)
@@ -354,6 +374,18 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
             .WithForkPoints(_forkPoints)
             .WithDiagnosticForks(_diagnosticForks);
     }
+
+    // Build the branch path using the BranchBuilder
+    //
+    // If the branch has an approval, add it to the workflow's approval points
+    //
+    // Add steps from this branch path to the workflow
+    //
+    // If not terminal, track the last step for rejoin
+    //
+    // Create the branch point
+    //
+    // Track pending rejoins - these will be connected when Then() or Finally() is called
 
     /// <inheritdoc/>
     public IWorkflowBuilder<TState> Branch<TDiscriminator>(
@@ -377,7 +409,6 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
 
         foreach (var branchCase in cases)
         {
-            // Build the branch path using the BranchBuilder
             var branchBuilder = new BranchBuilder<TState>();
             branchCase.PathBuilder(branchBuilder);
 
@@ -393,33 +424,28 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
 
             branchPaths.Add(branchPath);
 
-            // If the branch has an approval, add it to the workflow's approval points
             if (branchBuilder.Approval is not null)
             {
                 _approvalPoints.Add(branchBuilder.Approval);
             }
 
-            // Add steps from this branch path to the workflow
             foreach (var step in branchBuilder.Steps)
             {
                 _steps.Add(step);
             }
 
-            // If not terminal, track the last step for rejoin
             if (!branchBuilder.IsTerminal && branchBuilder.Steps.Count > 0)
             {
                 lastStepIdsForRejoin.Add(branchBuilder.Steps[^1].StepId);
             }
         }
 
-        // Create the branch point
         var branchPoint = BranchPointDefinition.Create(
             _lastStep!.StepId,
             branchPaths);
 
         _branchPoints.Add(branchPoint);
 
-        // Track pending rejoins - these will be connected when Then() or Finally() is called
         if (lastStepIdsForRejoin.Count > 0)
         {
             _pendingBranchRejoins.Add((branchPoint.BranchPointId, lastStepIdsForRejoin));
@@ -427,6 +453,26 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
 
         return this;
     }
+
+    // Register the condition in the static registry for runtime lookup by generated sagas
+    //
+    // Build the loop body first (with a placeholder loopId)
+    // Then create the LoopDefinition to get its generated LoopId
+    // Finally, update the steps with the correct LoopId
+    //
+    // Create the loop definition - this generates the real LoopId
+    //
+    // Update body steps to have the correct ParentLoopId from the LoopDefinition
+    //
+    // Update the loop definition with the corrected body steps
+    //
+    // Add any nested loop definitions from the LoopBuilder
+    //
+    // Add any fork points from the LoopBuilder
+    //
+    // Add loop body steps (with correct ParentLoopId) to the workflow
+    //
+    // The last step in the loop body becomes the last step for chaining
 
     /// <inheritdoc/>
     public IWorkflowBuilder<TState> RepeatUntil(
@@ -445,13 +491,9 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
             throw new InvalidOperationException("StartWith must be called before RepeatUntil.");
         }
 
-        // Register the condition in the static registry for runtime lookup by generated sagas
         var conditionId = $"{_name}-{loopName}";
         Services.WorkflowConditionRegistry.Register(conditionId, condition);
 
-        // Build the loop body first (with a placeholder loopId)
-        // Then create the LoopDefinition to get its generated LoopId
-        // Finally, update the steps with the correct LoopId
         var placeholderLoopId = Guid.NewGuid().ToString("N");
         var loopBuilder = new LoopBuilder<TState>(placeholderLoopId, loopName, parentLoopPrefix: null);
         body(loopBuilder);
@@ -461,42 +503,42 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
             throw new ArgumentException("Loop body must contain at least one step.", nameof(body));
         }
 
-        // Create the loop definition - this generates the real LoopId
         var loop = LoopDefinition.Create(loopName, _lastStep!.StepId, maxIterations, loopBuilder.Steps);
 
-        // Update body steps to have the correct ParentLoopId from the LoopDefinition
         var actualLoopId = loop.LoopId;
         var updatedBodySteps = loopBuilder.Steps
             .Select(step => step with { ParentLoopId = actualLoopId })
             .ToList();
 
-        // Update the loop definition with the corrected body steps
         var correctedLoop = loop with { BodySteps = updatedBodySteps };
         _loops.Add(correctedLoop);
 
-        // Add any nested loop definitions from the LoopBuilder
         foreach (var nestedLoop in loopBuilder.NestedLoops)
         {
             _loops.Add(nestedLoop);
         }
 
-        // Add any fork points from the LoopBuilder
         foreach (var forkPoint in loopBuilder.ForkPoints)
         {
             _forkPoints.Add(forkPoint);
         }
 
-        // Add loop body steps (with correct ParentLoopId) to the workflow
         foreach (var step in updatedBodySteps)
         {
             _steps.Add(step);
         }
 
-        // The last step in the loop body becomes the last step for chaining
         _lastStep = updatedBodySteps[^1];
 
         return this;
     }
+
+    // Build the failure handler path
+    //
+    // Create the failure handler definition
+    //
+    // Add failure handler steps to the main steps collection
+    // If the failure handler is terminal and has steps, mark the last step as terminal
 
     /// <inheritdoc/>
     public IWorkflowBuilder<TState> OnFailure(Action<IFailureBuilder<TState>> handler)
@@ -513,11 +555,9 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
             throw new InvalidOperationException("OnFailure has already been called for this workflow.");
         }
 
-        // Build the failure handler path
         var failureBuilder = new FailureBuilder<TState>();
         handler(failureBuilder);
 
-        // Create the failure handler definition
         var failureHandler = FailureHandlerDefinition.Create(
             FailureHandlerScope.Workflow,
             failureBuilder.Steps,
@@ -526,8 +566,6 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
         _failureHandlers.Add(failureHandler);
         _hasWorkflowOnFailure = true;
 
-        // Add failure handler steps to the main steps collection
-        // If the failure handler is terminal and has steps, mark the last step as terminal
         var stepsToAdd = failureBuilder.Steps.ToList();
         if (failureBuilder.IsTerminal && stepsToAdd.Count > 0)
         {
@@ -543,6 +581,12 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
         return this;
     }
 
+    // Build the approval definition
+    //
+    // Add steps from escalation handler if present
+    //
+    // Add steps from rejection handler if present
+
     /// <inheritdoc/>
     public IWorkflowBuilder<TState> AwaitApproval<TApprover>(
         Action<IApprovalBuilder<TState, TApprover>> configure)
@@ -555,14 +599,12 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
             throw new InvalidOperationException("StartWith must be called before AwaitApproval.");
         }
 
-        // Build the approval definition
         var approvalBuilder = new ApprovalBuilder<TState, TApprover>(_lastStep!.StepId);
         configure(approvalBuilder);
         var approvalDefinition = approvalBuilder.Build();
 
         _approvalPoints.Add(approvalDefinition);
 
-        // Add steps from escalation handler if present
         if (approvalDefinition.EscalationHandler is not null)
         {
             foreach (var step in approvalDefinition.EscalationHandler.Steps)
@@ -571,7 +613,6 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
             }
         }
 
-        // Add steps from rejection handler if present
         if (approvalDefinition.RejectionHandler is not null)
         {
             foreach (var step in approvalDefinition.RejectionHandler.Steps)
@@ -582,6 +623,16 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
 
         return this;
     }
+
+    // Build the fork path
+    //
+    // Add steps from this fork path to the workflow
+    //
+    // Add failure handler steps if present
+    //
+    // Create a pending fork point (JoinStepId will be set when Join is called)
+    //
+    // Will be set in CompleteForkJoin
 
     /// <inheritdoc/>
     public IForkJoinBuilder<TState> Fork(params Action<IForkPathBuilder<TState>>[] paths)
@@ -600,7 +651,6 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
 
         for (var i = 0; i < paths.Length; i++)
         {
-            // Build the fork path
             var pathBuilder = new ForkPathBuilder<TState>();
             paths[i](pathBuilder);
 
@@ -616,13 +666,11 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
 
             forkPaths.Add(forkPath);
 
-            // Add steps from this fork path to the workflow
             foreach (var step in pathBuilder.Steps)
             {
                 _steps.Add(step);
             }
 
-            // Add failure handler steps if present
             if (pathBuilder.FailureHandler is not null)
             {
                 foreach (var step in pathBuilder.FailureHandler.Steps)
@@ -632,13 +680,12 @@ internal sealed class WorkflowBuilder<TState> : IWorkflowBuilder<TState>
             }
         }
 
-        // Create a pending fork point (JoinStepId will be set when Join is called)
         var pendingForkPoint = new ForkPointDefinition
         {
             ForkPointId = Guid.NewGuid().ToString("N"),
             FromStepId = _lastStep!.StepId,
             Paths = forkPaths,
-            JoinStepId = string.Empty, // Will be set in CompleteForkJoin
+            JoinStepId = string.Empty,
         };
 
         return new ForkJoinBuilder<TState>(this, pendingForkPoint);

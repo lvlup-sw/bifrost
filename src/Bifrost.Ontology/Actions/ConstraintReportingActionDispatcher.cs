@@ -92,6 +92,11 @@ public sealed class ConstraintReportingActionDispatcher : IActionDispatcher
         return AppendViolationsIfAny(context, result);
     }
 
+    // The inner authorization layer has already proven every
+    // enforced hard predicate against authoritative facts.
+    // The legacy reporting query intentionally receives no
+    // dispatch facts, so its unknown result must not replace
+    // that stronger decision.
     private ActionResult AppendViolationsIfAny(ActionContext context, ActionResult result)
     {
         var descriptor = context.ActionDescriptor;
@@ -139,11 +144,6 @@ public sealed class ConstraintReportingActionDispatcher : IActionDispatcher
                     (context.Options?.EnforcePreconditions ?? true) &&
                     evaluation.TruthValue == PredicateTruthValue.Indeterminate)
                 {
-                    // The inner authorization layer has already proven every
-                    // enforced hard predicate against authoritative facts.
-                    // The legacy reporting query intentionally receives no
-                    // dispatch facts, so its unknown result must not replace
-                    // that stronger decision.
                     continue;
                 }
 

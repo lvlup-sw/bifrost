@@ -39,6 +39,16 @@ namespace Strategos.Ontology.Merge;
 /// </remarks>
 public static class MergeTwo
 {
+    // IdAccessor follows the ClrType lattice rule: hand wins, fallback
+    // to ingested. The merged descriptor must retain a reflection-free
+    // id path (INV-8); silently dropping the accessor here would force
+    // a later reflection fallback that DR-1 forbids.
+    //
+    // AssociationEndpoints follow the same hand-wins lattice as the other
+    // structural fields: hand wins, fall back to ingested when hand's is
+    // empty. Dropping it (the prior behavior) silently emptied a merged
+    // association descriptor's endpoints, severing the edge.
+
     /// <summary>
     /// Merges a hand-authored descriptor with an ingested descriptor
     /// per the DR-6 lateral lattice rule.
@@ -68,10 +78,6 @@ public static class MergeTwo
             SourceId = hand.SourceId,
             IngestedAt = hand.IngestedAt,
             KeyProperty = hand.KeyProperty,
-            // IdAccessor follows the ClrType lattice rule: hand wins, fallback
-            // to ingested. The merged descriptor must retain a reflection-free
-            // id path (INV-8); silently dropping the accessor here would force
-            // a later reflection fallback that DR-1 forbids.
             IdAccessor = hand.IdAccessor ?? ingested.IdAccessor,
             IdPredicateFactory = hand.IdPredicateFactory ?? ingested.IdPredicateFactory,
             Properties = MergeProperties(hand.Properties, ingested.Properties),
@@ -84,10 +90,6 @@ public static class MergeTwo
             ExternalLinkExtensionPoints = hand.ExternalLinkExtensionPoints,
             InterfacePropertyMappings = hand.InterfacePropertyMappings,
             Kind = hand.Kind,
-            // AssociationEndpoints follow the same hand-wins lattice as the other
-            // structural fields: hand wins, fall back to ingested when hand's is
-            // empty. Dropping it (the prior behavior) silently emptied a merged
-            // association descriptor's endpoints, severing the edge.
             AssociationEndpoints = hand.AssociationEndpoints.Count > 0
                 ? hand.AssociationEndpoints
                 : ingested.AssociationEndpoints,
@@ -95,6 +97,17 @@ public static class MergeTwo
             ParentTypeName = hand.ParentTypeName,
         };
     }
+
+    // Hand entries pass through untouched (preserving their original Source).
+    //
+    // Ingested-only entries are appended, restamped with Source = Ingested.
+    // Mark newly-appended names in `seen` so a duplicate name within
+    // `ingested` itself collapses to a single emission (rule: ingested
+    // duplicates are silently de-duped — they're mechanical noise, not
+    // intent — same as the hand-side de-dup behavior).
+    //
+    // AsReadOnly wraps the backing list so consumers cannot downcast
+    // to List<T> and mutate the merged collection.
 
     /// <summary>
     /// Per-name union of <see cref="PropertyDescriptor"/> collections.
@@ -112,7 +125,6 @@ public static class MergeTwo
         ArgumentNullException.ThrowIfNull(hand);
         ArgumentNullException.ThrowIfNull(ingested);
 
-        // Hand entries pass through untouched (preserving their original Source).
         var result = new List<PropertyDescriptor>(hand.Count + ingested.Count);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var p in hand)
@@ -121,11 +133,6 @@ public static class MergeTwo
             seen.Add(p.Name);
         }
 
-        // Ingested-only entries are appended, restamped with Source = Ingested.
-        // Mark newly-appended names in `seen` so a duplicate name within
-        // `ingested` itself collapses to a single emission (rule: ingested
-        // duplicates are silently de-duped — they're mechanical noise, not
-        // intent — same as the hand-side de-dup behavior).
         foreach (var p in ingested)
         {
             if (!seen.Add(p.Name))
@@ -136,10 +143,11 @@ public static class MergeTwo
             result.Add(p with { Source = DescriptorSource.Ingested });
         }
 
-        // AsReadOnly wraps the backing list so consumers cannot downcast
-        // to List<T> and mutate the merged collection.
         return result.AsReadOnly();
     }
+
+    // AsReadOnly wraps the backing list so consumers cannot downcast
+    // to List<T> and mutate the merged collection.
 
     /// <summary>
     /// Per-name union of <see cref="LinkDescriptor"/> collections.
@@ -174,8 +182,6 @@ public static class MergeTwo
             result.Add(l with { Source = DescriptorSource.Ingested });
         }
 
-        // AsReadOnly wraps the backing list so consumers cannot downcast
-        // to List<T> and mutate the merged collection.
         return result.AsReadOnly();
     }
 }

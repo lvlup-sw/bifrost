@@ -70,12 +70,12 @@ public class OntologyGraphVersionTests
         await Assert.That(LowercaseHex64.IsMatch(graph.Version)).IsTrue();
     }
 
+    // Wire-format note: the "sha256:" prefix is added at the MCP _meta-emission
+    // boundary (Track B's ResponseMeta factory), NOT on the property itself.
+    // OntologyGraph.Version is bare hex.
     [Test]
     public async Task Version_OnEmptyGraph_DoesNotIncludeSha256Prefix()
     {
-        // Wire-format note: the "sha256:" prefix is added at the MCP _meta-emission
-        // boundary (Track B's ResponseMeta factory), NOT on the property itself.
-        // OntologyGraph.Version is bare hex.
         var graph = new OntologyGraphBuilder().Build();
 
         await Assert.That(graph.Version.StartsWith("sha256:")).IsFalse();
@@ -251,11 +251,11 @@ public class OntologyGraphVersionTests
     // declarations, interface mappings) — design §4.1.
     // ------------------------------------------------------------------
 
+    // Renaming the key property is a primary-key / dispatch-routing change
+    // that must bust schema caches, even though property shape is unchanged.
     [Test]
     public async Task Version_RenamingKeyProperty_ChangesHash()
     {
-        // Renaming the key property is a primary-key / dispatch-routing change
-        // that must bust schema caches, even though property shape is unchanged.
         var tA = new ObjectTypeDescriptor("T", typeof(object), "d")
         {
             KeyProperty = new PropertyDescriptor("Id", typeof(string)),
@@ -273,11 +273,11 @@ public class OntologyGraphVersionTests
         await Assert.That(graphA.Version).IsNotEqualTo(graphB.Version);
     }
 
+    // ObjectKind (Entity vs Process) is a semantic shape designation that
+    // changes how consumers reason about the type.
     [Test]
     public async Task Version_ChangingObjectKind_ChangesHash()
     {
-        // ObjectKind (Entity vs Process) is a semantic shape designation that
-        // changes how consumers reason about the type.
         var tA = new ObjectTypeDescriptor("T", typeof(object), "d") { Kind = ObjectKind.Entity };
         var tB = new ObjectTypeDescriptor("T", typeof(object), "d") { Kind = ObjectKind.Process };
 
@@ -287,11 +287,11 @@ public class OntologyGraphVersionTests
         await Assert.That(graphA.Version).IsNotEqualTo(graphB.Version);
     }
 
+    // Rebinding an action's workflow reference changes dispatch routing
+    // even though the action's surface (Name/Accepts/Returns) is identical.
     [Test]
     public async Task Version_RebindingActionWorkflow_ChangesHash()
     {
-        // Rebinding an action's workflow reference changes dispatch routing
-        // even though the action's surface (Name/Accepts/Returns) is identical.
         var tA = ObjectType("T", "d", actions:
         [
             new ActionDescriptor(new ActionSubject("d", "T"), "DoIt", "desc")
@@ -315,14 +315,14 @@ public class OntologyGraphVersionTests
         await Assert.That(graphA.Version).IsNotEqualTo(graphB.Version);
     }
 
+    // Provenance: independently executed this exact fixture against base revision
+    // 45c86a63a9437abd920240b4dc95b235c0f72d37 with the legacy
+    // BoundWorkflowName = "WorkflowA" initializer. Its public Graph.Version was
+    // 17f5...4a00, so this is a before/after compatibility oracle rather than a
+    // constant captured from the new typed serializer.
     [Test]
     public async Task Version_WorkflowBindingReference_PreservesSerializedHash()
     {
-        // Provenance: independently executed this exact fixture against base revision
-        // 45c86a63a9437abd920240b4dc95b235c0f72d37 with the legacy
-        // BoundWorkflowName = "WorkflowA" initializer. Its public Graph.Version was
-        // 17f5...4a00, so this is a before/after compatibility oracle rather than a
-        // constant captured from the new typed serializer.
         var objectType = ObjectType("T", "d", actions:
         [
             new ActionDescriptor(new ActionSubject("d", "T"), "DoIt", "desc")
@@ -337,10 +337,10 @@ public class OntologyGraphVersionTests
             .IsEqualTo("17f5da54ed8eeb9aa31e2796c6f5dce69d07cbf36d6c289564f8a5f641fc4a00");
     }
 
+    // Rebinding BoundToolName / BoundToolMethod is also dispatch routing.
     [Test]
     public async Task Version_RebindingActionTool_ChangesHash()
     {
-        // Rebinding BoundToolName / BoundToolMethod is also dispatch routing.
         var tA = ObjectType("T", "d", actions:
         [
             new ActionDescriptor(new ActionSubject("d", "T"), "DoIt", "desc")
@@ -366,11 +366,11 @@ public class OntologyGraphVersionTests
         await Assert.That(graphA.Version).IsNotEqualTo(graphB.Version);
     }
 
+    // Interface actions are part of the schema agents reason about; adding
+    // one must bust caches that exist for structural invalidation.
     [Test]
     public async Task Version_AddingInterfaceAction_ChangesHash()
     {
-        // Interface actions are part of the schema agents reason about; adding
-        // one must bust caches that exist for structural invalidation.
         var ifaceA = new InterfaceDescriptor("ISearchable", typeof(IDisposable));
         var ifaceB = new InterfaceDescriptor("ISearchable", typeof(IDisposable))
         {
@@ -386,11 +386,11 @@ public class OntologyGraphVersionTests
         await Assert.That(graphA.Version).IsNotEqualTo(graphB.Version);
     }
 
+    // InterfaceActionDescriptor.AcceptsTypeName is part of the action's
+    // structural shape — changing it changes the contract.
     [Test]
     public async Task Version_ChangingInterfaceActionAcceptsType_ChangesHash()
     {
-        // InterfaceActionDescriptor.AcceptsTypeName is part of the action's
-        // structural shape — changing it changes the contract.
         var ifaceA = new InterfaceDescriptor("ISearchable", typeof(IDisposable))
         {
             Actions =
@@ -412,12 +412,12 @@ public class OntologyGraphVersionTests
         await Assert.That(graphA.Version).IsNotEqualTo(graphB.Version);
     }
 
+    // InterfacePropertyMappings are user-authored Via() bindings — rebinding
+    // an interface property to a different local property is a dispatch
+    // change, even though the type's local properties are unchanged.
     [Test]
     public async Task Version_ChangingInterfacePropertyMapping_ChangesHash()
     {
-        // InterfacePropertyMappings are user-authored Via() bindings — rebinding
-        // an interface property to a different local property is a dispatch
-        // change, even though the type's local properties are unchanged.
         var iface = new InterfaceDescriptor("ISearchable", typeof(IDisposable));
         var tA = new ObjectTypeDescriptor("T", typeof(object), "d")
         {
@@ -442,12 +442,12 @@ public class OntologyGraphVersionTests
         await Assert.That(graphA.Version).IsNotEqualTo(graphB.Version);
     }
 
+    // InterfaceActionMappings record which concrete action implements each
+    // interface action. Source-of-truth user input; rebinding changes
+    // dispatch.
     [Test]
     public async Task Version_ChangingInterfaceActionMapping_ChangesHash()
     {
-        // InterfaceActionMappings record which concrete action implements each
-        // interface action. Source-of-truth user input; rebinding changes
-        // dispatch.
         var iface = new InterfaceDescriptor("ISearchable", typeof(IDisposable));
         var tA = new ObjectTypeDescriptor("T", typeof(object), "d")
         {
@@ -757,11 +757,11 @@ public class OntologyGraphVersionTests
         await Assert.That(graphA.Version).IsEqualTo(graphB.Version);
     }
 
+    // InterfaceActionDescriptor.Description is free-form documentation,
+    // matching the broader exclusion of Description fields from the hash.
     [Test]
     public async Task Version_ChangingInterfaceActionDescription_DoesNotChangeHash()
     {
-        // InterfaceActionDescriptor.Description is free-form documentation,
-        // matching the broader exclusion of Description fields from the hash.
         var ifaceA = new InterfaceDescriptor("ISearchable", typeof(IDisposable))
         {
             Actions =
@@ -783,12 +783,12 @@ public class OntologyGraphVersionTests
         await Assert.That(graphA.Version).IsEqualTo(graphB.Version);
     }
 
+    // Graphs with identical structural shape but different Warnings lists.
+    // Warnings are advisory diagnostic output; they must not influence the
+    // structural cache key.
     [Test]
     public async Task Version_DifferingWarnings_DoesNotChangeHash()
     {
-        // Graphs with identical structural shape but different Warnings lists.
-        // Warnings are advisory diagnostic output; they must not influence the
-        // structural cache key.
         var graphA = Graph(domains: [Domain("d")], warnings: []);
         var graphB = Graph(domains: [Domain("d")], warnings: ["orphan interface"]);
 
@@ -845,13 +845,23 @@ public class OntologyGraphVersionTests
         await Assert.That(graphA.Version).IsEqualTo(graphB.Version);
     }
 
+    // Two domains, each with two object types. Two cross-domain links share
+    // the same SourceDomain (forcing the tie-breaker on TargetDomain /
+    // TargetObjectType / Cardinality to be exercised). Two workflow chains
+    // share the same WorkflowName (forcing the tie-breaker on
+    // ConsumedType.ClrType.FullName / ProducedType.ClrType.FullName).
+    //
+    // Two CDLs sharing SourceDomain = "domA" and SourceObjectType = alphaA.
+    // Their primary key (SourceDomain, SourceObjectType.Name, Name) DIFFERS
+    // by Name, but we deliberately also vary TargetDomain/TargetObjectType
+    // so the tie-breaker chain is the only thing that fully orders them
+    // when consumers register the same logical link with permutations.
+    //
+    // Two workflow chains sharing WorkflowName = "Pipeline". Without the
+    // tie-breaker on ConsumedType / ProducedType, swapping their order
+    // would not be canonicalized.
     private static OntologyGraph BuildPermutationFixture(bool shuffled)
     {
-        // Two domains, each with two object types. Two cross-domain links share
-        // the same SourceDomain (forcing the tie-breaker on TargetDomain /
-        // TargetObjectType / Cardinality to be exercised). Two workflow chains
-        // share the same WorkflowName (forcing the tie-breaker on
-        // ConsumedType.ClrType.FullName / ProducedType.ClrType.FullName).
         var alphaA = new ObjectTypeDescriptor("Alpha", typeof(int), "domA");
         var betaA = new ObjectTypeDescriptor("Beta", typeof(long), "domA");
         var gammaB = new ObjectTypeDescriptor("Gamma", typeof(string), "domB");
@@ -866,19 +876,11 @@ public class OntologyGraphVersionTests
             ObjectTypes = shuffled ? [deltaB, gammaB] : [gammaB, deltaB],
         };
 
-        // Two CDLs sharing SourceDomain = "domA" and SourceObjectType = alphaA.
-        // Their primary key (SourceDomain, SourceObjectType.Name, Name) DIFFERS
-        // by Name, but we deliberately also vary TargetDomain/TargetObjectType
-        // so the tie-breaker chain is the only thing that fully orders them
-        // when consumers register the same logical link with permutations.
         var xdl1 = new ResolvedCrossDomainLink(
             "linkOne", "domA", alphaA, "domB", gammaB, LinkCardinality.OneToOne);
         var xdl2 = new ResolvedCrossDomainLink(
             "linkTwo", "domA", alphaA, "domB", deltaB, LinkCardinality.OneToMany);
 
-        // Two workflow chains sharing WorkflowName = "Pipeline". Without the
-        // tie-breaker on ConsumedType / ProducedType, swapping their order
-        // would not be canonicalized.
         var wf1 = new WorkflowChain("Pipeline", alphaA, gammaB);
         var wf2 = new WorkflowChain("Pipeline", betaA, deltaB);
 
@@ -909,12 +911,12 @@ public class OntologyGraphVersionTests
             .Throws<ArgumentNullException>();
     }
 
+    // Two domains, one ObjectType with a property + an action + a link,
+    // one cross-domain link, one workflow chain. Small enough that the
+    // pinned constant is easy to recompute by hand if needed; large
+    // enough to exercise every section of the hasher.
     private static OntologyGraph BuildReferenceFixture()
     {
-        // Two domains, one ObjectType with a property + an action + a link,
-        // one cross-domain link, one workflow chain. Small enough that the
-        // pinned constant is easy to recompute by hand if needed; large
-        // enough to exercise every section of the hasher.
         var orderType = new ObjectTypeDescriptor("Order", typeof(int), "trading")
         {
             Properties =

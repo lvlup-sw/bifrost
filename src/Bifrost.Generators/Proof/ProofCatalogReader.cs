@@ -67,6 +67,15 @@ internal sealed class ProofCatalogReadResult
 /// <summary>Reads a ProofCatalogV1 document emitted by a referenced assembly.</summary>
 internal static class ProofCatalogReader
 {
+    // An authority the catalog's own lattice does not define is an incomplete
+    // lattice. Downstream it would silently widen every authority comparison
+    // that names it, so it is refused where it is read.
+    //
+    // The wire carries the coordinate AND the name it came from. They are
+    // resolved from the same lattice at export, so a disagreement here is
+    // not a stale catalog — it is a catalog whose action and lattice were
+    // edited apart, and the coordinate is the half a consumer would use.
+
     /// <summary>Reads and validates a catalog.</summary>
     /// <param name="json">The catalog JSON carried by the referenced assembly.</param>
     /// <returns>The catalog, or the reason it was refused.</returns>
@@ -167,9 +176,6 @@ internal static class ProofCatalogReader
                     $"the catalog declares action '{identity}' more than once");
             }
 
-            // An authority the catalog's own lattice does not define is an incomplete
-            // lattice. Downstream it would silently widen every authority comparison
-            // that names it, so it is refused where it is read.
             if (action.Value.RequiredAuthority is { } required)
             {
                 if (!declaredAuthorities.TryGetValue(required, out var declaredCoordinate))
@@ -179,10 +185,6 @@ internal static class ProofCatalogReader
                         + "authority lattices do not define");
                 }
 
-                // The wire carries the coordinate AND the name it came from. They are
-                // resolved from the same lattice at export, so a disagreement here is
-                // not a stale catalog — it is a catalog whose action and lattice were
-                // edited apart, and the coordinate is the half a consumer would use.
                 var carried = action.Value.AuthorityCoordinates
                     .OrderBy(pair => pair.Key, StringComparer.Ordinal)
                     .ToImmutableArray();
@@ -227,6 +229,8 @@ internal static class ProofCatalogReader
         return index < 0 ? json : json.Remove(index, member.Length);
     }
 
+    // Dropping a level would silently shift the rank of every level
+    // after it, and rank is what TryJoinAtMost compares.
     private static Result<ImmutableArray<OntologyAuthorityLattice>> ReadLattices(JsonValue value)
     {
         if (value.Kind != JsonKind.Array)
@@ -262,8 +266,6 @@ internal static class ProofCatalogReader
                     var ordered = ImmutableArray.CreateBuilder<string>(levels.Items.Count);
                     foreach (var level in levels.Items)
                     {
-                        // Dropping a level would silently shift the rank of every level
-                        // after it, and rank is what TryJoinAtMost compares.
                         if (level.AsStringOrNull() is not { } levelName)
                         {
                             return Result<ImmutableArray<OntologyAuthorityLattice>>.Fail(
@@ -325,6 +327,11 @@ internal static class ProofCatalogReader
         return Result<ImmutableArray<OntologyAuthorityLattice>>.Ok(lattices.ToImmutable());
     }
 
+    // The frame is what the guarantee is projected through. A dropped entry
+    // proves the action against a narrower frame than it declared.
+    //
+    // Leaving this null does not weaken the proof a little; it removes the
+    // authority obligation and the lattice cross-check that reads it.
     private static Result<ProofCatalogAction> ReadAction(JsonValue value)
     {
         if (value.Kind != JsonKind.Object
@@ -356,8 +363,6 @@ internal static class ProofCatalogReader
             var resources = ImmutableArray.CreateBuilder<string>(touches.Items.Count);
             foreach (var resource in touches.Items)
             {
-                // The frame is what the guarantee is projected through. A dropped entry
-                // proves the action against a narrower frame than it declared.
                 if (!TryGetString(resource, "name", out var resourceName))
                 {
                     return Result<ProofCatalogAction>.Fail(
@@ -378,8 +383,6 @@ internal static class ProofCatalogReader
                 && sources.Kind == JsonKind.Array
                 && sources.Items.Count > 0)
             {
-                // Leaving this null does not weaken the proof a little; it removes the
-                // authority obligation and the lattice cross-check that reads it.
                 if (sources.Items[0].AsStringOrNull() is not { } declaredAuthority)
                 {
                     return Result<ProofCatalogAction>.Fail(
@@ -492,6 +495,13 @@ internal static class ProofCatalogReader
                 .ToImmutableArray()));
     }
 
+    // The read set is what the frame check intersects to select this
+    // atom. Dropping one hides the atom from the check.
+    //
+    // These arms are part of the wire vocabulary but have no counterpart in
+    // the compilation-local proof kernel, which reasons over property
+    // resources. Reading one as opaque would quietly weaken every proof
+    // that touched it, so it is refused instead.
     private static Result<LogicFormula> ReadPredicate(
         JsonValue value,
         ActionIdentity identity,
@@ -569,8 +579,6 @@ internal static class ProofCatalogReader
                     var readNames = ImmutableArray.CreateBuilder<string>(readSet.Items.Count);
                     foreach (var resource in readSet.Items)
                     {
-                        // The read set is what the frame check intersects to select this
-                        // atom. Dropping one hides the atom from the check.
                         if (!TryGetString(resource, "name", out var readName))
                         {
                             return Result<LogicFormula>.Fail(
@@ -592,10 +600,6 @@ internal static class ProofCatalogReader
 
             case "link-exists":
             case "relation-holds":
-                // These arms are part of the wire vocabulary but have no counterpart in
-                // the compilation-local proof kernel, which reasons over property
-                // resources. Reading one as opaque would quietly weaken every proof
-                // that touched it, so it is refused instead.
                 return Result<LogicFormula>.Fail(
                     $"action '{identity}' declares a '{kind}' predicate, which this compiler's "
                     + "proof kernel does not reason over");

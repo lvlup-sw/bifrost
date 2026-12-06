@@ -18,13 +18,18 @@ namespace AgenticCoder.Tests.Steps;
 [Property("Category", "Unit")]
 public class RunTestsTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that RunTests executes tests and updates state.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_RunsTestsAndUpdatesState()
     {
-        // Arrange
         var runner = Substitute.For<ITestRunner>();
         runner.RunTestsAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(new TestResults(true, []));
@@ -39,13 +44,17 @@ public class RunTestsTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RunTests), "Testing");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.LatestTestResults).IsNotNull();
         await Assert.That(result.UpdatedState.LatestTestResults!.Passed).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RunTests captures failures.
@@ -53,7 +62,6 @@ public class RunTestsTests
     [Test]
     public async Task ExecuteAsync_WithFailures_CapturesFailures()
     {
-        // Arrange
         var runner = Substitute.For<ITestRunner>();
         runner.RunTestsAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(new TestResults(false, ["Test1 failed", "Test2 failed"]));
@@ -68,13 +76,17 @@ public class RunTestsTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RunTests), "Testing");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.LatestTestResults!.Passed).IsFalse();
         await Assert.That(result.UpdatedState.LatestTestResults.Failures).HasCount().EqualTo(2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RunTests uses latest attempt code.
@@ -82,7 +94,6 @@ public class RunTestsTests
     [Test]
     public async Task ExecuteAsync_UsesLatestAttemptCode()
     {
-        // Arrange
         var runner = Substitute.For<ITestRunner>();
         runner.RunTestsAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(new TestResults(true, []));
@@ -98,10 +109,8 @@ public class RunTestsTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RunTests), "Testing");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await runner.Received(1).RunTestsAsync("latest code", "Test task", Arg.Any<CancellationToken>());
     }
 }

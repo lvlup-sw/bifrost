@@ -43,45 +43,53 @@ public class RationaleCorpusParityTests
     // Dimension A — POLYGLOT (SymbolKey-only + MONOMORPHIC), both providers.
     // =======================================================================
 
+    // The corpus is CLR-free AND monomorphic: every descriptor names itself
+    // only by SymbolKey (ClrType == null), and every link resolves to exactly
+    // ONE target descriptor (no interface fan-out). This is the precondition
+    // that distinguishes Dimension A from Dimension B and the reason the two
+    // dimensions are SPLIT (a SymbolKey-only interface fan-out is inexpressible).
+    //
+    // Each corpus link resolves monomorphically — a single graph-resolved
+    // target descriptor, never a polymorphic interface fan-out.
+    //
+    // The corpus traversals, keyed for cross-backend comparison.
+    //
+    // OBSERVABLE-RESULT parity (in-memory oracle): the SAME corpus relate rows,
+    // replayed through the in-memory evaluator, produce a deterministic set per
+    // traversal. This is the cross-provider reference the Npgsql live variant
+    // reproduces; here it pins the oracle is non-trivial (the corpus relates a
+    // decision to its superseding edges + far node, etc.).
+    //
+    // SQL-SHAPE parity (DB-free): the Npgsql provider's graph-driven resolvers
+    // must route each monomorphic corpus traversal to the SAME junction the
+    // SymbolKey reverse index names — proving the CLR-free path produces the
+    // observable shape the in-memory oracle implies, without a live DB.
+    //
+    // INV-2: raw Npgsql — no event-store machinery leaks into the SQL.
+    //
+    // A monomorphic hop is a SINGLE join chain, never a polymorphic UNION.
     [Test]
     public async Task RationaleCorpus_SymbolKeyOnlyMonomorphic_IdenticalAcrossProviders()
     {
         var fixture = RationaleOntologyFixture.Build();
         var graph = fixture.Graph;
 
-        // The corpus is CLR-free AND monomorphic: every descriptor names itself
-        // only by SymbolKey (ClrType == null), and every link resolves to exactly
-        // ONE target descriptor (no interface fan-out). This is the precondition
-        // that distinguishes Dimension A from Dimension B and the reason the two
-        // dimensions are SPLIT (a SymbolKey-only interface fan-out is inexpressible).
         foreach (var descriptor in graph.ObjectTypes)
         {
             await Assert.That(descriptor.ClrType).IsNull();
             await Assert.That(descriptor.SymbolKey).IsNotNull();
         }
 
-        // Each corpus link resolves monomorphically — a single graph-resolved
-        // target descriptor, never a polymorphic interface fan-out.
         await AssertMonomorphic(graph, RationaleOntologyFixture.Decision, RationaleOntologyFixture.LinkSupersedesEdge);
         await AssertMonomorphic(graph, RationaleOntologyFixture.Decision, RationaleOntologyFixture.LinkSupersededDecision);
         await AssertMonomorphic(graph, RationaleOntologyFixture.Constraint, RationaleOntologyFixture.LinkMotivatesEdge);
         await AssertMonomorphic(graph, RationaleOntologyFixture.Decision, RationaleOntologyFixture.LinkConflictsWithEdge);
 
-        // The corpus traversals, keyed for cross-backend comparison.
         var traversals = BuildTraversals(fixture);
 
-        // OBSERVABLE-RESULT parity (in-memory oracle): the SAME corpus relate rows,
-        // replayed through the in-memory evaluator, produce a deterministic set per
-        // traversal. This is the cross-provider reference the Npgsql live variant
-        // reproduces; here it pins the oracle is non-trivial (the corpus relates a
-        // decision to its superseding edges + far node, etc.).
         var oracle = Project(new InMemoryRationaleEvaluator(fixture), traversals);
         await Assert.That(oracle.Values.Any(rows => rows.Count > 0)).IsTrue();
 
-        // SQL-SHAPE parity (DB-free): the Npgsql provider's graph-driven resolvers
-        // must route each monomorphic corpus traversal to the SAME junction the
-        // SymbolKey reverse index names — proving the CLR-free path produces the
-        // observable shape the in-memory oracle implies, without a live DB.
         foreach (var (key, traversal) in traversals)
         {
             var hop = PgVectorObjectSetProvider.ResolveTraversalHop(
@@ -93,14 +101,18 @@ public class RationaleCorpusParityTests
             await Assert.That(sql).Contains($"\"public\".\"{hop.JunctionTable}\" j ON j.source_id = s.id");
             await Assert.That(sql).Contains($"\"public\".\"{hop.TargetTable}\" t ON t.id = j.target_id");
             await Assert.That(sql).Contains("s.data->>'Id' = @srcId");
-            // INV-2: raw Npgsql — no event-store machinery leaks into the SQL.
             await Assert.That(sql).DoesNotContain("Marten");
             await Assert.That(sql).DoesNotContain("Wolverine");
-            // A monomorphic hop is a SINGLE join chain, never a polymorphic UNION.
             await Assert.That(sql).DoesNotContain("UNION ALL");
         }
     }
 
+    // In-memory ORACLE replay.
+    //
+    // Npgsql replay of the SAME corpus + relate rows, read back through the
+    // SAME traversals.
+    //
+    // Identical observable results across providers.
     [Test]
     [SkipIfNoPostgres]
     public async Task RationaleCorpus_SymbolKeyOnlyMonomorphic_LiveExecutionIdenticalAcrossProviders()
@@ -111,18 +123,14 @@ public class RationaleCorpusParityTests
         var fixture = RationaleOntologyFixture.Build();
         var traversals = BuildTraversals(fixture);
 
-        // In-memory ORACLE replay.
         var oracle = Project(new InMemoryRationaleEvaluator(fixture), traversals);
 
-        // Npgsql replay of the SAME corpus + relate rows, read back through the
-        // SAME traversals.
         await using var harness = await NpgsqlRationaleHarness.CreateAsync(connectionString!, fixture.Graph);
         await harness.SeedAsync(fixture.InstancesByDescriptor);
         await harness.ReplayRelationsAsync(fixture.Relations);
 
         var actual = Project(harness.Evaluator, traversals);
 
-        // Identical observable results across providers.
         foreach (var (key, expected) in oracle)
         {
             await Assert.That(actual[key]).IsEquivalentTo(expected);
@@ -133,14 +141,29 @@ public class RationaleCorpusParityTests
     // Dimension B — POLYMORPHIC (CLR interface-typed link), both providers.
     // =======================================================================
 
+    // --- IN-MEMORY observable result: a single Account.Holdings traversal
+    //     serves the HETEROGENEOUS set (the Stock row and the Bond row), each
+    //     resolved from its own descriptor partition (per-row resolution). ---
+    //
+    // --- NPGSQL observable result (SQL-shape, DB-free): the SAME polymorphic
+    //     link fans the RELATE out to per-descriptor junction tables and the
+    //     TRAVERSE UNION-reads them — the schema-level counterpart of the
+    //     in-memory per-row set, so both backends observe {Stock s1, Bond b1}. ---
+    //
+    // Relate fan-out: each target routes to its OWN per-descriptor table.
+    //
+    // Traverse fan-out: a single anchored hop resolves ONE physical hop per
+    // resolved descriptor, each reading its own per-descriptor table, and the
+    // hops UNION-read so one traversal observes BOTH partitions.
+    //
+    // PARITY: the in-memory per-row resolution and the Npgsql fan-out resolve
+    // the SAME two descriptor partitions for the single polymorphic link — the
+    // observable target descriptor set is identical across providers.
     [Test]
     public async Task RationaleCorpus_ClrInterfacePolymorphic_FanOutIdenticalAcrossProviders()
     {
         var graph = BuildPolymorphicGraph();
 
-        // --- IN-MEMORY observable result: a single Account.Holdings traversal
-        //     serves the HETEROGENEOUS set (the Stock row and the Bond row), each
-        //     resolved from its own descriptor partition (per-row resolution). ---
         RelationResolver relations = (sd, si, ln) =>
             sd == Account && si == "acc1" && ln == PolyLink
                 ?
@@ -169,12 +192,6 @@ public class RationaleCorpusParityTests
         await Assert.That(inMemoryStock?.Id).IsEqualTo("s1");
         await Assert.That(inMemoryBond?.Id).IsEqualTo("b1");
 
-        // --- NPGSQL observable result (SQL-shape, DB-free): the SAME polymorphic
-        //     link fans the RELATE out to per-descriptor junction tables and the
-        //     TRAVERSE UNION-reads them — the schema-level counterpart of the
-        //     in-memory per-row set, so both backends observe {Stock s1, Bond b1}. ---
-
-        // Relate fan-out: each target routes to its OWN per-descriptor table.
         var toStock = SqlGenerator.JunctionTableNameFor(
             PgVectorObjectSetProvider.ResolveRelateJunction(graph, Account, PolyLink, Stock));
         var toBond = SqlGenerator.JunctionTableNameFor(
@@ -183,9 +200,6 @@ public class RationaleCorpusParityTests
         await Assert.That(toBond).IsEqualTo("account_holdings_bond");
         await Assert.That(toStock).IsNotEqualTo(toBond);
 
-        // Traverse fan-out: a single anchored hop resolves ONE physical hop per
-        // resolved descriptor, each reading its own per-descriptor table, and the
-        // hops UNION-read so one traversal observes BOTH partitions.
         var hops = PgVectorObjectSetProvider.ResolveTraversalHops(
             graph, Account, PolyLink, targetDescriptorOverride: null);
         await Assert.That(hops.Count).IsEqualTo(2);
@@ -201,9 +215,6 @@ public class RationaleCorpusParityTests
         await Assert.That(unionSql).Contains("\"public\".\"stock\" t");
         await Assert.That(unionSql).Contains("\"public\".\"bond\" t");
 
-        // PARITY: the in-memory per-row resolution and the Npgsql fan-out resolve
-        // the SAME two descriptor partitions for the single polymorphic link — the
-        // observable target descriptor set is identical across providers.
         var inMemoryPartitions = new[]
         {
             inMemoryStock is null ? null : Stock,

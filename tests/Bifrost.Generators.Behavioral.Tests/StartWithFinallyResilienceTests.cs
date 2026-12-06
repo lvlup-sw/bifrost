@@ -49,6 +49,17 @@ public sealed class StartWithFinallyResilienceTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase: it only gets past the flaky ENTRY step
+    // (and on to the terminal finish step + MarkCompleted) if the retry policy
+    // lowered from StartWith(s => s.WithRetry(2)) carried it through two transient
+    // failures.
+    //
+    // The flaky ENTRY step ran exactly three times: the initial attempt plus the two
+    // retries lowered from .StartWith<StartFlakyStep>(s => s.WithRetry(2)). This is
+    // the StartWith retry proof.
+    //
+    // The deterministic terminal finish step ran exactly once.
+
     /// <summary>
     /// Proves that <c>.WithRetry(2)</c> declared on the ENTRY step via the new
     /// <c>StartWith</c> configure overload is honored at runtime: the flaky entry step
@@ -73,20 +84,24 @@ public sealed class StartWithFinallyResilienceTests
             workflowId,
             startCommand);
 
-        // The saga reached its terminal phase: it only gets past the flaky ENTRY step
-        // (and on to the terminal finish step + MarkCompleted) if the retry policy
-        // lowered from StartWith(s => s.WithRetry(2)) carried it through two transient
-        // failures.
         await Assert.That(completed).IsTrue();
 
-        // The flaky ENTRY step ran exactly three times: the initial attempt plus the two
-        // retries lowered from .StartWith<StartFlakyStep>(s => s.WithRetry(2)). This is
-        // the StartWith retry proof.
         await Assert.That(this.host.Invocations.CountFor(nameof(StartFlakyStep))).IsEqualTo(3);
 
-        // The deterministic terminal finish step ran exactly once.
         await Assert.That(this.host.Invocations.CountFor(nameof(StartFinishStep))).IsEqualTo(1);
     }
+
+    // The saga reached a terminal phase: its document was removed by MarkCompleted on
+    // the timeout/failure route driven by the deadline race lowered from
+    // .Finally<FinallySlowTimedStep>(s => s.WithTimeout(50 ms)).
+    //
+    // The kickoff and the slow TERMINAL step both ran (the slow step runs to
+    // completion — this is a deadline race, not hard cancellation).
+    //
+    // ROUTE-SPECIFIC: the 50 ms timeout preempted the ~3 s step — the step found its
+    // saga already gone (Failed terminal) when it finished. A normal completion would
+    // leave the marker absent and fail here, so this cannot false-pass on the wrong
+    // terminal path.
 
     /// <summary>
     /// Proves that <c>.WithTimeout(50 ms)</c> declared on the TERMINAL step via the new
@@ -115,20 +130,11 @@ public sealed class StartWithFinallyResilienceTests
             workflowId,
             startCommand);
 
-        // The saga reached a terminal phase: its document was removed by MarkCompleted on
-        // the timeout/failure route driven by the deadline race lowered from
-        // .Finally<FinallySlowTimedStep>(s => s.WithTimeout(50 ms)).
         await Assert.That(reachedTerminal).IsTrue();
 
-        // The kickoff and the slow TERMINAL step both ran (the slow step runs to
-        // completion — this is a deadline race, not hard cancellation).
         await Assert.That(this.host.Invocations.CountFor(nameof(FinallyKickoffStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(FinallySlowTimedStep))).IsEqualTo(1);
 
-        // ROUTE-SPECIFIC: the 50 ms timeout preempted the ~3 s step — the step found its
-        // saga already gone (Failed terminal) when it finished. A normal completion would
-        // leave the marker absent and fail here, so this cannot false-pass on the wrong
-        // terminal path.
         await Assert.That(this.host.Invocations.CountFor(FinallySlowTimedStep.TimeoutPreemptedMarker))
             .IsEqualTo(1);
     }

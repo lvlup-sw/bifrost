@@ -25,22 +25,29 @@ public class WorkflowBuilderTests
     // A. StartWith Tests (Iteration 7)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StartWith returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task StartWith_WithStepType_ReturnsBuilder()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow");
 
-        // Act
         var result = builder.StartWith<ValidateStep>();
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IWorkflowBuilder<TestWorkflowState>>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that StartWith called twice throws InvalidOperationException.
@@ -48,10 +55,8 @@ public class WorkflowBuilderTests
     [Test]
     public async Task StartWith_CalledTwice_ThrowsInvalidOperationException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow");
 
-        // Act & Assert
         await Assert.That(() => builder
             .StartWith<ValidateStep>()
             .StartWith<ProcessStep>())
@@ -62,23 +67,30 @@ public class WorkflowBuilderTests
     // B. Then Tests (Iteration 8)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Then after StartWith returns the builder for chaining.
     /// </summary>
     [Test]
     public async Task Then_AfterStartWith_ReturnsBuilder()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>();
 
-        // Act
         var result = builder.Then<ProcessStep>();
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IWorkflowBuilder<TestWorkflowState>>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Then before StartWith throws InvalidOperationException.
@@ -86,13 +98,17 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Then_BeforeStartWith_ThrowsInvalidOperationException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow");
 
-        // Act & Assert
         await Assert.That(() => builder.Then<ProcessStep>())
             .Throws<InvalidOperationException>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that multiple Then calls can be chained.
@@ -100,16 +116,13 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Then_MultipleCalls_CanBeChained()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>();
 
-        // Act
         var result = builder
             .Then<ProcessStep>()
             .Then<NotifyStep>();
 
-        // Assert
         await Assert.That(result).IsNotNull();
     }
 
@@ -117,22 +130,30 @@ public class WorkflowBuilderTests
     // C. Finally Tests (Iteration 9)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Finally returns a WorkflowDefinition.
     /// </summary>
     [Test]
     public async Task Finally_ReturnsWorkflowDefinition()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow).IsNotNull();
         await Assert.That(workflow).IsTypeOf<WorkflowDefinition<TestWorkflowState>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Finally sets the workflow name correctly.
@@ -140,18 +161,19 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Finally_SetsWorkflowName()
     {
-        // Arrange
         const string workflowName = "my-test-workflow";
 
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create(workflowName)
             .StartWith<ValidateStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.Name).IsEqualTo(workflowName);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Finally sets the terminal step.
@@ -159,16 +181,18 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Finally_SetsTerminalStep()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.TerminalStep).IsNotNull();
         await Assert.That(workflow.TerminalStep!.StepType).IsEqualTo(typeof(CompleteStep));
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Finally marks the terminal step as terminal.
@@ -176,15 +200,17 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Finally_MarksStepAsTerminal()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.TerminalStep!.IsTerminal).IsTrue();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Finally sets the entry step.
@@ -192,16 +218,18 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Finally_SetsEntryStep()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.EntryStep).IsNotNull();
         await Assert.That(workflow.EntryStep!.StepType).IsEqualTo(typeof(ValidateStep));
     }
+
+    // Act
+    //
+    // Assert - 3 steps: Validate, Process, Complete
 
     /// <summary>
     /// Verifies that Finally includes all steps in the definition.
@@ -209,16 +237,18 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Finally_IncludesAllSteps()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>()
             .Finally<CompleteStep>();
 
-        // Assert - 3 steps: Validate, Process, Complete
         await Assert.That(workflow.Steps).HasCount().EqualTo(3);
     }
+
+    // Act
+    //
+    // Assert - 2 transitions: Validate->Process, Process->Complete
 
     /// <summary>
     /// Verifies that Finally includes all transitions.
@@ -226,16 +256,18 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Finally_IncludesAllTransitions()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>()
             .Finally<CompleteStep>();
 
-        // Assert - 2 transitions: Validate->Process, Process->Complete
         await Assert.That(workflow.Transitions).HasCount().EqualTo(2);
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Finally without StartWith throws InvalidOperationException.
@@ -243,10 +275,8 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Finally_WithoutStartWith_ThrowsInvalidOperationException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow");
 
-        // Act & Assert
         await Assert.That(() => builder.Finally<CompleteStep>())
             .Throws<InvalidOperationException>();
     }
@@ -255,17 +285,21 @@ public class WorkflowBuilderTests
     // D. Branch Tests (Iteration 10)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Branch returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task Branch_WithCases_ReturnsBuilder()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>();
 
-        // Act
         var result = builder.Branch(
             state => state.ProcessingMode,
             BranchCase<TestWorkflowState, ProcessingMode>.When(
@@ -274,10 +308,13 @@ public class WorkflowBuilderTests
             BranchCase<TestWorkflowState, ProcessingMode>.Otherwise(
                 path => path.Then<ManualProcessStep>()));
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IWorkflowBuilder<TestWorkflowState>>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Branch before StartWith throws InvalidOperationException.
@@ -285,10 +322,8 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Branch_BeforeStartWith_ThrowsInvalidOperationException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow");
 
-        // Act & Assert
         await Assert.That(() => builder.Branch(
             state => state.ProcessingMode,
             BranchCase<TestWorkflowState, ProcessingMode>.When(
@@ -297,17 +332,19 @@ public class WorkflowBuilderTests
             .Throws<InvalidOperationException>();
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Branch with null discriminator throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Branch_WithNullDiscriminator_ThrowsArgumentNullException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>();
 
-        // Act & Assert
         await Assert.That(() => builder.Branch<ProcessingMode>(
             null!,
             BranchCase<TestWorkflowState, ProcessingMode>.When(
@@ -316,21 +353,27 @@ public class WorkflowBuilderTests
             .Throws<ArgumentNullException>();
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Branch with empty cases throws ArgumentException.
     /// </summary>
     [Test]
     public async Task Branch_WithNoCases_ThrowsArgumentException()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>();
 
-        // Act & Assert
         await Assert.That(() => builder.Branch<ProcessingMode>(
             state => state.ProcessingMode))
             .Throws<ArgumentException>();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that workflow with branch includes branch point in definition.
@@ -338,7 +381,6 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Branch_CreatesBranchPointInDefinition()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -351,9 +393,12 @@ public class WorkflowBuilderTests
                     path => path.Then<ManualProcessStep>()))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.BranchPoints).HasCount().EqualTo(1);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that branch point has correct number of paths.
@@ -361,7 +406,6 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Branch_CreatesCorrectNumberOfPaths()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -374,9 +418,12 @@ public class WorkflowBuilderTests
                     path => path.Then<ManualProcessStep>()))
             .Finally<CompleteStep>();
 
-        // Assert
         await Assert.That(workflow.BranchPoints[0].Paths).HasCount().EqualTo(2);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that branch paths include their steps.
@@ -384,7 +431,6 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Branch_PathsIncludeSteps()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -395,11 +441,14 @@ public class WorkflowBuilderTests
                     path => path.Then<AutoProcessStep>()))
             .Finally<CompleteStep>();
 
-        // Assert
         var branchPath = workflow.BranchPoints[0].Paths[0];
         await Assert.That(branchPath.Steps).HasCount().EqualTo(1);
         await Assert.That(branchPath.Steps[0].StepType).IsEqualTo(typeof(AutoProcessStep));
     }
+
+    // Act
+    //
+    // Assert - 4 steps: Validate, AutoProcess, ManualProcess, Complete
 
     /// <summary>
     /// Verifies that workflow includes all steps from branches.
@@ -407,7 +456,6 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Branch_AllStepsIncludedInWorkflow()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -420,9 +468,13 @@ public class WorkflowBuilderTests
                     path => path.Then<ManualProcessStep>()))
             .Finally<CompleteStep>();
 
-        // Assert - 4 steps: Validate, AutoProcess, ManualProcess, Complete
         await Assert.That(workflow.Steps).HasCount().EqualTo(4);
     }
+
+    // Act
+    //
+    // Assert - Branch should rejoin at NotifyStep
+    // Steps: Validate, AutoProcess, Notify, Complete
 
     /// <summary>
     /// Verifies that Branch followed by Then continues after rejoin.
@@ -430,7 +482,6 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Branch_FollowedByThen_ContinuesAfterRejoin()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -442,10 +493,12 @@ public class WorkflowBuilderTests
             .Then<NotifyStep>()
             .Finally<CompleteStep>();
 
-        // Assert - Branch should rejoin at NotifyStep
-        // Steps: Validate, AutoProcess, Notify, Complete
         await Assert.That(workflow.Steps).HasCount().EqualTo(4);
     }
+
+    // Act
+    //
+    // Assert - RejoinStepId should point to NotifyStep
 
     /// <summary>
     /// Verifies that branch point tracks rejoin step.
@@ -453,7 +506,6 @@ public class WorkflowBuilderTests
     [Test]
     public async Task Branch_TracksRejoinStep()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -465,7 +517,6 @@ public class WorkflowBuilderTests
             .Then<NotifyStep>()
             .Finally<CompleteStep>();
 
-        // Assert - RejoinStepId should point to NotifyStep
         await Assert.That(workflow.BranchPoints[0].RejoinStepId).IsNotNull();
     }
 }

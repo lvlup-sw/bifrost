@@ -24,12 +24,12 @@ namespace Strategos.Ontology.Generators.Tests.Analyzers;
 /// </remarks>
 public class AONT211AmbiguousTraversalTests
 {
+    // INV-5: the id is stable and documented in the diagnostic vocabulary;
+    // this pins id/severity so a later edit can't silently renumber it and
+    // can't disturb the sibling AONT209/AONT210 allocations.
     [Test]
     public async Task Diagnostic_AONT211_IsRegistered()
     {
-        // INV-5: the id is stable and documented in the diagnostic vocabulary;
-        // this pins id/severity so a later edit can't silently renumber it and
-        // can't disturb the sibling AONT209/AONT210 allocations.
         await Assert.That(OntologyDiagnosticIds.AmbiguousTraversalWithoutDescriptor)
             .IsEqualTo("AONT211");
 
@@ -42,13 +42,13 @@ public class AONT211AmbiguousTraversalTests
         await Assert.That(analyzer.SupportedDiagnostics.Any(d => d.Id == "AONT211")).IsTrue();
     }
 
+    // Linked is registered under TWO distinct descriptor names ("orders_a"
+    // and "orders_b") in the same compilation — ambiguously multi-registered.
+    // A single-arg TraverseLink<Linked>("Orders") cannot resolve which
+    // registration the hop lands on, so AONT211 must fire.
     [Test]
     public async Task Analyze_TraverseLinkToMultiRegisteredTargetWithoutOverride_FiresAONT211()
     {
-        // Linked is registered under TWO distinct descriptor names ("orders_a"
-        // and "orders_b") in the same compilation — ambiguously multi-registered.
-        // A single-arg TraverseLink<Linked>("Orders") cannot resolve which
-        // registration the hop lands on, so AONT211 must fire.
         var source = @"
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;
@@ -82,12 +82,12 @@ public class Query
         await Assert.That(diagnostics.Length).IsEqualTo(1);
     }
 
+    // Same ambiguous multi-registration as above, but the call supplies the
+    // two-arg override TraverseLink<Linked>("Orders", "orders_a"). The
+    // override disambiguates the hop, so AONT211 must stay silent.
     [Test]
     public async Task Analyze_TraverseLinkWithDescriptorNameOverride_DoesNotFireAONT211()
     {
-        // Same ambiguous multi-registration as above, but the call supplies the
-        // two-arg override TraverseLink<Linked>("Orders", "orders_a"). The
-        // override disambiguates the hop, so AONT211 must stay silent.
         var source = @"
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;
@@ -121,12 +121,12 @@ public class Query
         await Assert.That(diagnostics.Length).IsEqualTo(0);
     }
 
+    // Linked is registered exactly ONCE — the target is unambiguous, so a
+    // single-arg TraverseLink<Linked>("Orders") needs no override and
+    // AONT211 must stay silent.
     [Test]
     public async Task Analyze_TraverseLinkToSingleRegisteredTarget_DoesNotFireAONT211()
     {
-        // Linked is registered exactly ONCE — the target is unambiguous, so a
-        // single-arg TraverseLink<Linked>("Orders") needs no override and
-        // AONT211 must stay silent.
         var source = @"
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;
@@ -159,16 +159,16 @@ public class Query
         await Assert.That(diagnostics.Length).IsEqualTo(0);
     }
 
+    // INV-8 / #128 regression: two DIFFERENT CLR types share the SIMPLE name
+    // "Linked" across namespaces Ns1 and Ns2. Each is registered EXACTLY ONCE
+    // (Ns1.Linked → "orders_a", Ns2.Linked → "orders_b"), so neither is
+    // multi-registered. A short-name key would merge them into one
+    // ambiguously-multi-registered bucket and FALSELY fire AONT211 on
+    // TraverseLink<Ns1.Linked>("Orders"); keying by the fully-qualified type
+    // keeps them distinct, so the diagnostic must stay silent.
     [Test]
     public async Task Analyze_SameShortNameInDifferentNamespaces_DoesNotFireAONT211()
     {
-        // INV-8 / #128 regression: two DIFFERENT CLR types share the SIMPLE name
-        // "Linked" across namespaces Ns1 and Ns2. Each is registered EXACTLY ONCE
-        // (Ns1.Linked → "orders_a", Ns2.Linked → "orders_b"), so neither is
-        // multi-registered. A short-name key would merge them into one
-        // ambiguously-multi-registered bucket and FALSELY fire AONT211 on
-        // TraverseLink<Ns1.Linked>("Orders"); keying by the fully-qualified type
-        // keeps them distinct, so the diagnostic must stay silent.
         var source = @"
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;

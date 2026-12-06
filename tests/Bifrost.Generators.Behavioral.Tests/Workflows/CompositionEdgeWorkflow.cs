@@ -99,6 +99,15 @@ public sealed class RaceSlowStep(WorkflowInvocationLog log, CompositionRaceProbe
     private readonly WorkflowInvocationLog log = log;
     private readonly CompositionRaceProbe probe = probe;
 
+    // Each attempt outlasts the 50ms deadline. Do NOT honour the cancellation
+    // token: the saga-level deadline race does not hard-cancel the in-flight
+    // handler — what matters is that the scheduled timeout message reaches the
+    // saga first while the step is still mid-retry.
+    //
+    // Throw so Wolverine retries (per .WithRetry(3)). This keeps the step
+    // re-firing AFTER the 50ms timeout has already terminated the saga, so a
+    // late completion / retry must not be able to resurrect or re-fail it.
+
     /// <inheritdoc />
     public async Task<StepResult<CompositionState>> ExecuteAsync(
         CompositionState state,
@@ -108,15 +117,8 @@ public sealed class RaceSlowStep(WorkflowInvocationLog log, CompositionRaceProbe
         this.log.Record(nameof(RaceSlowStep));
         this.probe.RecordAttemptStart();
 
-        // Each attempt outlasts the 50ms deadline. Do NOT honour the cancellation
-        // token: the saga-level deadline race does not hard-cancel the in-flight
-        // handler — what matters is that the scheduled timeout message reaches the
-        // saga first while the step is still mid-retry.
         await Task.Delay(TimeSpan.FromMilliseconds(100), CancellationToken.None);
 
-        // Throw so Wolverine retries (per .WithRetry(3)). This keeps the step
-        // re-firing AFTER the 50ms timeout has already terminated the saga, so a
-        // late completion / retry must not be able to resurrect or re-fail it.
         throw new CompositionTransientException(
             "RaceSlowStep always throws so retries keep firing past the already-fired timeout deadline.");
     }
@@ -259,6 +261,17 @@ public sealed class ImmutableRetriedStep(WorkflowInvocationLog log, CompositionI
     private readonly WorkflowInvocationLog log = log;
     private readonly CompositionImmutableProbe probe = probe;
 
+    // Record the input this attempt received BEFORE deciding to throw, so the
+    // probe captures the input on every attempt (including the failing ones).
+    //
+    // Derive the attempt number from the PER-RUN probe keyed by this run's
+    // WorkflowId, NOT the session-shared invocation log. The log persists
+    // across runs/tests on the session-scoped host, so a prior run that
+    // recorded this step name would start `attempt` at 3+ here — the step
+    // would then succeed immediately and stop proving retry/INV-7. Keying by
+    // WorkflowId (the probe is Reset() each test) starts every run at 1, so
+    // the threshold is order-independent.
+
     /// <inheritdoc />
     public Task<StepResult<CompositionState>> ExecuteAsync(
         CompositionState state,
@@ -267,17 +280,8 @@ public sealed class ImmutableRetriedStep(WorkflowInvocationLog log, CompositionI
     {
         this.log.Record(nameof(ImmutableRetriedStep));
 
-        // Record the input this attempt received BEFORE deciding to throw, so the
-        // probe captures the input on every attempt (including the failing ones).
         this.probe.RecordInput(state);
 
-        // Derive the attempt number from the PER-RUN probe keyed by this run's
-        // WorkflowId, NOT the session-shared invocation log. The log persists
-        // across runs/tests on the session-scoped host, so a prior run that
-        // recorded this step name would start `attempt` at 3+ here — the step
-        // would then succeed immediately and stop proving retry/INV-7. Keying by
-        // WorkflowId (the probe is Reset() each test) starts every run at 1, so
-        // the threshold is order-independent.
         var attempt = this.probe.NextAttempt(state.WorkflowId);
         if (attempt < 3)
         {

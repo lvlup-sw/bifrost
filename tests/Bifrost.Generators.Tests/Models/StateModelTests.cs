@@ -18,15 +18,18 @@ public class StateModelTests
     // A. StatePropertyKind Tests
     // =============================================================================
 
+    // Assert
+
     /// <summary>
     /// Verifies that StatePropertyKind has Standard value.
     /// </summary>
     [Test]
     public async Task StatePropertyKind_HasStandardValue()
     {
-        // Assert
         await Assert.That(Enum.IsDefined(typeof(StatePropertyKind), StatePropertyKind.Standard)).IsTrue();
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that StatePropertyKind has Append value.
@@ -34,9 +37,10 @@ public class StateModelTests
     [Test]
     public async Task StatePropertyKind_HasAppendValue()
     {
-        // Assert
         await Assert.That(Enum.IsDefined(typeof(StatePropertyKind), StatePropertyKind.Append)).IsTrue();
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that StatePropertyKind has Merge value.
@@ -44,7 +48,6 @@ public class StateModelTests
     [Test]
     public async Task StatePropertyKind_HasMergeValue()
     {
-        // Assert
         await Assert.That(Enum.IsDefined(typeof(StatePropertyKind), StatePropertyKind.Merge)).IsTrue();
     }
 
@@ -52,20 +55,26 @@ public class StateModelTests
     // B. StatePropertyModel Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StatePropertyModel can be created with valid parameters.
     /// </summary>
     [Test]
     public async Task StatePropertyModel_Constructor_WithValidParameters_CreatesModel()
     {
-        // Arrange & Act
         var model = new StatePropertyModel("Items", "IReadOnlyList<string>", StatePropertyKind.Append);
 
-        // Assert
         await Assert.That(model.Name).IsEqualTo("Items");
         await Assert.That(model.TypeName).IsEqualTo("IReadOnlyList<string>");
         await Assert.That(model.Kind).IsEqualTo(StatePropertyKind.Append);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that StatePropertyModel is a record with value equality.
@@ -73,11 +82,9 @@ public class StateModelTests
     [Test]
     public async Task StatePropertyModel_IsValueEqual()
     {
-        // Arrange
         var model1 = new StatePropertyModel("Items", "IReadOnlyList<string>", StatePropertyKind.Append);
         var model2 = new StatePropertyModel("Items", "IReadOnlyList<string>", StatePropertyKind.Append);
 
-        // Assert
         await Assert.That(model1).IsEqualTo(model2);
     }
 
@@ -85,26 +92,33 @@ public class StateModelTests
     // C. StateModel Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StateModel can be created with valid parameters.
     /// </summary>
     [Test]
     public async Task StateModel_Constructor_WithValidParameters_CreatesModel()
     {
-        // Arrange
         var properties = new List<StatePropertyModel>
         {
             new("Status", "string", StatePropertyKind.Standard),
         };
 
-        // Act
         var model = new StateModel("OrderState", "TestNamespace", properties);
 
-        // Assert
         await Assert.That(model.TypeName).IsEqualTo("OrderState");
         await Assert.That(model.Namespace).IsEqualTo("TestNamespace");
         await Assert.That(model.Properties).HasCount().EqualTo(1);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ReducerClassName returns TypeName with Reducer suffix.
@@ -112,12 +126,16 @@ public class StateModelTests
     [Test]
     public async Task StateModel_ReducerClassName_ReturnsTypeNameWithReducerSuffix()
     {
-        // Arrange
         var model = new StateModel("OrderState", "TestNamespace", []);
 
-        // Assert
         await Assert.That(model.ReducerClassName).IsEqualTo("OrderStateReducer");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Properties returns the provided property list.
@@ -125,7 +143,6 @@ public class StateModelTests
     [Test]
     public async Task StateModel_Properties_ReturnsProvidedPropertyList()
     {
-        // Arrange
         var properties = new List<StatePropertyModel>
         {
             new("Status", "string", StatePropertyKind.Standard),
@@ -133,15 +150,17 @@ public class StateModelTests
             new("Metadata", "IReadOnlyDictionary<string, string>", StatePropertyKind.Merge),
         };
 
-        // Act
         var model = new StateModel("OrderState", "TestNamespace", properties);
 
-        // Assert
         await Assert.That(model.Properties).HasCount().EqualTo(3);
         await Assert.That(model.Properties[0].Name).IsEqualTo("Status");
         await Assert.That(model.Properties[1].Kind).IsEqualTo(StatePropertyKind.Append);
         await Assert.That(model.Properties[2].Kind).IsEqualTo(StatePropertyKind.Merge);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that StateModel with empty properties list is valid.
@@ -149,13 +168,15 @@ public class StateModelTests
     [Test]
     public async Task StateModel_WithEmptyProperties_IsValid()
     {
-        // Arrange & Act
         var model = new StateModel("EmptyState", "TestNamespace", []);
 
-        // Assert
         await Assert.That(model.Properties).IsEmpty();
         await Assert.That(model.ReducerClassName).IsEqualTo("EmptyStateReducer");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that StateModel is a record with value equality.
@@ -163,12 +184,10 @@ public class StateModelTests
     [Test]
     public async Task StateModel_IsValueEqual()
     {
-        // Arrange
         var props = new List<StatePropertyModel>();
         var model1 = new StateModel("OrderState", "TestNamespace", props);
         var model2 = new StateModel("OrderState", "TestNamespace", props);
 
-        // Assert
         await Assert.That(model1).IsEqualTo(model2);
     }
 }

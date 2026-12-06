@@ -31,13 +31,14 @@ public sealed class LoopDetectorSemanticAllocationTests
         /// </summary>
         public bool WasCalledWithEnumerable => _wasCalledWithEnumerable;
 
+        // Enumerate to ensure the IEnumerable is valid
+
         /// <inheritdoc/>
         public Task<double> CalculateMaxSimilarityAsync(
             IEnumerable<string?> outputs,
             CancellationToken cancellationToken = default)
         {
             _wasCalledWithEnumerable = true;
-            // Enumerate to ensure the IEnumerable is valid
             _ = outputs.ToList();
             return Task.FromResult(_similarity);
         }
@@ -65,6 +66,9 @@ public sealed class LoopDetectorSemanticAllocationTests
         return new LoopDetector(logger, opts, similarity);
     }
 
+    // Use sentinel value "default" to indicate default output should be generated
+    // Empty string "" or null means explicit null output
+
     /// <summary>
     /// Creates a progress entry with the specified properties.
     /// </summary>
@@ -77,8 +81,6 @@ public sealed class LoopDetectorSemanticAllocationTests
         bool progressMade = true,
         string? output = "default")
     {
-        // Use sentinel value "default" to indicate default output should be generated
-        // Empty string "" or null means explicit null output
         var actualOutput = output == "default" ? $"Output for {action}" : output;
 
         return new ProgressEntry
@@ -124,13 +126,18 @@ public sealed class LoopDetectorSemanticAllocationTests
         return ledger.WithEntries(entries);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that semantic similarity detection works correctly with IEnumerable parameter.
     /// </summary>
     [Test]
     public async Task DetectAsync_WithSemanticSimilarity_ProducesCorrectScore()
     {
-        // Arrange
         var calculator = new EnumerableAcceptingCalculator(0.9);
         var detector = CreateLoopDetector(similarityCalculator: calculator);
 
@@ -144,14 +151,18 @@ public sealed class LoopDetectorSemanticAllocationTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.SemanticRepetition);
         await Assert.That(calculator.WasCalledWithEnumerable).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the IEnumerable parameter contains the correct output values.
@@ -159,7 +170,6 @@ public sealed class LoopDetectorSemanticAllocationTests
     [Test]
     public async Task DetectAsync_SemanticCalculation_PassesCorrectOutputs()
     {
-        // Arrange
         var capturedOutputs = new List<string?>();
         var calculator = Substitute.For<ISemanticSimilarityCalculator>();
         calculator.CalculateMaxSimilarityAsync(
@@ -179,10 +189,8 @@ public sealed class LoopDetectorSemanticAllocationTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(capturedOutputs).HasCount(5);
         await Assert.That(capturedOutputs).Contains("Output A");
         await Assert.That(capturedOutputs).Contains("Output B");
@@ -191,13 +199,20 @@ public sealed class LoopDetectorSemanticAllocationTests
         await Assert.That(capturedOutputs).Contains("Output E");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Verify null values are preserved
+
     /// <summary>
     /// Verifies that null outputs are correctly passed through the IEnumerable.
     /// </summary>
     [Test]
     public async Task DetectAsync_WithNullOutputs_HandlesCorrectly()
     {
-        // Arrange
         var capturedOutputs = new List<string?>();
         var calculator = Substitute.For<ISemanticSimilarityCalculator>();
         calculator.CalculateMaxSimilarityAsync(
@@ -217,12 +232,9 @@ public sealed class LoopDetectorSemanticAllocationTests
         };
         var ledger = CreateLedgerWithEntries(entries);
 
-        // Act
         await detector.DetectAsync(ledger);
 
-        // Assert
         await Assert.That(capturedOutputs).HasCount(5);
-        // Verify null values are preserved
         var nullCount = capturedOutputs.Count(o => o is null);
         await Assert.That(nullCount).IsEqualTo(3);
     }

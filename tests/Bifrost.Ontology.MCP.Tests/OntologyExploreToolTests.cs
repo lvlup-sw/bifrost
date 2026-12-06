@@ -14,13 +14,14 @@ public class OntologyExploreToolTests
         _tool = new OntologyExploreTool(_graph);
     }
 
+    // Act
+    //
+    // Assert
     [Test]
     public async Task OntologyExplore_Domains_ReturnsAllDomains()
     {
-        // Act
         var result = _tool.Explore(scope: "domains");
 
-        // Assert
         await Assert.That(result.Scope).IsEqualTo("domains");
         await Assert.That(result.Items).HasCount().EqualTo(1);
 
@@ -29,13 +30,14 @@ public class OntologyExploreToolTests
         await Assert.That(domain["domainName"]?.ToString()).IsEqualTo("trading");
     }
 
+    // Act
+    //
+    // Assert
     [Test]
     public async Task OntologyExplore_ObjectTypes_ReturnsTypesInDomain()
     {
-        // Act
         var result = _tool.Explore(scope: "objectTypes", domain: "trading");
 
-        // Assert
         await Assert.That(result.Scope).IsEqualTo("objectTypes");
         await Assert.That(result.Items.Count).IsGreaterThanOrEqualTo(2);
 
@@ -44,48 +46,53 @@ public class OntologyExploreToolTests
         await Assert.That(typeNames).Contains("TestOrder");
     }
 
+    // Act
+    //
+    // Assert
     [Test]
     public async Task OntologyExplore_Actions_ReturnsActionsOnObjectType()
     {
-        // Act
         var result = _tool.Explore(scope: "actions", domain: "trading", objectType: "TestPosition");
 
-        // Assert
         await Assert.That(result.Scope).IsEqualTo("actions");
         await Assert.That(result.Items).HasCount().EqualTo(1);
         await Assert.That(result.Items[0]["name"]?.ToString()).IsEqualTo("execute_trade");
         await Assert.That(result.Items[0]["description"]?.ToString()).IsEqualTo("Execute a trade on the position");
     }
 
+    // Act
+    //
+    // Assert
     [Test]
     public async Task OntologyExplore_Links_ReturnsLinksFromObjectType()
     {
-        // Act
         var result = _tool.Explore(scope: "links", domain: "trading", objectType: "TestPosition");
 
-        // Assert
         await Assert.That(result.Scope).IsEqualTo("links");
         await Assert.That(result.Items).HasCount().EqualTo(1);
         await Assert.That(result.Items[0]["name"]?.ToString()).IsEqualTo("Orders");
         await Assert.That(result.Items[0]["targetTypeName"]?.ToString()).IsEqualTo("TestOrder");
     }
 
+    // Act
+    //
+    // Assert
     [Test]
     public async Task OntologyExplore_Events_ReturnsEventsOnObjectType()
     {
-        // Act
         var result = _tool.Explore(scope: "events", domain: "trading", objectType: "TestPosition");
 
-        // Assert
         await Assert.That(result.Scope).IsEqualTo("events");
         await Assert.That(result.Items).HasCount().EqualTo(1);
         await Assert.That(result.Items[0]["description"]?.ToString()).IsEqualTo("Trade was executed");
     }
 
+    // Act
+    //
+    // Assert — traversal from TestPosition should find TestOrder
     [Test]
     public async Task OntologyExplore_TraverseFrom_ReturnsGraphTraversal()
     {
-        // Act
         var result = _tool.Explore(
             scope: "links",
             domain: "trading",
@@ -93,24 +100,25 @@ public class OntologyExploreToolTests
             traverseFrom: "TestPosition",
             maxDepth: 2);
 
-        // Assert — traversal from TestPosition should find TestOrder
         await Assert.That(result.Items.Count).IsGreaterThanOrEqualTo(1);
 
         var traversedTypeNames = result.Items.Select(i => i["objectType"]?.ToString()).ToList();
         await Assert.That(traversedTypeNames).Contains("TestOrder");
     }
 
+    // Arrange — use vector graph which has TestDocument with an Embedding vector property
+    //
+    // Act
+    //
+    // Assert — should return only types with vector properties
     [Test]
     public async Task Explore_VectorProperties_ReturnsVectorAnnotatedTypes()
     {
-        // Arrange — use vector graph which has TestDocument with an Embedding vector property
         var vectorGraph = TestOntologyGraphFactory.CreateVectorGraph();
         var vectorTool = new OntologyExploreTool(vectorGraph);
 
-        // Act
         var result = vectorTool.Explore(scope: "vectorProperties");
 
-        // Assert — should return only types with vector properties
         await Assert.That(result.Scope).IsEqualTo("vectorProperties");
         await Assert.That(result.Items).HasCount().EqualTo(1);
         await Assert.That(result.Items[0]["name"]?.ToString()).IsEqualTo("TestDocument");
@@ -123,23 +131,26 @@ public class OntologyExploreToolTests
         await Assert.That(vectorProps[0]["dimensions"]).IsEqualTo(1536);
     }
 
+    // Act
+    //
+    // Assert
     [Test]
     public async Task OntologyExplore_Links_IncludesDescription()
     {
-        // Act
         var result = _tool.Explore(scope: "links", domain: "trading", objectType: "TestPosition");
 
-        // Assert
         await Assert.That(result.Items).HasCount().EqualTo(1);
         await Assert.That(result.Items[0].ContainsKey("description")).IsTrue();
         await Assert.That(result.Items[0]["description"]?.ToString())
             .IsEqualTo("Orders placed against this position");
     }
 
+    // Act
+    //
+    // Assert — traversal from TestPosition should find TestOrder via "Orders" link
     [Test]
     public async Task OntologyExplore_Traversal_IncludesDescription()
     {
-        // Act
         var result = _tool.Explore(
             scope: "links",
             domain: "trading",
@@ -147,7 +158,6 @@ public class OntologyExploreToolTests
             traverseFrom: "TestPosition",
             maxDepth: 1);
 
-        // Assert — traversal from TestPosition should find TestOrder via "Orders" link
         await Assert.That(result.Items.Count).IsGreaterThanOrEqualTo(1);
         var orderResult = result.Items.First(i => i["objectType"]?.ToString() == "TestOrder");
         await Assert.That(orderResult.ContainsKey("description")).IsTrue();
@@ -155,23 +165,31 @@ public class OntologyExploreToolTests
             .IsEqualTo("Orders placed against this position");
     }
 
+    // Arrange — use vector graph which has TestDocument (vector) and TestImage (no vector)
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Explore_ObjectTypes_IncludesIsSemanticSearchable()
     {
-        // Arrange — use vector graph which has TestDocument (vector) and TestImage (no vector)
         var vectorGraph = TestOntologyGraphFactory.CreateVectorGraph();
         var vectorTool = new OntologyExploreTool(vectorGraph);
 
-        // Act
         var result = vectorTool.Explore(scope: "objectTypes");
 
-        // Assert
         var docType = result.Items.First(i => i["name"]?.ToString() == "TestDocument");
         var imgType = result.Items.First(i => i["name"]?.ToString() == "TestImage");
 
         await Assert.That(docType["isSemanticSearchable"]).IsEqualTo(true);
         await Assert.That(imgType["isSemanticSearchable"]).IsEqualTo(false);
     }
+
+    // Act — exercise a representative scope plus the descriptor-discovery path.
+    //
+    // Assert — the _meta / ResponseMeta envelope survives the edge-property removal.
+    //
+    // Assert — the explore descriptor still advertises a JSON-Schema OutputSchema.
 
     /// <summary>
     /// Regression guard (DR-5, INV-3). The DR-5 edge-property removal (t6) stripped the
@@ -185,17 +203,14 @@ public class OntologyExploreToolTests
     [Test]
     public async Task ExploreTool_AfterEdgePropertyRemoval_RetainsMetaEnvelopeAndOutputSchema()
     {
-        // Act — exercise a representative scope plus the descriptor-discovery path.
         var result = _tool.Explore(scope: "domains");
         var descriptor = new OntologyToolDiscovery(_graph)
             .Discover()
             .First(t => t.Name == "ontology_explore");
 
-        // Assert — the _meta / ResponseMeta envelope survives the edge-property removal.
         await Assert.That(result.Meta).IsNotNull();
         await Assert.That(result.Meta.OntologyVersion).IsNotNull();
 
-        // Assert — the explore descriptor still advertises a JSON-Schema OutputSchema.
         await Assert.That(descriptor.OutputSchema.HasValue).IsTrue();
         await Assert.That(descriptor.OutputSchema!.Value.GetRawText()).IsNotEmpty();
     }

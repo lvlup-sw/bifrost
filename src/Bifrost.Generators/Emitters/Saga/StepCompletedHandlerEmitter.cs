@@ -34,6 +34,23 @@ namespace Strategos.Generators.Emitters.Saga;
 /// </remarks>
 internal sealed class StepCompletedHandlerEmitter
 {
+    // Completed event: unique-type and linear steps stay {StepType}Completed.
+    // Shared-type fork instances bind ForkPathCompletedNaming.StemFor so colliding
+    // unnamed paths get {PathId}_{PhaseName}Completed rather than CS0111.
+    //
+    // XML documentation
+    //
+    // Priority: Approval → Confidence gate → Terminal/Final → Non-Final
+    // Terminal steps (CompleteStep, FailedStep, TerminateStep, AutoFailStep) should always
+    // call MarkCompleted() regardless of their position in the workflow.
+    //
+    // The confidence gate (DR-5) takes precedence over the terminal/non-final split because
+    // it must compare the completed event's confidence to the threshold before deciding the
+    // route — either to the low-confidence handler step (a Wolverine cascade, INV-1) or down
+    // the normal path. It only applies when the step declared
+    // .RequireConfidence(t).OnLowConfidence(alt => alt.Then<H>()), where H was lowered into its
+    // own start command by the generator.
+
     /// <summary>
     /// Emits a handler method for a step completed event.
     /// </summary>
@@ -55,9 +72,6 @@ internal sealed class StepCompletedHandlerEmitter
         ThrowHelper.ThrowIfNull(stepName, nameof(stepName));
         ThrowHelper.ThrowIfNull(context, nameof(context));
 
-        // Completed event: unique-type and linear steps stay {StepType}Completed.
-        // Shared-type fork instances bind ForkPathCompletedNaming.StemFor so colliding
-        // unnamed paths get {PathId}_{PhaseName}Completed rather than CS0111.
         var stepModel = context.StepModel;
         var baseStepName = stepModel?.StepName ?? ExtractBaseStepName(stepName);
         var eventName = PathEndTypeCollisionFinder.CompletedEventName(
@@ -74,23 +88,12 @@ internal sealed class StepCompletedHandlerEmitter
             StepDispatchBinding.StartCommandFor(model, stepName, baseStepName, context.ForkPathKey),
             onForkPath ? null : stepName);
 
-        // XML documentation
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Handles the {eventName} event - applies state change and chains to next step.");
         sb.AppendLine("    /// </summary>");
         sb.AppendLine($"    /// <param name=\"evt\">The {stepName} completed event.</param>");
         StateApplicationHelper.EmitSessionParameterDoc(sb, model);
 
-        // Priority: Approval → Confidence gate → Terminal/Final → Non-Final
-        // Terminal steps (CompleteStep, FailedStep, TerminateStep, AutoFailStep) should always
-        // call MarkCompleted() regardless of their position in the workflow.
-        //
-        // The confidence gate (DR-5) takes precedence over the terminal/non-final split because
-        // it must compare the completed event's confidence to the threshold before deciding the
-        // route — either to the low-confidence handler step (a Wolverine cascade, INV-1) or down
-        // the normal path. It only applies when the step declared
-        // .RequireConfidence(t).OnLowConfidence(alt => alt.Then<H>()), where H was lowered into its
-        // own start command by the generator.
         var confidence = context.StepModel?.Confidence;
         if (context.ApprovalAtStep is not null)
         {
@@ -144,6 +147,27 @@ internal sealed class StepCompletedHandlerEmitter
             binding.RequiredPhase,
             exitStatement);
 
+    // #138 G-5: the gated step's own name (the step whose low-confidence result
+    // drove the route) for the LowConfidenceRouted audit event. Derive it from
+    // the completed event name (strip the trailing "Completed") so it is robust
+    // even when StepModel is unavailable.
+    //
+    // Failure-phase sync + route (F1): a confidence-gated step can ALSO drive
+    // the saga into the Failed phase via its reducer/state application. The
+    // confidence comparison must not bypass failure handling, so an OnFailure
+    // chain or typed derived compensation activates the same phase-aware route.
+    // Sync Phase from reduced state and emit the Phase == Failed guard BEFORE
+    // the confidence comparison. The semantic state-property inspection is the
+    // authority; type-name suffixes do not decide whether a Phase member exists.
+    //
+    // Confidence gate: route to the low-confidence handler when the step's
+    // result confidence is present and below the configured threshold.
+    //
+    // #138 G-5: append the LowConfidenceRouted audit STREAM event when
+    // event-sourced. This is the single site where a confidence-gated step
+    // actually routes below-threshold, so it is where the named event belongs.
+    // The handler already receives IDocumentSession session in EventSourced mode.
+
     /// <summary>
     /// Emits a confidence-gated completed handler (DR-5). After applying the
     /// reducer, it compares the completed event's <c>Confidence</c> to the
@@ -169,10 +193,6 @@ internal sealed class StepCompletedHandlerEmitter
         var thresholdLiteral = confidence.Threshold.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         var proceedsToCompletion = context.IsTerminalStep || context.IsLastStep;
 
-        // #138 G-5: the gated step's own name (the step whose low-confidence result
-        // drove the route) for the LowConfidenceRouted audit event. Derive it from
-        // the completed event name (strip the trailing "Completed") so it is robust
-        // even when StepModel is unavailable.
         var gatedStepName = eventName.EndsWith("Completed", System.StringComparison.Ordinal)
             ? eventName.Substring(0, eventName.Length - "Completed".Length)
             : eventName;
@@ -207,13 +227,6 @@ internal sealed class StepCompletedHandlerEmitter
             model,
             compensationOccurrence);
 
-        // Failure-phase sync + route (F1): a confidence-gated step can ALSO drive
-        // the saga into the Failed phase via its reducer/state application. The
-        // confidence comparison must not bypass failure handling, so an OnFailure
-        // chain or typed derived compensation activates the same phase-aware route.
-        // Sync Phase from reduced state and emit the Phase == Failed guard BEFORE
-        // the confidence comparison. The semantic state-property inspection is the
-        // authority; type-name suffixes do not decide whether a Phase member exists.
         EmitReducedPhaseSync(sb, model);
 
         if (!string.IsNullOrEmpty(model.StateTypeName))
@@ -235,8 +248,6 @@ internal sealed class StepCompletedHandlerEmitter
             sb.AppendLine();
         }
 
-        // Confidence gate: route to the low-confidence handler when the step's
-        // result confidence is present and below the configured threshold.
         sb.AppendLine($"        if (evt.Confidence is double confidenceScore && confidenceScore < {thresholdLiteral})");
         sb.AppendLine("        {");
         sb.AppendLine($"            Phase = {model.PhaseEnumName}.{handlerStepName};");
@@ -248,10 +259,6 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine("                WorkflowId,");
         sb.AppendLine($"                nameof({lowConfidenceCommand}));");
 
-        // #138 G-5: append the LowConfidenceRouted audit STREAM event when
-        // event-sourced. This is the single site where a confidence-gated step
-        // actually routes below-threshold, so it is where the named event belongs.
-        // The handler already receives IDocumentSession session in EventSourced mode.
         if (model.IsEventSourced)
         {
             sb.AppendLine();
@@ -296,6 +303,11 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine("    }");
     }
 
+    // Final step - apply state change, then MarkCompleted. Failure-aware
+    // programs use an iterator because a reducer-driven Failed state must first
+    // enter OnFailure or emit its authenticated rollback trigger instead of
+    // completing the saga.
+    // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
     private static void EmitFinalStepHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -307,11 +319,6 @@ internal sealed class StepCompletedHandlerEmitter
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
         var needsReducedFailureRouting = NeedsReducedFailureRouting(model);
 
-        // Final step - apply state change, then MarkCompleted. Failure-aware
-        // programs use an iterator because a reducer-driven Failed state must first
-        // enter OnFailure or emit its authenticated rollback trigger instead of
-        // completing the saga.
-        // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         sb.AppendLine(needsReducedFailureRouting
             ? "    public IEnumerable<object> Handle("
             : "    public void Handle(");
@@ -363,6 +370,11 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine("    }");
     }
 
+    // Non-final step - apply reducer, returns StartNextStepCommand
+    //
+    // OnFailure and typed derived compensation both need phase-aware routing:
+    // - Return type must be `IEnumerable<object>` to support polymorphic return
+    // - After reducer, check if Phase == Failed and emit the unified failure trigger
     private static void EmitNonFinalStepHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -372,12 +384,8 @@ internal sealed class StepCompletedHandlerEmitter
         CompensationOccurrence? compensationOccurrence,
         StepBinding binding)
     {
-        // Non-final step - apply reducer, returns StartNextStepCommand
         var nextStartCommand = $"Start{nextStepName}Command";
 
-        // OnFailure and typed derived compensation both need phase-aware routing:
-        // - Return type must be `IEnumerable<object>` to support polymorphic return
-        // - After reducer, check if Phase == Failed and emit the unified failure trigger
         if (NeedsReducedFailureRouting(model))
         {
             EmitPhaseAwareNonFinalStepHandler(
@@ -402,6 +410,8 @@ internal sealed class StepCompletedHandlerEmitter
         }
     }
 
+    // Use IEnumerable<object> pattern for explicit cascading message support
+    // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
     private static void EmitSimpleNonFinalStepHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -412,8 +422,6 @@ internal sealed class StepCompletedHandlerEmitter
     {
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
 
-        // Use IEnumerable<object> pattern for explicit cascading message support
-        // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         sb.AppendLine($"    /// <returns>The command to start the next step.</returns>");
         sb.AppendLine($"    public IEnumerable<object> Handle(");
         sb.AppendLine($"        {eventName} evt,");
@@ -457,6 +465,15 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine("    }");
     }
 
+    // Use IEnumerable<object> pattern for phase-aware routing
+    // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
+    //
+    // Apply state change
+    //
+    // Sync saga Phase from state ONLY for state types that actually expose a
+    // Phase property (mechanically detected via StateHasPhaseProperty). State
+    // types tracking phase at the saga level only have no Phase member, so
+    // emitting State.Phase would not compile.
     private static void EmitPhaseAwareNonFinalStepHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -469,8 +486,6 @@ internal sealed class StepCompletedHandlerEmitter
     {
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
 
-        // Use IEnumerable<object> pattern for phase-aware routing
-        // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         sb.AppendLine($"    /// <returns>The command to start the next step ({nextStepName}) or failure handler if phase is Failed.</returns>");
         sb.AppendLine("    public IEnumerable<object> Handle(");
         sb.AppendLine($"        {eventName} evt,");
@@ -488,7 +503,6 @@ internal sealed class StepCompletedHandlerEmitter
             "yield break;");
         EmitBindingGuard(sb, model, binding, "yield break;");
 
-        // Apply state change
         if (!string.IsNullOrEmpty(model.StateTypeName))
         {
             StateApplicationHelper.EmitStateApplication(sb, model);
@@ -503,10 +517,6 @@ internal sealed class StepCompletedHandlerEmitter
                 model,
                 compensationOccurrence);
 
-            // Sync saga Phase from state ONLY for state types that actually expose a
-            // Phase property (mechanically detected via StateHasPhaseProperty). State
-            // types tracking phase at the saga level only have no Phase member, so
-            // emitting State.Phase would not compile.
             EmitReducedPhaseSync(sb, model);
 
             sb.AppendLine();
@@ -598,6 +608,10 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine($"{indent}yield break;");
     }
 
+    // Step with approval - apply state change, set approval waiting phase, yield RequestApprovalEvent
+    // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
+    //
+    // Apply state change
     private static void EmitApprovalWaitingHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -610,8 +624,6 @@ internal sealed class StepCompletedHandlerEmitter
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
         var requestEventName = $"Request{approval.ApprovalPointName}ApprovalEvent";
 
-        // Step with approval - apply state change, set approval waiting phase, yield RequestApprovalEvent
-        // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         sb.AppendLine($"    /// <returns>The request approval event to initiate the approval flow.</returns>");
         sb.AppendLine("    public IEnumerable<object> Handle(");
         sb.AppendLine($"        {eventName} evt,");
@@ -629,7 +641,6 @@ internal sealed class StepCompletedHandlerEmitter
             "yield break;");
         EmitBindingGuard(sb, model, binding, "yield break;");
 
-        // Apply state change
         if (!string.IsNullOrEmpty(model.StateTypeName))
         {
             StateApplicationHelper.EmitStateApplication(sb, model);

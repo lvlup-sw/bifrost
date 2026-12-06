@@ -21,6 +21,26 @@ public sealed record TemporalAssociationProjection
     /// </summary>
     public IReadOnlyList<TemporalRow> Rows { get; }
 
+    // Keyed by association id so a retract finds its open assertion. A linked
+    // dictionary value is the in-progress row; the close event rewrites it
+    // (a fresh immutable record) rather than mutating in place.
+    //
+    // Idempotent on a duplicate assert: a re-assert while the row is
+    // still OPEN (SystemTo is null) is a NO-OP that PRESERVES the
+    // original open interval — symmetric with the retract no-op below
+    // and consistent with RelateAsync being idempotent on a duplicate
+    // (src, link, tgt). A re-assert AFTER the prior interval was closed
+    // (SystemTo set) legitimately opens a fresh interval, so the guard
+    // is specifically "exists AND still open".
+    //
+    // Close the matching OPEN row's system interval. Unknown or
+    // already-closed -> no-op (keeps replay well-defined). The close
+    // re-derives the row; no mutation, no delete.
+    //
+    // Impose a STABLE total order on the output so enumeration is deterministic
+    // across replays — a Dictionary's enumeration order is unspecified, so the
+    // sort is load-bearing for the INV-7 replay guarantee.
+
     /// <summary>
     /// Replays an append-only association event stream into its deterministic
     /// terminal state. An <see cref="AssociationTemporalEventKind.Assert"/> opens a
@@ -35,9 +55,6 @@ public sealed record TemporalAssociationProjection
     {
         ArgumentNullException.ThrowIfNull(events);
 
-        // Keyed by association id so a retract finds its open assertion. A linked
-        // dictionary value is the in-progress row; the close event rewrites it
-        // (a fresh immutable record) rather than mutating in place.
         var byAssociation = new Dictionary<string, TemporalRow>(StringComparer.Ordinal);
 
         foreach (var evt in events)
@@ -45,13 +62,6 @@ public sealed record TemporalAssociationProjection
             switch (evt.Kind)
             {
                 case AssociationTemporalEventKind.Assert:
-                    // Idempotent on a duplicate assert: a re-assert while the row is
-                    // still OPEN (SystemTo is null) is a NO-OP that PRESERVES the
-                    // original open interval — symmetric with the retract no-op below
-                    // and consistent with RelateAsync being idempotent on a duplicate
-                    // (src, link, tgt). A re-assert AFTER the prior interval was closed
-                    // (SystemTo set) legitimately opens a fresh interval, so the guard
-                    // is specifically "exists AND still open".
                     if (byAssociation.TryGetValue(evt.AssociationId, out var existing)
                         && existing.SystemTo is null)
                     {
@@ -71,9 +81,6 @@ public sealed record TemporalAssociationProjection
                     break;
 
                 case AssociationTemporalEventKind.Retract:
-                    // Close the matching OPEN row's system interval. Unknown or
-                    // already-closed -> no-op (keeps replay well-defined). The close
-                    // re-derives the row; no mutation, no delete.
                     if (byAssociation.TryGetValue(evt.AssociationId, out var open)
                         && open.SystemTo is null)
                     {
@@ -90,9 +97,6 @@ public sealed record TemporalAssociationProjection
             }
         }
 
-        // Impose a STABLE total order on the output so enumeration is deterministic
-        // across replays — a Dictionary's enumeration order is unspecified, so the
-        // sort is load-bearing for the INV-7 replay guarantee.
         var ordered = byAssociation.Values
             .OrderBy(r => r.AssociationId, StringComparer.Ordinal)
             .ThenBy(r => r.SystemFrom)

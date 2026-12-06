@@ -25,6 +25,9 @@ namespace Strategos.Ontology.Generators.Analyzers;
 /// </summary>
 internal static class OntologyInverseContractAnalyzer
 {
+    // Dynamic or indirect authoring is owned by AONT220/AONT221. AONT216
+    // is emitted only when the complete inverse obligation is statically
+    // visible; this preserves the analyzer's no-false-positive contract.
     internal static void Analyze(CompilationAnalysisContext context)
     {
         var catalog = OntologyActionCatalog.Build(
@@ -40,9 +43,6 @@ internal static class OntologyInverseContractAnalyzer
         {
             context.CancellationToken.ThrowIfCancellationRequested();
 
-            // Dynamic or indirect authoring is owned by AONT220/AONT221. AONT216
-            // is emitted only when the complete inverse obligation is statically
-            // visible; this preserves the analyzer's no-false-positive contract.
             if (forward.InvalidReason is not null)
             {
                 continue;

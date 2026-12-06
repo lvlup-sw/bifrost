@@ -21,13 +21,14 @@ public class StateTypeExtractorTests
     // A. Guard Clause Tests
     // =============================================================================
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Extract throws ArgumentNullException when context is null.
     /// </summary>
     [Test]
     public void Extract_NullContext_ThrowsArgumentNullException()
     {
-        // Act & Assert
         var exception = Assert.Throws<ArgumentNullException>(() =>
             StateTypeExtractor.Extract(null!));
     }
@@ -36,13 +37,18 @@ public class StateTypeExtractorTests
     // B. State Type Extraction Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract returns the state type name from Workflow&lt;TState&gt;.Create().
     /// </summary>
     [Test]
     public async Task Extract_WorkflowWithStateType_ReturnsStateTypeName()
     {
-        // Arrange
         const string code = @"
             public class OrderState { }
             public class OrderWorkflow
@@ -56,12 +62,16 @@ public class StateTypeExtractorTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = StateTypeExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).IsEqualTo("OrderState");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract returns null when no Create call exists.
@@ -69,7 +79,6 @@ public class StateTypeExtractorTests
     [Test]
     public async Task Extract_NoCreateCall_ReturnsNull()
     {
-        // Arrange
         const string code = @"
             public class SomeWorkflow
             {
@@ -80,12 +89,16 @@ public class StateTypeExtractorTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = StateTypeExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract returns null when Create is not on a generic type.
@@ -93,7 +106,6 @@ public class StateTypeExtractorTests
     [Test]
     public async Task Extract_CreateOnNonGenericType_ReturnsNull()
     {
-        // Arrange
         const string code = @"
             public class SomeWorkflow
             {
@@ -105,12 +117,16 @@ public class StateTypeExtractorTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = StateTypeExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract handles qualified state type names.
@@ -118,7 +134,6 @@ public class StateTypeExtractorTests
     [Test]
     public async Task Extract_QualifiedTypeName_ReturnsSimpleName()
     {
-        // Arrange
         const string code = @"
             namespace MyNamespace
             {
@@ -135,10 +150,8 @@ public class StateTypeExtractorTests
             }";
         var context = CreateContext(code);
 
-        // Act
         var result = StateTypeExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).IsEqualTo("OrderState");
     }
 

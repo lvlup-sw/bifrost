@@ -34,24 +34,25 @@ public class AONT202Tests
     {
         public override string DomainName => "Trading";
 
+        // In the lambda passed to Object:
+        // Hand declares Symbol as a Scalar string property.
         protected override void Define(IOntologyBuilder builder)
         {
             builder.Object<HandPos>("Position", obj =>
             {
                 obj.Key(p => p.Id);
-                // Hand declares Symbol as a Scalar string property.
                 obj.Property(p => p.Symbol);
             });
         }
     }
 
+    // Ingested side declares "Symbol" but as Reference-kinded, with a
+    // mismatched property type. The hand-merged descriptor still uses
+    // hand-side metadata, but AONT202 should fire as a warning so
+    // ingest authors notice the drift.
     [Test]
     public async Task Build_HandScalarVsIngestedReference_AONT202Warning()
     {
-        // Ingested side declares "Symbol" but as Reference-kinded, with a
-        // mismatched property type. The hand-merged descriptor still uses
-        // hand-side metadata, but AONT202 should fire as a warning so
-        // ingest authors notice the drift.
         var ingested = new ObjectTypeDescriptor
         {
             Name = "Position",
@@ -95,11 +96,11 @@ public class AONT202Tests
         await Assert.That(aont202.TypeName).IsEqualTo("Position");
     }
 
+    // Both sides declare Symbol as a scalar string property — no
+    // mismatch, no AONT202.
     [Test]
     public async Task Build_HandAndIngestedAgree_NoAONT202()
     {
-        // Both sides declare Symbol as a scalar string property — no
-        // mismatch, no AONT202.
         var ingested = new ObjectTypeDescriptor
         {
             Name = "Position",

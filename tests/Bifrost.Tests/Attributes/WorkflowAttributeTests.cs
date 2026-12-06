@@ -18,18 +18,26 @@ public class WorkflowAttributeTests
     // A. Construction Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the attribute can be created with a valid name.
     /// </summary>
     [Test]
     public async Task WorkflowAttribute_CanBeCreatedWithName()
     {
-        // Arrange & Act
         var attribute = new WorkflowAttribute("test-workflow");
 
-        // Assert
         await Assert.That(attribute).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the Name property returns the constructor value.
@@ -37,15 +45,16 @@ public class WorkflowAttributeTests
     [Test]
     public async Task WorkflowAttribute_NamePropertyReturnsConstructorValue()
     {
-        // Arrange
         const string expectedName = "process-order";
 
-        // Act
         var attribute = new WorkflowAttribute(expectedName);
 
-        // Assert
         await Assert.That(attribute.Name).IsEqualTo(expectedName);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the attribute can be applied to a class.
@@ -53,17 +62,19 @@ public class WorkflowAttributeTests
     [Test]
     public async Task WorkflowAttribute_CanApplyToClass()
     {
-        // Arrange
         var attributeType = typeof(WorkflowAttribute);
         var usageAttribute = attributeType
             .GetCustomAttributes(typeof(AttributeUsageAttribute), false)
             .Cast<AttributeUsageAttribute>()
             .FirstOrDefault();
 
-        // Assert
         await Assert.That(usageAttribute).IsNotNull();
         await Assert.That((usageAttribute!.ValidOn & AttributeTargets.Class) != 0).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the attribute can be applied to a struct.
@@ -71,17 +82,19 @@ public class WorkflowAttributeTests
     [Test]
     public async Task WorkflowAttribute_CanApplyToStruct()
     {
-        // Arrange
         var attributeType = typeof(WorkflowAttribute);
         var usageAttribute = attributeType
             .GetCustomAttributes(typeof(AttributeUsageAttribute), false)
             .Cast<AttributeUsageAttribute>()
             .FirstOrDefault();
 
-        // Assert
         await Assert.That(usageAttribute).IsNotNull();
         await Assert.That((usageAttribute!.ValidOn & AttributeTargets.Struct) != 0).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the attribute is not inheritable.
@@ -89,17 +102,19 @@ public class WorkflowAttributeTests
     [Test]
     public async Task WorkflowAttribute_IsNotInherited()
     {
-        // Arrange
         var attributeType = typeof(WorkflowAttribute);
         var usageAttribute = attributeType
             .GetCustomAttributes(typeof(AttributeUsageAttribute), false)
             .Cast<AttributeUsageAttribute>()
             .FirstOrDefault();
 
-        // Assert
         await Assert.That(usageAttribute).IsNotNull();
         await Assert.That(usageAttribute!.Inherited).IsFalse();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that only one attribute can be applied per type.
@@ -107,14 +122,12 @@ public class WorkflowAttributeTests
     [Test]
     public async Task WorkflowAttribute_DoesNotAllowMultiple()
     {
-        // Arrange
         var attributeType = typeof(WorkflowAttribute);
         var usageAttribute = attributeType
             .GetCustomAttributes(typeof(AttributeUsageAttribute), false)
             .Cast<AttributeUsageAttribute>()
             .FirstOrDefault();
 
-        // Assert
         await Assert.That(usageAttribute).IsNotNull();
         await Assert.That(usageAttribute!.AllowMultiple).IsFalse();
     }

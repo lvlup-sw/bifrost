@@ -20,6 +20,14 @@ namespace Strategos.Contracts.Tests.Workflow;
 [NotInParallel("tsp-compile")]
 public class ApprovalFailureConfigTests
 {
+    // Approval gate carries the approver moniker + optional handlers.
+    //
+    // Failure handler is scoped (workflow | step | fork-path) and carries steps.
+    //
+    // Step configuration tree.
+    //
+    // Compensation carries a simple-name moniker, not a CLR Type (LB-2).
+
     /// <summary>
     /// Asserts the approval / failure / configuration sub-definitions emit with
     /// their identifying fields and that CLR <c>Type</c> members project to
@@ -31,7 +39,6 @@ public class ApprovalFailureConfigTests
         var result = await TspToolchain.CompileAsync();
         await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Output);
 
-        // Approval gate carries the approver moniker + optional handlers.
         var approval = await EventSchemas.LoadAsync("ApprovalDefinition");
         var aprops = approval.GetProperty("properties");
         await Assert.That(aprops.GetProperty("approverType").GetProperty("type").GetString())
@@ -42,7 +49,6 @@ public class ApprovalFailureConfigTests
         await AssertRequiredProps("ApprovalEscalationDefinition", "escalationId");
         await AssertRequiredProps("ApprovalRejectionDefinition", "rejectionHandlerId");
 
-        // Failure handler is scoped (workflow | step | fork-path) and carries steps.
         var failure = await EventSchemas.LoadAsync("FailureHandlerDefinition");
         var fprops = failure.GetProperty("properties");
         await AssertRequiredProps("FailureHandlerDefinition", "handlerId", "scope");
@@ -50,7 +56,6 @@ public class ApprovalFailureConfigTests
         await Assert.That(scopeValues.Count).IsEqualTo(3)
             .Because("failure-handler scope is workflow | step | forkPath.");
 
-        // Step configuration tree.
         var config = await EventSchemas.LoadAsync("StepConfigurationDefinition");
         var cprops = config.GetProperty("properties");
         foreach (var name in new[] { "confidenceThreshold", "onLowConfidence", "compensation", "retry", "validation" })
@@ -63,7 +68,6 @@ public class ApprovalFailureConfigTests
         await AssertRequiredProps("ValidationDefinition", "predicateExpression", "errorMessage");
         await AssertRequiredProps("LowConfidenceHandlerDefinition", "handlerId");
 
-        // Compensation carries a simple-name moniker, not a CLR Type (LB-2).
         var comp = await EventSchemas.LoadAsync("CompensationConfiguration");
         var compensationStepType = comp.GetProperty("properties").GetProperty("compensationStepType");
         await Assert.That(compensationStepType.GetProperty("type").GetString()).IsEqualTo("string")

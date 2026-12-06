@@ -22,60 +22,68 @@ public class ObjectSetTraversalTests
         return Task.CompletedTask;
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task ObjectSet_TraverseLink_ReturnsObjectSetOfLinkedType()
     {
-        // Arrange
         var set = new ObjectSet<string>(new ActionSubject("tests", typeof(string).Name), _provider, _dispatcher, _eventProvider);
 
-        // Act
         var linked = set.TraverseLink<object>("Children");
 
-        // Assert
         await Assert.That(linked).IsNotNull();
         await Assert.That(linked.Expression.ObjectType).IsEqualTo(typeof(object));
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task ObjectSet_TraverseLink_AddsTraverseLinkExpression()
     {
-        // Arrange
         var set = new ObjectSet<string>(new ActionSubject("tests", typeof(string).Name), _provider, _dispatcher, _eventProvider);
 
-        // Act
         var linked = set.TraverseLink<object>("Children");
 
-        // Assert
         await Assert.That(linked.Expression).IsTypeOf<TraverseLinkExpression>();
         var traverseExpr = (TraverseLinkExpression)linked.Expression;
         await Assert.That(traverseExpr.LinkName).IsEqualTo("Children");
         await Assert.That(traverseExpr.Source).IsTypeOf<RootExpression>();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task ObjectSet_OfInterface_ReturnsObjectSetOfInterfaceType()
     {
-        // Arrange
         var set = new ObjectSet<string>(new ActionSubject("tests", typeof(string).Name), _provider, _dispatcher, _eventProvider);
 
-        // Act
         var narrowed = set.OfInterface<IDisposable>();
 
-        // Assert
         await Assert.That(narrowed).IsNotNull();
         await Assert.That(narrowed.Expression.ObjectType).IsEqualTo(typeof(IDisposable));
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task ObjectSet_OfInterface_AddsInterfaceNarrowExpression()
     {
-        // Arrange
         var set = new ObjectSet<string>(new ActionSubject("tests", typeof(string).Name), _provider, _dispatcher, _eventProvider);
 
-        // Act
         var narrowed = set.OfInterface<IDisposable>();
 
-        // Assert
         await Assert.That(narrowed.Expression).IsTypeOf<InterfaceNarrowExpression>();
         var narrowExpr = (InterfaceNarrowExpression)narrowed.Expression;
         await Assert.That(narrowExpr.InterfaceType).IsEqualTo(typeof(IDisposable));
@@ -141,11 +149,15 @@ public class InstanceAnchoredTraversalTests
         return (provider, query);
     }
 
+    // Arrange — source x, targets a and b, plus an UNRELATED c of the same
+    // target type. The old type-based traversal would have returned a, b AND c.
+    //
+    // Act — traverse from the x instance.
+    //
+    // Assert — exactly {a, b}, NOT the unrelated c.
     [Test]
     public async Task TraverseLink_FromInstance_ReturnsOnlyRelatedTargets()
     {
-        // Arrange — source x, targets a and b, plus an UNRELATED c of the same
-        // target type. The old type-based traversal would have returned a, b AND c.
         var graph = BuildGraph();
         var (provider, query) = BuildQuery(graph);
         provider.Seed(new TravNode("x"), "x", nameof(TravNode));
@@ -157,48 +169,57 @@ public class InstanceAnchoredTraversalTests
         await writer.RelateAsync(nameof(TravNode), "x", "link", nameof(TravNode), "a");
         await writer.RelateAsync(nameof(TravNode), "x", "link", nameof(TravNode), "b");
 
-        // Act — traverse from the x instance.
         var traversed = query
             .GetObjectSet<TravNode>(nameof(TravNode))
             .Where(t => t.Id == "x")
             .TraverseLink<TravNode>("link");
         var result = await traversed.ExecuteAsync();
 
-        // Assert — exactly {a, b}, NOT the unrelated c.
         var ids = result.Items.Select(n => n.Id).OrderBy(s => s, StringComparer.Ordinal).ToList();
         await Assert.That(ids).IsEquivalentTo(new[] { "a", "b" });
     }
 
+    // #114 regression guard: an instance with NO relation rows must traverse
+    // to the EMPTY set — and crucially must NOT return all target-type items.
+    // Targets a, b exist in the store but the source x is related to none.
+    //
+    // No RelateAsync calls — x has zero relations under "link".
+    //
+    // Act
+    //
+    // Assert — empty, NOT {a, b} (which the old type-based traversal returned).
     [Test]
     public async Task TraverseLink_InstanceWithNoRelations_ReturnsEmptySet()
     {
-        // #114 regression guard: an instance with NO relation rows must traverse
-        // to the EMPTY set — and crucially must NOT return all target-type items.
-        // Targets a, b exist in the store but the source x is related to none.
         var graph = BuildGraph();
         var (provider, query) = BuildQuery(graph);
         provider.Seed(new TravNode("x"), "x", nameof(TravNode));
         provider.Seed(new TravNode("a"), "a", nameof(TravNode));
         provider.Seed(new TravNode("b"), "b", nameof(TravNode));
 
-        // No RelateAsync calls — x has zero relations under "link".
-
-        // Act
         var traversed = query
             .GetObjectSet<TravNode>(nameof(TravNode))
             .Where(t => t.Id == "x")
             .TraverseLink<TravNode>("link");
         var result = await traversed.ExecuteAsync();
 
-        // Assert — empty, NOT {a, b} (which the old type-based traversal returned).
         await Assert.That(result.Items).IsEmpty();
     }
 
+    // Arrange — x is related to y1 via an "active" edge and to y2 via an
+    // "inactive" edge. The association objects carry the Status edge attribute.
+    //
+    // Act 1 — traverse to the association objects and assert the edge
+    // attributes are exposed for filtering.
+    //
+    // Act 2 — filter on the edge attribute BEFORE the far hop, then hop to the
+    // destination endpoint ("To" role). Only the active edge's far node returns.
+    //
+    // Act 3 — the unfiltered far hop returns BOTH endpoints, proving the
+    // edge-attribute filter changed the far-endpoint result set.
     [Test]
     public async Task TraverseLink_OverAssociation_ExposesEdgeAttributesForFilter()
     {
-        // Arrange — x is related to y1 via an "active" edge and to y2 via an
-        // "inactive" edge. The association objects carry the Status edge attribute.
         var graph = BuildGraph();
         var (provider, query) = BuildQuery(graph);
         provider.Seed(new TravNode("x"), "x", nameof(TravNode));
@@ -213,8 +234,6 @@ public class InstanceAnchoredTraversalTests
             nameof(TravNode), "x", "link", nameof(TravNode), "y2",
             "TravEdge", new TravEdge("e2", new TravNode("x"), new TravNode("y2"), "inactive"));
 
-        // Act 1 — traverse to the association objects and assert the edge
-        // attributes are exposed for filtering.
         var edges = query
             .GetObjectSet<TravNode>(nameof(TravNode))
             .Where(t => t.Id == "x")
@@ -223,8 +242,6 @@ public class InstanceAnchoredTraversalTests
         var statuses = allEdges.Items.Select(e => e.Status).OrderBy(s => s, StringComparer.Ordinal).ToList();
         await Assert.That(statuses).IsEquivalentTo(new[] { "active", "inactive" });
 
-        // Act 2 — filter on the edge attribute BEFORE the far hop, then hop to the
-        // destination endpoint ("To" role). Only the active edge's far node returns.
         var activeFar = await query
             .GetObjectSet<TravNode>(nameof(TravNode))
             .Where(t => t.Id == "x")
@@ -235,8 +252,6 @@ public class InstanceAnchoredTraversalTests
         var activeIds = activeFar.Items.Select(n => n.Id).ToList();
         await Assert.That(activeIds).IsEquivalentTo(new[] { "y1" });
 
-        // Act 3 — the unfiltered far hop returns BOTH endpoints, proving the
-        // edge-attribute filter changed the far-endpoint result set.
         var allFar = await query
             .GetObjectSet<TravNode>(nameof(TravNode))
             .Where(t => t.Id == "x")
@@ -247,13 +262,19 @@ public class InstanceAnchoredTraversalTests
         await Assert.That(allFarIds).IsEquivalentTo(new[] { "y1", "y2" });
     }
 
+    // F-MED-1: hopping to the SOURCE-role endpoint ("From", index 0) must
+    // resolve the originating source node — not silently drop. Two distinct
+    // sources (x1, x2) each relate to a shared far node via an edge, so the
+    // source-role hop must surface the correct originating node per edge.
+    //
+    // Act — from x1, traverse to the edge then back to its SOURCE-role
+    // ("From") endpoint. The far node is x1, NOT the destination y.
+    //
+    // Assert — exactly {x1}: the source-role hop resolved the originating
+    // node rather than silently dropping it.
     [Test]
     public async Task TraverseLink_OverAssociation_ToSourceRoleEndpoint_ReturnsSourceNode()
     {
-        // F-MED-1: hopping to the SOURCE-role endpoint ("From", index 0) must
-        // resolve the originating source node — not silently drop. Two distinct
-        // sources (x1, x2) each relate to a shared far node via an edge, so the
-        // source-role hop must surface the correct originating node per edge.
         var graph = BuildGraph();
         var (provider, query) = BuildQuery(graph);
         provider.Seed(new TravNode("x1"), "x1", nameof(TravNode));
@@ -268,8 +289,6 @@ public class InstanceAnchoredTraversalTests
             nameof(TravNode), "x2", "link", nameof(TravNode), "y",
             "TravEdge", new TravEdge("e2", new TravNode("x2"), new TravNode("y"), "active"));
 
-        // Act — from x1, traverse to the edge then back to its SOURCE-role
-        // ("From") endpoint. The far node is x1, NOT the destination y.
         var sourceFar = await query
             .GetObjectSet<TravNode>(nameof(TravNode))
             .Where(t => t.Id == "x1")
@@ -277,8 +296,6 @@ public class InstanceAnchoredTraversalTests
             .TraverseLink<TravNode>("From")
             .ExecuteAsync();
 
-        // Assert — exactly {x1}: the source-role hop resolved the originating
-        // node rather than silently dropping it.
         var sourceIds = sourceFar.Items.Select(n => n.Id).ToList();
         await Assert.That(sourceIds).IsEquivalentTo(new[] { "x1" });
     }
@@ -303,16 +320,18 @@ public class SymbolKeyOnlyTraversalTests
     private const string Descriptor = "PolyNode";
     private const string LinkName = "relates";
 
+    // The supplied accessor is the ONLY id path: id = "node:" + RawId.
+    //
+    // SymbolKey-only: no loaded CLR identity.
     private static OntologyGraph BuildSymbolKeyOnlyGraph()
     {
-        // The supplied accessor is the ONLY id path: id = "node:" + RawId.
         Func<object, object?> idAccessor = instance => "node:" + ((PolyglotNode)instance).RawId;
 
         var descriptor = new ObjectTypeDescriptor
         {
             Name = Descriptor,
             DomainName = "poly",
-            ClrType = null, // SymbolKey-only: no loaded CLR identity.
+            ClrType = null,
             SymbolKey = "scip-typescript ./poly.ts#PolyNode",
             LanguageId = "typescript",
             Source = DescriptorSource.Ingested,
@@ -332,11 +351,21 @@ public class SymbolKeyOnlyTraversalTests
             workflowChains: []);
     }
 
+    // Arrange — a SymbolKey-only graph, instances stored under the ingested
+    // descriptor. Projected ids are "node:x", "node:a", "node:b", "node:c".
+    //
+    // unrelated
+    //
+    // Relate via the projected ids (the accessor's transformed form).
+    //
+    // Act — traverse from the x instance end-to-end through the polyglot path.
+    //
+    // Assert — exactly the related {a, b}, NOT the unrelated c. Correct
+    // resolution is only possible if every id was projected via the supplied
+    // IdAccessor (no reflection on PolyglotNode's CLR shape).
     [Test]
     public async Task RelateThenTraverse_SymbolKeyOnlyDescriptor_NoReflection()
     {
-        // Arrange — a SymbolKey-only graph, instances stored under the ingested
-        // descriptor. Projected ids are "node:x", "node:a", "node:b", "node:c".
         var graph = BuildSymbolKeyOnlyGraph();
         var provider = new InMemoryObjectSetProvider(graph);
         var query = new OntologyQueryService(
@@ -348,23 +377,18 @@ public class SymbolKeyOnlyTraversalTests
         provider.Seed(new PolyglotNode("x"), "x", Descriptor);
         provider.Seed(new PolyglotNode("a"), "a", Descriptor);
         provider.Seed(new PolyglotNode("b"), "b", Descriptor);
-        provider.Seed(new PolyglotNode("c"), "c", Descriptor); // unrelated
+        provider.Seed(new PolyglotNode("c"), "c", Descriptor);
 
         IObjectSetWriter writer = provider;
-        // Relate via the projected ids (the accessor's transformed form).
         await writer.RelateAsync(Descriptor, "node:x", LinkName, Descriptor, "node:a");
         await writer.RelateAsync(Descriptor, "node:x", LinkName, Descriptor, "node:b");
 
-        // Act — traverse from the x instance end-to-end through the polyglot path.
         var traversed = query
             .GetObjectSet<PolyglotNode>(Descriptor)
             .Where(n => n.RawId == "x")
             .TraverseLink<PolyglotNode>(LinkName);
         var result = await traversed.ExecuteAsync();
 
-        // Assert — exactly the related {a, b}, NOT the unrelated c. Correct
-        // resolution is only possible if every id was projected via the supplied
-        // IdAccessor (no reflection on PolyglotNode's CLR shape).
         var rawIds = result.Items.Select(n => n.RawId).OrderBy(s => s, StringComparer.Ordinal).ToList();
         await Assert.That(rawIds).IsEquivalentTo(new[] { "a", "b" });
     }
@@ -397,9 +421,14 @@ public class SymbolKeyOnlyAssociationDegradesTests
     private const string EdgeDescriptor = "PolyAssocEdge";
     private const string LinkName = "links";
 
+    // Node identity flows only through the supplied accessor (DR-1).
+    //
+    // SymbolKey-only association: ClrType == null. Its IdAccessor reads the
+    // edge id off the same PolyglotNode shape used to store the edge object.
+    //
+    // SymbolKey-only: no loaded CLR identity.
     private static OntologyGraph BuildSymbolKeyOnlyAssociationGraph()
     {
-        // Node identity flows only through the supplied accessor (DR-1).
         Func<object, object?> nodeId = instance => ((PolyglotNode)instance).RawId;
 
         var node = new ObjectTypeDescriptor
@@ -415,15 +444,13 @@ public class SymbolKeyOnlyAssociationDegradesTests
             ],
         };
 
-        // SymbolKey-only association: ClrType == null. Its IdAccessor reads the
-        // edge id off the same PolyglotNode shape used to store the edge object.
         Func<object, object?> edgeId = instance => "edge:" + ((PolyglotNode)instance).RawId;
 
         var edge = new ObjectTypeDescriptor
         {
             Name = EdgeDescriptor,
             DomainName = "polyassoc",
-            ClrType = null, // SymbolKey-only: no loaded CLR identity.
+            ClrType = null,
             SymbolKey = "scip-typescript ./poly.ts#PolyEdge",
             LanguageId = "typescript",
             Source = DescriptorSource.Ingested,
@@ -445,11 +472,25 @@ public class SymbolKeyOnlyAssociationDegradesTests
             workflowChains: []);
     }
 
+    // Arrange — store nodes, then an attributed relate whose association is a
+    // SymbolKey-only descriptor. The row DOES carry an AssociationObjectId.
+    //
+    // The edge object stored under the SymbolKey-only association partition.
+    //
+    // Act — traverse from x. Requesting the node type yields the far node, as
+    // always. The PINNED behavior is that the association is NOT surfaced as a
+    // filterable edge: since EdgeDescriptor.ClrType is null, no requested CLR
+    // type can resolve it, so every hop degrades to plain target-endpoint
+    // traversal and returns the far NODE {y}.
+    //
+    // Assert — the SymbolKey-only association is unresolvable by CLR type, so
+    // the edge-view request also degrades to the far target endpoint rather
+    // than surfacing the stored edge object (DR-9 not implemented). The far
+    // node "y" is a PolyglotNode, so requesting PolyEdgeView yields nothing
+    // castable — degraded plain traversal never produces the edge object.
     [Test]
     public async Task TraverseLink_OverSymbolKeyOnlyAssociation_DegradesToPlainTargetEndpoint()
     {
-        // Arrange — store nodes, then an attributed relate whose association is a
-        // SymbolKey-only descriptor. The row DOES carry an AssociationObjectId.
         var graph = BuildSymbolKeyOnlyAssociationGraph();
         var provider = new InMemoryObjectSetProvider(graph);
         var query = new OntologyQueryService(
@@ -460,7 +501,6 @@ public class SymbolKeyOnlyAssociationDegradesTests
 
         provider.Seed(new PolyglotNode("x"), "x", NodeDescriptor);
         provider.Seed(new PolyglotNode("y"), "y", NodeDescriptor);
-        // The edge object stored under the SymbolKey-only association partition.
         provider.Seed(new PolyglotNode("e1"), "e1", EdgeDescriptor);
 
         IObjectSetWriter writer = provider;
@@ -468,11 +508,6 @@ public class SymbolKeyOnlyAssociationDegradesTests
             NodeDescriptor, "x", LinkName, NodeDescriptor, "y",
             EdgeDescriptor, new PolyglotNode("e1"));
 
-        // Act — traverse from x. Requesting the node type yields the far node, as
-        // always. The PINNED behavior is that the association is NOT surfaced as a
-        // filterable edge: since EdgeDescriptor.ClrType is null, no requested CLR
-        // type can resolve it, so every hop degrades to plain target-endpoint
-        // traversal and returns the far NODE {y}.
         var traversed = await query
             .GetObjectSet<PolyglotNode>(NodeDescriptor)
             .Where(n => n.RawId == "x")
@@ -482,11 +517,6 @@ public class SymbolKeyOnlyAssociationDegradesTests
         var ids = traversed.Items.Select(n => n.RawId).ToList();
         await Assert.That(ids).IsEquivalentTo(new[] { "y" });
 
-        // Assert — the SymbolKey-only association is unresolvable by CLR type, so
-        // the edge-view request also degrades to the far target endpoint rather
-        // than surfacing the stored edge object (DR-9 not implemented). The far
-        // node "y" is a PolyglotNode, so requesting PolyEdgeView yields nothing
-        // castable — degraded plain traversal never produces the edge object.
         var edgeView = query
             .GetObjectSet<PolyglotNode>(NodeDescriptor)
             .Where(n => n.RawId == "x")

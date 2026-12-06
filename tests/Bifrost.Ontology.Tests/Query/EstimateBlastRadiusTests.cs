@@ -275,6 +275,10 @@ public class EstimateBlastRadiusTests
         return new OntologyQueryService(graphBuilder.Build());
     }
 
+    // Single-type seed AND only same-type expansion would be Local; if expansion
+    // reached BrOrder (a different type within same domain) then scope is Domain.
+    // The plan §C1 test 1 calls this Local — interpret as "seed-only single-type
+    // touched". Asserting CrossDomainHops==0 + single Domain captures the spirit.
     [Test]
     public async Task EstimateBlastRadius_SingleDomainSeed_ReturnsLocalScope()
     {
@@ -286,10 +290,6 @@ public class EstimateBlastRadiusTests
         await Assert.That(result.DirectlyAffected).HasCount().EqualTo(1);
         await Assert.That(result.DirectlyAffected[0]).IsEqualTo(seed);
         await Assert.That(result.CrossDomainHops).IsEmpty();
-        // Single-type seed AND only same-type expansion would be Local; if expansion
-        // reached BrOrder (a different type within same domain) then scope is Domain.
-        // The plan §C1 test 1 calls this Local — interpret as "seed-only single-type
-        // touched". Asserting CrossDomainHops==0 + single Domain captures the spirit.
         await Assert.That(result.Scope).IsEqualTo(BlastRadiusScope.Local);
     }
 
@@ -334,6 +334,10 @@ public class EstimateBlastRadiusTests
         await Assert.That(result.Scope).IsEqualTo(BlastRadiusScope.Global);
     }
 
+    // BlastRadius is a record but its collection-typed fields use reference
+    // equality under record auto-equals, so compare each list structurally.
+    //
+    // Determinism for ordering: identical sequences (not just sets).
     [Test]
     public async Task EstimateBlastRadius_SameInputs_DeterministicOutput()
     {
@@ -344,14 +348,11 @@ public class EstimateBlastRadiusTests
         var first = query.EstimateBlastRadius([seedAccount, seedOrder]);
         var second = query.EstimateBlastRadius([seedAccount, seedOrder]);
 
-        // BlastRadius is a record but its collection-typed fields use reference
-        // equality under record auto-equals, so compare each list structurally.
         await Assert.That(first.Scope).IsEqualTo(second.Scope);
         await Assert.That(first.DirectlyAffected).IsEquivalentTo(second.DirectlyAffected);
         await Assert.That(first.TransitivelyAffected).IsEquivalentTo(second.TransitivelyAffected);
         await Assert.That(first.CrossDomainHops).IsEquivalentTo(second.CrossDomainHops);
 
-        // Determinism for ordering: identical sequences (not just sets).
         for (var i = 0; i < first.DirectlyAffected.Count; i++)
         {
             await Assert.That(first.DirectlyAffected[i]).IsEqualTo(second.DirectlyAffected[i]);
@@ -363,6 +364,9 @@ public class EstimateBlastRadiusTests
         }
     }
 
+    // With MaxExpansionDegree=2, BFS may dequeue at most 2 nodes from the
+    // frontier — A (the seed) plus 2 more, capping TransitivelyAffected at 2
+    // (i.e. it must NOT have reached E, the 4th-hop node).
     [Test]
     public async Task EstimateBlastRadius_MaxExpansionDegree_StopsExpansion()
     {
@@ -373,13 +377,13 @@ public class EstimateBlastRadiusTests
             [seed],
             new BlastRadiusOptions(MaxExpansionDegree: 2));
 
-        // With MaxExpansionDegree=2, BFS may dequeue at most 2 nodes from the
-        // frontier — A (the seed) plus 2 more, capping TransitivelyAffected at 2
-        // (i.e. it must NOT have reached E, the 4th-hop node).
         await Assert.That(result.TransitivelyAffected.Count).IsLessThanOrEqualTo(2);
         await Assert.That(result.TransitivelyAffected.Any(n => n.ObjectTypeName == "BrChainE")).IsFalse();
     }
 
+    // Cycle: BrCycle1 -> BrCycle2 -> BrCycle1. The HashSet<OntologyNodeRef>
+    // guard must prevent the seed from being re-queued. Total distinct nodes
+    // observed must be {BrCycle1, BrCycle2}, with no duplicates.
     [Test]
     public async Task EstimateBlastRadius_GraphWithCycle_TerminatesAndReturnsBoundedSet()
     {
@@ -388,9 +392,6 @@ public class EstimateBlastRadiusTests
 
         var result = query.EstimateBlastRadius([seed]);
 
-        // Cycle: BrCycle1 -> BrCycle2 -> BrCycle1. The HashSet<OntologyNodeRef>
-        // guard must prevent the seed from being re-queued. Total distinct nodes
-        // observed must be {BrCycle1, BrCycle2}, with no duplicates.
         var allAffected = result.DirectlyAffected.Concat(result.TransitivelyAffected).ToList();
         await Assert.That(allAffected.Count).IsLessThanOrEqualTo(2);
         await Assert.That(allAffected.Distinct().Count()).IsEqualTo(allAffected.Count);

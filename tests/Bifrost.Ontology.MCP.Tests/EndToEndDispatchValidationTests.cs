@@ -112,12 +112,12 @@ file static class E2EFixture
         return graphBuilder.Build();
     }
 
+    // OntologyQueryService is internal to Strategos.Ontology. Route through the
+    // public DI surface (AddOntology) to obtain the real implementation without
+    // requiring an InternalsVisibleTo grant. The hash is content-addressed so
+    // the IOntologyQuery's internal graph Version matches _graph.Version.
     public static IOntologyQuery BuildRealQuery(OntologyGraph graph)
     {
-        // OntologyQueryService is internal to Strategos.Ontology. Route through the
-        // public DI surface (AddOntology) to obtain the real implementation without
-        // requiring an InternalsVisibleTo grant. The hash is content-addressed so
-        // the IOntologyQuery's internal graph Version matches _graph.Version.
         var services = new ServiceCollection();
         services.AddOntology(opts =>
         {
@@ -173,6 +173,8 @@ public class EndToEndDispatchValidationTests
             .IsEqualTo(ResponseMeta.WireFormat(_graph.Version));
     }
 
+    // Tightened (was: CrossDomain || Global || Domain) — Domain would
+    // mean cross-domain classification regressed silently.
     [Test]
     public async Task ValidateWithCrossDomainSeeds_BlastRadiusIsCrossDomainOrGlobal()
     {
@@ -189,8 +191,6 @@ public class EndToEndDispatchValidationTests
 
         await Assert.That(verdict.BlastRadius).IsNotNull();
         var scope = verdict.BlastRadius.Scope;
-        // Tightened (was: CrossDomain || Global || Domain) — Domain would
-        // mean cross-domain classification regressed silently.
         await Assert.That(scope == BlastRadiusScope.CrossDomain || scope == BlastRadiusScope.Global)
             .IsTrue();
     }
@@ -239,6 +239,8 @@ public class EndToEndDispatchValidationTests
             Arg.Any<CancellationToken>());
     }
 
+    // No known properties supplied — the RequiresLink("Position") precondition
+    // is unsatisfied when the link is absent from knownProperties.
     [Test]
     public async Task DispatchMutating_LinkPreconditionUnsatisfied_ViolationsPopulatedOnResult()
     {
@@ -254,8 +256,6 @@ public class EndToEndDispatchValidationTests
             _query,
             NullLogger<ConstraintReportingActionDispatcher>.Instance);
 
-        // No known properties supplied — the RequiresLink("Position") precondition
-        // is unsatisfied when the link is absent from knownProperties.
         var context = new ActionContext(
             principal: new ActionPrincipal("User", "user-1"),
             domain: "e2e-trading",

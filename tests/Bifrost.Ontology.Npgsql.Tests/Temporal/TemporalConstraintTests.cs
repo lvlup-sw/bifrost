@@ -40,62 +40,69 @@ public class TemporalConstraintTests
             ],
         };
 
+    // The association DDL emits a GiST EXCLUDE constraint that forbids two
+    // currently-asserted rows with the SAME endpoint pair and OVERLAPPING
+    // valid-time. The endpoint keys compare WITH = and the valid range
+    // compares WITH && (overlap). btree_gist supplies the = operator class
+    // for uuid/gist.
+    //
+    // btree_gist is required so the uuid endpoint keys can take part in a
+    // gist exclusion alongside the range overlap.
+    //
+    // The exclusion itself: endpoint keys WITH =, the valid-time tstzrange
+    // WITH && (overlap). The endpoint columns are the role-disambiguated
+    // {role}_id FKs (homogeneous typed referents — DR-11 honesty).
+    //
+    // PARTIAL on system_to IS NULL: a retracted row does not block a fresh
+    // assertion (transaction-time is the soft-delete axis, INV-7).
+    //
+    // INV-2: raw DDL only.
     [Test]
     public async Task Exclude_RejectsOverlappingValidity_SameEndpoints()
     {
-        // The association DDL emits a GiST EXCLUDE constraint that forbids two
-        // currently-asserted rows with the SAME endpoint pair and OVERLAPPING
-        // valid-time. The endpoint keys compare WITH = and the valid range
-        // compares WITH && (overlap). btree_gist supplies the = operator class
-        // for uuid/gist.
         var ddl = SqlGenerator.BuildAssociationObjectTableDdl("public", EmploymentAssociation());
 
-        // btree_gist is required so the uuid endpoint keys can take part in a
-        // gist exclusion alongside the range overlap.
         await Assert.That(ddl).Contains("CREATE EXTENSION IF NOT EXISTS btree_gist");
 
-        // The exclusion itself: endpoint keys WITH =, the valid-time tstzrange
-        // WITH && (overlap). The endpoint columns are the role-disambiguated
-        // {role}_id FKs (homogeneous typed referents — DR-11 honesty).
         await Assert.That(ddl).Contains("EXCLUDE USING gist");
         await Assert.That(ddl).Contains("\"employee_id\" WITH =");
         await Assert.That(ddl).Contains("\"employer_id\" WITH =");
         await Assert.That(ddl).Contains("tstzrange(valid_from, valid_to) WITH &&");
 
-        // PARTIAL on system_to IS NULL: a retracted row does not block a fresh
-        // assertion (transaction-time is the soft-delete axis, INV-7).
         await Assert.That(ddl).Contains("WHERE (system_to IS NULL)");
 
-        // INV-2: raw DDL only.
         await Assert.That(ddl).DoesNotContain("Marten");
         await Assert.That(ddl).DoesNotContain("Wolverine");
     }
 
+    // As-of-now is the dominant query class, so the projection carries a
+    // PARTIAL index over the open (system_to IS NULL) rows, COVERING the
+    // valid-time endpoints (INCLUDE) so an as-of-now valid-time filter is an
+    // index-only scan. Do NOT optimize the sequenced (both-axes) class.
+    //
+    // A partial index restricted to the open rows ...
+    //
+    // ... covering the valid-time endpoints for an index-only as-of-now read.
+    //
+    // The partial index is on the association object table.
     [Test]
     public async Task AsOfNow_UsesPartialIndex_SystemToIsNull()
     {
-        // As-of-now is the dominant query class, so the projection carries a
-        // PARTIAL index over the open (system_to IS NULL) rows, COVERING the
-        // valid-time endpoints (INCLUDE) so an as-of-now valid-time filter is an
-        // index-only scan. Do NOT optimize the sequenced (both-axes) class.
         var ddl = SqlGenerator.BuildAssociationObjectTableDdl("public", EmploymentAssociation());
 
-        // A partial index restricted to the open rows ...
         await Assert.That(ddl).Contains("CREATE INDEX IF NOT EXISTS");
         await Assert.That(ddl).Contains("WHERE system_to IS NULL");
-        // ... covering the valid-time endpoints for an index-only as-of-now read.
         await Assert.That(ddl).Contains("INCLUDE (valid_from, valid_to)");
 
-        // The partial index is on the association object table.
         await Assert.That(ddl).Contains("ON \"public\".\"employment\"");
     }
 
+    // A self-association (both endpoints the same object type) must still key
+    // the exclusion on the two DISTINCT role columns, so the constraint is
+    // well-formed (two key columns, not one repeated).
     [Test]
     public async Task Exclude_SelfAssociation_DistinctRoleKeysInConstraint()
     {
-        // A self-association (both endpoints the same object type) must still key
-        // the exclusion on the two DISTINCT role columns, so the constraint is
-        // well-formed (two key columns, not one repeated).
         var reporting = new ObjectTypeDescriptor("Reporting", typeof(object), "hr")
         {
             Kind = ObjectKind.Association,

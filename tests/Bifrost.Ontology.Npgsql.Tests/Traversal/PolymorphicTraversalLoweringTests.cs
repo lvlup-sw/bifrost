@@ -30,71 +30,81 @@ public class PolymorphicTraversalLoweringTests
     private const string PolyLink = "Holdings"; // Account -> ISecurity (Stock | Bond)
     private const string IssuedBy = "issuedBy";  // Stock -> Issuer (chained far endpoint)
 
+    // A single polymorphic hop (Holdings -> ISecurity, implemented by Stock and
+    // Bond) fans out to one vertex ⋈ junction ⋈ vertex leg per per-descriptor
+    // junction table, UNION'd — the DR-11b posture, now reachable from the
+    // depth-tiered lowering. A polymorphic hop is fan-out, so it lowers via the
+    // recursive-CTE tier even at depth 1.
+    //
+    // The hop is recognized as a polymorphic fan-out step.
+    //
+    // Fan-out routes through the recursive-CTE tier (a polymorphic hop counts
+    // as fan-out against the budget) and UNIONs the per-descriptor tables.
+    //
+    // Each leg reads its OWN resolved descriptor's target table — honest FKs,
+    // never a polymorphic/union endpoint.
+    //
+    // Anchored at the source business id, parameter-bound.
     [Test]
     public async Task Lower_PolymorphicHop_UnionsPerDescriptorTables()
     {
-        // A single polymorphic hop (Holdings -> ISecurity, implemented by Stock and
-        // Bond) fans out to one vertex ⋈ junction ⋈ vertex leg per per-descriptor
-        // junction table, UNION'd — the DR-11b posture, now reachable from the
-        // depth-tiered lowering. A polymorphic hop is fan-out, so it lowers via the
-        // recursive-CTE tier even at depth 1.
         var graph = BuildPolymorphicGraph();
         var expression = TraversalChainGraphs.ChainFrom(Account, "acct-1", (PolyLink, typeof(object)));
 
         var plan = PgVectorObjectSetProvider.BuildTraversalPlan(graph, expression);
 
-        // The hop is recognized as a polymorphic fan-out step.
         await Assert.That(plan.HasPolymorphicStep).IsTrue();
         await Assert.That(plan.Steps[0].IsPolymorphic).IsTrue();
         await Assert.That(plan.Steps[0].Hops.Count).IsEqualTo(2);
 
         var sql = SqlGenerator.BuildDepthTieredTraversalSql("public", plan);
 
-        // Fan-out routes through the recursive-CTE tier (a polymorphic hop counts
-        // as fan-out against the budget) and UNIONs the per-descriptor tables.
         await Assert.That(sql).Contains("WITH RECURSIVE");
         await Assert.That(sql).Contains("UNION ALL");
         await Assert.That(sql).Contains("\"public\".\"account_holdings_stock\"");
         await Assert.That(sql).Contains("\"public\".\"account_holdings_bond\"");
 
-        // Each leg reads its OWN resolved descriptor's target table — honest FKs,
-        // never a polymorphic/union endpoint.
         await Assert.That(sql).Contains("\"public\".\"stock\"");
         await Assert.That(sql).Contains("\"public\".\"bond\"");
 
-        // Anchored at the source business id, parameter-bound.
         await Assert.That(sql).Contains("s.data->>'Id' = @srcId");
     }
 
+    // The polymorphic fan-out is the SAME shape the DR-11b
+    // BuildPolymorphicTraversalSql seam emits — proving the lowering WIRES that
+    // seam rather than rebuilding the union legs. Each per-descriptor leg is a
+    // vertex ⋈ junction ⋈ vertex join over its own pair of tables.
+    //
+    // The seam emits the per-descriptor legs the depth-tiered CTE also walks.
     [Test]
     public async Task Lower_PolymorphicHop_RoutesThroughDr11bUnionSeam()
     {
-        // The polymorphic fan-out is the SAME shape the DR-11b
-        // BuildPolymorphicTraversalSql seam emits — proving the lowering WIRES that
-        // seam rather than rebuilding the union legs. Each per-descriptor leg is a
-        // vertex ⋈ junction ⋈ vertex join over its own pair of tables.
         var graph = BuildPolymorphicGraph();
 
         var hops = PgVectorObjectSetProvider.ResolveTraversalHops(
             graph, sourceDescriptorName: Account, linkName: PolyLink, targetDescriptorOverride: null);
         var seamSql = SqlGenerator.BuildPolymorphicTraversalSql("public", hops);
 
-        // The seam emits the per-descriptor legs the depth-tiered CTE also walks.
         await Assert.That(seamSql).Contains("\"public\".\"account_holdings_stock\" j");
         await Assert.That(seamSql).Contains("\"public\".\"account_holdings_bond\" j");
         await Assert.That(seamSql).Contains("UNION ALL");
     }
 
+    // #128 regression: a polymorphic link DISAMBIGUATED to a single concrete
+    // partition (Holdings -> Stock via the explicit override) may be chained
+    // onward — the far hop (Stock -> Issuer via issuedBy) resolves its source
+    // descriptor as STOCK (the disambiguated target), so the chained junction
+    // is stock_issued_by and the far endpoint is the Issuer table. The far
+    // endpoint is resolved from the GRAPH (Stock's own link), never a
+    // CLR-first match across the multi-registered interface implementors.
+    //
+    // The disambiguated first hop is monomorphic (override names one partition).
+    //
+    // The chained hop's source is STOCK, so its junction is stock_issued_by and
+    // its far endpoint is the Issuer table — resolved from Stock's graph link.
     [Test]
     public async Task Traverse_ChainedHopAfterInterfaceNarrow_ResolvesCorrectFarEndpoint()
     {
-        // #128 regression: a polymorphic link DISAMBIGUATED to a single concrete
-        // partition (Holdings -> Stock via the explicit override) may be chained
-        // onward — the far hop (Stock -> Issuer via issuedBy) resolves its source
-        // descriptor as STOCK (the disambiguated target), so the chained junction
-        // is stock_issued_by and the far endpoint is the Issuer table. The far
-        // endpoint is resolved from the GRAPH (Stock's own link), never a
-        // CLR-first match across the multi-registered interface implementors.
         var graph = BuildPolymorphicGraph();
         var expression = ChainWithOverride(
             Account, "acct-1",
@@ -103,25 +113,22 @@ public class PolymorphicTraversalLoweringTests
 
         var plan = PgVectorObjectSetProvider.BuildTraversalPlan(graph, expression);
 
-        // The disambiguated first hop is monomorphic (override names one partition).
         await Assert.That(plan.Steps).HasCount().EqualTo(2);
         await Assert.That(plan.Steps[0].IsPolymorphic).IsFalse();
         await Assert.That(plan.Steps[0].Hops[0].TargetDescriptorName).IsEqualTo(Stock);
 
-        // The chained hop's source is STOCK, so its junction is stock_issued_by and
-        // its far endpoint is the Issuer table — resolved from Stock's graph link.
         await Assert.That(plan.Steps[1].Hops[0].SourceTable).IsEqualTo("stock");
         await Assert.That(plan.Steps[1].Hops[0].JunctionTable).IsEqualTo("stock_issued_by");
         await Assert.That(plan.Steps[1].Hops[0].TargetDescriptorName).IsEqualTo(Issuer);
         await Assert.That(plan.Steps[1].Hops[0].TargetTable).IsEqualTo("issuer");
     }
 
+    // A chained hop after an UN-disambiguated polymorphic hop is ambiguous: the
+    // next hop's source descriptor is not uniquely defined (Stock? Bond?), so
+    // the planner refuses rather than silently picking one fanned-out partition.
     [Test]
     public async Task Traverse_ChainedHopAfterUnnarrowedPolymorphic_Refuses()
     {
-        // A chained hop after an UN-disambiguated polymorphic hop is ambiguous: the
-        // next hop's source descriptor is not uniquely defined (Stock? Bond?), so
-        // the planner refuses rather than silently picking one fanned-out partition.
         var graph = BuildPolymorphicGraph();
         var expression = TraversalChainGraphs.ChainFrom(
             Account, "acct-1", (PolyLink, typeof(object)), (IssuedBy, typeof(object)));
@@ -130,14 +137,21 @@ public class PolymorphicTraversalLoweringTests
             .Throws<InvalidOperationException>();
     }
 
+    // The zero-relation guard (#114 / DR-8) holds in BOTH tiers: every join is
+    // inner and the target table is never the FROM root, so a source with no
+    // junction rows yields no result rows — never an all-targets scan.
+    //
+    // Join-chain tier (monomorphic, within budget).
+    //
+    // The target is reached only THROUGH the junction (inner join path).
+    //
+    // Recursive-CTE tier (polymorphic fan-out).
+    //
+    // No unconditional target scan — the projection joins through the
+    // recursion's reached node ids only.
     [Test]
     public async Task Traverse_ZeroRelations_ReturnsEmpty_BothTiers()
     {
-        // The zero-relation guard (#114 / DR-8) holds in BOTH tiers: every join is
-        // inner and the target table is never the FROM root, so a source with no
-        // junction rows yields no result rows — never an all-targets scan.
-
-        // Join-chain tier (monomorphic, within budget).
         var monoGraph = TraversalChainGraphs.AccountAuthorFirm();
         var monoSql = SqlGenerator.BuildDepthTieredTraversalSql(
             "public",
@@ -148,10 +162,8 @@ public class PolymorphicTraversalLoweringTests
         await Assert.That(monoSql).DoesNotContain("WITH RECURSIVE");
         await Assert.That(monoSql).DoesNotContain("LEFT JOIN");
         await Assert.That(monoSql).DoesNotContain("FROM \"public\".\"author\"");
-        // The target is reached only THROUGH the junction (inner join path).
         await Assert.That(monoSql).Contains("ON j0.source_id = s.id");
 
-        // Recursive-CTE tier (polymorphic fan-out).
         var polyGraph = BuildPolymorphicGraph();
         var polySql = SqlGenerator.BuildDepthTieredTraversalSql(
             "public",
@@ -161,8 +173,6 @@ public class PolymorphicTraversalLoweringTests
 
         await Assert.That(polySql).Contains("WITH RECURSIVE");
         await Assert.That(polySql).DoesNotContain("LEFT JOIN");
-        // No unconditional target scan — the projection joins through the
-        // recursion's reached node ids only.
         await Assert.That(polySql).DoesNotContain("FROM \"public\".\"stock\" t,");
         await Assert.That(polySql).Contains("JOIN traversal tr");
     }

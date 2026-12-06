@@ -55,6 +55,25 @@ internal static class ProofCatalogExport
     /// <summary>The hint name of the generated catalog source file.</summary>
     internal const string HintName = "StrategosProofCatalog.g.cs";
 
+    // A contract that cannot travel only matters when it NEEDS to. An action
+    // whose binding this compilation proves on its own was never going to be read
+    // anywhere else, and reporting its unexportability would turn a local
+    // guarantee into a build error for a boundary that does not exist.
+    //
+    // Nothing to say is not the same as failing to say it. An assembly that
+    // declares no action contract exports no catalog, and a consumer that finds
+    // no attribute treats it as an assembly with nothing to contribute — which
+    // is exactly true.
+    //
+    // The test is what this assembly DECLARED, not what survived projection. An
+    // assembly whose every contract the gate refused still emits the attribute,
+    // carrying an empty action list: it has nothing to contribute and says so.
+    // Staying silent there would make absence mean two things at once, and the
+    // ontology analyzer's binding-not-exported rule reads absence as "the workflow
+    // generator never ran here" — which would then blame a generator that is
+    // installed and did run, beside the export-incomplete diagnostic reported just
+    // above, which already named the real fault.
+
     /// <summary>
     /// Builds this compilation's catalog, reports anything that cannot be exported,
     /// and emits the attribute.
@@ -81,10 +100,6 @@ internal static class ProofCatalogExport
 
         var document = ProofCatalogDocument.FromLocalCatalog(catalogId, catalog, out var failures);
 
-        // A contract that cannot travel only matters when it NEEDS to. An action
-        // whose binding this compilation proves on its own was never going to be read
-        // anywhere else, and reporting its unexportability would turn a local
-        // guarantee into a build error for a boundary that does not exist.
         var boundLocally = catalog.Actions
             .Where(action => action.HasWorkflowBinding
                 && action.BoundWorkflowName is { } name
@@ -106,19 +121,6 @@ internal static class ProofCatalogExport
                 reason));
         }
 
-        // Nothing to say is not the same as failing to say it. An assembly that
-        // declares no action contract exports no catalog, and a consumer that finds
-        // no attribute treats it as an assembly with nothing to contribute — which
-        // is exactly true.
-        //
-        // The test is what this assembly DECLARED, not what survived projection. An
-        // assembly whose every contract the gate refused still emits the attribute,
-        // carrying an empty action list: it has nothing to contribute and says so.
-        // Staying silent there would make absence mean two things at once, and the
-        // ontology analyzer's binding-not-exported rule reads absence as "the workflow
-        // generator never ran here" — which would then blame a generator that is
-        // installed and did run, beside the export-incomplete diagnostic reported just
-        // above, which already named the real fault.
         if (catalog.Actions.IsEmpty)
         {
             return ImmutableHashSet<ActionIdentity>.Empty;
@@ -197,6 +199,9 @@ internal static class ProofCatalogExport
         return false;
     }
 
+    // The assembly attribute must precede every other element in the file
+    // (CS1730), so the catalog is applied first and the type it names is declared
+    // below it. C# resolves the type regardless of file order.
     private static string BuildSource(string json)
     {
         var builder = new StringBuilder();
@@ -204,9 +209,6 @@ internal static class ProofCatalogExport
         builder.AppendLine("#nullable enable");
         builder.AppendLine();
 
-        // The assembly attribute must precede every other element in the file
-        // (CS1730), so the catalog is applied first and the type it names is declared
-        // below it. C# resolves the type regardless of file order.
         builder.Append("[assembly: global::")
             .Append(AttributeFullName)
             .Append('(')

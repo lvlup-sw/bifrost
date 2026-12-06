@@ -128,6 +128,8 @@ public sealed class UnvalidatedEntryPointRatchetTests
     // Guards
     // =============================================================================
 
+    // An empty scan is a moved directory, not a clean suite.
+
     /// <summary>
     /// Every test file is at exactly its recorded ceiling; unlisted files have none.
     /// </summary>
@@ -136,7 +138,6 @@ public sealed class UnvalidatedEntryPointRatchetTests
     {
         var files = ReadTestSources();
 
-        // An empty scan is a moved directory, not a clean suite.
         await Assert.That(files.Count).IsGreaterThan(0)
             .Because("no test sources found under the Generators.Tests project");
 
@@ -262,6 +263,9 @@ public sealed class UnvalidatedEntryPointRatchetTests
             .ToList();
     }
 
+    // The solution file sits at the repository root. Every path below names its
+    // tree ("src" or "tests") explicitly, so moving a project fails on a missing
+    // directory instead of resolving somewhere plausible and scanning nothing.
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -269,9 +273,6 @@ public sealed class UnvalidatedEntryPointRatchetTests
         {
             if (File.Exists(Path.Combine(dir.FullName, "bifrost.slnx")))
             {
-                // The solution file sits at the repository root. Every path below names its
-                // tree ("src" or "tests") explicitly, so moving a project fails on a missing
-                // directory instead of resolving somewhere plausible and scanning nothing.
                 return dir.FullName;
             }
 

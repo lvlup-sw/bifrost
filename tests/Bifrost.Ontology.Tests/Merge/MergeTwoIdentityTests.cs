@@ -52,12 +52,12 @@ public class MergeTwoIdentityTests
         await Assert.That(merged.ClrType).IsEqualTo(typeof(HandModel));
     }
 
+    // Hand-authored descriptor with no ClrType (e.g. constructed via the
+    // descriptor-by-name overload with only SymbolKey). The lattice rule
+    // says hand wins, fallback to ingested.
     [Test]
     public async Task MergeTwo_ClrType_FallsBackToIngestedWhenHandNull()
     {
-        // Hand-authored descriptor with no ClrType (e.g. constructed via the
-        // descriptor-by-name overload with only SymbolKey). The lattice rule
-        // says hand wins, fallback to ingested.
         var hand = new ObjectTypeDescriptor
         {
             Name = "TradeOrder",
@@ -159,13 +159,13 @@ public class MergeTwoIdentityTests
         await Assert.That(merged.IdAccessor!(new object())).IsEqualTo("hand");
     }
 
+    // Hand-authored descriptor with no compiled accessor (e.g. symbol-only
+    // hand registration); the ingested source supplied the accessor. Mirrors
+    // the ClrType lattice rule: hand wins, fallback to ingested (INV-8 — the
+    // merged descriptor must retain a reflection-free id path).
     [Test]
     public async Task MergeTwo_IdAccessor_FallsBackToIngestedWhenHandNull()
     {
-        // Hand-authored descriptor with no compiled accessor (e.g. symbol-only
-        // hand registration); the ingested source supplied the accessor. Mirrors
-        // the ClrType lattice rule: hand wins, fallback to ingested (INV-8 — the
-        // merged descriptor must retain a reflection-free id path).
         Func<object, object?> ingestedAccessor = _ => "ingested";
         var hand = new ObjectTypeDescriptor
         {

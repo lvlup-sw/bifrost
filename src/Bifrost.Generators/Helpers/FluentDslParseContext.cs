@@ -80,6 +80,24 @@ internal sealed class FluentDslParseContext
     /// </summary>
     public CancellationToken CancellationToken { get; }
 
+    // Keep the whole-type walk only as an error-tolerant fallback. Once the authored
+    // Definition value has been identified, every extractor must be scoped to that value:
+    // another member of the attributed type may contain perfectly real Strategos calls, but
+    // those calls are not part of the workflow being generated or proved.
+    //
+    // Preserve the generator's established best-effort syntax extraction for ordinary
+    // workflows, including error-tolerant IDE compilations.  The stricter Definition walk
+    // is proof metadata: a bound workflow fails closed through DefinitionClosureFailure,
+    // but an unbound workflow must not lose all of its generated steps merely because its
+    // semantic model is incomplete (or because a legacy parse fixture is intentionally
+    // syntactic-only).
+    //
+    // Scope extraction to the Definition value only when that value is a closed direct
+    // Finally<TStep> chain. Any other shape (a helper-method call, a block getter, a
+    // field initializer that could not be reduced) keeps the pre-2.13 whole-type walk so an
+    // unbound workflow generates exactly what it generated before; the proof still sees the
+    // closure failure through DefinitionClosureFailure and fails closed for bound workflows.
+
     /// <summary>
     /// Creates a new parse context with pre-computed lookups.
     /// </summary>
@@ -100,29 +118,14 @@ internal sealed class FluentDslParseContext
         ThrowHelper.ThrowIfNull(typeDeclaration, nameof(typeDeclaration));
         ThrowHelper.ThrowIfNull(semanticModel, nameof(semanticModel));
 
-        // Keep the whole-type walk only as an error-tolerant fallback. Once the authored
-        // Definition value has been identified, every extractor must be scoped to that value:
-        // another member of the attributed type may contain perfectly real Strategos calls, but
-        // those calls are not part of the workflow being generated or proved.
         var typeInvocations = typeDeclaration
             .DescendantNodes()
             .OfType<InvocationExpressionSyntax>()
             .ToList();
 
-        // Preserve the generator's established best-effort syntax extraction for ordinary
-        // workflows, including error-tolerant IDE compilations.  The stricter Definition walk
-        // is proof metadata: a bound workflow fails closed through DefinitionClosureFailure,
-        // but an unbound workflow must not lose all of its generated steps merely because its
-        // semantic model is incomplete (or because a legacy parse fixture is intentionally
-        // syntactic-only).
         var (definitionExpression, closedFinally, definitionClosureFailure) = typeDeclaration is TypeDeclarationSyntax type
             ? FindDefinitionFinally(type, semanticModel, cancellationToken)
             : (null, null, null);
-        // Scope extraction to the Definition value only when that value is a closed direct
-        // Finally<TStep> chain. Any other shape (a helper-method call, a block getter, a
-        // field initializer that could not be reduced) keeps the pre-2.13 whole-type walk so an
-        // unbound workflow generates exactly what it generated before; the proof still sees the
-        // closure failure through DefinitionClosureFailure and fails closed for bound workflows.
         var allInvocations = closedFinally is null
             ? typeInvocations
             : definitionExpression!
@@ -143,6 +146,10 @@ internal sealed class FluentDslParseContext
             cancellationToken);
     }
 
+    // A block getter is closed only when its body is literally one
+    // return statement. Looking only at top-level returns allowed a
+    // nested conditional return to choose a different (usually
+    // smaller) runtime topology while proof certified the final one.
     private static (
         ExpressionSyntax? DefinitionExpression,
         InvocationExpressionSyntax? Finally,
@@ -177,10 +184,6 @@ internal sealed class FluentDslParseContext
 
                             if (getter.Body is not null)
                             {
-                                // A block getter is closed only when its body is literally one
-                                // return statement. Looking only at top-level returns allowed a
-                                // nested conditional return to choose a different (usually
-                                // smaller) runtime topology while proof certified the final one.
                                 if (getter.Body.Statements.Count == 1
                                     && getter.Body.Statements[0] is ReturnStatementSyntax
                                     {

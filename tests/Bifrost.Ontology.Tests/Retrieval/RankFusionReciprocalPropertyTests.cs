@@ -40,6 +40,11 @@ public sealed class RankFusionReciprocalPropertyTests
         return lists;
     }
 
+    // Cap-at-topK.
+    //
+    // No duplicates in output.
+    //
+    // Every output doc is in the union.
     [Test]
     public async Task Reciprocal_OutputIsPermutationOfUnionInputs_CappedAtTopK()
     {
@@ -48,12 +53,9 @@ public sealed class RankFusionReciprocalPropertyTests
             var lists = RandomRankedLists(seed);
             var union = lists.SelectMany(l => l.Select(c => c.DocumentId)).ToHashSet(StringComparer.Ordinal);
             var fused = RankFusion.Reciprocal(lists, weights: null, k: K, topK: 1000);
-            // Cap-at-topK.
             await Assert.That(fused.Count).IsLessThanOrEqualTo(union.Count);
-            // No duplicates in output.
             var fusedIds = fused.Select(f => f.DocumentId).ToList();
             await Assert.That(fusedIds.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(fusedIds.Count);
-            // Every output doc is in the union.
             foreach (var id in fusedIds)
             {
                 await Assert.That(union.Contains(id)).IsTrue();
@@ -61,6 +63,9 @@ public sealed class RankFusionReciprocalPropertyTests
         }
     }
 
+    // Each entry's fused score >= the next entry's (descending).
+    //
+    // On ties, DocumentId ordinal ascending.
     [Test]
     public async Task Reciprocal_PairwiseOrderingMatchesFusedScoreDescending()
     {
@@ -70,11 +75,9 @@ public sealed class RankFusionReciprocalPropertyTests
             var fused = RankFusion.Reciprocal(lists, weights: null, k: K, topK: 1000);
             for (int i = 1; i < fused.Count; i++)
             {
-                // Each entry's fused score >= the next entry's (descending).
                 await Assert.That(fused[i - 1].FusedScore).IsGreaterThanOrEqualTo(fused[i].FusedScore);
                 if (fused[i - 1].FusedScore == fused[i].FusedScore)
                 {
-                    // On ties, DocumentId ordinal ascending.
                     await Assert.That(
                         string.CompareOrdinal(fused[i - 1].DocumentId, fused[i].DocumentId) <= 0)
                         .IsTrue();
@@ -83,12 +86,12 @@ public sealed class RankFusionReciprocalPropertyTests
         }
     }
 
+    // Increasing k flattens the score curve but the SET of documents returned
+    // (capped at topK) remains identical. We allow rank perturbation under
+    // genuine ties but assert SET equality on the topK = ∞ case.
     [Test]
     public async Task Reciprocal_IncreasingKMonotonicallyFlattensCurve_ResultSetUnchanged()
     {
-        // Increasing k flattens the score curve but the SET of documents returned
-        // (capped at topK) remains identical. We allow rank perturbation under
-        // genuine ties but assert SET equality on the topK = ∞ case.
         for (int seed = 0; seed < Seeds; seed++)
         {
             var lists = RandomRankedLists(seed);
@@ -104,6 +107,7 @@ public sealed class RankFusionReciprocalPropertyTests
         }
     }
 
+    // Ordering is identical; scores are exactly 2× the unweighted scores.
     [Test]
     public async Task Reciprocal_UniformWeightDoublingDoesNotChangeOrdering()
     {
@@ -118,7 +122,6 @@ public sealed class RankFusionReciprocalPropertyTests
             var twos = RankFusion.Reciprocal(lists, weights: weightsTwo, k: K, topK: 1000);
 
             await Assert.That(twos.Count).IsEqualTo(ones.Count);
-            // Ordering is identical; scores are exactly 2× the unweighted scores.
             for (int i = 0; i < ones.Count; i++)
             {
                 await Assert.That(twos[i].DocumentId).IsEqualTo(ones[i].DocumentId);

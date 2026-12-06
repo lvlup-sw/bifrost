@@ -84,6 +84,9 @@ public sealed class ZodProjectionTests
         }
     }
 
+    // The declaration is the source of the rule. If TypeSpec declares a
+    // reference the artifact does not carry, the artifact is stale.
+
     /// <summary>
     /// The three declared reference rules reach the emitted artifact, attached to
     /// the root document that owns each collection.
@@ -108,8 +111,6 @@ public sealed class ZodProjectionTests
         await Assert.That(root).Contains("\"property\": \"fromStepId\"");
         await Assert.That(root).Contains("\"property\": \"toStepId\"");
 
-        // The declaration is the source of the rule. If TypeSpec declares a
-        // reference the artifact does not carry, the artifact is stale.
         var declared = Directory.EnumerateFiles(SchemaDir, "*.json")
             .SelectMany(DeclaredReferences)
             .OrderBy(entry => entry, StringComparer.Ordinal)
@@ -164,6 +165,14 @@ public sealed class ZodProjectionTests
         await Assert.That(result.Output).Contains("rejected a dangling transition toStepId");
     }
 
+    // The emitter reads its schema directory relative to its own location,
+    // so it is copied next to the probe schemas rather than pointed at them.
+    //
+    // Knowing a keyword is not the same as reading it. A constraint can be
+    // lowered on one branch and silently dropped on another — `minProperties`
+    // beside a `$ref` — and no corpus of VALID documents can detect that,
+    // because the result is merely too permissive.
+
     /// <summary>
     /// The emitter stops on a JSON Schema keyword it does not lower.
     /// </summary>
@@ -199,8 +208,6 @@ public sealed class ZodProjectionTests
                 }
                 """);
 
-            // The emitter reads its schema directory relative to its own location,
-            // so it is copied next to the probe schemas rather than pointed at them.
             var emitter = Path.Combine(probeDir, "scripts");
             Directory.CreateDirectory(emitter);
             File.Copy(
@@ -217,10 +224,6 @@ public sealed class ZodProjectionTests
             await Assert.That(Directory.Exists(output) && Directory.EnumerateFiles(output).Any()).IsFalse()
                 .Because("a stopped emit must not leave a partial projection behind.");
 
-            // Knowing a keyword is not the same as reading it. A constraint can be
-            // lowered on one branch and silently dropped on another — `minProperties`
-            // beside a `$ref` — and no corpus of VALID documents can detect that,
-            // because the result is merely too permissive.
             await File.WriteAllTextAsync(Path.Combine(schemas, "Probe.json"), """
                 {
                   "$schema": "https://json-schema.org/draft/2020-12/schema",

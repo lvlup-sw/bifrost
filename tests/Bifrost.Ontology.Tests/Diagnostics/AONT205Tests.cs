@@ -21,15 +21,15 @@ public class AONT205GraphFreezeTests
     private static readonly DateTimeOffset Timestamp =
         new(2026, 5, 10, 12, 0, 0, TimeSpan.Zero);
 
+    // Synthesize the post-merge state directly: a purely ingested
+    // descriptor that — despite Task 16's delta-apply check — somehow
+    // reaches graph-freeze with intent fields populated. The
+    // graph-freeze check must catch this defensively. We bypass the
+    // delta path by hand-feeding the descriptor through a custom
+    // DomainOntology that uses ObjectTypeFromDescriptor directly.
     [Test]
     public async Task Build_TwoSourcesAttemptIntentContributionPostMerge_AONT205Error()
     {
-        // Synthesize the post-merge state directly: a purely ingested
-        // descriptor that — despite Task 16's delta-apply check — somehow
-        // reaches graph-freeze with intent fields populated. The
-        // graph-freeze check must catch this defensively. We bypass the
-        // delta path by hand-feeding the descriptor through a custom
-        // DomainOntology that uses ObjectTypeFromDescriptor directly.
         var graphBuilder = new OntologyGraphBuilder()
             .AddDomain<DefectiveIngestedIntentOntology>();
 
@@ -61,6 +61,9 @@ public class AONT205GraphFreezeTests
     {
         public override string DomainName => "Trading";
 
+        // ObjectTypeFromDescriptor is exposed on the concrete builder
+        // type. Cast through the concrete type to bypass the
+        // delta-level AONT205 check that ApplyDelta enforces.
         protected override void Define(IOntologyBuilder builder)
         {
             var defect = new ObjectTypeDescriptor
@@ -81,9 +84,6 @@ public class AONT205GraphFreezeTests
                 },
             };
 
-            // ObjectTypeFromDescriptor is exposed on the concrete builder
-            // type. Cast through the concrete type to bypass the
-            // delta-level AONT205 check that ApplyDelta enforces.
             if (builder is OntologyBuilder concrete)
             {
                 concrete.ObjectTypeFromDescriptor(defect);

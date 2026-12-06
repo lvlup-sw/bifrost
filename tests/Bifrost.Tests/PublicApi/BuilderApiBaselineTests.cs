@@ -140,6 +140,8 @@ public sealed class BuilderApiBaselineTests
             .IsTrue();
     }
 
+    // PublicAPI.Shipped.txt records the unbound generic name without the
+    // `1/`2 arity suffix, e.g. "Strategos.Builders.IWorkflowBuilder<TState>".
     [Test]
     public async Task ShippedBaseline_DeclaresAllSevenHistoricalEntrypoints()
     {
@@ -147,8 +149,6 @@ public sealed class BuilderApiBaselineTests
 
         foreach (var iface in HistoricalEntrypointInterfaces)
         {
-            // PublicAPI.Shipped.txt records the unbound generic name without the
-            // `1/`2 arity suffix, e.g. "Strategos.Builders.IWorkflowBuilder<TState>".
             var simpleName = iface.Name.Split('`')[0];
             var fqnPrefix = iface.Namespace + "." + simpleName;
 
@@ -156,6 +156,18 @@ public sealed class BuilderApiBaselineTests
                 .Contains(fqnPrefix);
         }
     }
+
+    // Every non-directive line belongs either to one of the 10 tracked
+    // builder interfaces or to one of the explicitly reviewed definition
+    // surfaces covered by this analyzer gate.
+    //
+    // The hard INV-1 contract still tracks exactly the 10 reviewed builder
+    // types plus the reviewed non-builder declarations that shipped in the
+    // last release: StepDefinition, CompensationConfiguration, StepContext, and
+    // WorkflowActionReference (#167's occurrence identity value object, rolled
+    // into Shipped for 3.0.0-rc.1 and kept there through 3.0.0; Shipped = present in the last release, see
+    // A type-declaration line is a bare fully-qualified type name with no
+    // member ('.' after the type) and no signature arrow ('->').
 
     // src/Bifrost/.editorconfig).
     [Test]
@@ -168,9 +180,6 @@ public sealed class BuilderApiBaselineTests
             .Where(static l => l.Length > 0 && !l.StartsWith('#'))
             .ToArray();
 
-        // Every non-directive line belongs either to one of the 10 tracked
-        // builder interfaces or to one of the explicitly reviewed definition
-        // surfaces covered by this analyzer gate.
         foreach (var line in nonDirectiveLines)
         {
             var hasReviewedOwner = line.StartsWith("Strategos.Builders.", StringComparison.Ordinal) ||
@@ -186,13 +195,6 @@ public sealed class BuilderApiBaselineTests
             await Assert.That(hasReviewedOwner).IsTrue();
         }
 
-        // The hard INV-1 contract still tracks exactly the 10 reviewed builder
-        // types plus the reviewed non-builder declarations that shipped in the
-        // last release: StepDefinition, CompensationConfiguration, StepContext, and
-        // WorkflowActionReference (#167's occurrence identity value object, rolled
-        // into Shipped for 3.0.0-rc.1 and kept there through 3.0.0; Shipped = present in the last release, see
-        // A type-declaration line is a bare fully-qualified type name with no
-        // member ('.' after the type) and no signature arrow ('->').
         var typeDeclarationLines = nonDirectiveLines
             .Where(static l => !l.Contains("->", StringComparison.Ordinal))
             .ToArray();
@@ -217,6 +219,13 @@ public sealed class BuilderApiBaselineTests
         }
     }
 
+    // Qualify by the DECLARING interface so a method name shared across
+    // builder interfaces (e.g. Build/Complete) can't satisfy the check
+    // via a different interface's line — a cross-interface false positive.
+    //
+    // A member absent from both files is exactly the RS0016 that the analyzer
+    // raises. New members belong in Unshipped until the release process rolls
+    // them into Shipped, so the forcing function must read both authorities.
     [Test]
     public async Task ApiBaselines_DeclareEveryPublicMemberOfTrackedInterfaces()
     {
@@ -228,9 +237,6 @@ public sealed class BuilderApiBaselineTests
 
         foreach (var iface in TrackedBuilderInterfaces)
         {
-            // Qualify by the DECLARING interface so a method name shared across
-            // builder interfaces (e.g. Build/Complete) can't satisfy the check
-            // via a different interface's line — a cross-interface false positive.
             var ownerPrefix = $"{iface.Namespace}.{iface.Name.Split('`')[0]}<";
             var declaredMembers = iface
                 .GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
@@ -238,9 +244,6 @@ public sealed class BuilderApiBaselineTests
 
             foreach (var member in declaredMembers)
             {
-                // A member absent from both files is exactly the RS0016 that the analyzer
-                // raises. New members belong in Unshipped until the release process rolls
-                // them into Shipped, so the forcing function must read both authorities.
                 var found = baselineLines.Any(l =>
                     l.StartsWith(ownerPrefix, StringComparison.Ordinal) &&
                     l.Contains($".{member.Name}", StringComparison.Ordinal));
@@ -280,6 +283,9 @@ public sealed class BuilderApiBaselineTests
         }
     }
 
+    // Exact set equality: no missing entry (fail-open) and no extra entry
+    // (scope creep beyond the reviewed allowlist).
+
     /// <summary>
     /// DIM-5: close the INV-1 fail-OPEN scoping hole. The <c>.editorconfig</c>
     /// re-enables the build-breaking RS00xx diagnostics for ONLY a hardcoded
@@ -300,8 +306,6 @@ public sealed class BuilderApiBaselineTests
             .OrderBy(static s => s, StringComparer.Ordinal)
             .ToArray();
 
-        // Exact set equality: no missing entry (fail-open) and no extra entry
-        // (scope creep beyond the reviewed allowlist).
         await Assert.That(actual).IsEquivalentTo(expected);
     }
 
@@ -429,6 +433,9 @@ public sealed class BuilderApiBaselineTests
             .Contains(typeof(IsExternalInit));
     }
 
+    // Match the builder re-enable section header, e.g.
+    //   [Abstractions/{IWorkflowBuilder,IBranchBuilder,...}.cs]
+
     /// <summary>
     /// Parses the single <c>[Abstractions/{...}.cs]</c> brace-list section header
     /// from <c>src/Bifrost/.editorconfig</c> and returns the file stems it names.
@@ -437,8 +444,6 @@ public sealed class BuilderApiBaselineTests
     {
         var text = await File.ReadAllTextAsync(EditorConfigPath);
 
-        // Match the builder re-enable section header, e.g.
-        //   [Abstractions/{IWorkflowBuilder,IBranchBuilder,...}.cs]
         var match = Regex.Match(
             text,
             @"\[Abstractions/\{(?<stems>[^}]+)\}\.cs\]",
@@ -560,6 +565,8 @@ public sealed class BuilderApiBaselineTests
         await Assert.That(missing).IsEmpty();
     }
 
+    // The committed allowlist itself is accepted without noise.
+
     /// <summary>
     /// Kill fixture for the member-level review: a baseline that carries one member
     /// line nobody reviewed must be reported, and a reviewed member that disappears
@@ -580,7 +587,6 @@ public sealed class BuilderApiBaselineTests
         await Assert.That(unreviewed).IsEquivalentTo([injected]);
         await Assert.That(missing).IsEquivalentTo([dropped]);
 
-        // The committed allowlist itself is accepted without noise.
         var (cleanUnreviewed, cleanMissing) = ReviewMemberLines(reviewed);
         await Assert.That(cleanUnreviewed).IsEmpty();
         await Assert.That(cleanMissing).IsEmpty();

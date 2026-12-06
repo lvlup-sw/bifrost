@@ -28,40 +28,43 @@ public class TraverseLinkExecuteTests
     private const string Author = "Author";
     private const string MonoLink = "WrittenBy"; // Account -> Author (single concrete target)
 
+    // A single monomorphic hop reached via the public ExecuteAsync entrypoint:
+    // Where(a => a.Id == "acct-1").TraverseLink<Author>("WrittenBy"). The
+    // lowering seam ExecuteAsync<T> consumes must emit the
+    // vertex ⋈ junction ⋈ vertex join anchored at the source's business id.
+    //
+    // Projects the TARGET rows, anchored at the SOURCE vertex, joined through
+    // the per-(source, link) junction to the GRAPH-resolved target table.
+    //
+    // The source instance's business id is parameter-bound, never interpolated.
+    //
+    // INV-2: raw Npgsql/pgvector — no event-store machinery.
     [Test]
     public async Task ExecuteAsync_TraverseLinkExpression_LowersToInstanceAnchoredTraversal()
     {
-        // A single monomorphic hop reached via the public ExecuteAsync entrypoint:
-        // Where(a => a.Id == "acct-1").TraverseLink<Author>("WrittenBy"). The
-        // lowering seam ExecuteAsync<T> consumes must emit the
-        // vertex ⋈ junction ⋈ vertex join anchored at the source's business id.
         var graph = BuildGraph();
         var expression = TraverseFrom(Account, MonoLink, typeof(object), "acct-1");
 
         var lowering = PgVectorObjectSetProvider.LowerTraversalExpression(graph, expression, schema: "public");
 
-        // Projects the TARGET rows, anchored at the SOURCE vertex, joined through
-        // the per-(source, link) junction to the GRAPH-resolved target table.
         await Assert.That(lowering.Sql).Contains("FROM \"public\".\"account\" s");
         await Assert.That(lowering.Sql).Contains("\"public\".\"account_written_by\"");
         await Assert.That(lowering.Sql).Contains("\"public\".\"author\"");
 
-        // The source instance's business id is parameter-bound, never interpolated.
         await Assert.That(lowering.Sql).Contains("@srcId");
         await Assert.That(lowering.Parameters.Any(p => p.Name == "@srcId" && (string)p.Value == "acct-1")).IsTrue();
 
-        // INV-2: raw Npgsql/pgvector — no event-store machinery.
         await Assert.That(lowering.Sql).DoesNotContain("Marten");
         await Assert.That(lowering.Sql).DoesNotContain("Wolverine");
     }
 
+    // DR-12 removes the DR-7..DR-11b NotSupportedException gap: the translator
+    // recognizes a TraverseLinkExpression and reports that the provider must
+    // route it through the traversal-lowering seam (it is NOT a WHERE-only
+    // expression), rather than throwing.
     [Test]
     public async Task ExpressionTranslator_NoLongerThrows_OnTraverseLink_RoutesToLoweringSeam()
     {
-        // DR-12 removes the DR-7..DR-11b NotSupportedException gap: the translator
-        // recognizes a TraverseLinkExpression and reports that the provider must
-        // route it through the traversal-lowering seam (it is NOT a WHERE-only
-        // expression), rather than throwing.
         var graph = BuildGraph();
         var expression = TraverseFrom(Account, MonoLink, typeof(object), "acct-1");
 

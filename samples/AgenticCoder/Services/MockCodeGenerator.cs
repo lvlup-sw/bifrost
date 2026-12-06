@@ -47,9 +47,9 @@ public sealed class MockCodeGenerator : ICodeGenerator
         _attemptNumber = 0;
     }
 
+    // Generate a simple FizzBuzz-style implementation
     private static (string Code, string Reasoning) GenerateCorrectCode(string taskDescription)
     {
-        // Generate a simple FizzBuzz-style implementation
         var code = """
             public static class FizzBuzz
             {
@@ -74,9 +74,9 @@ public sealed class MockCodeGenerator : ICodeGenerator
         return (code, reasoning);
     }
 
+    // Generate intentionally flawed code to demonstrate iteration
     private static (string Code, string Reasoning) GenerateFlawedCode(string taskDescription, int attempt)
     {
-        // Generate intentionally flawed code to demonstrate iteration
         var code = attempt switch
         {
             1 => """

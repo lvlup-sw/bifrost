@@ -29,13 +29,18 @@ public class ApprovalExtractorTests
     // A. Basic Extraction Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract returns empty list when no AwaitApproval calls.
     /// </summary>
     [Test]
     public async Task Extract_NoAwaitApproval_ReturnsEmptyList()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -54,12 +59,16 @@ public class CompleteStep : IWorkflowStep<TestState> { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).HasCount().EqualTo(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract finds a single AwaitApproval call.
@@ -67,7 +76,6 @@ public class CompleteStep : IWorkflowStep<TestState> { }
     [Test]
     public async Task Extract_WithSingleAwaitApproval_ReturnsOne()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -90,12 +98,16 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).HasCount().EqualTo(1);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract finds multiple AwaitApproval calls.
@@ -103,7 +115,6 @@ public class ManagerApprover { }
     [Test]
     public async Task Extract_WithMultipleAwaitApprovals_ReturnsAll()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -128,10 +139,8 @@ public class DirectorApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).HasCount().EqualTo(2);
     }
 
@@ -139,13 +148,18 @@ public class DirectorApprover { }
     // B. Approver Type Extraction Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract captures the approver type name.
     /// </summary>
     [Test]
     public async Task Extract_CapturesApproverTypeName()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -166,10 +180,8 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].ApproverTypeName).IsEqualTo("ManagerApprover");
     }
 
@@ -177,13 +189,18 @@ public class ManagerApprover { }
     // C. Preceding Step Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract identifies the preceding step name.
     /// </summary>
     [Test]
     public async Task Extract_IdentifiesPrecedingStepName()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -204,12 +221,16 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].PrecedingStepName).IsEqualTo("ValidateStep");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract identifies preceding step when approval follows Then.
@@ -217,7 +238,6 @@ public class ManagerApprover { }
     [Test]
     public async Task Extract_AfterThen_IdentifiesCorrectPrecedingStep()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -240,10 +260,8 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].PrecedingStepName).IsEqualTo("ProcessStep");
     }
 
@@ -251,13 +269,18 @@ public class ManagerApprover { }
     // D. Approval Point Name Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract generates approval point name based on approver.
     /// </summary>
     [Test]
     public async Task Extract_GeneratesApprovalPointName()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -278,12 +301,16 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].ApprovalPointName).IsNotNull().And.IsNotEqualTo(string.Empty);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that PhaseName is correctly derived from ApprovalPointName.
@@ -291,7 +318,6 @@ public class ManagerApprover { }
     [Test]
     public async Task Extract_PhaseNameHasAwaitApprovalPrefix()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -312,10 +338,8 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].PhaseName).StartsWith("AwaitApproval_");
     }
 
@@ -323,13 +347,14 @@ public class ManagerApprover { }
     // E. Guard Clause Tests
     // =============================================================================
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Extract throws when context is null.
     /// </summary>
     [Test]
     public async Task Extract_NullContext_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => ApprovalExtractor.Extract(null!))
             .Throws<ArgumentNullException>();
     }
@@ -338,13 +363,18 @@ public class ManagerApprover { }
     // F. OnRejection Parsing Tests (Phase 2)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract captures rejection steps from OnRejection handler.
     /// </summary>
     [Test]
     public async Task Extract_WithOnRejection_CapturesRejectionSteps()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -368,10 +398,8 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).HasCount().EqualTo(1);
         await Assert.That(result[0].HasRejection).IsTrue();
         await Assert.That(result[0].RejectionSteps).IsNotNull();
@@ -379,13 +407,18 @@ public class ManagerApprover { }
         await Assert.That(result[0].RejectionSteps![0].StepName).IsEqualTo("LogRejectionStep");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract captures multiple rejection steps in order.
     /// </summary>
     [Test]
     public async Task Extract_WithMultipleRejectionSteps_CapturesAllStepsInOrder()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -411,14 +444,18 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].RejectionSteps!).HasCount().EqualTo(2);
         await Assert.That(result[0].RejectionSteps![0].StepName).IsEqualTo("LogRejectionStep");
         await Assert.That(result[0].RejectionSteps![1].StepName).IsEqualTo("NotifyRequesterStep");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract sets IsRejectionTerminal when Complete() is called.
@@ -426,7 +463,6 @@ public class ManagerApprover { }
     [Test]
     public async Task Extract_WithOnRejectionTerminal_SetsIsRejectionTerminalTrue()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -451,12 +487,16 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].IsRejectionTerminal).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract sets IsRejectionTerminal to false when Complete() is not called.
@@ -464,7 +504,6 @@ public class ManagerApprover { }
     [Test]
     public async Task Extract_WithOnRejectionNonTerminal_SetsIsRejectionTerminalFalse()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -487,10 +526,8 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].IsRejectionTerminal).IsFalse();
     }
 
@@ -498,13 +535,18 @@ public class ManagerApprover { }
     // G. OnTimeout/Escalation Parsing Tests (Phase 2)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract captures escalation steps from OnTimeout handler.
     /// </summary>
     [Test]
     public async Task Extract_WithOnTimeout_CapturesEscalationSteps()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -528,10 +570,8 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).HasCount().EqualTo(1);
         await Assert.That(result[0].HasEscalation).IsTrue();
         await Assert.That(result[0].EscalationSteps).IsNotNull();
@@ -539,13 +579,18 @@ public class ManagerApprover { }
         await Assert.That(result[0].EscalationSteps![0].StepName).IsEqualTo("NotifyEscalationStep");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract captures nested approval from EscalateTo.
     /// </summary>
     [Test]
     public async Task Extract_WithEscalateTo_CapturesNestedApproval()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -568,10 +613,8 @@ public class DirectorApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).HasCount().EqualTo(1);
         await Assert.That(result[0].HasEscalation).IsTrue();
         await Assert.That(result[0].NestedEscalationApprovals).IsNotNull();
@@ -579,13 +622,18 @@ public class DirectorApprover { }
         await Assert.That(result[0].NestedEscalationApprovals![0].ApproverTypeName).IsEqualTo("DirectorApprover");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract sets IsEscalationTerminal when Complete() is called.
     /// </summary>
     [Test]
     public async Task Extract_WithEscalationTerminal_SetsIsEscalationTerminalTrue()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -610,10 +658,8 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].IsEscalationTerminal).IsTrue();
     }
 
@@ -621,13 +667,22 @@ public class ManagerApprover { }
     // H. Combined Configuration Tests (Phase 2)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Verify escalation
+    //
+    // Verify rejection
+
     /// <summary>
     /// Verifies that Extract captures both OnTimeout and OnRejection configurations.
     /// </summary>
     [Test]
     public async Task Extract_WithBothOnTimeoutAndOnRejection_CapturesBoth()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -657,23 +712,25 @@ public class DirectorApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).HasCount().EqualTo(1);
 
-        // Verify escalation
         await Assert.That(result[0].HasEscalation).IsTrue();
         await Assert.That(result[0].EscalationSteps!).HasCount().EqualTo(1);
         await Assert.That(result[0].NestedEscalationApprovals!).HasCount().EqualTo(1);
         await Assert.That(result[0].IsEscalationTerminal).IsFalse();
 
-        // Verify rejection
         await Assert.That(result[0].HasRejection).IsTrue();
         await Assert.That(result[0].RejectionSteps!).HasCount().EqualTo(1);
         await Assert.That(result[0].IsRejectionTerminal).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that configured continuation steps use the shared step extractor and
@@ -682,7 +739,6 @@ public class DirectorApprover { }
     [Test]
     public async Task Extract_WithConfiguredContinuationSteps_PreservesFullStepModels()
     {
-        // Arrange
         var source = @"
 using System;
 using System.Threading;
@@ -729,10 +785,8 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContextValidated(source, "test");
 
-        // Act
         var approval = ApprovalExtractor.Extract(context).Single();
 
-        // Assert
         var rejection = approval.RejectionSteps!.Single();
         await Assert.That(rejection.Retry).IsNotNull();
         await Assert.That(rejection.Retry!.MaxAttempts).IsEqualTo(3);
@@ -754,6 +808,12 @@ public class ManagerApprover { }
         await Assert.That(escalation.Action!.ActionName).IsEqualTo("escalate");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that nested continuation lambdas remain owned by their parent model and
     /// are not hoisted into the enclosing approval's step or handler collections.
@@ -761,7 +821,6 @@ public class ManagerApprover { }
     [Test]
     public async Task Extract_WithNestedContinuationLambdas_DoesNotHoistNestedConfiguration()
     {
-        // Arrange
         var source = @"
 using System;
 using System.Threading;
@@ -807,10 +866,8 @@ public class DirectorApprover { }
 ";
         var context = ParserTestHelper.CreateParseContextValidated(source, "test");
 
-        // Act
         var approval = ApprovalExtractor.Extract(context).Single();
 
-        // Assert
         await Assert.That(approval.RejectionSteps).IsNull();
         await Assert.That(approval.EscalationSteps!).HasCount().EqualTo(1);
 
@@ -830,13 +887,18 @@ public class DirectorApprover { }
         await Assert.That(approval.NestedEscalationApprovals![0].HasRejection).IsFalse();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract captures nested approval with correct approver type name.
     /// </summary>
     [Test]
     public async Task Extract_WithNestedApprovalAndSteps_CapturesBothInEscalation()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -864,10 +926,8 @@ public class DirectorApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].EscalationSteps!).HasCount().EqualTo(2);
         await Assert.That(result[0].EscalationSteps![0].StepName).IsEqualTo("NotifyEscalationStep");
         await Assert.That(result[0].EscalationSteps![1].StepName).IsEqualTo("PrepareEscalationStep");
@@ -879,6 +939,16 @@ public class DirectorApprover { }
     // I. Approval Inside Branch Tests
     // =============================================================================
 
+    // Arrange - Simulates the Orchestrator workflow pattern
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Verify rejection steps
+    //
+    // Verify escalation steps
+
     /// <summary>
     /// Verifies that Extract finds approvals nested inside BranchCase lambda expressions.
     /// This is critical for workflows that have conditional approval paths.
@@ -886,7 +956,6 @@ public class DirectorApprover { }
     [Test]
     public async Task Extract_WithApprovalInsideBranch_FindsApproval()
     {
-        // Arrange - Simulates the Orchestrator workflow pattern
         var source = @"
 using Strategos.Attributes;
 using Strategos.Builders;
@@ -926,19 +995,15 @@ public class ManagerApprover { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = ApprovalExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).HasCount().EqualTo(1);
         await Assert.That(result[0].ApprovalPointName).IsEqualTo("Manager");
 
-        // Verify rejection steps
         await Assert.That(result[0].HasRejection).IsTrue();
         await Assert.That(result[0].RejectionSteps!).HasCount().EqualTo(1);
         await Assert.That(result[0].RejectionSteps![0].StepName).IsEqualTo("TerminateStep");
 
-        // Verify escalation steps
         await Assert.That(result[0].HasEscalation).IsTrue();
         await Assert.That(result[0].EscalationSteps!).HasCount().EqualTo(1);
         await Assert.That(result[0].EscalationSteps![0].StepName).IsEqualTo("AutoFailStep");

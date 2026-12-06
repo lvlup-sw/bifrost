@@ -25,13 +25,16 @@ public class LoopModelTests
     // A. Constructor Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that LoopModel can be created with valid parameters.
     /// </summary>
     [Test]
     public async Task Constructor_WithValidParameters_CreatesModel()
     {
-        // Arrange & Act
         var model = new LoopModel(
             LoopName: "Refinement",
             ConditionId: "ProcessClaim-Refinement",
@@ -40,7 +43,6 @@ public class LoopModelTests
             ContinuationStepName: "PublishResult",
             ParentLoopName: null);
 
-        // Assert
         await Assert.That(model.LoopName).IsEqualTo("Refinement");
         await Assert.That(model.ConditionId).IsEqualTo("ProcessClaim-Refinement");
         await Assert.That(model.MaxIterations).IsEqualTo(5);
@@ -50,13 +52,16 @@ public class LoopModelTests
         await Assert.That(model.ParentLoopName).IsNull();
     }
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that LoopModel with null continuation step is valid (terminal loop).
     /// </summary>
     [Test]
     public async Task Constructor_WithNullContinuationStep_IsValid()
     {
-        // Arrange & Act
         var model = new LoopModel(
             LoopName: "FinalLoop",
             ConditionId: "Workflow-FinalLoop",
@@ -65,7 +70,6 @@ public class LoopModelTests
             ContinuationStepName: null,
             ParentLoopName: null);
 
-        // Assert
         await Assert.That(model.ContinuationStepName).IsNull();
     }
 
@@ -73,13 +77,16 @@ public class LoopModelTests
     // B. Nested Loop Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that nested loop has ParentLoopName set.
     /// </summary>
     [Test]
     public async Task Constructor_WithNestedLoop_SetsParentLoopName()
     {
-        // Arrange & Act
         var model = new LoopModel(
             LoopName: "Inner",
             ConditionId: "Workflow-Outer_Inner",
@@ -88,7 +95,6 @@ public class LoopModelTests
             ContinuationStepName: "Outer_OuterStep2",
             ParentLoopName: "Outer");
 
-        // Assert
         await Assert.That(model.ParentLoopName).IsEqualTo("Outer");
     }
 
@@ -96,13 +102,16 @@ public class LoopModelTests
     // C. Computed Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that FullPrefix returns LoopName for top-level loops.
     /// </summary>
     [Test]
     public async Task FullPrefix_TopLevelLoop_ReturnsLoopName()
     {
-        // Arrange
         var model = new LoopModel(
             LoopName: "Refinement",
             ConditionId: "Workflow-Refinement",
@@ -111,9 +120,12 @@ public class LoopModelTests
             ContinuationStepName: "NextStep",
             ParentLoopName: null);
 
-        // Act & Assert
         await Assert.That(model.FullPrefix).IsEqualTo("Refinement");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that FullPrefix returns hierarchical prefix for nested loops.
@@ -121,7 +133,6 @@ public class LoopModelTests
     [Test]
     public async Task FullPrefix_NestedLoop_ReturnsHierarchicalPrefix()
     {
-        // Arrange
         var model = new LoopModel(
             LoopName: "Inner",
             ConditionId: "Workflow-Outer_Inner",
@@ -130,9 +141,12 @@ public class LoopModelTests
             ContinuationStepName: "Outer_NextStep",
             ParentLoopName: "Outer");
 
-        // Act & Assert
         await Assert.That(model.FullPrefix).IsEqualTo("Outer_Inner");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that IterationPropertyName is derived from FullPrefix without underscores.
@@ -140,7 +154,6 @@ public class LoopModelTests
     [Test]
     public async Task IterationPropertyName_TopLevelLoop_ReturnsCorrectName()
     {
-        // Arrange
         var model = new LoopModel(
             LoopName: "Refinement",
             ConditionId: "Workflow-Refinement",
@@ -149,9 +162,12 @@ public class LoopModelTests
             ContinuationStepName: "NextStep",
             ParentLoopName: null);
 
-        // Act & Assert
         await Assert.That(model.IterationPropertyName).IsEqualTo("RefinementIterationCount");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that IterationPropertyName for nested loops removes underscores.
@@ -159,7 +175,6 @@ public class LoopModelTests
     [Test]
     public async Task IterationPropertyName_NestedLoop_RemovesUnderscores()
     {
-        // Arrange
         var model = new LoopModel(
             LoopName: "Inner",
             ConditionId: "Workflow-Outer_Inner",
@@ -168,9 +183,12 @@ public class LoopModelTests
             ContinuationStepName: "Outer_NextStep",
             ParentLoopName: "Outer");
 
-        // Act & Assert
         await Assert.That(model.IterationPropertyName).IsEqualTo("OuterInnerIterationCount");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ConditionMethodName is derived correctly.
@@ -178,7 +196,6 @@ public class LoopModelTests
     [Test]
     public async Task ConditionMethodName_ReturnsCorrectName()
     {
-        // Arrange
         var model = new LoopModel(
             LoopName: "Refinement",
             ConditionId: "Workflow-Refinement",
@@ -187,9 +204,12 @@ public class LoopModelTests
             ContinuationStepName: "NextStep",
             ParentLoopName: null);
 
-        // Act & Assert
         await Assert.That(model.ConditionMethodName).IsEqualTo("ShouldExitRefinementLoop");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ConditionMethodName for nested loops removes underscores.
@@ -197,7 +217,6 @@ public class LoopModelTests
     [Test]
     public async Task ConditionMethodName_NestedLoop_RemovesUnderscores()
     {
-        // Arrange
         var model = new LoopModel(
             LoopName: "Inner",
             ConditionId: "Workflow-Outer_Inner",
@@ -206,13 +225,20 @@ public class LoopModelTests
             ContinuationStepName: "Outer_NextStep",
             ParentLoopName: "Outer");
 
-        // Act & Assert
         await Assert.That(model.ConditionMethodName).IsEqualTo("ShouldExitOuterInnerLoop");
     }
 
     // =============================================================================
     // D. Body-Step Projection Tests
     // =============================================================================
+
+    // Arrange - a loop body whose first step declares a confidence gate
+    //
+    // Act
+    //
+    // Assert - the body is carried as configured StepModels, not just names
+    //
+    // Assert - first/last names are computed projections over the body step phase names
 
     /// <summary>
     /// Verifies that the loop carries configured <see cref="StepModel"/> body steps and that
@@ -223,7 +249,6 @@ public class LoopModelTests
     [Test]
     public async Task LoopModel_CarriesConfiguredBodySteps_WithComputedFirstLastNames()
     {
-        // Arrange - a loop body whose first step declares a confidence gate
         var gatedStep = StepModel.Create(
             "CritiqueStep",
             "TestNamespace.CritiqueStep",
@@ -231,7 +256,6 @@ public class LoopModelTests
             confidence: new ConfidenceModel(0.85));
         var plainStep = StepModel.Create("RefineStep", "TestNamespace.RefineStep", loopName: "Refinement");
 
-        // Act
         var model = new LoopModel(
             LoopName: "Refinement",
             ConditionId: "Workflow-Refinement",
@@ -240,12 +264,10 @@ public class LoopModelTests
             ContinuationStepName: "PublishResult",
             ParentLoopName: null);
 
-        // Assert - the body is carried as configured StepModels, not just names
         await Assert.That(model.BodySteps.Count).IsEqualTo(2);
         await Assert.That(model.BodySteps[0].Confidence).IsNotNull();
         await Assert.That(model.BodySteps[0].Confidence!.Threshold).IsEqualTo(0.85);
 
-        // Assert - first/last names are computed projections over the body step phase names
         await Assert.That(model.FirstBodyStepName).IsEqualTo("Refinement_CritiqueStep");
         await Assert.That(model.LastBodyStepName).IsEqualTo("Refinement_RefineStep");
     }
@@ -254,14 +276,17 @@ public class LoopModelTests
     // E. Record Equality Tests
     // =============================================================================
 
+    // Arrange - share the body-step list instance so the collection member compares equal
+    // (records compare IReadOnlyList members by reference, matching ForkModel/ForkPathModel).
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that LoopModel is a record with value equality.
     /// </summary>
     [Test]
     public async Task LoopModel_IsValueEqual()
     {
-        // Arrange - share the body-step list instance so the collection member compares equal
-        // (records compare IReadOnlyList members by reference, matching ForkModel/ForkPathModel).
         var bodySteps = new List<StepModel> { Step("Refinement_Step") };
 
         var model1 = new LoopModel(
@@ -280,9 +305,12 @@ public class LoopModelTests
             ContinuationStepName: "NextStep",
             ParentLoopName: null);
 
-        // Assert
         await Assert.That(model1).IsEqualTo(model2);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that LoopModels with different values are not equal.
@@ -290,7 +318,6 @@ public class LoopModelTests
     [Test]
     public async Task LoopModel_DifferentValues_AreNotEqual()
     {
-        // Arrange
         var model1 = new LoopModel(
             LoopName: "Refinement",
             ConditionId: "Workflow-Refinement",
@@ -307,7 +334,6 @@ public class LoopModelTests
             ContinuationStepName: "NextStep",
             ParentLoopName: null);
 
-        // Assert
         await Assert.That(model1).IsNotEqualTo(model2);
     }
 }

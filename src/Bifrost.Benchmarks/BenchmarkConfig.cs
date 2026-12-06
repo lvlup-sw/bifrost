@@ -31,31 +31,37 @@ namespace Strategos.Benchmarks;
 /// </remarks>
 public sealed class BenchmarkConfig : ManualConfig
 {
+    // Short job for faster CI runs (LaunchCount=1, WarmupCount=3, IterationCount=3)
+    //
+    // Logger for CI progress output
+    //
+    // Diagnosers
+    //
+    // Column configuration
+    //
+    // Export formats
+    //
+    // Validation
+
     /// <summary>
     /// Initializes a new instance of the <see cref="BenchmarkConfig"/> class.
     /// </summary>
     public BenchmarkConfig()
     {
-        // Short job for faster CI runs (LaunchCount=1, WarmupCount=3, IterationCount=3)
         _ = this.AddJob(Job.ShortRun
             .WithRuntime(CoreRuntime.Core10_0)
             .WithId("net10"));
 
-        // Logger for CI progress output
         _ = this.AddLogger(ConsoleLogger.Default);
 
-        // Diagnosers
         _ = this.AddDiagnoser(MemoryDiagnoser.Default);
 
-        // Column configuration
         _ = this.AddColumn(StatisticColumn.P95);
         _ = this.AddColumn(RankColumn.Arabic);
 
-        // Export formats
         _ = this.AddExporter(MarkdownExporter.GitHub);
         _ = this.AddExporter(JsonExporter.Full);
 
-        // Validation
         _ = this.AddValidator(BaselineValidator.FailOnError);
         _ = this.WithOptions(ConfigOptions.DisableOptimizationsValidator);
     }

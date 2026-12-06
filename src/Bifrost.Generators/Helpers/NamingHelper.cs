@@ -98,6 +98,10 @@ internal static class NamingHelper
         return $"{stateTypeName}Reducer";
     }
 
+    // Strip any generic-arity suffix first so the last-dot split operates only
+    // on the outer type's namespace-qualified name, never on a (possibly
+    // qualified) type argument inside the angle brackets.
+
     /// <summary>
     /// Gets the simple (unqualified) type name from a possibly fully qualified
     /// type name.
@@ -124,9 +128,6 @@ internal static class NamingHelper
     {
         ThrowHelper.ThrowIfNull(typeName, nameof(typeName));
 
-        // Strip any generic-arity suffix first so the last-dot split operates only
-        // on the outer type's namespace-qualified name, never on a (possibly
-        // qualified) type argument inside the angle brackets.
         var angle = typeName.IndexOf('<');
         if (angle >= 0)
         {

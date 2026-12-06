@@ -63,6 +63,8 @@ public sealed class ContextPrepareStep(WorkflowInvocationLog log) : IWorkflowSte
 {
     private readonly WorkflowInvocationLog log = log;
 
+    // Seed a state value so the assembler's FromState source has content.
+
     /// <inheritdoc />
     public Task<StepResult<ContextState>> ExecuteAsync(
         ContextState state,
@@ -71,7 +73,6 @@ public sealed class ContextPrepareStep(WorkflowInvocationLog log) : IWorkflowSte
     {
         this.log.Record(nameof(ContextPrepareStep));
 
-        // Seed a state value so the assembler's FromState source has content.
         var updated = state with { CustomerName = "Ada Lovelace" };
         return Task.FromResult(StepResult<ContextState>.FromState(updated));
     }
@@ -93,10 +94,11 @@ public sealed class EnrichStep(WorkflowInvocationLog log, ContextProbe probe)
     private readonly WorkflowInvocationLog log = log;
     private readonly ContextProbe probe = probe;
 
+    // The handler assembles context BEFORE ExecuteAsync and delivers it here.
+
     /// <inheritdoc />
     public void ReceiveContext(AssembledContext context)
     {
-        // The handler assembles context BEFORE ExecuteAsync and delivers it here.
         this.probe.RecordAssembledContext(context);
     }
 

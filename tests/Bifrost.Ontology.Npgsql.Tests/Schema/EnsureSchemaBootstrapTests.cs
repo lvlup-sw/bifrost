@@ -39,15 +39,15 @@ public class EnsureSchemaBootstrapTests
     // descriptor tables, instead of throwing on the ambiguous default overload.
     // ----------------------------------------------------------------------
 
+    // Doc is registered under TWO descriptors: "a" and "b". The pre-#132
+    // EnsureSchemaAsync<Doc>(null) throws "has multiple registrations"; the
+    // new safe overload ensures both.
     [Test]
     [SkipIfNoPostgres]
     public async Task EnsureSchemaAsync_MultiRegisteredType_EnsuresAllDescriptorTables()
     {
         var conn = RequireConn();
 
-        // Doc is registered under TWO descriptors: "a" and "b". The pre-#132
-        // EnsureSchemaAsync<Doc>(null) throws "has multiple registrations"; the
-        // new safe overload ensures both.
         var graph = new OntologyGraphBuilder()
             .AddDomain<DocMultiRegistrationOntology>()
             .Build();
@@ -65,13 +65,13 @@ public class EnsureSchemaBootstrapTests
     // gets a vertex table after ONE call.
     // ----------------------------------------------------------------------
 
+    // A graph with three distinct object descriptors across two CLR types.
     [Test]
     [SkipIfNoPostgres]
     public async Task EnsureAllSchemasAsync_Graph_CreatesTableForEveryObjectDescriptor()
     {
         var conn = RequireConn();
 
-        // A graph with three distinct object descriptors across two CLR types.
         var graph = new OntologyGraphBuilder()
             .AddDomain<DocMultiRegistrationOntology>()
             .AddDomain<NoteOntology>()
@@ -92,20 +92,24 @@ public class EnsureSchemaBootstrapTests
     // new entry points.
     // ----------------------------------------------------------------------
 
+    // SemanticDocument is the shared content carrier; it is registered under
+    // two collection partitions (trading_documents / knowledge_documents),
+    // exactly the shape that tripped the multi-registration footgun.
+    //
+    // (1) Graph-wide entry point bootstraps every partition in one call.
+    //
+    // (2) Safe per-type entry point ensures BOTH partitions for the carrier,
+    //     no throw on the multi-registration.
     [Test]
     [SkipIfNoPostgres]
     public async Task EnsureAllSchemasAsync_BasileusMultiRegistrationScenario_BootstrapsCleanly()
     {
         var conn = RequireConn();
 
-        // SemanticDocument is the shared content carrier; it is registered under
-        // two collection partitions (trading_documents / knowledge_documents),
-        // exactly the shape that tripped the multi-registration footgun.
         var graph = new OntologyGraphBuilder()
             .AddDomain<BasileusDocumentOntology>()
             .Build();
 
-        // (1) Graph-wide entry point bootstraps every partition in one call.
         await using (var harness = await BootstrapHarness.CreateAsync(conn, graph))
         {
             await harness.Provider.EnsureAllSchemasAsync(CancellationToken.None);
@@ -114,8 +118,6 @@ public class EnsureSchemaBootstrapTests
             await Assert.That(await harness.TableExistsAsync("knowledge_documents")).IsTrue();
         }
 
-        // (2) Safe per-type entry point ensures BOTH partitions for the carrier,
-        //     no throw on the multi-registration.
         await using (var harness = await BootstrapHarness.CreateAsync(conn, graph))
         {
             await harness.Provider.EnsureSchemaAsync<SemanticDocument>(
@@ -155,6 +157,7 @@ public class EnsureSchemaBootstrapTests
             .Throws<OntologySchemaIdentifierException>();
     }
 
+    // Two startup callers share the database and must agree on one set of tables.
     [Test]
     [SkipIfNoPostgres]
     public async Task EnsureAllSchemasAsync_FreshGraph_CreatesEdgesUsedByRelateAndTraverse()
@@ -163,7 +166,6 @@ public class EnsureSchemaBootstrapTests
         await using var harness = await BootstrapHarness.CreateAsync(RequireConn(), graph);
         var provider = harness.Provider;
 
-        // Two startup callers share the database and must agree on one set of tables.
         await Task.WhenAll(provider.EnsureAllSchemasAsync(), provider.EnsureAllSchemasAsync());
 
         await provider.StoreAsync("Doc", new Doc { Id = "source" });
@@ -320,6 +322,7 @@ public class EnsureSchemaBootstrapTests
             return scalar is true;
         }
 
+        // Best-effort cleanup; a failed drop must not mask a test result.
         public async ValueTask DisposeAsync()
         {
             try
@@ -328,7 +331,6 @@ public class EnsureSchemaBootstrapTests
             }
             catch (NpgsqlException)
             {
-                // Best-effort cleanup; a failed drop must not mask a test result.
             }
 
             await _dataSource.DisposeAsync();

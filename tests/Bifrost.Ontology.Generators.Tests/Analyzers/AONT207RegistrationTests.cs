@@ -26,14 +26,14 @@ public sealed class AONT207RegistrationTests
         await Assert.That(descriptor.IsEnabledByDefault).IsTrue();
     }
 
+    // Placeholder for the trigger test exercised once branch-hand
+    // stream support lands and OntologyGraphBuilder gains a
+    // four-input fold over (main-hand, branch-hand, main-ingested,
+    // branch-ingested). Until then, AONT207 is vocabulary-only.
     [Test]
     [Skip("requires four-input fold")]
     public async Task Build_BranchHandConflict_FiresAONT207()
     {
-        // Placeholder for the trigger test exercised once branch-hand
-        // stream support lands and OntologyGraphBuilder gains a
-        // four-input fold over (main-hand, branch-hand, main-ingested,
-        // branch-ingested). Until then, AONT207 is vocabulary-only.
         await Task.CompletedTask;
     }
 }

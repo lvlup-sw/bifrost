@@ -20,6 +20,10 @@ namespace AgenticCoder.Steps;
 /// </remarks>
 public sealed class ReviewResults : IWorkflowStep<CoderState>
 {
+    // This step serves as a checkpoint in the refinement loop.
+    // The actual loop control is handled by the workflow's RepeatUntil condition.
+    // Here we could add logging, metrics, or additional analysis.
+
     /// <inheritdoc/>
     public Task<StepResult<CoderState>> ExecuteAsync(
         CoderState state,
@@ -27,10 +31,6 @@ public sealed class ReviewResults : IWorkflowStep<CoderState>
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state, nameof(state));
-
-        // This step serves as a checkpoint in the refinement loop.
-        // The actual loop control is handled by the workflow's RepeatUntil condition.
-        // Here we could add logging, metrics, or additional analysis.
 
         return Task.FromResult(StepResult<CoderState>.FromState(state));
     }

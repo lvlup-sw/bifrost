@@ -63,11 +63,11 @@ public class CatalogRoundTripTests
         await Assert.That(result.Output).Contains("installed-package cases passed");
     }
 
+    // CheckNode's oneOf contains only object schemas. Serializing null must
+    // not produce a document that JSON Schema and the emitted Zod reject.
     [Test]
     public async Task CheckNode_Null_ReadAndWrite_RejectTheNonObjectValue()
     {
-        // CheckNode's oneOf contains only object schemas. Serializing null must
-        // not produce a document that JSON Schema and the emitted Zod reject.
         await Assert.That(() => JsonSerializer.Deserialize<CheckNode>("null", ContractsJson.Options)).Throws<JsonException>();
         await Assert.That(() => ContractsJson.Serialize<CheckNode>(null!)).Throws<JsonException>();
     }

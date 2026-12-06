@@ -13,6 +13,9 @@ namespace Strategos.Agents.Tests.Abstractions;
 [Property("Category", "Unit")]
 public sealed class IAgentStepContractTests
 {
+    // Extends IWorkflowStep<TState> (open generic)
+    //
+    // No surface methods on the new interface (it is a pure refinement)
     [Test]
     public async Task IAgentStep_GenericContract_ExtendsIWorkflowStepWithTwoTypeParameters()
     {
@@ -25,11 +28,9 @@ public sealed class IAgentStepContractTests
         await Assert.That(tStateConstraints.Any(c => c == typeof(IWorkflowState))).IsTrue();
         await Assert.That((tState.GenericParameterAttributes & System.Reflection.GenericParameterAttributes.ReferenceTypeConstraint) != 0).IsTrue();
 
-        // Extends IWorkflowStep<TState> (open generic)
         var implemented = openGeneric.GetInterfaces();
         await Assert.That(implemented.Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IWorkflowStep<>))).IsTrue();
 
-        // No surface methods on the new interface (it is a pure refinement)
         var declaredMethods = openGeneric.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
         await Assert.That(declaredMethods.Length).IsEqualTo(0);
     }

@@ -27,24 +27,28 @@ public class StepConfigurationBuilderTests
     // A. RequireConfidence Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that RequireConfidence sets the confidence threshold.
     /// </summary>
     [Test]
     public async Task Then_WithRequireConfidence_SetsThreshold()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>(cfg => cfg.RequireConfidence(0.85))
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = workflow.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.Configuration).IsNotNull();
         await Assert.That(processStep.Configuration!.ConfidenceThreshold).IsEqualTo(0.85);
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that RequireConfidence throws for value below 0.
@@ -52,7 +56,6 @@ public class StepConfigurationBuilderTests
     [Test]
     public async Task Then_WithRequireConfidence_BelowZero_ThrowsArgumentOutOfRangeException()
     {
-        // Act & Assert
         await Assert.That(() => Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -61,13 +64,14 @@ public class StepConfigurationBuilderTests
             .Throws<ArgumentOutOfRangeException>();
     }
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that RequireConfidence throws for value above 1.
     /// </summary>
     [Test]
     public async Task Then_WithRequireConfidence_AboveOne_ThrowsArgumentOutOfRangeException()
     {
-        // Act & Assert
         await Assert.That(() => Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -75,6 +79,10 @@ public class StepConfigurationBuilderTests
             .Finally<CompleteStep>())
             .Throws<ArgumentOutOfRangeException>();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RequireConfidence called AFTER other setters preserves them (DR-6, #145).
@@ -86,7 +94,6 @@ public class StepConfigurationBuilderTests
     [Test]
     public async Task Then_RequireConfidenceAfterOtherSetters_PreservesAllConfiguration()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -97,13 +104,16 @@ public class StepConfigurationBuilderTests
                 .RequireConfidence(0.85))
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = workflow.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.Configuration!.ConfidenceThreshold).IsEqualTo(0.85);
         await Assert.That(processStep.Configuration!.Retry!.MaxAttempts).IsEqualTo(3);
         await Assert.That(processStep.Configuration!.Compensation!.CompensationStepType).IsEqualTo(typeof(RollbackStep));
         await Assert.That(processStep.Configuration!.Timeout).IsEqualTo(TimeSpan.FromMinutes(2));
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that confidence-first and confidence-last chains compose to an equal
@@ -112,7 +122,6 @@ public class StepConfigurationBuilderTests
     [Test]
     public async Task Then_RequireConfidenceOrderIndependent_ProducesEqualConfiguration()
     {
-        // Act
         var confidenceFirst = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -133,7 +142,6 @@ public class StepConfigurationBuilderTests
                 .RequireConfidence(0.85))
             .Finally<CompleteStep>();
 
-        // Assert
         var firstConfig = confidenceFirst.Steps.First(s => s.StepType == typeof(ProcessStep)).Configuration;
         var lastConfig = confidenceLast.Steps.First(s => s.StepType == typeof(ProcessStep)).Configuration;
         await Assert.That(lastConfig).IsEqualTo(firstConfig);
@@ -143,20 +151,22 @@ public class StepConfigurationBuilderTests
     // B. Compensate Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Compensate sets the compensation step type.
     /// </summary>
     [Test]
     public async Task Then_WithCompensate_SetsCompensationStepType()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>(cfg => cfg.Compensate<RollbackStep>())
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = workflow.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.Configuration).IsNotNull();
         await Assert.That(processStep.Configuration!.Compensation).IsNotNull();
@@ -305,25 +315,31 @@ public class StepConfigurationBuilderTests
     // C. WithRetry Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WithRetry sets retry configuration.
     /// </summary>
     [Test]
     public async Task Then_WithRetry_SetsRetryConfiguration()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>(cfg => cfg.WithRetry(3))
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = workflow.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.Configuration).IsNotNull();
         await Assert.That(processStep.Configuration!.Retry).IsNotNull();
         await Assert.That(processStep.Configuration!.Retry!.MaxAttempts).IsEqualTo(3);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WithRetry with delay sets both max attempts and initial delay.
@@ -331,14 +347,12 @@ public class StepConfigurationBuilderTests
     [Test]
     public async Task Then_WithRetryAndDelay_SetsBothValues()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>(cfg => cfg.WithRetry(3, TimeSpan.FromSeconds(5)))
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = workflow.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.Configuration!.Retry!.MaxAttempts).IsEqualTo(3);
         await Assert.That(processStep.Configuration!.Retry!.InitialDelay).IsEqualTo(TimeSpan.FromSeconds(5));
@@ -348,20 +362,22 @@ public class StepConfigurationBuilderTests
     // D. WithTimeout Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WithTimeout sets the timeout value.
     /// </summary>
     [Test]
     public async Task Then_WithTimeout_SetsTimeout()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>(cfg => cfg.WithTimeout(TimeSpan.FromMinutes(5)))
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = workflow.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.Configuration).IsNotNull();
         await Assert.That(processStep.Configuration!.Timeout).IsEqualTo(TimeSpan.FromMinutes(5));
@@ -371,13 +387,16 @@ public class StepConfigurationBuilderTests
     // E. Fluent Chaining Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that multiple configuration methods can be chained.
     /// </summary>
     [Test]
     public async Task Then_WithMultipleConfigurations_ChainsCorrectly()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -388,7 +407,6 @@ public class StepConfigurationBuilderTests
                 .WithTimeout(TimeSpan.FromMinutes(2)))
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = workflow.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.Configuration!.ConfidenceThreshold).IsEqualTo(0.85);
         await Assert.That(processStep.Configuration!.Compensation!.CompensationStepType).IsEqualTo(typeof(RollbackStep));
@@ -396,20 +414,22 @@ public class StepConfigurationBuilderTests
         await Assert.That(processStep.Configuration!.Timeout).IsEqualTo(TimeSpan.FromMinutes(2));
     }
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that steps without configuration have null Configuration.
     /// </summary>
     [Test]
     public async Task Then_WithoutConfiguration_ConfigurationIsNull()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = workflow.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.Configuration).IsNull();
     }
@@ -418,13 +438,16 @@ public class StepConfigurationBuilderTests
     // F. ValidateState Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ValidateState captures predicate and message.
     /// </summary>
     [Test]
     public async Task Then_WithValidateState_CapturesPredicateAndMessage()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -432,7 +455,6 @@ public class StepConfigurationBuilderTests
                 .ValidateState(state => state.QualityScore > 0, "Quality score must be positive"))
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = workflow.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.Configuration).IsNotNull();
         await Assert.That(processStep.Configuration!.Validation).IsNotNull();
@@ -440,13 +462,14 @@ public class StepConfigurationBuilderTests
         await Assert.That(processStep.Configuration!.Validation!.PredicateExpression).Contains("QualityScore");
     }
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that ValidateState throws for null predicate.
     /// </summary>
     [Test]
     public async Task Then_WithValidateState_NullPredicate_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -456,13 +479,14 @@ public class StepConfigurationBuilderTests
             .Throws<ArgumentNullException>();
     }
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that ValidateState throws for null message.
     /// </summary>
     [Test]
     public async Task Then_WithValidateState_NullMessage_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -472,13 +496,16 @@ public class StepConfigurationBuilderTests
             .Throws<ArgumentNullException>();
     }
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ValidateState can chain with other configurations.
     /// </summary>
     [Test]
     public async Task Then_WithValidateState_CanChainWithOtherConfigurations()
     {
-        // Act
         var workflow = Workflow<TestWorkflowState>
             .Create("test-workflow")
             .StartWith<ValidateStep>()
@@ -488,7 +515,6 @@ public class StepConfigurationBuilderTests
                 .WithTimeout(TimeSpan.FromMinutes(5)))
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = workflow.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.Configuration!.Validation).IsNotNull();
         await Assert.That(processStep.Configuration!.Retry!.MaxAttempts).IsEqualTo(3);

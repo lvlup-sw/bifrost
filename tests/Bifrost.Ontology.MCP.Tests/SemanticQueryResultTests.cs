@@ -2,14 +2,17 @@ namespace Strategos.Ontology.MCP.Tests;
 
 public class SemanticQueryResultTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — SemanticQueryResult is a QueryResult
     [Test]
     public async Task SemanticQueryResult_ExtendsQueryResult_HasScores()
     {
-        // Arrange
         var items = new List<object> { new { Id = "doc1" } };
         var scores = new List<double> { 0.95 };
 
-        // Act
         var result = new SemanticQueryResult("TestDocument", items, new ResponseMeta("sha256:test"))
         {
             Scores = scores,
@@ -18,7 +21,6 @@ public class SemanticQueryResultTests
             MinRelevance = 0.7,
         };
 
-        // Assert — SemanticQueryResult is a QueryResult
         QueryResult queryResult = result;
         await Assert.That(queryResult).IsNotNull();
         await Assert.That(result.ObjectType).IsEqualTo("TestDocument");

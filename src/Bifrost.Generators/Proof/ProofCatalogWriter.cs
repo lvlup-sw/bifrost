@@ -126,6 +126,18 @@ internal static class ProofCatalogWriter
         return builder.ToString();
     }
 
+    // requires / ensures are lists on the wire because an action may carry hard
+    // and soft requirements. The compilation-local model holds ONE formula for
+    // each, so exactly one entry is written and the reader expects at most one.
+    //
+    // The coordinate is what a consumer compares; the name travels alongside
+    // as provenance, so a reader holding both can check them against each
+    // other. Resolution happened at export, where the declaring lattice was
+    // in hand — see ProofCatalogDocument.FromLocalCatalog.
+    //
+    // Idempotence is not part of the compilation-local contract model. The wire
+    // requires the member, so it is written as false rather than guessed: an
+    // action claimed idempotent on no evidence is a claim a consumer would use.
     private static void WriteAction(StringBuilder builder, ProofCatalogAction action)
     {
         builder.Append("{\"subject\":{");
@@ -134,9 +146,6 @@ internal static class ProofCatalogWriter
         builder.Append('}');
         WriteMember(builder, "name", action.Identity.ActionName, first: false);
 
-        // requires / ensures are lists on the wire because an action may carry hard
-        // and soft requirements. The compilation-local model holds ONE formula for
-        // each, so exactly one entry is written and the reader expects at most one.
         builder.Append(",\"requires\":[");
         WriteRequirement(builder, action.Requirement);
         builder.Append("],\"ensures\":[");
@@ -159,10 +168,6 @@ internal static class ProofCatalogWriter
 
         if (action.RequiredAuthority is { } authority)
         {
-            // The coordinate is what a consumer compares; the name travels alongside
-            // as provenance, so a reader holding both can check them against each
-            // other. Resolution happened at export, where the declaring lattice was
-            // in hand — see ProofCatalogDocument.FromLocalCatalog.
             builder.Append(",\"authority\":{\"coordinates\":[");
             for (var i = 0; i < action.AuthorityCoordinates.Length; i++)
             {
@@ -191,9 +196,6 @@ internal static class ProofCatalogWriter
             builder.Append('}');
         }
 
-        // Idempotence is not part of the compilation-local contract model. The wire
-        // requires the member, so it is written as false rather than guessed: an
-        // action claimed idempotent on no evidence is a claim a consumer would use.
         builder.Append(",\"idempotent\":false");
 
         if (!string.IsNullOrEmpty(action.BoundWorkflowName))
@@ -222,6 +224,11 @@ internal static class ProofCatalogWriter
         builder.Append('}');
     }
 
+    // Unreachable: ProofCatalogProjection.DescribeUnexportable refuses
+    // every contract carrying one of these before the writer is called.
+    // The guard is here so the two stay one rule — a kind added to the
+    // formula algebra and not to the gate stops the build rather than
+    // being written as something it is not.
     private static void WritePredicate(StringBuilder builder, LogicFormula formula)
     {
         switch (formula.Kind)
@@ -269,11 +276,6 @@ internal static class ProofCatalogWriter
             case LogicFormulaKind.BooleanAtom:
             case LogicFormulaKind.Opaque:
             default:
-                // Unreachable: ProofCatalogProjection.DescribeUnexportable refuses
-                // every contract carrying one of these before the writer is called.
-                // The guard is here so the two stay one rule — a kind added to the
-                // formula algebra and not to the gate stops the build rather than
-                // being written as something it is not.
                 throw new InvalidOperationException(
                     $"Predicate kind '{formula.Kind}' is not exportable and must have been "
                     + "refused before the proof catalog writer ran.");
@@ -302,6 +304,10 @@ internal static class ProofCatalogWriter
         builder.Append('}');
     }
 
+    // Integer and decimal values travel as STRINGS on the wire: a JSON
+    // number is a double in most readers, and an exact ontology value
+    // that round-trips through one is no longer the value that was
+    // declared. The canonical string is what the solver compares.
     private static void WriteLiteral(StringBuilder builder, LogicLiteral literal)
     {
         switch (literal.Kind)
@@ -329,10 +335,6 @@ internal static class ProofCatalogWriter
             case LogicLiteralKind.Decimal:
             case LogicLiteralKind.String:
             case LogicLiteralKind.Symbol:
-                // Integer and decimal values travel as STRINGS on the wire: a JSON
-                // number is a double in most readers, and an exact ontology value
-                // that round-trips through one is no longer the value that was
-                // declared. The canonical string is what the solver compares.
                 builder.Append("{\"kind\":\"")
                     .Append(LiteralKindToken(literal.Kind))
                     .Append("\",");

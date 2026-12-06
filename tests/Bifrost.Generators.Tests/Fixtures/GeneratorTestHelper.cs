@@ -415,22 +415,36 @@ public static class GeneratorTestHelper
     /// <returns>The metadata references for a fixture compilation.</returns>
     internal static List<MetadataReference> GetCompileGraphReferences() => GetMetadataReferences();
 
+    // Reference every dependency copied beside the test host. This is the consumer
+    // compile graph for the generated Wolverine/Marten saga, including assemblies
+    // that the current test has not happened to load yet.
+    //
+    // Reference the complete target-framework surface, including assemblies such as
+    // System.Text.Json and DiagnosticSource that generated code uses but the test host
+    // may not have loaded.
+    //
+    // Add loaded assemblies (filtering out dynamic ones)
+    //
+    // Ignore assemblies that can't be loaded as references
+    //
+    // Add the Workflow library reference
+    //
+    // #167 workflow-binding proof reads ontology declarations from the same
+    // compilation as the workflow. Keep the test compilation representative
+    // by making the public ontology authoring surface resolvable.
+    //
+    // In local function AddReference:
+    // Native or otherwise non-managed binaries are not metadata references.
     private static List<MetadataReference> GetMetadataReferences()
     {
         var references = new List<MetadataReference>();
         var paths = new HashSet<string>(StringComparer.Ordinal);
 
-        // Reference every dependency copied beside the test host. This is the consumer
-        // compile graph for the generated Wolverine/Marten saga, including assemblies
-        // that the current test has not happened to load yet.
         foreach (var path in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll"))
         {
             AddReference(path);
         }
 
-        // Reference the complete target-framework surface, including assemblies such as
-        // System.Text.Json and DiagnosticSource that generated code uses but the test host
-        // may not have loaded.
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string platformAssemblies)
         {
             foreach (var path in platformAssemblies.Split(Path.PathSeparator))
@@ -439,7 +453,6 @@ public static class GeneratorTestHelper
             }
         }
 
-        // Add loaded assemblies (filtering out dynamic ones)
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
             if (!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
@@ -450,21 +463,16 @@ public static class GeneratorTestHelper
                 }
                 catch
                 {
-                    // Ignore assemblies that can't be loaded as references
                 }
             }
         }
 
-        // Add the Workflow library reference
         var workflowAssembly = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(workflowAssembly.Location))
         {
             AddReference(workflowAssembly.Location);
         }
 
-        // #167 workflow-binding proof reads ontology declarations from the same
-        // compilation as the workflow. Keep the test compilation representative
-        // by making the public ontology authoring surface resolvable.
         var ontologyAssembly = typeof(Strategos.Ontology.DomainOntology).Assembly;
         if (!string.IsNullOrEmpty(ontologyAssembly.Location))
         {
@@ -486,7 +494,6 @@ public static class GeneratorTestHelper
             }
             catch (BadImageFormatException)
             {
-                // Native or otherwise non-managed binaries are not metadata references.
             }
         }
     }

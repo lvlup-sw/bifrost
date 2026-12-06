@@ -74,10 +74,18 @@ public sealed partial class ProviderBoundDispatchTests
         return (client, [client, server, serverTransport], serverRun);
     }
 
+    // Arrange — a graph-aware in-memory provider seeded with one TestPosition row.
+    //
+    // Act — call ontology_query for the seeded type.
+    //
+    // Assert — the handler is NOT the stub. The stub echoed {"tool":"ontology_query"}
+    // with no provider contact; a provider-bound handler returns the seeded row's symbol.
+    //
+    // The server loop must not have faulted while serving the call — a faulted
+    // ServerRun would otherwise be silently discarded.
     [Test]
     public async Task AddOntologyTools_RegistersProviderBoundHandlers_NotStub()
     {
-        // Arrange — a graph-aware in-memory provider seeded with one TestPosition row.
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var objectSets = new InMemoryObjectSetProvider(graph);
         objectSets.Seed(new TestPosition { Id = "P-1", Symbol = "ACME", Quantity = 10m }, "ACME position");
@@ -91,20 +99,15 @@ public sealed partial class ProviderBoundDispatchTests
 
         try
         {
-            // Act — call ontology_query for the seeded type.
             var result = await client.CallToolAsync(
                 "ontology_query",
                 new Dictionary<string, object?> { ["objectType"] = "TestPosition" });
 
-            // Assert — the handler is NOT the stub. The stub echoed {"tool":"ontology_query"}
-            // with no provider contact; a provider-bound handler returns the seeded row's symbol.
             await Assert.That(result.IsError ?? false).IsFalse();
             var text = string.Concat(result.Content.OfType<TextContentBlock>().Select(c => c.Text));
             await Assert.That(text).DoesNotContain("\"tool\":\"ontology_query\"");
             await Assert.That(text).Contains("ACME");
 
-            // The server loop must not have faulted while serving the call — a faulted
-            // ServerRun would otherwise be silently discarded.
             await Assert.That(serverRun.IsFaulted).IsFalse();
         }
         finally
@@ -116,10 +119,20 @@ public sealed partial class ProviderBoundDispatchTests
         }
     }
 
+    // Arrange — seed two rows into the configured in-memory provider.
+    //
+    // Act
+    //
+    // Assert — structured content carries the two seeded rows plus the INV-3 _meta envelope.
+    //
+    // INV-3: every tool result preserves the _meta envelope (ontologyVersion).
+    //
+    // The real rows came back — both seeded symbols are present.
+    //
+    // The server loop must not have faulted while serving the call.
     [Test]
     public async Task Query_ExecutesAgainstConfiguredProvider_ReturnsRealRows()
     {
-        // Arrange — seed two rows into the configured in-memory provider.
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var objectSets = new InMemoryObjectSetProvider(graph);
         objectSets.Seed(new TestPosition { Id = "P-1", Symbol = "ACME", Quantity = 10m }, "ACME position");
@@ -134,12 +147,10 @@ public sealed partial class ProviderBoundDispatchTests
 
         try
         {
-            // Act
             var result = await client.CallToolAsync(
                 "ontology_query",
                 new Dictionary<string, object?> { ["objectType"] = "TestPosition" });
 
-            // Assert — structured content carries the two seeded rows plus the INV-3 _meta envelope.
             await Assert.That(result.IsError ?? false).IsFalse();
             await Assert.That(result.ResultType)
                 .IsEqualTo(OntologyServerToolFactory.CompletedResultType);
@@ -149,16 +160,13 @@ public sealed partial class ProviderBoundDispatchTests
             var items = structured.GetProperty("items");
             await Assert.That(items.GetArrayLength()).IsEqualTo(2);
 
-            // INV-3: every tool result preserves the _meta envelope (ontologyVersion).
             await Assert.That(structured.TryGetProperty("_meta", out var meta)).IsTrue();
             await Assert.That(meta.TryGetProperty("ontologyVersion", out _)).IsTrue();
 
-            // The real rows came back — both seeded symbols are present.
             var raw = structured.GetRawText();
             await Assert.That(raw).Contains("ACME");
             await Assert.That(raw).Contains("WIDGET");
 
-            // The server loop must not have faulted while serving the call.
             await Assert.That(serverRun.IsFaulted).IsFalse();
         }
         finally
@@ -170,11 +178,13 @@ public sealed partial class ProviderBoundDispatchTests
         }
     }
 
+    // Arrange — the DI-resolved overload reads the OntologyGraph registered in the same
+    // service collection, so the host configures everything (graph + provider) via DI.
+    //
+    // The server loop must not have faulted while serving the call.
     [Test]
     public async Task AddOntologyTools_NoArgs_ResolvesGraphFromDiAndDispatches()
     {
-        // Arrange — the DI-resolved overload reads the OntologyGraph registered in the same
-        // service collection, so the host configures everything (graph + provider) via DI.
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var objectSets = new InMemoryObjectSetProvider(graph);
         objectSets.Seed(new TestPosition { Id = "P-1", Symbol = "ACME", Quantity = 10m }, "ACME position");
@@ -196,7 +206,6 @@ public sealed partial class ProviderBoundDispatchTests
             var raw = result.StructuredContent!.Value.GetRawText();
             await Assert.That(raw).Contains("ACME");
 
-            // The server loop must not have faulted while serving the call.
             await Assert.That(serverRun.IsFaulted).IsFalse();
         }
         finally
@@ -208,11 +217,11 @@ public sealed partial class ProviderBoundDispatchTests
         }
     }
 
+    // The DI-resolved overload requires an OntologyGraph in the collection; absent one, it
+    // fails loudly at registration rather than silently shipping uncallable tools.
     [Test]
     public async Task AddOntologyTools_NoArgs_WithoutRegisteredGraph_Throws()
     {
-        // The DI-resolved overload requires an OntologyGraph in the collection; absent one, it
-        // fails loudly at registration rather than silently shipping uncallable tools.
         var services = new ServiceCollection();
         var builder = services.AddMcpServer();
 

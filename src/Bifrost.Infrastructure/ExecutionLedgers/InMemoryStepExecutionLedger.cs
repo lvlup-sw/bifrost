@@ -68,6 +68,10 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
             : new DictionaryCacheStore();
     }
 
+    // Return default ValueTask without allocation
+    //
+    // Check TTL expiration
+
     /// <inheritdoc/>
     /// <exception cref="ArgumentException">
     /// Thrown when <paramref name="stepName"/> or <paramref name="inputHash"/> is null or whitespace.
@@ -86,11 +90,9 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         if (!_cacheStore.TryGetValue(key, out var entry))
         {
             _logger.LogDebug("Cache miss for step {StepName} with hash {InputHash}", stepName, inputHash);
-            // Return default ValueTask without allocation
             return default;
         }
 
-        // Check TTL expiration
         if (entry.ExpiresAt.HasValue && _timeProvider.GetUtcNow() > entry.ExpiresAt.Value)
         {
             _logger.LogDebug("Cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);

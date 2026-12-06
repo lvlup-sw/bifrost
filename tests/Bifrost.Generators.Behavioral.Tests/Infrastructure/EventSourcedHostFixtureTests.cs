@@ -39,6 +39,18 @@ public sealed class EventSourcedHostFixtureTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase: the Finally step's MarkCompleted()
+    // removed the persisted saga document.
+    //
+    // Both deterministic steps ran exactly once.
+    //
+    // Round-trip proof: the EventSourced-mode handlers appended events to the
+    // Marten stream keyed by WorkflowId, so reading the stream back returns a
+    // non-empty list of event payloads — the baseline the audit-event tests rely on.
+    //
+    // The two step-completed events both folded through the stream (the
+    // generated handlers append the step-completed event before ApplyEvent).
+
     /// <summary>
     /// Runs the event-sourced happy-path saga end-to-end and asserts a baseline
     /// workflow event round-trips through the Marten stream: the generated handlers
@@ -57,22 +69,14 @@ public sealed class EventSourcedHostFixtureTests
 
         var completed = await this.host.RunWorkflowAsync<EventSourcedHappySaga>(workflowId, startCommand);
 
-        // The saga reached its terminal phase: the Finally step's MarkCompleted()
-        // removed the persisted saga document.
         await Assert.That(completed).IsTrue();
 
-        // Both deterministic steps ran exactly once.
         await Assert.That(this.host.Invocations.CountFor(nameof(EventSourcedHappyStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(EventSourcedHappyFinishStep))).IsEqualTo(1);
 
-        // Round-trip proof: the EventSourced-mode handlers appended events to the
-        // Marten stream keyed by WorkflowId, so reading the stream back returns a
-        // non-empty list of event payloads — the baseline the audit-event tests rely on.
         var events = await this.host.ReadStreamEventsAsync(workflowId);
         await Assert.That(events).IsNotEmpty();
 
-        // The two step-completed events both folded through the stream (the
-        // generated handlers append the step-completed event before ApplyEvent).
         var completedEventCount =
             events.Count(e => e.GetType().Name.EndsWith("Completed", StringComparison.Ordinal));
         await Assert.That(completedEventCount).IsGreaterThanOrEqualTo(2);

@@ -23,6 +23,10 @@ public sealed class ReciprocalBenchmark
     private IReadOnlyList<IReadOnlyList<RankedCandidate>> disjointLists = null!;
     private IReadOnlyList<IReadOnlyList<RankedCandidate>> overlappingLists = null!;
 
+    // Disjoint: list 1 contains docs 0..99, list 2 contains docs 100..199.
+    //
+    // Overlapping: list 1 docs 0..99, list 2 docs 50..149.
+
     /// <summary>
     /// Builds the two ranked input list configurations consumed by every benchmark method
     /// on this type. Invoked once by BenchmarkDotNet before the benchmark iterations run.
@@ -30,14 +34,12 @@ public sealed class ReciprocalBenchmark
     [GlobalSetup]
     public void GlobalSetup()
     {
-        // Disjoint: list 1 contains docs 0..99, list 2 contains docs 100..199.
         this.disjointLists = new IReadOnlyList<RankedCandidate>[]
         {
             BuildList(offset: 0),
             BuildList(offset: CandidatesPerList),
         };
 
-        // Overlapping: list 1 docs 0..99, list 2 docs 50..149.
         this.overlappingLists = new IReadOnlyList<RankedCandidate>[]
         {
             BuildList(offset: 0),

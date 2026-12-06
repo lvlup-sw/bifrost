@@ -30,12 +30,12 @@ public class AONT208Tests
     {
         public override string DomainName => "Trading";
 
+        // Hand-feed a descriptor whose LanguageId is explicitly
+        // "rust" (the hand-author has opted into polyglot identity).
+        // The merge happens when an ingested AddObjectType arrives
+        // for the same (Domain, Name) with a different LanguageId.
         protected override void Define(IOntologyBuilder builder)
         {
-            // Hand-feed a descriptor whose LanguageId is explicitly
-            // "rust" (the hand-author has opted into polyglot identity).
-            // The merge happens when an ingested AddObjectType arrives
-            // for the same (Domain, Name) with a different LanguageId.
             if (builder is OntologyBuilder concrete)
             {
                 concrete.ObjectTypeFromDescriptor(new ObjectTypeDescriptor

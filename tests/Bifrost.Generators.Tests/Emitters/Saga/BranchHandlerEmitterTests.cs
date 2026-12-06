@@ -21,21 +21,27 @@ public class BranchHandlerEmitterTests
     // A. Guard Tests - EmitRoutingHandler
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that EmitRoutingHandler throws for null StringBuilder.
     /// </summary>
     [Test]
     public async Task EmitRoutingHandler_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var model = CreateMinimalModel();
         var branch = CreateBranch();
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitRoutingHandler(null!, model, "ValidateStep", branch))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitRoutingHandler throws for null model.
@@ -43,15 +49,17 @@ public class BranchHandlerEmitterTests
     [Test]
     public async Task EmitRoutingHandler_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var branch = CreateBranch();
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitRoutingHandler(sb, null!, "ValidateStep", branch))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitRoutingHandler throws for null stepName.
@@ -59,16 +67,18 @@ public class BranchHandlerEmitterTests
     [Test]
     public async Task EmitRoutingHandler_NullStepName_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var branch = CreateBranch();
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitRoutingHandler(sb, model, null!, branch))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitRoutingHandler throws for null branch.
@@ -76,12 +86,10 @@ public class BranchHandlerEmitterTests
     [Test]
     public async Task EmitRoutingHandler_NullBranch_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitRoutingHandler(sb, model, "ValidateStep", null!))
             .Throws<ArgumentNullException>();
     }
@@ -90,25 +98,34 @@ public class BranchHandlerEmitterTests
     // B. Routing Handler Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitRoutingHandler generates object return type.
     /// </summary>
     [Test]
     public async Task EmitRoutingHandler_ValidInput_GeneratesObjectReturnType()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var branch = CreateBranch();
 
-        // Act
         emitter.EmitRoutingHandler(sb, model, "ValidateStep", branch);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public object Handle(");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitRoutingHandler generates switch expression.
@@ -116,19 +133,22 @@ public class BranchHandlerEmitterTests
     [Test]
     public async Task EmitRoutingHandler_ValidInput_GeneratesSwitchExpression()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var branch = CreateBranch();
 
-        // Act
         emitter.EmitRoutingHandler(sb, model, "ValidateStep", branch);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("return State.Status switch");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitRoutingHandler generates cases.
@@ -136,20 +156,23 @@ public class BranchHandlerEmitterTests
     [Test]
     public async Task EmitRoutingHandler_ValidInput_GeneratesCases()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var branch = CreateBranch();
 
-        // Act
         emitter.EmitRoutingHandler(sb, model, "ValidateStep", branch);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("OrderStatus.Approved => RecordStepStart(new StartApproved_ProcessCommand(WorkflowId))");
         await Assert.That(result).Contains("OrderStatus.Rejected => RecordStepStart(new StartRejected_HandleCommand(WorkflowId))");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitRoutingHandler generates default throw when no otherwise case.
@@ -157,19 +180,22 @@ public class BranchHandlerEmitterTests
     [Test]
     public async Task EmitRoutingHandler_NoOtherwiseCase_GeneratesDefaultThrow()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var branch = CreateBranch();
 
-        // Act
         emitter.EmitRoutingHandler(sb, model, "ValidateStep", branch);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("_ => throw new InvalidOperationException");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitRoutingHandler uses otherwise case when present.
@@ -177,20 +203,23 @@ public class BranchHandlerEmitterTests
     [Test]
     public async Task EmitRoutingHandler_WithOtherwiseCase_GeneratesOtherwiseBranch()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var branch = CreateBranchWithOtherwise();
 
-        // Act
         emitter.EmitRoutingHandler(sb, model, "ValidateStep", branch);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("_ => RecordStepStart(new StartDefault_HandleCommand(WorkflowId))");
         await Assert.That(result).DoesNotContain("throw new InvalidOperationException");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitRoutingHandler applies reducer.
@@ -198,17 +227,14 @@ public class BranchHandlerEmitterTests
     [Test]
     public async Task EmitRoutingHandler_WithStateType_AppliesReducer()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var branch = CreateBranch();
 
-        // Act
         emitter.EmitRoutingHandler(sb, model, "ValidateStep", branch);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("State = TestStateReducer.Reduce(State, evt.UpdatedState)");
     }
 
@@ -261,19 +287,21 @@ public class BranchHandlerEmitterTests
     // C. Guard Tests - EmitPathEndHandler
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that EmitPathEndHandler throws for null StringBuilder.
     /// </summary>
     [Test]
     public async Task EmitPathEndHandler_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var model = CreateMinimalModel();
         var branch = CreateBranch();
         var branchCase = CreateBranchCase();
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitPathEndHandler(null!, model, "Approved_Complete", branch, branchCase))
             .Throws<ArgumentNullException>();
     }
@@ -282,24 +310,27 @@ public class BranchHandlerEmitterTests
     // D. Path End Handler with Rejoin Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Handler now uses method injection for ILogger (multiline signature)
+
     /// <summary>
     /// Verifies that EmitPathEndHandler generates rejoin command when branch has rejoin point.
     /// </summary>
     [Test]
     public async Task EmitPathEndHandler_WithRejoinPoint_GeneratesRejoinCommand()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var branch = CreateBranchWithRejoin();
         var branchCase = CreateBranchCase();
 
-        // Act
         emitter.EmitPathEndHandler(sb, model, "Approved_Complete", branch, branchCase);
         var result = sb.ToString();
 
-        // Assert - Handler now uses method injection for ILogger (multiline signature)
         await Assert.That(result).Contains("public StartFinalizeStepCommand? Handle(");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
         await Assert.That(result).Contains("return RecordStepStart(new StartFinalizeStepCommand(WorkflowId))");
@@ -309,27 +340,40 @@ public class BranchHandlerEmitterTests
     // E. Path End Handler without Rejoin Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // No rejoin
+    //
+    // Act
+    //
+    // Assert - Handler now uses method injection for ILogger (multiline signature)
+
     /// <summary>
     /// Verifies that EmitPathEndHandler generates void handler when no rejoin.
     /// </summary>
     [Test]
     public async Task EmitPathEndHandler_NoRejoinPoint_GeneratesVoidHandler()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
-        var branch = CreateBranch(); // No rejoin
+        var branch = CreateBranch();
         var branchCase = CreateBranchCase();
 
-        // Act
         emitter.EmitPathEndHandler(sb, model, "Approved_Complete", branch, branchCase);
         var result = sb.ToString();
 
-        // Assert - Handler now uses method injection for ILogger (multiline signature)
         await Assert.That(result).Contains("public void Handle(");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
     }
+
+    // Arrange
+    //
+    // No rejoin
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitPathEndHandler marks completed when no rejoin.
@@ -337,18 +381,15 @@ public class BranchHandlerEmitterTests
     [Test]
     public async Task EmitPathEndHandler_NoRejoinPoint_MarksCompleted()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
-        var branch = CreateBranch(); // No rejoin
+        var branch = CreateBranch();
         var branchCase = CreateBranchCase();
 
-        // Act
         emitter.EmitPathEndHandler(sb, model, "Approved_Complete", branch, branchCase);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("Phase = TestWorkflowPhase.Completed");
         await Assert.That(result).Contains("MarkCompleted()");
     }
@@ -590,23 +631,26 @@ public class BranchHandlerEmitterTests
     // F. XML Documentation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - XML docs include logger param
+
     /// <summary>
     /// Verifies that EmitRoutingHandler generates XML documentation including logger param.
     /// </summary>
     [Test]
     public async Task EmitRoutingHandler_ValidInput_GeneratesXmlDocumentation()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var branch = CreateBranch();
 
-        // Act
         emitter.EmitRoutingHandler(sb, model, "ValidateStep", branch);
         var result = sb.ToString();
 
-        // Assert - XML docs include logger param
         await Assert.That(result).Contains("/// <summary>");
         await Assert.That(result).Contains("/// </summary>");
         await Assert.That(result).Contains("/// <param name=\"logger\">");
@@ -766,26 +810,37 @@ public class BranchHandlerEmitterTests
     // G. Loop Prefix Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Start commands should use loop-prefixed step names
+
     /// <summary>
     /// Verifies that EmitRoutingHandler applies loop prefix to Start commands when branch is inside a loop.
     /// </summary>
     [Test]
     public async Task EmitRoutingHandler_WithLoopPrefix_GeneratesPrefixedStartCommands()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var branch = CreateBranchWithLoopPrefix();
 
-        // Act
         emitter.EmitRoutingHandler(sb, model, "TargetLoop_ValidateStep", branch);
         var result = sb.ToString();
 
-        // Assert - Start commands should use loop-prefixed step names
         await Assert.That(result).Contains("StartTargetLoop_Approved_ProcessCommand");
         await Assert.That(result).Contains("StartTargetLoop_Rejected_HandleCommand");
     }
+
+    // Arrange
+    //
+    // No loop prefix
+    //
+    // Act
+    //
+    // Assert - Start commands should use unprefixed step names
 
     /// <summary>
     /// Verifies that EmitRoutingHandler does NOT apply prefix when branch is NOT inside a loop.
@@ -793,17 +848,14 @@ public class BranchHandlerEmitterTests
     [Test]
     public async Task EmitRoutingHandler_WithoutLoopPrefix_GeneratesUnprefixedStartCommands()
     {
-        // Arrange
         var emitter = new BranchHandlerEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
-        var branch = CreateBranch(); // No loop prefix
+        var branch = CreateBranch();
 
-        // Act
         emitter.EmitRoutingHandler(sb, model, "ValidateStep", branch);
         var result = sb.ToString();
 
-        // Assert - Start commands should use unprefixed step names
         await Assert.That(result).Contains("StartApproved_ProcessCommand");
         await Assert.That(result).Contains("StartRejected_HandleCommand");
         await Assert.That(result).DoesNotContain("StartTargetLoop_");

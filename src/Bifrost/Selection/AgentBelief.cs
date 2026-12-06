@@ -158,6 +158,11 @@ public sealed record AgentBelief
         };
     }
 
+    // Use confidence for partial credit if available, otherwise binary credit
+    //
+    // Written as a negated range test so NaN is rejected too. Credit outside [0, 1]
+    // would drive Alpha or Beta non-positive, which no Beta distribution accepts.
+
     /// <summary>
     /// Returns a new belief updated based on the agent outcome with optional partial credit.
     /// </summary>
@@ -191,11 +196,8 @@ public sealed record AgentBelief
     {
         ArgumentNullException.ThrowIfNull(outcome, nameof(outcome));
 
-        // Use confidence for partial credit if available, otherwise binary credit
         var credit = outcome.Confidence ?? (outcome.Success ? 1.0 : 0.0);
 
-        // Written as a negated range test so NaN is rejected too. Credit outside [0, 1]
-        // would drive Alpha or Beta non-positive, which no Beta distribution accepts.
         if (!(credit >= 0.0 && credit <= 1.0))
         {
             throw new ArgumentOutOfRangeException(

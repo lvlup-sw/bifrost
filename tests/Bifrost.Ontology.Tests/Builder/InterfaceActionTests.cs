@@ -118,6 +118,7 @@ public class InterfaceActionTests
         await Assert.That(descriptor.InterfaceActionMappings[0].ConcreteActionName).IsEqualTo("SearchPositions");
     }
 
+    // ActionDefault should have added a concrete action
     [Test]
     public async Task ObjectTypeBuilder_Implements_ActionDefault_AddsAction()
     {
@@ -133,7 +134,6 @@ public class InterfaceActionTests
 
         var descriptor = builder.Build();
 
-        // ActionDefault should have added a concrete action
         await Assert.That(descriptor.InterfaceActionMappings.Count).IsEqualTo(1);
         await Assert.That(descriptor.Actions.Count).IsGreaterThanOrEqualTo(1);
     }

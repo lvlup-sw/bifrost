@@ -29,14 +29,35 @@ namespace Strategos.Ontology.Tests.Integration;
 // ---------------------------------------------------------------------------
 public class RationaleOntologyEdgeTests
 {
+    // INV-8 guard: assert the corpus itself is CLR-free. If any descriptor
+    // ever regains a ClrType this proof silently degrades into the legacy
+    // CLR path, so we pin it mechanically rather than by convention.
+    //
+    // --- RELATE -> TRAVERSE (edge view): Decision D1 --Supersedes--> ? ---
+    // The link target is named ONLY by the association's SymbolKey, so the hop
+    // resolves the "Supersedes" partition through the graph's reverse index.
+    // The edge view surfaces the reified association object, NOT the far node.
+    //
+    // The association object carries its OWN edge properties (rationale).
+    //
+    // --- TRAVERSE (far node): Decision D1 --supersededDecision--> Decision D0 ---
+    // A SEPARATE SymbolKey-only link whose target is the Decision NODE (not the
+    // association) resolves the superseded decision via the SAME reverse index.
+    // Far-node identity also rides the IdAccessor only — no reflection.
+    //
+    // --- RELATE -> TRAVERSE (edge view): Constraint C1 --Motivates--> ? ---
+    // A DIFFERENT association partition (Motivates), proving the reverse index
+    // routes each link to its own SymbolKey-named edge, not the first match.
+    //
+    // --- VALIDATE: an instance with no relation rows yields an empty set ---
+    // (no silent type-level fetch of all Supersedes objects — #114).
+    //
+    // --- VALIDATE: ConflictsWith is its own partition, distinctly resolved ---
     [Test]
     public async Task RationaleOntology_SymbolKeyOnly_RelatesTraversesValidates_InMemory()
     {
         var fixture = RationaleOntologyFixture.Build();
 
-        // INV-8 guard: assert the corpus itself is CLR-free. If any descriptor
-        // ever regains a ClrType this proof silently degrades into the legacy
-        // CLR path, so we pin it mechanically rather than by convention.
         foreach (var descriptor in fixture.Graph.ObjectTypes)
         {
             await Assert.That(descriptor.ClrType).IsNull();
@@ -48,24 +69,15 @@ public class RationaleOntologyEdgeTests
             fixture.RelationResolver,
             idProjector: null);
 
-        // --- RELATE -> TRAVERSE (edge view): Decision D1 --Supersedes--> ? ---
-        // The link target is named ONLY by the association's SymbolKey, so the hop
-        // resolves the "Supersedes" partition through the graph's reverse index.
-        // The edge view surfaces the reified association object, NOT the far node.
         var supersedesEdges = evaluator.Evaluate<RationaleNode>(
             fixture.TraverseSupersedesEdges("D1"),
             fixture.ResolveItems);
 
         await Assert.That(supersedesEdges).HasCount().EqualTo(1);
-        // The association object carries its OWN edge properties (rationale).
         await Assert.That(supersedesEdges[0].Id).IsEqualTo("sup-1");
         await Assert.That(supersedesEdges[0].Get("rationale"))
             .IsEqualTo("D1 obsoletes the earlier choice");
 
-        // --- TRAVERSE (far node): Decision D1 --supersededDecision--> Decision D0 ---
-        // A SEPARATE SymbolKey-only link whose target is the Decision NODE (not the
-        // association) resolves the superseded decision via the SAME reverse index.
-        // Far-node identity also rides the IdAccessor only — no reflection.
         var superseded = evaluator.Evaluate<RationaleNode>(
             fixture.TraverseSupersededDecision("D1"),
             fixture.ResolveItems);
@@ -74,9 +86,6 @@ public class RationaleOntologyEdgeTests
         await Assert.That(superseded[0].Id).IsEqualTo("D0");
         await Assert.That(superseded[0].Get("title")).IsEqualTo("Use a monolith");
 
-        // --- RELATE -> TRAVERSE (edge view): Constraint C1 --Motivates--> ? ---
-        // A DIFFERENT association partition (Motivates), proving the reverse index
-        // routes each link to its own SymbolKey-named edge, not the first match.
         var motivatesEdges = evaluator.Evaluate<RationaleNode>(
             fixture.TraverseMotivatesEdges("C1"),
             fixture.ResolveItems);
@@ -85,15 +94,12 @@ public class RationaleOntologyEdgeTests
         await Assert.That(motivatesEdges[0].Id).IsEqualTo("mot-1");
         await Assert.That(motivatesEdges[0].Get("weight")).IsEqualTo("high");
 
-        // --- VALIDATE: an instance with no relation rows yields an empty set ---
-        // (no silent type-level fetch of all Supersedes objects — #114).
         var unrelated = evaluator.Evaluate<RationaleNode>(
             fixture.TraverseSupersedesEdges("D0"),
             fixture.ResolveItems);
 
         await Assert.That(unrelated).IsEmpty();
 
-        // --- VALIDATE: ConflictsWith is its own partition, distinctly resolved ---
         var conflictEdges = evaluator.Evaluate<RationaleNode>(
             fixture.TraverseConflictsWithEdges("D1"),
             fixture.ResolveItems);

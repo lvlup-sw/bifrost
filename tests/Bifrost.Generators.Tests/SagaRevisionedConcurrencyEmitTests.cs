@@ -295,6 +295,10 @@ public class SagaRevisionedConcurrencyEmitTests
                 + "with no attribute, and Marten 9 throws on a [Version] int");
     }
 
+    // Wolverine binds one static Configure per handler type and calls it once per
+    // message chain. Exactly one is both necessary (a missing one is a silent
+    // dead-letter policy) and sufficient (no per-command dispatch is needed).
+
     /// <summary>
     /// Every saga carries exactly one saga-level <c>Configure(HandlerChain)</c> that
     /// retries a lost concurrency race. Wolverine has no default rule for
@@ -319,9 +323,6 @@ public class SagaRevisionedConcurrencyEmitTests
             .Because("an IRevisioned saga now THROWS on a lost race, and Wolverine's unmatched "
                 + "exception path is MoveToErrorQueue — a dead letter on the first loss");
 
-        // Wolverine binds one static Configure per handler type and calls it once per
-        // message chain. Exactly one is both necessary (a missing one is a silent
-        // dead-letter policy) and sufficient (no per-command dispatch is needed).
         await Assert.That(ConfigureMethod.Matches(sagaSource).Count)
             .IsEqualTo(1)
             .Because("one unconditional Configure covers every message chain of the saga");

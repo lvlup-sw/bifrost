@@ -18,13 +18,18 @@ namespace MultiModelRouter.Tests.Steps;
 [Property("Category", "Unit")]
 public class GenerateResponseTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the step generates a response using the selected model.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_GeneratesResponseUsingSelectedModel()
     {
-        // Arrange
         var modelProvider = Substitute.For<IModelProvider>();
         modelProvider.GenerateAsync("gpt-4", "What is AI?", Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new ModelResponse("AI is artificial intelligence.", 0.95m)));
@@ -40,12 +45,16 @@ public class GenerateResponseTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(GenerateResponse), "Generate");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.Response).IsEqualTo("AI is artificial intelligence.");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the step updates confidence from model response.
@@ -53,7 +62,6 @@ public class GenerateResponseTests
     [Test]
     public async Task ExecuteAsync_UpdatesConfidenceFromModelResponse()
     {
-        // Arrange
         var modelProvider = Substitute.For<IModelProvider>();
         modelProvider.GenerateAsync("claude-3", "Write a poem", Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new ModelResponse("Roses are red...", 0.88m)));
@@ -69,12 +77,16 @@ public class GenerateResponseTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(GenerateResponse), "Generate");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.Confidence).IsEqualTo(0.88m);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the step preserves original state properties.
@@ -82,7 +94,6 @@ public class GenerateResponseTests
     [Test]
     public async Task ExecuteAsync_PreservesOriginalState()
     {
-        // Arrange
         var modelProvider = Substitute.For<IModelProvider>();
         modelProvider.GenerateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new ModelResponse("Test response", 0.9m)));
@@ -98,15 +109,19 @@ public class GenerateResponseTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(GenerateResponse), "Generate");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.WorkflowId).IsEqualTo(workflowId);
         await Assert.That(result.UpdatedState.UserQuery).IsEqualTo("Test query");
         await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Technical);
         await Assert.That(result.UpdatedState.SelectedModel).IsEqualTo("gpt-4");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the step calls the model provider with correct arguments.
@@ -114,7 +129,6 @@ public class GenerateResponseTests
     [Test]
     public async Task ExecuteAsync_CallsModelProviderWithCorrectArguments()
     {
-        // Arrange
         var modelProvider = Substitute.For<IModelProvider>();
         modelProvider.GenerateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult(new ModelResponse("Response", 0.9m)));
@@ -128,10 +142,8 @@ public class GenerateResponseTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(GenerateResponse), "Generate");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await modelProvider.Received(1).GenerateAsync(
             "local-model",
             "What is the meaning of life?",

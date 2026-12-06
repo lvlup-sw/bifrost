@@ -19,6 +19,28 @@ namespace Strategos.Contracts.Tests.Pipeline;
 [Property("Category", "Pipeline")]
 public sealed class MergeGateDecisionTests
 {
+    // The SMQ meta block is MergeQueueMetaV1 (NOT the universal ResponseMetaV1).
+    //
+    // schemaVersion literal.
+    //
+    // decision → MergeDecision enum.
+    //
+    // confidence → double.
+    //
+    // rationale → string.
+    //
+    // diffClassification → DiffClassification enum.
+    //
+    // riskSignals → IReadOnlyList<string>.
+    //
+    // suggestedJourneys → IReadOnlyList<WorkflowRef>.
+    //
+    // fallbackReason → nullable FallbackReason.
+    //
+    // promptId / modelId → string.
+    //
+    // nextActions → IReadOnlyList<NextAction>.
+
     /// <summary>
     /// Asserts every required <c>MergeGateDecision</c> field exists with the right
     /// type: the <c>schemaVersion</c> literal, the <c>decision</c> enum, scalar
@@ -35,51 +57,42 @@ public sealed class MergeGateDecisionTests
             .Because("the MergeGateDecision envelope must be generated.");
         await Assert.That(decision!.IsSealed).IsTrue();
 
-        // The SMQ meta block is MergeQueueMetaV1 (NOT the universal ResponseMetaV1).
         await AssertHasBlock(decision, "MergeQueueMetaV1", "_meta");
         await AssertHasBlock(decision, "PerfMetaV1", "_perf");
 
-        // schemaVersion literal.
         var schemaVersion = decision.GetProperty("SchemaVersion");
         await Assert.That(schemaVersion).IsNotNull()
             .Because("MergeGateDecision must carry the schemaVersion literal.");
         await Assert.That(schemaVersion!.PropertyType).IsEqualTo(typeof(string));
 
-        // decision → MergeDecision enum.
         var decisionProp = decision.GetProperty("Decision");
         await Assert.That(decisionProp).IsNotNull();
         await Assert.That(decisionProp!.PropertyType.Name).IsEqualTo("MergeDecision")
             .Because("decision is typed as the MergeDecision enum.");
 
-        // confidence → double.
         var confidence = decision.GetProperty("Confidence");
         await Assert.That(confidence).IsNotNull();
         await Assert.That(confidence!.PropertyType).IsEqualTo(typeof(double));
 
-        // rationale → string.
         var rationale = decision.GetProperty("Rationale");
         await Assert.That(rationale).IsNotNull();
         await Assert.That(rationale!.PropertyType).IsEqualTo(typeof(string));
 
-        // diffClassification → DiffClassification enum.
         var diff = decision.GetProperty("DiffClassification");
         await Assert.That(diff).IsNotNull();
         await Assert.That(diff!.PropertyType.Name).IsEqualTo("DiffClassification");
 
-        // riskSignals → IReadOnlyList<string>.
         var risk = decision.GetProperty("RiskSignals");
         await Assert.That(risk).IsNotNull();
         await Assert.That(risk!.PropertyType.GetGenericTypeDefinition()).IsEqualTo(typeof(IReadOnlyList<>));
         await Assert.That(risk.PropertyType.GetGenericArguments()[0]).IsEqualTo(typeof(string));
 
-        // suggestedJourneys → IReadOnlyList<WorkflowRef>.
         var suggested = decision.GetProperty("SuggestedJourneys");
         await Assert.That(suggested).IsNotNull();
         await Assert.That(suggested!.PropertyType.GetGenericTypeDefinition()).IsEqualTo(typeof(IReadOnlyList<>));
         await Assert.That(suggested.PropertyType.GetGenericArguments()[0].Name).IsEqualTo("WorkflowRef")
             .Because("suggested journeys are typed as WorkflowRef, not strings (INV-8).");
 
-        // fallbackReason → nullable FallbackReason.
         var fallback = decision.GetProperty("FallbackReason");
         await Assert.That(fallback).IsNotNull();
         var fallbackUnderlying = Nullable.GetUnderlyingType(fallback!.PropertyType);
@@ -87,7 +100,6 @@ public sealed class MergeGateDecisionTests
             .Because("fallbackReason is optional (nullable value type).");
         await Assert.That(fallbackUnderlying!.Name).IsEqualTo("FallbackReason");
 
-        // promptId / modelId → string.
         var promptId = decision.GetProperty("PromptId");
         await Assert.That(promptId).IsNotNull();
         await Assert.That(promptId!.PropertyType).IsEqualTo(typeof(string));
@@ -95,7 +107,6 @@ public sealed class MergeGateDecisionTests
         await Assert.That(modelId).IsNotNull();
         await Assert.That(modelId!.PropertyType).IsEqualTo(typeof(string));
 
-        // nextActions → IReadOnlyList<NextAction>.
         var nextActions = decision.GetProperty("NextActions");
         await Assert.That(nextActions).IsNotNull();
         await Assert.That(nextActions!.PropertyType.GetGenericTypeDefinition()).IsEqualTo(typeof(IReadOnlyList<>));
@@ -133,6 +144,8 @@ public sealed class MergeGateDecisionTests
             await Assert.That(Enum.GetNames(fallback)).Contains(m);
         }
     }
+
+    // Both decision and result carry the NextAction list.
 
     /// <summary>
     /// Asserts <c>NextAction</c> is a discriminated union of TYPED branches keyed
@@ -173,7 +186,6 @@ public sealed class MergeGateDecisionTests
         await Assert.That(reason).IsNotNull();
         await Assert.That(reason!.PropertyType).IsEqualTo(typeof(string));
 
-        // Both decision and result carry the NextAction list.
         foreach (var envelopeName in new[] { "MergeGateDecision", "JourneyResult" })
         {
             var envelope = IntentEnvelopeTests.ResolveGenerated(envelopeName);

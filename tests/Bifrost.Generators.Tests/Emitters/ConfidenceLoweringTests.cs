@@ -230,6 +230,21 @@ public class ConfidenceLoweringTests
         }
         """;
 
+    // Arrange & Act
+    //
+    // Assert — the saga's ClassifyIntent completed handler compares the
+    // event's Confidence to the configured 0.85 threshold (not merely a
+    // telemetry span tag).
+    //
+    // When below the threshold the saga routes to the low-confidence handler
+    // step's start command instead of the normal next step.
+    //
+    // When at/above the threshold the gate proceeds down the normal path to
+    // the next step (SendConfirmation), not to the handler.
+    //
+    // The handler step is fully lowered so the branch is runnable: it has its
+    // own start command in the generated commands file.
+
     /// <summary>
     /// Verifies a step with a confidence gate lowers into a saga completed
     /// handler that compares the event's confidence to the configured threshold
@@ -240,29 +255,40 @@ public class ConfidenceLoweringTests
     [Test]
     public async Task Emit_StepWithRequireConfidence_GeneratesConfidenceThresholdBranchDispatch()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithStepConfidence);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
         var commandsSource = GeneratorTestHelper.GetGeneratedSource(result, "Commands.g.cs");
 
-        // Assert — the saga's ClassifyIntent completed handler compares the
-        // event's Confidence to the configured 0.85 threshold (not merely a
-        // telemetry span tag).
         await Assert.That(sagaSource).Contains("Confidence");
         await Assert.That(sagaSource).Contains("0.85");
 
-        // When below the threshold the saga routes to the low-confidence handler
-        // step's start command instead of the normal next step.
         await Assert.That(sagaSource).Contains("StartHumanReviewCommand");
 
-        // When at/above the threshold the gate proceeds down the normal path to
-        // the next step (SendConfirmation), not to the handler.
         await Assert.That(sagaSource).Contains("StartSendConfirmationCommand");
 
-        // The handler step is fully lowered so the branch is runnable: it has its
-        // own start command in the generated commands file.
         await Assert.That(commandsSource).Contains("StartHumanReviewCommand");
     }
+
+    // Arrange & Act
+    //
+    // Isolate the ClassifyIntent confidence-gated completed handler region so
+    // the assertions cannot be satisfied spuriously by another step's
+    // phase-aware handler (e.g. ValidateOrder, which also emits the Failed
+    // guard). The region runs from this handler's parameter to the next
+    // member's XML doc comment.
+    //
+    // Assert — the confidence comparison (the gate itself) is intact within
+    // the isolated handler.
+    //
+    // Assert — the confidence-gated handler ITSELF guards on the Failed phase
+    // and emits the unified failure trigger with reducer-failure metadata.
+    // The trigger handler then enters the dedicated failure-handler role.
+    // Without the F1 fix this guard is absent from the confidence-gated
+    // handler entirely.
+    //
+    // The Failed-phase guard must precede the confidence comparison so a step
+    // that BOTH fails AND gates on confidence routes to the failure path, not
+    // the low-confidence handler.
 
     /// <summary>
     /// F1 (CodeRabbit / epic #135): a step with BOTH a confidence gate AND a
@@ -278,28 +304,15 @@ public class ConfidenceLoweringTests
     [Test]
     public async Task Emit_ConfidenceGatedStepWithFailureHandler_RoutesFailedPhaseToFailureHandler()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGeneratorWithValidInput(
             WorkflowWithConfidenceAndFailureHandler);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Isolate the ClassifyIntent confidence-gated completed handler region so
-        // the assertions cannot be satisfied spuriously by another step's
-        // phase-aware handler (e.g. ValidateOrder, which also emits the Failed
-        // guard). The region runs from this handler's parameter to the next
-        // member's XML doc comment.
         var handler = ExtractConfidenceHandlerRegion(sagaSource, "ClassifyIntentCompleted evt,");
 
-        // Assert — the confidence comparison (the gate itself) is intact within
-        // the isolated handler.
         await Assert.That(handler).Contains("confidenceScore < 0.85");
         await Assert.That(handler).Contains("StartHumanReviewCommand");
 
-        // Assert — the confidence-gated handler ITSELF guards on the Failed phase
-        // and emits the unified failure trigger with reducer-failure metadata.
-        // The trigger handler then enters the dedicated failure-handler role.
-        // Without the F1 fix this guard is absent from the confidence-gated
-        // handler entirely.
         await Assert.That(handler).Contains("if (Phase == ProcessOrderPhase.Failed)");
         await Assert.That(handler).Contains("yield return new TriggerProcessOrderFailureHandlerCommand(");
         await Assert.That(handler).Contains("\"ClassifyIntent\"");
@@ -308,9 +321,6 @@ public class ConfidenceLoweringTests
         await Assert.That(sagaSource).Contains(
             "return RecordStepStart(new StartFailureHandler_ProcessOrder_FailureHandler0_LogFailureCommand(WorkflowId));");
 
-        // The Failed-phase guard must precede the confidence comparison so a step
-        // that BOTH fails AND gates on confidence routes to the failure path, not
-        // the low-confidence handler.
         var failedGuardIndex = handler.IndexOf(
             "if (Phase == ProcessOrderPhase.Failed)",
             StringComparison.Ordinal);
@@ -321,6 +331,8 @@ public class ConfidenceLoweringTests
         await Assert.That(confidenceCompareIndex).IsGreaterThanOrEqualTo(0);
         await Assert.That(failedGuardIndex).IsLessThan(confidenceCompareIndex);
     }
+
+    // The next member starts at the following "    /// <summary>" doc block.
 
     /// <summary>
     /// Slices out a single completed-handler body from the generated saga, from
@@ -336,10 +348,14 @@ public class ConfidenceLoweringTests
             return string.Empty;
         }
 
-        // The next member starts at the following "    /// <summary>" doc block.
         var next = sagaSource.IndexOf("/// <summary>", start, StringComparison.Ordinal);
         return next < 0 ? sagaSource.Substring(start) : sagaSource.Substring(start, next - start);
     }
+
+    // Arrange & Act
+    //
+    // Assert — the saga performs no confidence threshold comparison and no
+    // low-confidence routing.
 
     /// <summary>
     /// Verifies a workflow with no confidence gate on any step lowers no
@@ -351,12 +367,9 @@ public class ConfidenceLoweringTests
     [Test]
     public async Task Emit_StepWithoutConfidence_NoThresholdComparison()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithoutConfidence);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert — the saga performs no confidence threshold comparison and no
-        // low-confidence routing.
         await Assert.That(sagaSource).DoesNotContain("evt.Confidence <");
         await Assert.That(sagaSource).DoesNotContain("StartHumanReviewCommand");
     }
@@ -497,6 +510,18 @@ public class ConfidenceLoweringTests
         }
         """;
 
+    // Arrange & Act
+    //
+    // The confidence gate routes to the FIRST handler step.
+    //
+    // BOTH handler steps are fully lowered (each has its own start command).
+    //
+    // The first handler step (HumanReview) chains to the second (EscalateReview)
+    // rather than terminating: its completed handler returns the second's start
+    // command.
+    //
+    // The second (last) handler step terminates the (default terminating) chain.
+
     /// <summary>
     /// Task 4.1 golden shape: a TWO-step OnLowConfidence chain lowers BOTH handler
     /// steps, with the confidence gate routing to the FIRST (HumanReview), the
@@ -508,28 +533,26 @@ public class ConfidenceLoweringTests
     [Test]
     public async Task Emit_TwoStepChain_LowersBothHandlerStepsInOrder()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithTwoStepChain);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
         var commandsSource = GeneratorTestHelper.GetGeneratedSource(result, "Commands.g.cs");
 
-        // The confidence gate routes to the FIRST handler step.
         await Assert.That(sagaSource).Contains("StartHumanReviewCommand");
 
-        // BOTH handler steps are fully lowered (each has its own start command).
         await Assert.That(commandsSource).Contains("StartHumanReviewCommand");
         await Assert.That(commandsSource).Contains("StartEscalateReviewCommand");
 
-        // The first handler step (HumanReview) chains to the second (EscalateReview)
-        // rather than terminating: its completed handler returns the second's start
-        // command.
         var firstHandler = ExtractConfidenceHandlerRegion(sagaSource, "HumanReviewCompleted evt,");
         await Assert.That(firstHandler).Contains("StartEscalateReviewCommand");
 
-        // The second (last) handler step terminates the (default terminating) chain.
         var secondHandler = ExtractConfidenceHandlerRegion(sagaSource, "EscalateReviewCompleted evt,");
         await Assert.That(secondHandler).Contains("MarkCompleted()");
     }
+
+    // Arrange & Act
+    //
+    // The handler step's own completed handler marks the saga completed and does
+    // NOT route back to the main-flow step after the gate (SendConfirmation).
 
     /// <summary>
     /// Task 4.2 golden shape (terminating, back-compat default): a single-step
@@ -540,16 +563,18 @@ public class ConfidenceLoweringTests
     [Test]
     public async Task Emit_TerminatingHandler_MarksSagaCompleted()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithStepConfidence);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // The handler step's own completed handler marks the saga completed and does
-        // NOT route back to the main-flow step after the gate (SendConfirmation).
         var handler = ExtractConfidenceHandlerRegion(sagaSource, "HumanReviewCompleted evt,");
         await Assert.That(handler).Contains("MarkCompleted()");
         await Assert.That(handler).DoesNotContain("StartSendConfirmationCommand");
     }
+
+    // Arrange & Act
+    //
+    // The handler step's own completed handler routes to the main-flow step
+    // after the gate (SendConfirmation) and does NOT mark the saga completed.
 
     /// <summary>
     /// Task 4.2 golden shape (rejoining): a single-step OnLowConfidence handler
@@ -560,12 +585,9 @@ public class ConfidenceLoweringTests
     [Test]
     public async Task Emit_RejoiningHandler_ResumesMainFlowAfterGatedStep()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithRejoiningHandler);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // The handler step's own completed handler routes to the main-flow step
-        // after the gate (SendConfirmation) and does NOT mark the saga completed.
         var handler = ExtractConfidenceHandlerRegion(sagaSource, "HumanReviewCompleted evt,");
         await Assert.That(handler).Contains("StartSendConfirmationCommand");
         await Assert.That(handler).DoesNotContain("MarkCompleted()");

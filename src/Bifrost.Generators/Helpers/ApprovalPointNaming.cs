@@ -32,6 +32,10 @@ internal static class ApprovalPointNaming
 {
     private const string ApproverSuffix = "Approver";
 
+    // Remove the "Approver" suffix for a cleaner phase name.
+    //
+    // If the name would be empty after removing the suffix, fall back to an index-suffixed name.
+
     /// <summary>
     /// Derives the approval-point name (a valid C# identifier) from the approver's SIMPLE type name.
     /// The <c>Approver</c> suffix is stripped for a cleaner phase name (e.g. <c>ManagerApprover</c> →
@@ -44,13 +48,11 @@ internal static class ApprovalPointNaming
     {
         var baseName = approverTypeName ?? string.Empty;
 
-        // Remove the "Approver" suffix for a cleaner phase name.
         if (baseName.EndsWith(ApproverSuffix, StringComparison.Ordinal))
         {
             baseName = baseName.Substring(0, baseName.Length - ApproverSuffix.Length);
         }
 
-        // If the name would be empty after removing the suffix, fall back to an index-suffixed name.
         return string.IsNullOrEmpty(baseName) ? $"Approval{index}" : baseName;
     }
 }

@@ -119,6 +119,10 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         return SqlGenerator.ObjectTableName(descriptorName);
     }
 
+    // Graph absent — fall back to typeof(T).Name → snake_case for
+    // back-compat with direct unit-test instantiation and DI
+    // configurations that do not resolve an OntologyGraph.
+
     /// <summary>
     /// Resolves the snake_case PostgreSQL table name for a write-path call
     /// made via the default (no-name) overloads, using the ontology graph's
@@ -168,9 +172,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 $"overload (or EnsureAllSchemasAsync(ct) for the whole graph) — #132.");
         }
 
-        // Graph absent — fall back to typeof(T).Name → snake_case for
-        // back-compat with direct unit-test instantiation and DI
-        // configurations that do not resolve an OntologyGraph.
         return SqlGenerator.ObjectTableName(typeof(T).Name);
     }
 
@@ -360,6 +361,10 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         }
     }
 
+    // Convert distance to similarity score (higher = more similar)
+    //
+    // Filter by minRelevance
+
     /// <summary>
     /// Reads similarity rows from an executed command into <paramref name="items"/>
     /// / <paramref name="scores"/>, converting pgvector distance to a similarity
@@ -382,12 +387,10 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             var dataJson = reader.GetString(1);
             var distance = reader.GetDouble(2);
 
-            // Convert distance to similarity score (higher = more similar)
             var similarity = ConvertDistanceToSimilarity(distance, expression.Metric);
 
             rowIndex++;
 
-            // Filter by minRelevance
             if (similarity < expression.MinRelevance)
             {
                 continue;
@@ -528,13 +531,14 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         return (lowering.Sql, lowering.Parameters);
     }
 
+    // Symmetric with ExecuteAsync: the same lowering, page and default limit.
+
     /// <inheritdoc />
     public async IAsyncEnumerable<T> StreamAsync<T>(
         ObjectSetExpression expression, [EnumeratorCancellation] CancellationToken ct = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
 
-        // Symmetric with ExecuteAsync: the same lowering, page and default limit.
         var (sql, parameters, defaultLimit) = LowerRead(expression);
 
         await using var cmd = _dataSource.CreateCommand(sql);
@@ -560,29 +564,34 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         WarnIfDefaultLimitReached(expression, defaultLimit, rowIndex);
     }
 
+    // Default overload: resolve via the ontology graph's reverse index
+    // (F4). Throws if the type is multi-registered — callers must use
+    // the explicit-name overload to disambiguate.
+
     /// <inheritdoc />
     public Task StoreAsync<T>(T item, CancellationToken ct = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        // Default overload: resolve via the ontology graph's reverse index
-        // (F4). Throws if the type is multi-registered — callers must use
-        // the explicit-name overload to disambiguate.
         var tableName = ResolveTableNameForDefaultOverload<T>(_graph);
         return StoreAsyncCore<T>(tableName, item, ct);
     }
+
+    // Default overload: resolve via the ontology graph's reverse index
+    // (F4). Throws if the type is multi-registered — callers must use
+    // the explicit-name overload to disambiguate.
 
     /// <inheritdoc />
     public Task StoreBatchAsync<T>(IReadOnlyList<T> items, CancellationToken ct = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(items);
 
-        // Default overload: resolve via the ontology graph's reverse index
-        // (F4). Throws if the type is multi-registered — callers must use
-        // the explicit-name overload to disambiguate.
         var tableName = ResolveTableNameForDefaultOverload<T>(_graph);
         return StoreBatchAsyncCore<T>(tableName, items, ct);
     }
+
+    // Explicit-name overload: dispatch via the shared write-path helper so
+    // the descriptor selects which physical partition to write to (bug #31).
 
     /// <inheritdoc />
     public Task StoreAsync<T>(string descriptorName, T item, CancellationToken ct = default) where T : class
@@ -590,11 +599,12 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         ArgumentNullException.ThrowIfNull(descriptorName);
         ArgumentNullException.ThrowIfNull(item);
 
-        // Explicit-name overload: dispatch via the shared write-path helper so
-        // the descriptor selects which physical partition to write to (bug #31).
         var tableName = ResolveTableNameForDescriptor(descriptorName);
         return StoreAsyncCore<T>(tableName, item, ct);
     }
+
+    // Explicit-name overload: dispatch via the shared write-path helper so
+    // the descriptor selects which physical partition to write to (bug #31).
 
     /// <inheritdoc />
     public Task StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, CancellationToken ct = default) where T : class
@@ -602,11 +612,25 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         ArgumentNullException.ThrowIfNull(descriptorName);
         ArgumentNullException.ThrowIfNull(items);
 
-        // Explicit-name overload: dispatch via the shared write-path helper so
-        // the descriptor selects which physical partition to write to (bug #31).
         var tableName = ResolveTableNameForDescriptor(descriptorName);
         return StoreBatchAsyncCore<T>(tableName, items, ct);
     }
+
+    // Refuse an undeclared link up front (DR-7): the junction target is derived
+    // from linkName below, so a typo would otherwise fail late with an opaque
+    // "relation does not exist" instead of a typed error.
+    //
+    // DR-11b: route to the per-(link, target-descriptor) junction table. A
+    // polymorphic link writes account_holdings_stock / _bond; a monomorphic
+    // link keeps account_written_by (DR-7..DR-10 lockstep).
+    //
+    // SELF-LOOP policy (DR-8 parity, t14): a DISALLOWED self-loop must NOT write
+    // a row, so it cannot take the auto-inserting validating statement. Probe
+    // the single shared endpoint first (a missing endpoint still surfaces FIRST,
+    // matching the in-memory WriteRelationRow order), then refuse the self-loop.
+    //
+    // DR-13/R4: ONE self-validating statement — resolve endpoints, insert in a
+    // data-modifying CTE, return existence flags — issued as a single batch.
 
     /// <inheritdoc />
     /// <remarks>
@@ -643,29 +667,17 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         var source = ResolveRelateEndpoint(_graph, srcDescriptor);
         var target = ResolveRelateEndpoint(_graph, tgtDescriptor);
 
-        // Refuse an undeclared link up front (DR-7): the junction target is derived
-        // from linkName below, so a typo would otherwise fail late with an opaque
-        // "relation does not exist" instead of a typed error.
         RequireLinkDeclared(_graph, srcDescriptor, linkName);
 
-        // DR-11b: route to the per-(link, target-descriptor) junction table. A
-        // polymorphic link writes account_holdings_stock / _bond; a monomorphic
-        // link keeps account_written_by (DR-7..DR-10 lockstep).
         var junctionTableName = SqlGenerator.JunctionTableNameFor(
             ResolveRelateJunction(_graph!, srcDescriptor, linkName, tgtDescriptor));
 
-        // SELF-LOOP policy (DR-8 parity, t14): a DISALLOWED self-loop must NOT write
-        // a row, so it cannot take the auto-inserting validating statement. Probe
-        // the single shared endpoint first (a missing endpoint still surfaces FIRST,
-        // matching the in-memory WriteRelationRow order), then refuse the self-loop.
         if (IsDisallowedSelfLoop(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId))
         {
             await ValidateEndpointExistsAsync(srcDescriptor, source, srcId, "@srcId", ct);
             throw new SelfLoopNotAllowedException(srcDescriptor, srcId, linkName);
         }
 
-        // DR-13/R4: ONE self-validating statement — resolve endpoints, insert in a
-        // data-modifying CTE, return existence flags — issued as a single batch.
         var sql = SqlGenerator.BuildValidatingRelateInsertSql(
             _options.Schema,
             junctionTableName,
@@ -687,6 +699,12 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             tgtId,
             ct);
     }
+
+    // The statement always returns exactly one flags row; a missing row
+    // means the contract was violated rather than an endpoint absent.
+    //
+    // Source-first ordering matches the in-memory WriteRelationRow guard
+    // (it validates the source endpoint before the target).
 
     /// <summary>
     /// Executes a DR-13/R4 self-validating relate statement
@@ -720,8 +738,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         {
             if (!await reader.ReadAsync(ct))
             {
-                // The statement always returns exactly one flags row; a missing row
-                // means the contract was violated rather than an endpoint absent.
                 throw new InvalidOperationException(
                     "Self-validating relate statement returned no endpoint-existence row.");
             }
@@ -730,8 +746,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             tgtExists = reader.GetBoolean(reader.GetOrdinal("tgt_exists"));
         }
 
-        // Source-first ordering matches the in-memory WriteRelationRow guard
-        // (it validates the source endpoint before the target).
         if (!srcExists)
         {
             throw new RelationEndpointNotFoundException(srcDescriptor, srcId);
@@ -762,6 +776,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             + "in-memory provider, until #115 lands the batched lowering.");
     }
 
+    // Refuse an undeclared link up front (DR-7), symmetric with RelateAsync:
+    // the junction target is derived from linkName below.
+    //
+    // DR-11b: delete from the SAME per-(link, target-descriptor) junction table
+    // RelateAsync writes — symmetric routing so a polymorphic unrelate targets
+    // the resolved target's own table.
+
     /// <inheritdoc />
     /// <remarks>
     /// DR-7 (Ontology Edge Foundation): removes a pure-link relation from the T8
@@ -781,13 +802,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         var source = ResolveRelateEndpoint(_graph, srcDescriptor);
         var target = ResolveRelateEndpoint(_graph, tgtDescriptor);
 
-        // Refuse an undeclared link up front (DR-7), symmetric with RelateAsync:
-        // the junction target is derived from linkName below.
         RequireLinkDeclared(_graph, srcDescriptor, linkName);
 
-        // DR-11b: delete from the SAME per-(link, target-descriptor) junction table
-        // RelateAsync writes — symmetric routing so a polymorphic unrelate targets
-        // the resolved target's own table.
         var junctionTableName = SqlGenerator.JunctionTableNameFor(
             ResolveRelateJunction(_graph!, srcDescriptor, linkName, tgtDescriptor));
         var sql = SqlGenerator.BuildUnrelateDeleteSql(
@@ -993,6 +1009,10 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         return link?.AllowsSelfLoop ?? false;
     }
 
+    // The association is resolved by NAME (INV-8) to its table + key
+    // property; the endpoint descriptors are resolved as well so a wrong
+    // (src, tgt) pairing is refused symmetrically with the relate path.
+
     /// <inheritdoc />
     /// <remarks>
     /// DR-4/DR-8 (Ontology Edge Foundation, t11): removes an ATTRIBUTED relation
@@ -1013,9 +1033,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         ArgumentNullException.ThrowIfNull(associationDescriptor);
         ArgumentNullException.ThrowIfNull(associationId);
 
-        // The association is resolved by NAME (INV-8) to its table + key
-        // property; the endpoint descriptors are resolved as well so a wrong
-        // (src, tgt) pairing is refused symmetrically with the relate path.
         var plan = ResolveAssociationRelate(_graph, associationDescriptor, srcDescriptor, tgtDescriptor);
 
         var sql = SqlGenerator.BuildAssociationUnrelateDeleteSql(
@@ -1027,6 +1044,21 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         cmd.Parameters.AddWithValue("associationId", associationId);
         await cmd.ExecuteNonQueryAsync(ct);
     }
+
+    // Resolve the association's endpoints to their role-named FK columns +
+    // physical tables + key properties (INV-8: by descriptor name). A
+    // graph-less provider, an unknown association, or a src/tgt pairing that
+    // does not match the association's declared endpoints is refused here.
+    //
+    // SELF-LOOP policy (DR-8 parity, t14): a DISALLOWED self-loop must NOT write
+    // an association row, so — as with the plain path (DR-13/R4) — probe the
+    // single shared endpoint first (a missing endpoint surfaces FIRST), then
+    // refuse the self-loop, never the auto-inserting validating statement.
+    //
+    // DR-13/R4: ONE self-validating statement — resolve endpoints, insert the
+    // association-object row in a data-modifying CTE, return existence flags —
+    // issued as a single batch, so a missing endpoint surfaces the typed error
+    // atomically with the insert and never leaves a dangling association.
 
     /// <inheritdoc />
     /// <remarks>
@@ -1054,28 +1086,16 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         ArgumentNullException.ThrowIfNull(associationDescriptor);
         ArgumentNullException.ThrowIfNull(association);
 
-        // Resolve the association's endpoints to their role-named FK columns +
-        // physical tables + key properties (INV-8: by descriptor name). A
-        // graph-less provider, an unknown association, or a src/tgt pairing that
-        // does not match the association's declared endpoints is refused here.
         var plan = ResolveAssociationRelate(_graph, associationDescriptor, srcDescriptor, tgtDescriptor);
 
         var source = new RelateEndpoint(plan.SourceTable, plan.SourceKeyProperty);
 
-        // SELF-LOOP policy (DR-8 parity, t14): a DISALLOWED self-loop must NOT write
-        // an association row, so — as with the plain path (DR-13/R4) — probe the
-        // single shared endpoint first (a missing endpoint surfaces FIRST), then
-        // refuse the self-loop, never the auto-inserting validating statement.
         if (IsDisallowedSelfLoop(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId))
         {
             await ValidateEndpointExistsAsync(srcDescriptor, source, srcId, "@srcId", ct);
             throw new SelfLoopNotAllowedException(srcDescriptor, srcId, linkName);
         }
 
-        // DR-13/R4: ONE self-validating statement — resolve endpoints, insert the
-        // association-object row in a data-modifying CTE, return existence flags —
-        // issued as a single batch, so a missing endpoint surfaces the typed error
-        // atomically with the insert and never leaves a dangling association.
         var sql = SqlGenerator.BuildValidatingAssociationRelateInsertSql(
             _options.Schema,
             plan.AssociationTable,
@@ -1102,6 +1122,15 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             tgtId,
             ct);
     }
+
+    // Map the caller's src/tgt descriptor names onto the association's two
+    // DECLARED endpoints by descriptor name (INV-8). They must bind to the
+    // two DISTINCT endpoints — so the source surrogate id lands in the
+    // source's {role}_id column and the target's in the other.
+    //
+    // #130 R3a: the table and the {role}_id columns derive through the same
+    // capped resolvers BuildAssociationObjectTableDdl uses, so the DDL and
+    // this DML plan can never name different physical identifiers.
 
     /// <summary>
     /// Resolves an ATTRIBUTED relate (DR-4, t11) from the ontology graph into
@@ -1180,10 +1209,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 + $"endpoint(s); attributed relate requires exactly two (DR-4).");
         }
 
-        // Map the caller's src/tgt descriptor names onto the association's two
-        // DECLARED endpoints by descriptor name (INV-8). They must bind to the
-        // two DISTINCT endpoints — so the source surrogate id lands in the
-        // source's {role}_id column and the target's in the other.
         var (sourceEndpoint, targetEndpoint) = MatchEndpointsToDescriptors(
             associationDescriptor, association.AssociationEndpoints, srcDescriptor, tgtDescriptor);
 
@@ -1192,9 +1217,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         return new AssociationRelatePlan
         {
-            // #130 R3a: the table and the {role}_id columns derive through the same
-            // capped resolvers BuildAssociationObjectTableDdl uses, so the DDL and
-            // this DML plan can never name different physical identifiers.
             AssociationTable = SqlGenerator.ObjectTableName(associationDescriptor),
             AssociationKeyProperty = association.KeyProperty.Name,
             SourceColumn = SqlGenerator.RoleColumnName(sourceEndpoint.Role),
@@ -1205,6 +1227,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             TargetKeyProperty = target.KeyProperty,
         };
     }
+
+    // Source binds to the endpoint whose descriptor matches srcDescriptor;
+    // target binds to the OTHER endpoint, which must match tgtDescriptor.
 
     /// <summary>
     /// Pairs the caller's <paramref name="srcDescriptor"/> /
@@ -1225,8 +1250,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         var first = endpoints[0];
         var second = endpoints[1];
 
-        // Source binds to the endpoint whose descriptor matches srcDescriptor;
-        // target binds to the OTHER endpoint, which must match tgtDescriptor.
         if (string.Equals(first.DescriptorName, srcDescriptor, StringComparison.Ordinal)
             && string.Equals(second.DescriptorName, tgtDescriptor, StringComparison.Ordinal))
         {
@@ -1377,6 +1400,14 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await EnsureSchemaForTableAsync(tableName, keyPropertyName, ct);
     }
 
+    // No graph (or unregistered): defer to the single-descriptor default
+    // resolution, which falls back to typeof(T).Name when the graph is absent
+    // and throws the canonical typed error when the graph is present but the
+    // type is unregistered (symmetric with the write path).
+    //
+    // Multi- (or single-) registered: ensure EVERY descriptor partition. Keyed on
+    // the resolved descriptor name (INV-8), never typeof.
+
     /// <inheritdoc />
     /// <remarks>
     /// G-7 / CL-7 (#132): the SAFE per-type bootstrap. The single-descriptor
@@ -1399,16 +1430,10 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             || !_graph.ObjectTypeNamesByType.TryGetValue(typeof(T), out var descriptorNames)
             || descriptorNames.Count == 0)
         {
-            // No graph (or unregistered): defer to the single-descriptor default
-            // resolution, which falls back to typeof(T).Name when the graph is absent
-            // and throws the canonical typed error when the graph is present but the
-            // type is unregistered (symmetric with the write path).
             await EnsureSchemaAsync<T>(descriptorName: null, ct);
             return;
         }
 
-        // Multi- (or single-) registered: ensure EVERY descriptor partition. Keyed on
-        // the resolved descriptor name (INV-8), never typeof.
         foreach (var descriptorName in descriptorNames)
         {
             await EnsureSchemaAsync<T>(descriptorName, ct);
@@ -1433,13 +1458,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await ApplySchemaDdlAsync(ddl, ct);
     }
 
+    // Serialize schema bootstrap calls within the database. Extension installation is
+    // database-wide, and concurrent CREATE IF NOT EXISTS can still race in catalogs.
     private async Task ApplySchemaDdlAsync(IReadOnlyList<string> ddl, CancellationToken ct)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
 
-        // Serialize schema bootstrap calls within the database. Extension installation is
-        // database-wide, and concurrent CREATE IF NOT EXISTS can still race in catalogs.
         await using var command = new NpgsqlCommand(
             "SELECT pg_advisory_xact_lock(hashtextextended('Strategos.Ontology.Npgsql.SchemaBootstrap', 0));",
             connection,
@@ -1545,6 +1570,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         return ApplySchemaDdlAsync([ddl], ct);
     }
 
+    // Resolve the descriptor NAME the same way the table name is resolved:
+    // an explicit name wins; otherwise the default-overload (single-
+    // registration) resolution. A multi-registered or unregistered type makes
+    // the default resolution throw — but EnsureSchemaAsync would already have
+    // thrown on the table-name resolution, so we mirror that by letting an
+    // explicit name pass straight through.
+
     /// <summary>
     /// Resolves the BUSINESS-id key property name (DR-13/R2) for an
     /// <see cref="EnsureSchemaAsync{T}(string?, CancellationToken)"/> call, so the
@@ -1572,12 +1604,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             return null;
         }
 
-        // Resolve the descriptor NAME the same way the table name is resolved:
-        // an explicit name wins; otherwise the default-overload (single-
-        // registration) resolution. A multi-registered or unregistered type makes
-        // the default resolution throw — but EnsureSchemaAsync would already have
-        // thrown on the table-name resolution, so we mirror that by letting an
-        // explicit name pass straight through.
         var resolvedName = descriptorName;
         if (resolvedName is null)
         {
@@ -1617,16 +1643,18 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         return ResolveTableNameForDefaultOverload<T>(graph);
     }
 
+    // pgvector <=> returns cosine distance in [0, 2] (1 - cosine_similarity).
+    // Convert back: similarity = 1.0 - distance, yielding [-1, 1] range.
+    // For normalized vectors, distance is in [0, 2] so similarity is in [-1, 1].
+    //
+    // pgvector <-> returns L2 (Euclidean) distance in [0, inf).
+    // Convert to a bounded similarity score via reciprocal.
+    //
+    // pgvector <#> returns negative inner product. Negate to get actual inner product.
     private static double ConvertDistanceToSimilarity(double distance, DistanceMetric metric) => metric switch
     {
-        // pgvector <=> returns cosine distance in [0, 2] (1 - cosine_similarity).
-        // Convert back: similarity = 1.0 - distance, yielding [-1, 1] range.
-        // For normalized vectors, distance is in [0, 2] so similarity is in [-1, 1].
         DistanceMetric.Cosine => 1.0 - distance,
-        // pgvector <-> returns L2 (Euclidean) distance in [0, inf).
-        // Convert to a bounded similarity score via reciprocal.
         DistanceMetric.L2 => 1.0 / (1.0 + distance),
-        // pgvector <#> returns negative inner product. Negate to get actual inner product.
         DistanceMetric.InnerProduct => -distance,
         _ => throw new ArgumentOutOfRangeException(nameof(metric), metric, "Unsupported distance metric."),
     };
@@ -1665,6 +1693,11 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// <param name="TableName">The endpoint object table name (snake_cased).</param>
     /// <param name="KeyProperty">The descriptor's key property name.</param>
     internal sealed record RelateEndpoint(string TableName, string KeyProperty);
+
+    // Reuse the relate-path endpoint resolution for the SOURCE (table + key
+    // property), then resolve the source descriptor once more to read its
+    // links. Both share the same graph-by-name lookup, so they agree on which
+    // descriptor a name denotes (INV-8).
 
     /// <summary>
     /// Resolves an instance-anchored <c>TraverseLink</c> hop (DR-7/DR-10) from
@@ -1726,10 +1759,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 + $"registered OntologyGraph.");
         }
 
-        // Reuse the relate-path endpoint resolution for the SOURCE (table + key
-        // property), then resolve the source descriptor once more to read its
-        // links. Both share the same graph-by-name lookup, so they agree on which
-        // descriptor a name denotes (INV-8).
         var source = ResolveRelateEndpoint(graph, sourceDescriptorName);
         var sourceDescriptor = RequireDescriptor(graph, sourceDescriptorName);
 
@@ -1758,6 +1787,15 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             targetDescriptorName);
     }
 
+    // Seam 1: an explicit override is authoritative.
+    //
+    // Seam 2: the link's canonical hand-authored target name.
+    //
+    // Seam 3: the polyglot SymbolKey-only target, resolved via the graph's
+    // SymbolKey -> descriptor-name reverse mapping (no CLR Type, INV-8).
+    //
+    // T2 posture: refuse rather than mis-route to a first-CLR-match partition.
+
     /// <summary>
     /// Resolves the hop's TARGET descriptor NAME from the ontology graph (DR-10),
     /// mirroring T2's
@@ -1773,7 +1811,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         Descriptors.LinkDescriptor link,
         string? targetDescriptorOverride)
     {
-        // Seam 1: an explicit override is authoritative.
         if (targetDescriptorOverride is { } explicitName)
         {
             if (!graph.ObjectTypes.Any(o => string.Equals(o.Name, explicitName, StringComparison.Ordinal)))
@@ -1786,15 +1823,12 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             return explicitName;
         }
 
-        // Seam 2: the link's canonical hand-authored target name.
         if (!string.IsNullOrEmpty(link.TargetTypeName)
             && graph.ObjectTypes.Any(o => string.Equals(o.Name, link.TargetTypeName, StringComparison.Ordinal)))
         {
             return link.TargetTypeName;
         }
 
-        // Seam 3: the polyglot SymbolKey-only target, resolved via the graph's
-        // SymbolKey -> descriptor-name reverse mapping (no CLR Type, INV-8).
         if (link.TargetSymbolKey is { } symbolKey)
         {
             var bySymbol = graph.ObjectTypes.FirstOrDefault(
@@ -1805,13 +1839,22 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             }
         }
 
-        // T2 posture: refuse rather than mis-route to a first-CLR-match partition.
         throw new InvalidOperationException(
             $"Traversal link '{link.Name}' has no graph-resolvable target descriptor "
             + $"(TargetTypeName '{link.TargetTypeName}', TargetSymbolKey '{link.TargetSymbolKey}'). "
             + $"Supply an explicit target descriptor name to disambiguate, or register the link's "
             + $"declared target. The hop target is NEVER inferred from the CLR type (INV-8).");
     }
+
+    // A link whose declared target names a registered interface fans out to
+    // the interface's implementor descriptors (polymorphic).
+    //
+    // An interface with zero implementors has no provisionable junction
+    // table (mirrors the compile-time AONT212 guard). Refuse rather than
+    // emit a dead query.
+    //
+    // Otherwise the link is monomorphic — the single graph-resolved descriptor
+    // (TargetTypeName → TargetSymbolKey), with no override.
 
     /// <summary>
     /// Resolves the SET of concrete target descriptor names a link lowers to
@@ -1840,8 +1883,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(link);
 
-        // A link whose declared target names a registered interface fans out to
-        // the interface's implementor descriptors (polymorphic).
         if (!string.IsNullOrEmpty(link.TargetTypeName)
             && graph.Interfaces.Any(i => string.Equals(i.Name, link.TargetTypeName, StringComparison.Ordinal)))
         {
@@ -1850,9 +1891,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 .OrderBy(n => n, StringComparer.Ordinal)
                 .ToList();
 
-            // An interface with zero implementors has no provisionable junction
-            // table (mirrors the compile-time AONT212 guard). Refuse rather than
-            // emit a dead query.
             if (implementors.Count == 0)
             {
                 throw new InvalidOperationException(
@@ -1865,8 +1903,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             return implementors;
         }
 
-        // Otherwise the link is monomorphic — the single graph-resolved descriptor
-        // (TargetTypeName → TargetSymbolKey), with no override.
         return [ResolveHopTargetDescriptorName(graph, link, targetDescriptorOverride: null)];
     }
 
@@ -1933,6 +1969,19 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         !string.IsNullOrEmpty(link.TargetTypeName)
         && graph.Interfaces.Any(i => string.Equals(i.Name, link.TargetTypeName, StringComparison.Ordinal));
 
+    // Reuse the single-hop resolver's typed null-graph error.
+    //
+    // An explicit override names a single partition — never a fan-out.
+    //
+    // Defer to the single-hop resolver for the canonical typed error.
+    //
+    // Monomorphic — the single-hop lowering, unchanged from DR-7..DR-10. Uses
+    // the SAME interface-typed predicate as the relate write-path so the two
+    // never disagree on which links fan out.
+    //
+    // Polymorphic — one hop per resolved target descriptor, each routed to its
+    // own per-(link, target) junction table and target object table.
+
     /// <summary>
     /// Resolves an instance-anchored traversal hop into the SET of physical hops
     /// it reads (DR-11b). A MONOMORPHIC link (or any hop carrying an explicit
@@ -1964,11 +2013,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         if (graph is null)
         {
-            // Reuse the single-hop resolver's typed null-graph error.
             return [ResolveTraversalHop(graph, sourceDescriptorName, linkName, targetDescriptorOverride)];
         }
 
-        // An explicit override names a single partition — never a fan-out.
         if (targetDescriptorOverride is not null)
         {
             return [ResolveTraversalHop(graph, sourceDescriptorName, linkName, targetDescriptorOverride)];
@@ -1979,20 +2026,14 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             l => string.Equals(l.Name, linkName, StringComparison.Ordinal));
         if (link is null)
         {
-            // Defer to the single-hop resolver for the canonical typed error.
             return [ResolveTraversalHop(graph, sourceDescriptorName, linkName, targetDescriptorOverride: null)];
         }
 
-        // Monomorphic — the single-hop lowering, unchanged from DR-7..DR-10. Uses
-        // the SAME interface-typed predicate as the relate write-path so the two
-        // never disagree on which links fan out.
         if (!IsPolymorphicLink(graph, link))
         {
             return [ResolveTraversalHop(graph, sourceDescriptorName, linkName, targetDescriptorOverride: null)];
         }
 
-        // Polymorphic — one hop per resolved target descriptor, each routed to its
-        // own per-(link, target) junction table and target object table.
         var targets = ResolveLinkTargetDescriptors(graph, link);
         var source = ResolveRelateEndpoint(graph, sourceDescriptorName);
         var hops = new List<TraversalHop>(targets.Count);
@@ -2342,6 +2383,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         return (endpoint.TableName, endpoint.KeyProperty, null);
     }
 
+    // Translate the source chain's filter and require it to be EXACTLY the
+    // source key-equality predicate. The anchored-traversal contract addresses
+    // the source by a single business id bound from its key property, so only a
+    // string-valued `data->>'key' = @p0` predicate is a valid anchor — anything
+    // else (a non-key filter, a non-string key, a non-equality/compound
+    // predicate, or no filter) is refused rather than mis-bound onto @srcId.
+
     /// <summary>
     /// Resolves the anchor source's physical table + key property and the anchor
     /// instance's business id (DR-12). The id is extracted ONLY from the source
@@ -2368,12 +2416,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     {
         var endpoint = ResolveRelateEndpoint(graph, anchorSourceDescriptor);
 
-        // Translate the source chain's filter and require it to be EXACTLY the
-        // source key-equality predicate. The anchored-traversal contract addresses
-        // the source by a single business id bound from its key property, so only a
-        // string-valued `data->>'key' = @p0` predicate is a valid anchor — anything
-        // else (a non-key filter, a non-string key, a non-equality/compound
-        // predicate, or no filter) is refused rather than mis-bound onto @srcId.
         var translation = ExpressionTranslator.Translate(anchorSource);
         var expectedKeyClause =
             $"data->>'{SqlGenerator.EscapeStringLiteral(endpoint.KeyProperty)}' = @p0";

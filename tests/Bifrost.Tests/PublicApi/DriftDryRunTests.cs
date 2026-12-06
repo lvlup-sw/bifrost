@@ -25,13 +25,16 @@ public sealed class DriftDryRunTests
     private static string PayloadScriptPath { get; } = Path.Combine(
         FixturePaths.RepoRoot, "scripts", "build-drift-issue.sh");
 
+    // A gh shim that asserts the invocation and prints a sentinel.
+    //
+    // Non-empty fake PAT → script takes the gh branch; the shim never
+    // authenticates, so no live token is involved.
     [Test]
     public async Task MockedGh_AssertsRepoLabelBody_NoLiveToken()
     {
         var tempDir = Directory.CreateTempSubdirectory("strategos-gh-shim-");
         try
         {
-            // A gh shim that asserts the invocation and prints a sentinel.
             var shimPath = Path.Combine(tempDir.FullName, "gh");
             await File.WriteAllTextAsync(shimPath, GhShimScript);
             MakeExecutable(shimPath);
@@ -50,8 +53,6 @@ public sealed class DriftDryRunTests
             psi.ArgumentList.Add("--diff-url");
             psi.ArgumentList.Add("https://github.com/lvlup-sw/bifrost/compare/v0.0.0...deadbeef");
             psi.Environment["PATH"] = augmentedPath;
-            // Non-empty fake PAT → script takes the gh branch; the shim never
-            // authenticates, so no live token is involved.
             psi.Environment["EXARCHOS_ISSUES_PAT"] = "dry-run-fake-token";
 
             using var proc = Process.Start(psi)!;

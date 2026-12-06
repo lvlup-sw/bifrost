@@ -54,15 +54,15 @@ internal sealed class ObjectTypeBuilder<T> : IObjectTypeBuilder<T>
     private ObjectKind _objectKind = ObjectKind.Entity;
     private Type? _parentType;
 
+    // Compile the already-captured key selector once and box it to the
+    // erased accessor shape, so the descriptor can project an instance's
+    // id with zero per-call reflection on the instance type (INV-8).
     public void Key(Expression<Func<T, object>> keySelector)
     {
         var memberName = ExpressionHelper.ExtractMemberName(keySelector);
         var memberType = ExpressionHelper.ExtractMemberType(keySelector);
         _keyProperty = new PropertyDescriptor(memberName, memberType);
 
-        // Compile the already-captured key selector once and box it to the
-        // erased accessor shape, so the descriptor can project an instance's
-        // id with zero per-call reflection on the instance type (INV-8).
         var compiled = keySelector.Compile();
         _idAccessor = o => compiled((T)o);
         _idPredicateFactory = expectedId => ExpressionHelper.CreateIdentifierPredicate(keySelector, expectedId);
@@ -115,6 +115,7 @@ internal sealed class ObjectTypeBuilder<T> : IObjectTypeBuilder<T>
         _events.Add(builder.Build());
     }
 
+    // Register default actions directly to preserve full metadata
     public void Implements<TInterface>(Action<IInterfaceMapping<T, TInterface>> configure)
     {
         var mapping = new InterfaceMapping<T, TInterface>();
@@ -128,7 +129,6 @@ internal sealed class ObjectTypeBuilder<T> : IObjectTypeBuilder<T>
                 sourceName, targetName, typeof(TInterface).Name));
         }
 
-        // Register default actions directly to preserve full metadata
         _defaultActionDescriptors.AddRange(mapping.GetDefaultActions(Subject));
     }
 

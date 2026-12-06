@@ -94,6 +94,9 @@ public sealed class RollbackRuleDisclosureTests
                 + "it with the post-completion case");
     }
 
+    // The emitter writes C# as string literals, so the predicate appears escaped in the
+    // emitter source. Normalise the escaping before matching.
+
     /// <summary>
     /// The documented sentence is bound to the emitted predicate that produces the behaviour.
     /// </summary>
@@ -103,8 +106,6 @@ public sealed class RollbackRuleDisclosureTests
     {
         var emitter = await ReadDocumentAsync(EmitterPath);
 
-        // The emitter writes C# as string literals, so the predicate appears escaped in the
-        // emitter source. Normalise the escaping before matching.
         var emitted = Unescape(emitter);
         var planner = CarveMethod(emitted, "EmitRollbackPlanner", "EmitDispatchMethod");
 
@@ -146,9 +147,9 @@ public sealed class RollbackRuleDisclosureTests
         File.ReadAllTextAsync(
             Path.Combine(RepoRoot(), relativePath.Replace('/', Path.DirectorySeparatorChar)));
 
+    // Walk up from the test binary's location until global.json is found.
     private static string RepoRoot()
     {
-        // Walk up from the test binary's location until global.json is found.
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null
             && !File.Exists(Path.Combine(directory.FullName, "global.json")))

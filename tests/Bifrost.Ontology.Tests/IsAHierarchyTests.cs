@@ -98,13 +98,15 @@ public class IsAUnregisteredParentOntology : DomainOntology
 {
     public override string DomainName => "test";
 
+    // In the lambda passed to Object:
+    // FinancialTransaction not registered
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<IsAUnregisteredParentChild>(obj =>
         {
             obj.Key(c => c.Id);
             obj.Property(c => c.Name);
-            obj.IsA<IsAFinancialTransaction>();  // FinancialTransaction not registered
+            obj.IsA<IsAFinancialTransaction>();
         });
     }
 }
@@ -202,6 +204,7 @@ public class IsAHierarchyTests
         await Assert.That(names[1]).IsEqualTo("IsARefund");
     }
 
+    // Should return all 3 types
     [Test]
     public async Task GetObjectTypes_IncludeSubtypes_ReturnsHierarchy()
     {
@@ -212,10 +215,10 @@ public class IsAHierarchyTests
 
         var types = query.GetObjectTypes(includeSubtypes: true);
 
-        // Should return all 3 types
         await Assert.That(types).HasCount().EqualTo(3);
     }
 
+    // Should return all 3 types (no filtering without specific type filter)
     [Test]
     public async Task GetObjectTypes_IncludeSubtypesFalse_ReturnsOnlyExact()
     {
@@ -226,7 +229,6 @@ public class IsAHierarchyTests
 
         var types = query.GetObjectTypes(includeSubtypes: false);
 
-        // Should return all 3 types (no filtering without specific type filter)
         await Assert.That(types).HasCount().EqualTo(3);
     }
 

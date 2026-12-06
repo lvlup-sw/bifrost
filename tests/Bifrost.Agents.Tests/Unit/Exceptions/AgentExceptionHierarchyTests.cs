@@ -25,6 +25,11 @@ public sealed class AgentExceptionHierarchyTests
         await Assert.That(diagProp!.PropertyType).IsEqualTo(typeof(string));
     }
 
+    // Each subclass must have at least one constructor we can hit;
+    // every constructed instance must report the correct Diagnostic.
+    // Pick the simplest constructor deterministically (fewest parameters,
+    // then ordinal signature) — reflection order is otherwise unspecified
+    // and would make this test flaky as constructors evolve.
     [Test]
     public async Task AgentExceptionHierarchy_AllSubclasses_DeclareDiagnosticProperty()
     {
@@ -45,11 +50,6 @@ public sealed class AgentExceptionHierarchyTests
             await Assert.That(t.IsSealed).IsTrue();
             await Assert.That(typeof(AgentException).IsAssignableFrom(t)).IsTrue();
 
-            // Each subclass must have at least one constructor we can hit;
-            // every constructed instance must report the correct Diagnostic.
-            // Pick the simplest constructor deterministically (fewest parameters,
-            // then ordinal signature) — reflection order is otherwise unspecified
-            // and would make this test flaky as constructors evolve.
             var ctor = t.GetConstructors()
                 .OrderBy(c => c.GetParameters().Length)
                 .ThenBy(c => c.ToString(), StringComparer.Ordinal)
@@ -106,6 +106,8 @@ public sealed class AgentExceptionHierarchyTests
         await Assert.That(withInner.Message.Contains(AgentDiagnostics.AGAG009)).IsTrue();
     }
 
+    // Integral guards reject the zero default, so hand back a positive sentinel.
+
     // Produces a valid, non-null argument for a constructor parameter so reflection-based
     // construction survives guard clauses (e.g. ThrowIfNegativeOrZero on int, ThrowIfNull
     // on collection parameters). Without this, synthesizing 0 / null would trip the very
@@ -125,7 +127,6 @@ public sealed class AgentExceptionHierarchyTests
 
         if (type.IsValueType)
         {
-            // Integral guards reject the zero default, so hand back a positive sentinel.
             return type == typeof(int) ? 1 : Activator.CreateInstance(type);
         }
 

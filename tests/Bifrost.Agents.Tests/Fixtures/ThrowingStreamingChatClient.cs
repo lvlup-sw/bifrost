@@ -28,13 +28,14 @@ internal sealed class ThrowingStreamingChatClient : IChatClient
         => throw new InvalidOperationException("Buffered path must not be invoked.");
 
 #pragma warning disable CS1998 // async method lacks awaits — the throw is the point.
+    // unreachable — required to type the iterator.
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages,
         ChatOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         throw _throwFactory();
-#pragma warning disable CS0162 // unreachable — required to type the iterator.
+#pragma warning disable CS0162
         yield break;
 #pragma warning restore CS0162
     }

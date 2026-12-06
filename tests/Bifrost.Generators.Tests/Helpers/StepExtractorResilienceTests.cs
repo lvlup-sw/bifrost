@@ -29,6 +29,14 @@ public sealed class StepExtractorResilienceTests
     // Task 002 — WithRetry / WithTimeout
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - retry policy
+    //
+    // Assert - timeout policy
+
     /// <summary>
     /// Verifies that <c>.WithRetry(int, TimeSpan)</c> and <c>.WithTimeout(TimeSpan)</c>
     /// declared in a step's configure lambda populate the step's
@@ -37,21 +45,23 @@ public sealed class StepExtractorResilienceTests
     [Test]
     public async Task WalkInvocationChain_StepWithWithRetryAndTimeout_PopulatesRetryAndTimeoutModels()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(ResilienceLinearWorkflow);
 
-        // Act
         var processStep = stepModels.Single(s => s.StepName == "ProcessPayment");
 
-        // Assert - retry policy
         await Assert.That(processStep.Retry).IsNotNull();
         await Assert.That(processStep.Retry!.MaxAttempts).IsEqualTo(3);
         await Assert.That(processStep.Retry!.InitialDelay).IsEqualTo(TimeSpan.FromSeconds(5));
 
-        // Assert - timeout policy
         await Assert.That(processStep.Timeout).IsNotNull();
         await Assert.That(processStep.Timeout!.Timeout).IsEqualTo(TimeSpan.FromMinutes(2));
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the single-argument <c>.WithRetry(int)</c> overload populates
@@ -60,18 +70,19 @@ public sealed class StepExtractorResilienceTests
     [Test]
     public async Task WalkInvocationChain_StepWithWithRetryNoDelay_PopulatesMaxAttemptsOnly()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(ResilienceLinearWorkflow);
 
-        // Act
         var auditStep = stepModels.Single(s => s.StepName == "AuditPayment");
 
-        // Assert
         await Assert.That(auditStep.Retry).IsNotNull();
         await Assert.That(auditStep.Retry!.MaxAttempts).IsEqualTo(2);
         await Assert.That(auditStep.Retry!.InitialDelay).IsNull();
         await Assert.That(auditStep.Timeout).IsNull();
     }
+
+    // Act — must not throw (the parser swallows the TimeSpan.From* overflow).
+    //
+    // Assert — the step is still parsed; the out-of-range timeout is simply not carried.
 
     /// <summary>
     /// CodeRabbit F3 (PR #137): an extreme timeout literal (<c>WithTimeout(TimeSpan.FromDays(1e18))</c>)
@@ -82,13 +93,17 @@ public sealed class StepExtractorResilienceTests
     [Test]
     public async Task WalkInvocationChain_ExtremeTimeoutLiteral_DoesNotThrowAndDropsTimeout()
     {
-        // Act — must not throw (the parser swallows the TimeSpan.From* overflow).
         var stepModels = ParserTestHelper.ExtractStepModels(ExtremeTimeoutWorkflow);
 
-        // Assert — the step is still parsed; the out-of-range timeout is simply not carried.
         var step = stepModels.Single(s => s.StepName == "ProcessPayment");
         await Assert.That(step.Timeout).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - the negative retry reaches the IR (not dropped)
 
     /// <summary>
     /// CodeRabbit F2 (PR #137): a unary-minus retry literal (<c>WithRetry(-1)</c>) must reach the
@@ -99,13 +114,10 @@ public sealed class StepExtractorResilienceTests
     [Test]
     public async Task WalkInvocationChain_StepWithNegativeRetryLiteral_CarriesNegativeMaxAttempts()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(NegativeRetryWorkflow);
 
-        // Act
         var step = stepModels.Single(s => s.StepName == "ProcessPayment");
 
-        // Assert - the negative retry reaches the IR (not dropped)
         await Assert.That(step.Retry).IsNotNull();
         await Assert.That(step.Retry!.MaxAttempts).IsEqualTo(-1);
     }
@@ -113,6 +125,12 @@ public sealed class StepExtractorResilienceTests
     // =========================================================================
     // Task 003 — Compensate<T> / RequireConfidence / OnLowConfidence
     // =========================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that <c>.Compensate&lt;TCompensation&gt;()</c> carries the compensation
@@ -122,13 +140,10 @@ public sealed class StepExtractorResilienceTests
     [Test]
     public async Task WalkInvocationChain_CompensateOfT_CarriesCompensationStepSymbolKey()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(ResilienceCompensationConfidenceWorkflow);
 
-        // Act
         var assessStep = stepModels.Single(s => s.StepName == "AssessClaim");
 
-        // Assert
         await Assert.That(assessStep.Compensation).IsNotNull();
         await Assert.That(assessStep.Compensation!.CompensationStepTypeName)
             .IsEqualTo("TestNamespace.RollbackAssessment");
@@ -218,6 +233,15 @@ public sealed class StepExtractorResilienceTests
             .IsEqualTo("claims/Claim/actual-rollback");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // The single-step handler chain carries exactly that step and terminates
+    // (no rejoin marker) by default (G-4 / #139).
+
     /// <summary>
     /// Verifies that <c>.RequireConfidence(double)</c> + <c>.OnLowConfidence(alt =&gt; alt.Then&lt;T&gt;())</c>
     /// populate the step's <see cref="ConfidenceModel"/> with the threshold and the
@@ -226,24 +250,29 @@ public sealed class StepExtractorResilienceTests
     [Test]
     public async Task WalkInvocationChain_RequireConfidenceOnLowConfidence_PopulatesConfidenceModel()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(ResilienceCompensationConfidenceWorkflow);
 
-        // Act
         var assessStep = stepModels.Single(s => s.StepName == "AssessClaim");
 
-        // Assert
         await Assert.That(assessStep.Confidence).IsNotNull();
         await Assert.That(assessStep.Confidence!.Threshold).IsEqualTo(0.85);
         await Assert.That(assessStep.Confidence!.OnLowConfidenceHandlerId).IsEqualTo("HumanReview");
 
-        // The single-step handler chain carries exactly that step and terminates
-        // (no rejoin marker) by default (G-4 / #139).
         await Assert.That(assessStep.Confidence!.OnLowConfidenceHandlerChain).IsNotNull();
         await Assert.That(assessStep.Confidence!.OnLowConfidenceHandlerChain!.Steps.Count).IsEqualTo(1);
         await Assert.That(assessStep.Confidence!.OnLowConfidenceHandlerChain!.Steps[0].StepName).IsEqualTo("HumanReview");
         await Assert.That(assessStep.Confidence!.OnLowConfidenceHandlerChain!.RejoinsMainFlow).IsFalse();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert — the ordered handler chain carries both steps in declaration order.
+    //
+    // The gate's routing target (first handler) is retained for back-compat.
+    //
+    // No rejoin marker → terminating (the back-compat default).
 
     /// <summary>
     /// G-4 / #139: a TWO-step <c>OnLowConfidence</c> chain
@@ -254,13 +283,10 @@ public sealed class StepExtractorResilienceTests
     [Test]
     public async Task WalkInvocationChain_TwoStepOnLowConfidenceChain_ExtractsOrderedSteps()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(ConfidenceChainWorkflow);
 
-        // Act
         var assessStep = stepModels.Single(s => s.StepName == "AssessClaim");
 
-        // Assert — the ordered handler chain carries both steps in declaration order.
         await Assert.That(assessStep.Confidence).IsNotNull();
         await Assert.That(assessStep.Confidence!.OnLowConfidenceHandlerChain).IsNotNull();
         var chain = assessStep.Confidence!.OnLowConfidenceHandlerChain!;
@@ -268,12 +294,16 @@ public sealed class StepExtractorResilienceTests
         await Assert.That(chain.Steps[0].StepName).IsEqualTo("HumanReview");
         await Assert.That(chain.Steps[1].StepName).IsEqualTo("EscalateReview");
 
-        // The gate's routing target (first handler) is retained for back-compat.
         await Assert.That(assessStep.Confidence!.OnLowConfidenceHandlerId).IsEqualTo("HumanReview");
 
-        // No rejoin marker → terminating (the back-compat default).
         await Assert.That(chain.RejoinsMainFlow).IsFalse();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// G-4 / #139: a <c>.RejoinMainFlow()</c> call inside the <c>OnLowConfidence</c>
@@ -283,13 +313,10 @@ public sealed class StepExtractorResilienceTests
     [Test]
     public async Task WalkInvocationChain_RejoinMainFlowMarker_SetsRejoinsMainFlow()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(ConfidenceRejoinWorkflow);
 
-        // Act
         var assessStep = stepModels.Single(s => s.StepName == "AssessClaim");
 
-        // Assert
         await Assert.That(assessStep.Confidence!.OnLowConfidenceHandlerChain).IsNotNull();
         await Assert.That(assessStep.Confidence!.OnLowConfidenceHandlerChain!.RejoinsMainFlow).IsTrue();
         await Assert.That(assessStep.Confidence!.OnLowConfidenceHandlerChain!.Steps.Count).IsEqualTo(1);
@@ -300,6 +327,12 @@ public sealed class StepExtractorResilienceTests
     // Task 004 — loop + fork-path parse parity
     // =========================================================================
 
+    // Arrange
+    //
+    // Act - the loop body step is prefixed with its loop name
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that resilience config declared on a step inside a <c>RepeatUntil</c>
     /// loop body is parsed identically to a top-level step (loop parse parity).
@@ -307,13 +340,10 @@ public sealed class StepExtractorResilienceTests
     [Test]
     public async Task WalkInvocationChain_WithRetryInsideLoopStep_PopulatesRetryModel()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(ResilienceLoopWorkflow);
 
-        // Act - the loop body step is prefixed with its loop name
         var refineStep = stepModels.Single(s => s.StepName == "RefineDraft");
 
-        // Assert
         await Assert.That(refineStep.LoopName).IsEqualTo("Refinement");
         await Assert.That(refineStep.Retry).IsNotNull();
         await Assert.That(refineStep.Retry!.MaxAttempts).IsEqualTo(4);
@@ -322,6 +352,12 @@ public sealed class StepExtractorResilienceTests
         await Assert.That(refineStep.Timeout!.Timeout).IsEqualTo(TimeSpan.FromMinutes(1));
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that resilience config declared on a step inside a <c>Fork</c> path
     /// is parsed identically to a top-level step (fork-path parse parity).
@@ -329,13 +365,10 @@ public sealed class StepExtractorResilienceTests
     [Test]
     public async Task WalkInvocationChain_WithRetryInsideForkPathStep_PopulatesRetryModel()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(ResilienceForkWorkflow);
 
-        // Act
         var paymentStep = stepModels.Single(s => s.StepName == "ChargeCard");
 
-        // Assert
         await Assert.That(paymentStep.Retry).IsNotNull();
         await Assert.That(paymentStep.Retry!.MaxAttempts).IsEqualTo(5);
         await Assert.That(paymentStep.Retry!.InitialDelay).IsEqualTo(TimeSpan.FromSeconds(2));

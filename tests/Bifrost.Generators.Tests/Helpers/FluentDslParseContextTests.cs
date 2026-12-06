@@ -23,19 +23,25 @@ public class FluentDslParseContextTests
     // A. Guard Clause Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create throws ArgumentNullException when typeDeclaration is null.
     /// </summary>
     [Test]
     public void Create_NullTypeDeclaration_ThrowsArgumentNullException()
     {
-        // Arrange
         var (_, semanticModel) = CreateCompilation("class Empty { }");
 
-        // Act & Assert
         var exception = Assert.Throws<ArgumentNullException>(() =>
             FluentDslParseContext.Create(null!, semanticModel, null, CancellationToken.None));
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws ArgumentNullException when semanticModel is null.
@@ -43,11 +49,9 @@ public class FluentDslParseContextTests
     [Test]
     public void Create_NullSemanticModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var (compilation, _) = CreateCompilation("class Empty { }");
         var typeDeclaration = compilation.SyntaxTrees.First().GetRoot();
 
-        // Act & Assert
         var exception = Assert.Throws<ArgumentNullException>(() =>
             FluentDslParseContext.Create(typeDeclaration, null!, null, CancellationToken.None));
     }
@@ -56,22 +60,31 @@ public class FluentDslParseContextTests
     // B. Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that TypeDeclaration property returns the provided syntax node.
     /// </summary>
     [Test]
     public async Task Create_ValidInputs_TypeDeclarationIsSet()
     {
-        // Arrange
         var (compilation, semanticModel) = CreateCompilation("class Empty { }");
         var typeDeclaration = compilation.SyntaxTrees.First().GetRoot();
 
-        // Act
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, CancellationToken.None);
 
-        // Assert
         await Assert.That(context.TypeDeclaration).IsEqualTo(typeDeclaration);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that SemanticModel property returns the provided model.
@@ -79,16 +92,19 @@ public class FluentDslParseContextTests
     [Test]
     public async Task Create_ValidInputs_SemanticModelIsSet()
     {
-        // Arrange
         var (compilation, semanticModel) = CreateCompilation("class Empty { }");
         var typeDeclaration = compilation.SyntaxTrees.First().GetRoot();
 
-        // Act
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, CancellationToken.None);
 
-        // Assert
         await Assert.That(context.SemanticModel).IsEqualTo(semanticModel);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WorkflowName property returns the provided name.
@@ -96,16 +112,19 @@ public class FluentDslParseContextTests
     [Test]
     public async Task Create_WithWorkflowName_WorkflowNameIsSet()
     {
-        // Arrange
         var (compilation, semanticModel) = CreateCompilation("class Empty { }");
         var typeDeclaration = compilation.SyntaxTrees.First().GetRoot();
 
-        // Act
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, "MyWorkflow", CancellationToken.None);
 
-        // Assert
         await Assert.That(context.WorkflowName).IsEqualTo("MyWorkflow");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WorkflowName property returns null when not provided.
@@ -113,14 +132,11 @@ public class FluentDslParseContextTests
     [Test]
     public async Task Create_WithoutWorkflowName_WorkflowNameIsNull()
     {
-        // Arrange
         var (compilation, semanticModel) = CreateCompilation("class Empty { }");
         var typeDeclaration = compilation.SyntaxTrees.First().GetRoot();
 
-        // Act
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, CancellationToken.None);
 
-        // Assert
         await Assert.That(context.WorkflowName).IsNull();
     }
 
@@ -128,13 +144,18 @@ public class FluentDslParseContextTests
     // C. Pre-Computed Lookups Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - A(), B(), C() = 3 invocations
+
     /// <summary>
     /// Verifies that AllInvocations contains all invocations in the type.
     /// </summary>
     [Test]
     public async Task Create_WithInvocations_AllInvocationsIsPopulated()
     {
-        // Arrange
         const string code = @"
             class Test
             {
@@ -146,12 +167,16 @@ public class FluentDslParseContextTests
         var (compilation, semanticModel) = CreateCompilation(code);
         var typeDeclaration = compilation.SyntaxTrees.First().GetRoot();
 
-        // Act
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, CancellationToken.None);
 
-        // Assert - A(), B(), C() = 3 invocations
         await Assert.That(context.AllInvocations.Count).IsEqualTo(3);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AllInvocations is empty when type has no invocations.
@@ -159,17 +184,20 @@ public class FluentDslParseContextTests
     [Test]
     public async Task Create_NoInvocations_AllInvocationsIsEmpty()
     {
-        // Arrange
         const string code = "class Test { int x = 5; }";
         var (compilation, semanticModel) = CreateCompilation(code);
         var typeDeclaration = compilation.SyntaxTrees.First().GetRoot();
 
-        // Act
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, CancellationToken.None);
 
-        // Assert
         await Assert.That(context.AllInvocations).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that FinallyInvocation is populated when Finally() call exists.
@@ -177,7 +205,6 @@ public class FluentDslParseContextTests
     [Test]
     public async Task Create_WithFinallyCall_FinallyInvocationIsPopulated()
     {
-        // Arrange
         const string code = @"
             class Test
             {
@@ -189,12 +216,16 @@ public class FluentDslParseContextTests
         var (compilation, semanticModel) = CreateCompilation(code);
         var typeDeclaration = compilation.SyntaxTrees.First().GetRoot();
 
-        // Act
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, CancellationToken.None);
 
-        // Assert
         await Assert.That(context.FinallyInvocation).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that FinallyInvocation is null when no Finally() call exists.
@@ -202,7 +233,6 @@ public class FluentDslParseContextTests
     [Test]
     public async Task Create_WithoutFinallyCall_FinallyInvocationIsNull()
     {
-        // Arrange
         const string code = @"
             class Test
             {
@@ -214,10 +244,8 @@ public class FluentDslParseContextTests
         var (compilation, semanticModel) = CreateCompilation(code);
         var typeDeclaration = compilation.SyntaxTrees.First().GetRoot();
 
-        // Act
         var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, CancellationToken.None);
 
-        // Assert
         await Assert.That(context.FinallyInvocation).IsNull();
     }
 

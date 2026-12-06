@@ -46,6 +46,8 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
         return results[0];
     }
 
+    // Order by index and place into the correct positions, validating bounds
+
     // Every text is checked before the first batch is posted, so an oversized text late in
     // the list cannot let earlier batches reach the endpoint.
     /// <inheritdoc />
@@ -75,7 +77,6 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
 
             var embeddings = await SendBatchRequestAsync(batch, cancellationToken);
 
-            // Order by index and place into the correct positions, validating bounds
             foreach (var item in embeddings)
             {
                 var targetIndex = offset + item.Index;

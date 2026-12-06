@@ -25,15 +25,23 @@ public sealed class DriftLabelTests
     private static string PayloadScriptPath { get; } = Path.Combine(
         FixturePaths.RepoRoot, "scripts", "build-drift-issue.sh");
 
+    // A gh shim that logs every invocation and succeeds unconditionally,
+    // so both the label-create and issue-create calls are reached and
+    // recorded in the call log.
+    //
+    // (1) a label-create call must be recorded.
+    //
+    // (2) an issue-create call must be recorded.
+    //
+    // (3) the label call must come BEFORE the issue call.
+    //
+    // (4) the label call targeted cross-product:strategos.
     [Test]
     public async Task BuildDriftIssue_CreatesLabelIdempotently_BeforeIssueCreate()
     {
         var tempDir = Directory.CreateTempSubdirectory("strategos-gh-label-");
         try
         {
-            // A gh shim that logs every invocation and succeeds unconditionally,
-            // so both the label-create and issue-create calls are reached and
-            // recorded in the call log.
             var shimPath = Path.Combine(tempDir.FullName, "gh");
             var callLogPath = Path.Combine(tempDir.FullName, "gh-calls.log");
             await File.WriteAllTextAsync(shimPath, GhShimScript);
@@ -67,13 +75,9 @@ public sealed class DriftLabelTests
             var labelIdx = log.IndexOf("label create", StringComparison.Ordinal);
             var issueIdx = log.IndexOf("issue create", StringComparison.Ordinal);
 
-            // (1) a label-create call must be recorded.
             await Assert.That(labelIdx).IsGreaterThanOrEqualTo(0);
-            // (2) an issue-create call must be recorded.
             await Assert.That(issueIdx).IsGreaterThanOrEqualTo(0);
-            // (3) the label call must come BEFORE the issue call.
             await Assert.That(labelIdx).IsLessThan(issueIdx);
-            // (4) the label call targeted cross-product:strategos.
             var labelLine = log
                 .Split('\n')
                 .First(l => l.Contains("label create", StringComparison.Ordinal));

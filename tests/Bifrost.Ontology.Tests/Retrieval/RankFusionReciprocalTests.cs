@@ -25,12 +25,17 @@ public sealed class RankFusionReciprocalTests
     private const double Tolerance = 1e-12;
     private const int K = 60;
 
+    // S1: A, B, C, D, E (5 docs)
+    //
+    // S2: B, A, E, F (4 docs)
+    //
+    // S3: A, C, E, D (4 docs)
+
     // Cormack 2009 §3.3 worked-example fixture (3 rankers × 6 docs).
     // Doc D-A is top-ranked in S1 and S3, second-ranked in S2 → highest fused score.
     // Doc D-F appears only in S2 → lowest fused score among present docs.
     private static IReadOnlyList<IReadOnlyList<RankedCandidate>> Cormack2009Fixture() => new[]
     {
-        // S1: A, B, C, D, E (5 docs)
         new[]
         {
             new RankedCandidate("D-A", 1),
@@ -39,7 +44,6 @@ public sealed class RankFusionReciprocalTests
             new RankedCandidate("D-D", 4),
             new RankedCandidate("D-E", 5),
         },
-        // S2: B, A, E, F (4 docs)
         new[]
         {
             new RankedCandidate("D-B", 1),
@@ -47,7 +51,6 @@ public sealed class RankFusionReciprocalTests
             new RankedCandidate("D-E", 3),
             new RankedCandidate("D-F", 4),
         },
-        // S3: A, C, E, D (4 docs)
         new[]
         {
             new RankedCandidate("D-A", 1),
@@ -57,37 +60,46 @@ public sealed class RankFusionReciprocalTests
         },
     };
 
+    // D-A: S1 rank 1 + S2 rank 2 + S3 rank 1 = 1/61 + 1/62 + 1/61
+    //
+    // D-B: S1 rank 2 + S2 rank 1 = 1/62 + 1/61
+    //
+    // D-E: S1 rank 5 + S2 rank 3 + S3 rank 3 = 1/65 + 1/63 + 1/63
+    //
+    // D-C: S1 rank 3 + S3 rank 2 = 1/63 + 1/62
+    //
+    // D-D: S1 rank 4 + S3 rank 4 = 1/64 + 1/64
+    //
+    // D-F: S2 rank 4 only = 1/64
+
     // Analytically computed expected fused scores for the fixture at k=60.
     // expected[docId] = Σ_L 1 / (60 + rank_L(docId))   (term ≡ 0 when docId ∉ L)
     private static IReadOnlyDictionary<string, double> ExpectedCormack2009Scores() =>
         new Dictionary<string, double>
         {
-            // D-A: S1 rank 1 + S2 rank 2 + S3 rank 1 = 1/61 + 1/62 + 1/61
             ["D-A"] = (1.0 / 61.0) + (1.0 / 62.0) + (1.0 / 61.0),
-            // D-B: S1 rank 2 + S2 rank 1 = 1/62 + 1/61
             ["D-B"] = (1.0 / 62.0) + (1.0 / 61.0),
-            // D-E: S1 rank 5 + S2 rank 3 + S3 rank 3 = 1/65 + 1/63 + 1/63
             ["D-E"] = (1.0 / 65.0) + (1.0 / 63.0) + (1.0 / 63.0),
-            // D-C: S1 rank 3 + S3 rank 2 = 1/63 + 1/62
             ["D-C"] = (1.0 / 63.0) + (1.0 / 62.0),
-            // D-D: S1 rank 4 + S3 rank 4 = 1/64 + 1/64
             ["D-D"] = (1.0 / 64.0) + (1.0 / 64.0),
-            // D-F: S2 rank 4 only = 1/64
             ["D-F"] = 1.0 / 64.0,
         };
 
+    // topK = 10 to receive all 6 unique docs.
+    //
+    // Validate per-doc score parity within 1e-12.
+    //
+    // Validate ordering by fused score descending (stable tie-break).
     [Test]
     public async Task Reciprocal_UnweightedAgainstCormack2009Reference_BitIdentical()
     {
         var lists = Cormack2009Fixture();
         var expected = ExpectedCormack2009Scores();
 
-        // topK = 10 to receive all 6 unique docs.
         var actual = RankFusion.Reciprocal(lists, weights: null, k: K, topK: 10);
 
         await Assert.That(actual.Count).IsEqualTo(6);
 
-        // Validate per-doc score parity within 1e-12.
         foreach (var fused in actual)
         {
             await Assert.That(expected.ContainsKey(fused.DocumentId)).IsTrue();
@@ -96,7 +108,6 @@ public sealed class RankFusionReciprocalTests
                 .IsLessThanOrEqualTo(Tolerance);
         }
 
-        // Validate ordering by fused score descending (stable tie-break).
         var byScoreDesc = expected
             .OrderByDescending(kv => kv.Value)
             .ThenBy(kv => kv.Key, StringComparer.Ordinal)
@@ -207,11 +218,17 @@ public sealed class RankFusionReciprocalTests
         await Assert.That(docs.Contains("D")).IsTrue();
     }
 
+    // Both lists contain {A,B,C} but in different orders. Doc with smaller
+    // sum-of-ranks wins.
+    //
+    // A: 1/61 + 1/62 = 0.032598...
+    // C: 1/63 + 1/61 = 0.032273... -> wait C is rank 3 in list 1 and rank 1 in list 2
+    // C: 1/63 + 1/61
+    // B: 1/62 + 1/63
+    // A has the highest sum.
     [Test]
     public async Task Reciprocal_FullOverlap_DocOrderingMatchesUnweightedRrf()
     {
-        // Both lists contain {A,B,C} but in different orders. Doc with smaller
-        // sum-of-ranks wins.
         var lists = new IReadOnlyList<RankedCandidate>[]
         {
             new[]
@@ -228,11 +245,6 @@ public sealed class RankFusionReciprocalTests
             },
         };
         var actual = RankFusion.Reciprocal(lists, weights: null, k: K, topK: 10);
-        // A: 1/61 + 1/62 = 0.032598...
-        // C: 1/63 + 1/61 = 0.032273... -> wait C is rank 3 in list 1 and rank 1 in list 2
-        // C: 1/63 + 1/61
-        // B: 1/62 + 1/63
-        // A has the highest sum.
         await Assert.That(actual.Count).IsEqualTo(3);
         await Assert.That(actual[0].DocumentId).IsEqualTo("A");
         var expectedA = (1.0 / 61.0) + (1.0 / 62.0);
@@ -246,12 +258,12 @@ public sealed class RankFusionReciprocalTests
         await Assert.That(actual.Count).IsEqualTo(0);
     }
 
+    // Verify ranks are 1..6 contiguously.
     [Test]
     public async Task Reciprocal_TopKGreaterThanUniqueDocs_ReturnsAllRanked()
     {
         var actual = RankFusion.Reciprocal(Cormack2009Fixture(), weights: null, k: K, topK: 1000);
         await Assert.That(actual.Count).IsEqualTo(6);
-        // Verify ranks are 1..6 contiguously.
         for (int i = 0; i < actual.Count; i++)
         {
             await Assert.That(actual[i].Rank).IsEqualTo(i + 1);
@@ -274,12 +286,12 @@ public sealed class RankFusionReciprocalTests
             .Throws<ArgumentOutOfRangeException>();
     }
 
+    // Fuse with weight 0 on S2: result must equal the fusion of S1+S3 only.
     [Test]
     public async Task Reciprocal_ZeroWeightList_ContributesNothing()
     {
         var lists = Cormack2009Fixture();
 
-        // Fuse with weight 0 on S2: result must equal the fusion of S1+S3 only.
         var zeroed = RankFusion.Reciprocal(lists, weights: new[] { 1.0, 0.0, 1.0 }, k: K, topK: 10);
 
         var withoutS2 = new[] { lists[0], lists[2] };
