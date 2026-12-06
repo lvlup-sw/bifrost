@@ -32,6 +32,7 @@ public sealed partial class LocalExecutionTests
         var firstJob = TypedJob<string, string>.From(first);
         var secondJob = TypedJob<string, string>.From(second);
         var plainJob = TypedJob<string, string>.From(plain);
+        var otherPoolStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var clock = new FakeTimeProvider(Start);
@@ -40,11 +41,21 @@ public sealed partial class LocalExecutionTests
         var worker = new WorkerBindings(graph.Worker, graph.Digest)
             .Bind(firstJob, "first", async (_, value, _) =>
             {
+                if (value == "reacquire")
+                {
+                    if (!otherPoolStarted.Task.IsCompleted) throw new InvalidOperationException("The releasing pool stole the only permit.");
+                    return value;
+                }
+
                 entered.TrySetResult();
                 await release.Task.WaitAsync(deadline.Token);
                 throw new InvalidOperationException(value);
             })
-            .Bind(secondJob, "second", (_, value, _) => ValueTask.FromResult(value))
+            .Bind(secondJob, "second", (_, value, _) =>
+            {
+                if (value == "blocked") otherPoolStarted.TrySetResult();
+                return ValueTask.FromResult(value);
+            })
             .Bind(plainJob, "plain", (_, value, _) => ValueTask.FromResult(value)).Build();
         var limits = new LocalPoolLimits(4, 4, 1, TimeSpan.Zero)
         {
@@ -75,7 +86,9 @@ public sealed partial class LocalExecutionTests
             var independent = isolated.TryDispatch(secondJob, Request("tenant", "isolated", clock)).Ticket!;
             await Assert.That(await independent.Completion.WaitAsync(deadline.Token)).IsEqualTo("isolated");
             await Assert.That(blocked.Completion.IsCompleted).IsFalse();
+            var samePool = host.TryDispatch(firstJob, Request("tenant", "reacquire", clock)).Ticket!;
             release.TrySetResult();
+            await Assert.That(await samePool.Completion.WaitAsync(deadline.Token)).IsEqualTo("reacquire");
             await Assert.That(await blocked.Completion.WaitAsync(deadline.Token)).IsEqualTo("blocked");
             await Assert.That(holding.Completion.IsFaulted).IsTrue();
         }

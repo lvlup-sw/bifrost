@@ -8,6 +8,7 @@ internal sealed partial class LocalPool
 {
     private async Task DequeueAndRunAsync(TenantQueue tenant, KeyQueue key, DequeueLane lane, ConcurrentPriorityQueue<long, DispatchRank> queue)
     {
+        WorkerGrant? worker = null;
         QueuedAttempt? attempt;
         while (true)
         {
@@ -21,6 +22,12 @@ internal sealed partial class LocalPool
                     key.Concurrent!.Claim(lane);
                     this.CommitStart(tenant, key, attempt);
                     this.Transition(attempt, LocalWorkState.Running);
+                    if (this.workerReuse is { } reuse && this.tenants.Count == 1 && tenant.Keys.Count == 1)
+                    {
+                        worker = new();
+                        reuse.Workers.Add(worker);
+                    }
+
                     break;
                 }
 
@@ -36,7 +43,7 @@ internal sealed partial class LocalPool
             }
         }
 
-        if (this.workerReuse is null)
+        if (worker is null)
         {
             await this.RunAsync(tenant, key, attempt).ConfigureAwait(false);
             return;
@@ -48,12 +55,13 @@ internal sealed partial class LocalPool
             {
                 await attempt.RunAsync(this.abortSignal.Token, null).ConfigureAwait(false);
             }
-            while ((attempt = this.TryReuseSlot(lane)) is not null);
+            while ((attempt = this.TryReuseSlot(lane, worker) ?? this.RevalidateWorkerSlot(lane, worker)) is not null);
         }
         finally
         {
             using (this.EnterPool())
             {
+                this.workerReuse!.Workers.Remove(worker);
                 this.ReleaseSlot(tenant, key, lane.Dependency);
             }
         }
