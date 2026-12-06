@@ -5,6 +5,7 @@ namespace Strategos.Tests.Builders;
 /// <summary>Exercise the link identities spanning loop, parallel, branch, and approval scopes.</summary>
 public sealed class StepPlanLoweringTests
 {
+    // The compiled loop and inline step must continue to see captured state at invocation time.
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -47,7 +48,6 @@ public sealed class StepPlanLoweringTests
         await Assert.That(workflow.Transitions.Select(edge => (edge.FromStepId, edge.ToStepId)).SequenceEqual(
             [(fork.JoinStepId, inline.StepId), (branch.Paths[1].Steps.Single().StepId, terminal.StepId)])).IsTrue();
 
-        // The compiled loop and inline step must continue to see captured state at invocation time.
         threshold = 3;
         var initial = new TestWorkflowState { IterationCount = 1 };
         var context = StepContext.Create(initial.WorkflowId, inline.StepName, "Assess");

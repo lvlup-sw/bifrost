@@ -105,6 +105,7 @@ public sealed partial class Choose<TState, TValue>
 
 public sealed partial class ParallelPaths<TState, TJoin>
 {
+    // The loop graph anchors a fork to the last occurrence collected from its arms.
     internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
         if (path.Kind is not (StepPathKind.Workflow or StepPathKind.Loop))
@@ -157,7 +158,6 @@ public sealed partial class ParallelPaths<TState, TJoin>
         }
         else
         {
-            // The loop graph anchors a fork to the last occurrence collected from its arms.
             path.Forks.Add(ForkPointDefinition.Create(path.Steps[^1].StepId, arms, join.StepId));
             path.AddStep(join);
         }
