@@ -11,61 +11,80 @@ internal sealed partial class LocalPool
     private async Task DequeueAndRunAsync(TenantQueue tenant, KeyQueue key, DequeueLane lane, ConcurrentPriorityQueue<int, DispatchRank> queue)
     {
         var abort = this.abortSignal.Token;
-        using var shutdown = this.workerReuse is null ? null : CancellationTokenSource.CreateLinkedTokenSource(abort);
-        var workerShutdown = shutdown?.Token ?? abort;
-        WorkerGrant? worker;
-        QueuedAttempt? attempt;
-        while (true)
+        if (this.workerReuse is null)
         {
-            (attempt, worker) = this.ClaimReservedTurn(tenant, key, lane, queue);
-            if (attempt is null) return;
-            if (worker is not null) break;
-            if (this.workerReuse is null)
-            {
-                await this.RunAsync(tenant, key, attempt).ConfigureAwait(false);
-                return;
-            }
-
-            DequeueTurn? next;
-            bool completed = false;
-            try
-            {
-                await attempt.RunAsync(abort, null, workerShutdown).ConfigureAwait(false);
-                completed = true;
-            }
-            finally
-            {
-                using (this.EnterPool())
-                {
-                    next = this.ReleaseSlot(tenant, key, lane.Dependency, handoff: completed);
-                }
-            }
-
-            if (next is not { } turn) return;
-            (tenant, key, lane, queue) = turn;
+            WorkerGrant? unused = null;
+            var initial = this.ClaimReservedTurn(tenant, key, lane, queue, ref unused, registerGrant: false);
+            if (initial is null) return;
+            await this.RunAsync(tenant, key, initial).ConfigureAwait(false);
+            return;
         }
 
+        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(abort);
+        var workerShutdown = shutdown.Token;
+        WorkerGrant? worker = null;
+        bool completed = false;
         try
         {
-            do
+            while (true)
             {
-                await attempt.RunAsync(abort, null, workerShutdown).ConfigureAwait(false);
+                completed = false;
+                var attempt = this.ClaimReservedTurn(tenant, key, lane, queue, ref worker, registerGrant: true);
+                if (attempt is null) return;
+
+                do
+                {
+                    var run = attempt.RunAsync(abort, workerShutdown);
+                    if (!run.IsCompletedSuccessfully)
+                    {
+                        await run.ConfigureAwait(false);
+                    }
+                }
+                while ((attempt = this.TryReuseSlot(worker!) ?? this.RevalidateWorkerSlot(worker!)) is not null);
+
+                completed = true;
+                OrderedTurn? ordered;
+                DequeueTurn? next;
+                using (this.EnterPool())
+                {
+                    var activeTenant = worker!.ActiveTenant;
+                    var activeKey = worker.ActiveKey;
+                    next = this.ReleaseSlot(activeTenant, activeKey, lane.Dependency, Handoff.Any, out ordered);
+                    if (next is null)
+                    {
+                        this.workerReuse.Workers.Remove(worker);
+                        worker = null;
+                    }
+                }
+
+                if (ordered is { } orderedTurn)
+                {
+                    await this.RunAsync(orderedTurn.Tenant, orderedTurn.Key, orderedTurn.Attempt).ConfigureAwait(false);
+                    return;
+                }
+
+                if (next is not { } turn) return;
+                (tenant, key, lane, queue) = turn;
             }
-            while ((attempt = this.TryReuseSlot(lane, worker) ?? this.RevalidateWorkerSlot(lane, worker)) is not null);
         }
         finally
         {
-            using (this.EnterPool())
+            if (worker is not null)
             {
-                this.workerReuse!.Workers.Remove(worker);
-                this.ReleaseSlot(tenant, key, lane.Dependency);
+                using (this.EnterPool())
+                {
+                    var activeTenant = worker.ActiveTenant;
+                    var activeKey = worker.ActiveKey;
+                    this.workerReuse.Workers.Remove(worker);
+                    this.ReleaseSlot(activeTenant, activeKey, lane.Dependency, handoff: completed);
+                }
             }
         }
     }
 
     // A claim requires a current queue generation and a live slot.
-    private (QueuedAttempt? Attempt, WorkerGrant? Worker) ClaimReservedTurn(TenantQueue tenant, KeyQueue key,
-        DequeueLane lane, ConcurrentPriorityQueue<int, DispatchRank> queue)
+    private QueuedAttempt? ClaimReservedTurn(TenantQueue tenant, KeyQueue key,
+        DequeueLane lane, ConcurrentPriorityQueue<int, DispatchRank> queue, ref WorkerGrant? worker, bool registerGrant)
     {
         while (true)
         {
@@ -77,14 +96,21 @@ internal sealed partial class LocalPool
                     key.Concurrent!.Claim(lane);
                     this.CommitStart(tenant, key, attempt);
                     this.Transition(attempt, LocalWorkState.Running);
-                    WorkerGrant? worker = null;
-                    if (this.workerReuse is { } reuse && this.tenants.Count == 1 && tenant.Keys.Count == 1)
+                    if (registerGrant)
                     {
-                        worker = new();
-                        reuse.Workers.Add(worker);
+                        if (worker is null)
+                        {
+                            worker = new(tenant, key);
+                            this.workerReuse!.Workers.Add(worker);
+                        }
+                        else
+                        {
+                            worker.WindowStartTenant = worker.ActiveTenant = tenant;
+                            worker.WindowStartKey = worker.ActiveKey = key;
+                        }
                     }
 
-                    return (attempt, worker);
+                    return attempt;
                 }
 
                 if (lane.Count > 0 && (found || queue != lane.Queue))
@@ -94,8 +120,14 @@ internal sealed partial class LocalPool
                 }
 
                 key.Concurrent!.ReturnReservation(lane);
+                if (worker is not null)
+                {
+                    this.workerReuse!.Workers.Remove(worker);
+                    worker = null;
+                }
+
                 this.ReleaseSlot(tenant, key, lane.Dependency);
-                return default;
+                return null;
             }
         }
     }
@@ -170,6 +202,15 @@ internal sealed partial class LocalPool
         }
 
         internal QueuedAttempt Any() => this.lanes.First(lane => lane.Count > 0).Any();
+
+        internal void CollectRelayAttempts(CallerRelay relay, TenantQueue tenant, KeyQueue key,
+            ref List<(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt)>? matches)
+        {
+            foreach (var lane in this.lanes)
+            {
+                lane.CollectRelayAttempts(relay, tenant, key, ref matches);
+            }
+        }
 
         internal void Claim(DequeueLane lane)
         {
@@ -247,6 +288,20 @@ internal sealed partial class LocalPool
         {
             while (this.tickets[this.abortSlot] is null) ++this.abortSlot;
             return this.tickets[this.abortSlot]!;
+        }
+
+        internal void CollectRelayAttempts(CallerRelay relay, TenantQueue tenant, KeyQueue key,
+            ref List<(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt)>? matches)
+        {
+            if (this.Count == 0) return;
+            var items = this.tickets;
+            for (int i = 0; i < items.Length; i++)
+            {
+                if (Volatile.Read(ref items[i]) is { } attempt && attempt.CallerRelay == relay)
+                {
+                    (matches ??= []).Add((tenant, key, attempt));
+                }
+            }
         }
 
         internal ConcurrentPriorityQueue<int, DispatchRank> Queue { get; private set; } = Create(stripes);
