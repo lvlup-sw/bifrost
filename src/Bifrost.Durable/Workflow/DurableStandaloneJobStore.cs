@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -39,10 +41,96 @@ public sealed class DurableStandaloneJobStore(
     DurableDispatchRoutes routes, IJobStartPolicy policy, IEnumerable<RemoteJobInput> inputs, IDocumentStore documents,
     NpgsqlDataSource database, DurableProducerCatalog catalog, DurableDispatcher dispatcher, TimeSpan admissionWindow) : IStandaloneJobStore, IStandaloneJobResults
 {
+    private const int MaxWireEnvelopeBytes = 1_048_576;
+    private const int FixedJobStartEnvelopeOverheadBytes = 103;
+    private const long MaxSafeSequenceNumber = 9_007_199_254_740_991L;
+    private static readonly JsonEncodedText TenantProperty = JsonEncodedText.Encode("tenant");
+    private static readonly JsonEncodedText KindProperty = JsonEncodedText.Encode("kind");
+    private static readonly JsonEncodedText ServiceProperty = JsonEncodedText.Encode("Service");
+    private static readonly JsonEncodedText JobProperty = JsonEncodedText.Encode("Job");
+    private static readonly JsonEncodedText VersionProperty = JsonEncodedText.Encode("Version");
+    private static readonly JsonEncodedText DeliveryKeyProperty = JsonEncodedText.Encode("deliveryKey");
+
+    [ThreadStatic]
+    private static DeliveryIdWriterState? threadDeliveryIdState;
+
     private readonly Dictionary<JobKeyV1, RemoteJobInput> inputs = inputs.ToDictionary(input => input.Job);
 
-    internal static Guid DeliveryId(string tenant, string kind, JobKeyV1 job, string deliveryKey) =>
-        new(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { tenant, kind, job.Service, job.Job, job.Version, deliveryKey })).AsSpan(0, 16));
+    internal static Guid DeliveryId(string tenant, string kind, JobKeyV1 job, string deliveryKey)
+    {
+        string service = job.Service;
+        string jobName = job.Job;
+        long version = job.Version;
+
+        var state = threadDeliveryIdState ??= new DeliveryIdWriterState();
+        var writer = state.Prepare();
+        writer.WriteStartObject();
+        writer.WriteString(TenantProperty, tenant);
+        writer.WriteString(KindProperty, kind);
+        writer.WriteString(ServiceProperty, service);
+        writer.WriteString(JobProperty, jobName);
+        writer.WriteNumber(VersionProperty, version);
+        writer.WriteString(DeliveryKeyProperty, deliveryKey);
+        writer.WriteEndObject();
+        writer.Flush();
+
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(state.Buffer.WrittenSpan, hash);
+        state.ResetAfterHash();
+        return new Guid(hash[..16]);
+    }
+
+    internal static bool TrySerializeValidatedJobStartInput(JobStartV1? start, out byte[] inputBytes, out int wireByteLength)
+    {
+        inputBytes = [];
+        wireByteLength = 0;
+        if (start is null || start.SchemaVersion != 1 || start.Job is not { } jobKey)
+        {
+            return false;
+        }
+
+        if (!IsValidWireIdentifier(jobKey.Service) ||
+            !IsValidWireIdentifier(jobKey.Job) ||
+            jobKey.Version is < 1 or > MaxSafeSequenceNumber ||
+            !IsValidWireIdentifier(start.DeliveryKey) ||
+            !IsValidWireIdentifier(start.InputSchema) ||
+            start.Input.ValueKind == JsonValueKind.Undefined)
+        {
+            return false;
+        }
+
+        int envelopeOverhead = FixedJobStartEnvelopeOverheadBytes
+            + jobKey.Service.Length
+            + jobKey.Job.Length
+            + CountPositiveAsciiDigits(jobKey.Version)
+            + start.DeliveryKey.Length
+            + start.InputSchema.Length;
+        int maxInputBytes = MaxWireEnvelopeBytes - envelopeOverhead;
+        var state = threadDeliveryIdState ??= new DeliveryIdWriterState();
+        var bufferWriter = state.BeginBoundedWrite(maxInputBytes, out var writer);
+        try
+        {
+            start.Input.WriteTo(writer);
+            writer.Flush();
+            if (bufferWriter.Exceeded)
+            {
+                return false;
+            }
+
+            DurableOutcomeWriter.EnsureUniqueJsonProperties(bufferWriter.WrittenSpan, bufferWriter.WrittenMemory);
+            wireByteLength = envelopeOverhead + bufferWriter.WrittenCount;
+            inputBytes = bufferWriter.WrittenSpan.ToArray();
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return false;
+        }
+        finally
+        {
+            bufferWriter.Release();
+        }
+    }
 
     /// <inheritdoc />
     public ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal principal, JobStartV1 start, CancellationToken cancellationToken) =>
@@ -87,14 +175,7 @@ public sealed class DurableStandaloneJobStore(
             return denied;
         }
 
-        try
-        {
-            if (WireJson.Serialize(start).Length > 1_048_576)
-            {
-                return new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
-            }
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        if (!TrySerializeValidatedJobStartInput(start, out byte[] inputBytes, out _))
         {
             return new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
         }
@@ -117,9 +198,11 @@ public sealed class DurableStandaloneJobStore(
                             return replayDenied;
                         }
 
+                        var priorBytes = prior.Visit.Intent.InputBytes.AsSpan();
                         if (prior.Origin?.Key != key || prior.Visit.Intent.Run.Tenant != principal.TenantId ||
                             prior.Visit.Intent.InputSchema != start.InputSchema ||
-                            !JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(prior.Visit.Intent.InputBytes.AsSpan()), start.Input))
+                            (!priorBytes.SequenceEqual(inputBytes) &&
+                             !JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(priorBytes), start.Input)))
                         {
                             return new JobStartResult.Rejected(JobStartFailure.Conflict);
                         }
@@ -144,35 +227,46 @@ public sealed class DurableStandaloneJobStore(
                         throw new AdmissionRejected(JobStartFailure.InvalidRequest);
                     }
 
-                    var inputBytes = JsonSerializer.SerializeToUtf8Bytes(start.Input);
                     var selected = routes.SelectSubmission(activation.Manifest.GraphDigest, compiled.Key, compiled.ResultSchema, inputBytes);
                     var retry = routes.Find(activation.Manifest.GraphDigest, compiled.Key)?.StandaloneRetry;
                     if (selected is not null)
                     {
                         if (!selected.IsValid(retry))
+                        {
                             throw new AdmissionRejected(JobStartFailure.InvalidRequest);
+                        }
+
                         deadline = DateTimeOffset.MaxValue.AddTicks(-9);
                         if (selected.Deadline is { } cutoff)
                         {
-                            if (cutoff <= now) throw new AdmissionRejected(JobStartFailure.Expired);
+                            if (cutoff <= now)
+                            {
+                                throw new AdmissionRejected(JobStartFailure.Expired);
+                            }
+
                             deadline = DurableDispatchRoutes.CeilingMicrosecond(cutoff);
                         }
 
                         if (selected.MaximumFailures is { } failures)
+                        {
                             retry = new(failures, retry?.Delay ?? TimeSpan.Zero);
+                        }
                     }
 
                     var run = new WorkflowRunIdentity(principal.TenantId, scope, 1, new VersionedKey("standalone", 1),
                         activation.Manifest.GraphDigest) { ActivationId = activation.Manifest.Identity };
                     var intent = new DispatchIntent(run, "standalone", id, id, compiled.Key, compiled.InputSchema, compiled.ResultSchema,
-                        scope, deadline, [.. inputBytes])
+                        scope, deadline, ImmutableCollectionsMarshal.AsImmutableArray(inputBytes))
                     {
                         Executable = activation.Manifest.GetExecutable(compiled.Key),
                         AuthoredRetry = retry,
                     };
                     var visit = routes.CreateVisit(intent) with { Origin = new(key, principal.ActorId, activation.Manifest.CanonicalJson) };
                     if (selected is not null)
+                    {
                         visit = visit with { Submission = selected, Route = visit.Route with { WorkClass = selected.WorkClass } };
+                    }
+
                     var allocation = DurableDispatchRoutes.Request(visit);
                     var recorded = await allocator.RecordWorkflowIntentAsync(context.Transaction, allocation, visit.Route.Pending,
                         visit.Route.Priority, visit.Route.Limits, ct).ConfigureAwait(false);
@@ -303,6 +397,37 @@ public sealed class DurableStandaloneJobStore(
         return DurableRemoteJobAdmission.Receipt(key.Job, visit.Visit.Intent, receipt) with { OperationKey = key.DeliveryKey };
     }
 
+    private static bool IsValidWireIdentifier(string? value)
+    {
+        if (value is null || (uint)(value.Length - 1) >= 128u || !char.IsAsciiLetterOrDigit(value[0]))
+        {
+            return false;
+        }
+
+        for (int i = 1; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or ':' or '-'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static int CountPositiveAsciiDigits(long value)
+    {
+        int digits = 1;
+        while (value >= 10)
+        {
+            value /= 10;
+            digits++;
+        }
+
+        return digits;
+    }
+
     private async Task<JobStartResult> ReplayAsync(NpgsqlTransaction tx, WorkflowVisitDocument visit, CancellationToken ct)
     {
         var intent = visit.Visit.Intent;
@@ -324,6 +449,150 @@ public sealed class DurableStandaloneJobStore(
             JobStartAccess.Forbidden => new(JobStartFailure.Forbidden),
             _ => new(JobStartFailure.NotFound),
         };
+    }
+
+    private sealed class DeliveryIdWriterState
+    {
+        public ArrayBufferWriter<byte> Buffer { get; private set; } = new(256);
+
+        private readonly BoundedPooledBufferWriter bounded = new();
+        private Utf8JsonWriter? deliveryWriter;
+        private Utf8JsonWriter? boundedWriter;
+
+        public Utf8JsonWriter Prepare()
+        {
+            this.Buffer.ResetWrittenCount();
+            if (this.deliveryWriter is null)
+            {
+                this.deliveryWriter = new Utf8JsonWriter(this.Buffer);
+            }
+            else
+            {
+                this.deliveryWriter.Reset();
+            }
+
+            return this.deliveryWriter;
+        }
+
+        public BoundedPooledBufferWriter BeginBoundedWrite(int maxBytes, out Utf8JsonWriter jsonWriter)
+        {
+            this.bounded.Initialize(maxBytes);
+            if (this.boundedWriter is null)
+            {
+                this.boundedWriter = new Utf8JsonWriter(this.bounded);
+            }
+            else
+            {
+                this.boundedWriter.Reset();
+            }
+
+            jsonWriter = this.boundedWriter;
+            return this.bounded;
+        }
+
+        public void ResetAfterHash()
+        {
+            if (this.Buffer.Capacity > 4096)
+            {
+                this.Buffer = new ArrayBufferWriter<byte>(256);
+                this.deliveryWriter?.Reset(this.Buffer);
+            }
+            else
+            {
+                this.Buffer.ResetWrittenCount();
+            }
+        }
+    }
+
+    private sealed class BoundedPooledBufferWriter : IBufferWriter<byte>
+    {
+        private int maxBytes;
+        private byte[]? rented;
+        private int written;
+        private bool exceeded;
+
+        public bool Exceeded => this.exceeded;
+
+        public int WrittenCount => this.written;
+
+        public ReadOnlySpan<byte> WrittenSpan =>
+            this.rented is null ? ReadOnlySpan<byte>.Empty : this.rented.AsSpan(0, this.written);
+
+        public ReadOnlyMemory<byte> WrittenMemory =>
+            this.rented is null ? ReadOnlyMemory<byte>.Empty : this.rented.AsMemory(0, this.written);
+
+        public void Initialize(int maxAllowedBytes)
+        {
+            this.Release();
+            this.maxBytes = maxAllowedBytes;
+            this.written = 0;
+            this.exceeded = maxAllowedBytes < 0;
+            if (maxAllowedBytes >= 0)
+            {
+                this.rented = ArrayPool<byte>.Shared.Rent(4096);
+            }
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            int needed = Math.Max(sizeHint, 256);
+            if (this.exceeded)
+            {
+                if (this.rented is null || this.rented.Length < needed)
+                {
+                    if (this.rented is not null)
+                    {
+                        ArrayPool<byte>.Shared.Return(this.rented);
+                    }
+
+                    this.rented = ArrayPool<byte>.Shared.Rent(needed);
+                }
+
+                return this.rented.AsSpan();
+            }
+
+            if (this.rented!.Length - this.written < needed)
+            {
+                int nextSize = Math.Max(this.rented.Length * 2, this.written + needed);
+                byte[] next = ArrayPool<byte>.Shared.Rent(nextSize);
+                this.rented.AsSpan(0, this.written).CopyTo(next);
+                ArrayPool<byte>.Shared.Return(this.rented);
+                this.rented = next;
+            }
+
+            return this.rented.AsSpan(this.written);
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            _ = this.GetSpan(sizeHint);
+            return this.exceeded ? this.rented.AsMemory() : this.rented.AsMemory(this.written);
+        }
+
+        public void Advance(int count)
+        {
+            if (this.exceeded)
+            {
+                return;
+            }
+
+            if (count < 0 || this.written + count > this.maxBytes)
+            {
+                this.exceeded = true;
+                return;
+            }
+
+            this.written += count;
+        }
+
+        public void Release()
+        {
+            if (this.rented is { } array)
+            {
+                this.rented = null;
+                ArrayPool<byte>.Shared.Return(array);
+            }
+        }
     }
 
     private sealed class AdmissionRejected(JobStartResult.Rejected result) : Exception

@@ -7,6 +7,136 @@ namespace Strategos.Durable.Allocation;
 
 public sealed partial class PostgresAllocator
 {
+    private const string ClaimWithTimingSql = """
+        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
+        eligible AS MATERIALIZED (
+            SELECT i.lease_id AS prior_lease, timing.now
+            FROM strategos_allocation.intent i CROSS JOIN timing
+            WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $5 AND i.outcome_kind IS NULL
+                AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= timing.now)
+                AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= timing.now)
+                AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= timing.now)
+        ), claimed AS (
+            UPDATE strategos_allocation.intent i SET external_recheck_at = NULL, fast_claim = false, lease_id = $3, lease_expires_at = eligible.now + $4
+            FROM eligible
+            WHERE i.tenant = $1 AND i.work_id = $2
+            RETURNING i.lease_expires_at, i.payload, eligible.prior_lease, eligible.now, i.admitted_at
+        ), tracked AS (
+            SELECT c.now, a.lease_fingerprint IS NOT NULL AND a.lease_fingerprint = sha256(uuid_send(c.prior_lease)) AS observed_expiration,
+                coalesce(a.sequence, 0) AS sequence, coalesce(a.attempt, 0) AS attempt
+            FROM claimed c LEFT JOIN LATERAL (
+                SELECT sequence, attempt, lease_fingerprint FROM strategos_allocation.attempt_event
+                WHERE tenant = $1 AND work_id = $2
+                ORDER BY sequence DESC LIMIT 1
+            ) a ON true
+        ), journal AS (
+            INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
+            SELECT $1, $2, sequence + 1, attempt, 2, now, NULL::bytea FROM tracked WHERE observed_expiration
+            UNION ALL
+            SELECT $1, $2, sequence + CASE WHEN observed_expiration THEN 2 ELSE 1 END, attempt + 1, 1, now, sha256(uuid_send($3))
+            FROM tracked
+        )
+        SELECT c.lease_expires_at, c.payload,
+            CASE WHEN c.prior_lease IS NULL AND t.sequence = 0 THEN c.now - c.admitted_at END
+        FROM claimed c CROSS JOIN tracked t
+        """;
+
+    private const string FindOutcomeSql = """
+        SELECT revision, outcome_kind, result_reference, reason, recorded_at
+        FROM strategos_allocation.outcome WHERE tenant = $1 AND work_id = $2 AND revision = $3
+        """;
+
+    private const string ObserveVisitSql = """
+        SELECT o.revision, o.outcome_kind, o.result_reference, o.reason, o.recorded_at,
+               i.generation, i.work_id
+        FROM strategos_allocation.intent i
+        LEFT JOIN strategos_allocation.outcome o
+          ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = i.revision
+        WHERE i.tenant = $1 AND i.scope = $2 AND i.invocation_id = $3
+        """;
+
+    private const string FindRetainedInvocationSql = """
+        SELECT invocation_id FROM strategos_allocation.intent
+        WHERE tenant = $1 AND work_id = $2 AND pruned_at IS NULL
+        """;
+
+    private const string FindStatusSql = """
+        SELECT invocation_id, work_id, admitted_at, revision, outcome_kind,
+               COALESCE(lease_expires_at > statement_timestamp(), false),
+               CASE WHEN $7 THEN COALESCE((SELECT MAX(attempt) FROM strategos_allocation.attempt_event a
+                   WHERE a.tenant = i.tenant AND a.work_id = i.work_id), 0) ELSE 0 END,
+               supervisor_waiting, supervisor_retry_at <= statement_timestamp()
+        FROM strategos_allocation.intent i
+        WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4
+          AND pool = $5 AND operation_key = $6 AND work_id IS NOT NULL AND pruned_at IS NULL
+        """;
+
+    private const string WriteOutcomeSql = """
+        WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now), revised AS (
+            UPDATE strategos_allocation.intent i
+            SET external_recheck_at = NULL, outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL
+            FROM timing
+            WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $11
+                AND NOT EXISTS (
+                    SELECT 1 FROM strategos_allocation.outcome AS prior
+                    WHERE prior.tenant = $1 AND prior.work_id = $2
+                        AND (($6 <> '00000000-0000-0000-0000-000000000000'::uuid AND prior.lease_id = $6)
+                            OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND prior.decision_id = $7))
+                )
+                AND (
+                    ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.outcome_kind IS NULL
+                        AND i.lease_id = $6 AND i.lease_expires_at > timing.now)
+                    OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = $8
+                        AND (($13 AND $3 = 3 AND i.outcome_kind = 3 AND i.ever_leased IS FALSE
+                                AND NOT EXISTS (SELECT 1 FROM strategos_allocation.attempt_event a WHERE a.tenant = i.tenant AND a.work_id = i.work_id))
+                            OR ($12 AND i.outcome_kind IS NULL
+                                AND (($3 = 3 AND i.lease_id IS NULL AND i.external_recheck_at IS NULL AND i.ever_leased IS FALSE)
+                                    OR ($3 = 4 AND (i.lease_id IS NOT NULL OR i.external_recheck_at IS NOT NULL OR i.ever_leased IS DISTINCT FROM false))))
+                            OR ($14 <> '00000000-0000-0000-0000-000000000000'::uuid AND $3 = 2 AND i.outcome_kind = 2
+                                AND EXISTS (SELECT 1 FROM strategos_allocation.outcome reviewed
+                                    WHERE reviewed.tenant = i.tenant AND reviewed.work_id = i.work_id
+                                      AND reviewed.revision = i.revision AND reviewed.decision_id = $14))
+                            OR (NOT $12 AND NOT $13 AND $14 = '00000000-0000-0000-0000-000000000000'::uuid AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))))
+                )
+            RETURNING i.tenant, i.work_id, i.revision, timing.now
+        ), written AS (
+            INSERT INTO strategos_allocation.outcome (
+                tenant, work_id, revision, outcome_kind, result_reference, reason,
+                lease_id, decision_id, expected_revision, actor, decision_reason, recorded_at)
+            SELECT revised.tenant, revised.work_id, revised.revision, $3, NULLIF($4, ''), NULLIF($5, ''),
+                NULLIF($6, '00000000-0000-0000-0000-000000000000'::uuid),
+                NULLIF($7, '00000000-0000-0000-0000-000000000000'::uuid), NULLIF($8, -1),
+                NULLIF($9, ''), NULLIF($10, ''), revised.now FROM revised
+            RETURNING tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at
+        ), finished AS (
+            INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, outcome_revision)
+            SELECT w.tenant, w.work_id, a.sequence + 1, a.attempt, 3, w.recorded_at, w.revision
+            FROM written w CROSS JOIN LATERAL (
+                SELECT sequence, attempt, lease_fingerprint FROM strategos_allocation.attempt_event
+                WHERE tenant = w.tenant AND work_id = w.work_id ORDER BY sequence DESC LIMIT 1
+            ) a
+            WHERE a.lease_fingerprint = sha256(uuid_send(w.lease_id))
+        )
+        SELECT revision, outcome_kind, result_reference, reason, recorded_at FROM written
+        """;
+
+    private const string ReplayOutcomeSql = """
+        SELECT revision, outcome_kind, result_reference, reason, recorded_at,
+            expected_revision, actor, decision_reason
+        FROM strategos_allocation.outcome WHERE tenant = $1 AND work_id = $2
+            AND (($3 <> '00000000-0000-0000-0000-000000000000'::uuid AND lease_id = $3)
+                OR ($4 <> '00000000-0000-0000-0000-000000000000'::uuid AND decision_id = $4))
+        """;
+
+    private const string LockWorkScopeSql = """
+        SELECT g.generation, i.invocation_id
+        FROM strategos_allocation.intent AS i
+        JOIN strategos_allocation.generation AS g ON g.tenant = i.tenant AND g.scope = i.scope
+        WHERE i.tenant = $1 AND i.work_id = $2
+        FOR SHARE OF g
+        FOR NO KEY UPDATE OF i
+        """;
+
     /// <summary>Claims admitted work or replaces an expired worker lease with a new fence.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
     /// <param name="tenant">Authorized tenant.</param>
@@ -23,49 +153,18 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string tenant, Guid workId, TimeSpan duration, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.FromMicroseconds(1));
-        var scope = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
-        if (scope is null)
+        if (await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false) is not { } scope)
         {
             return default;
         }
 
         var leaseId = Guid.NewGuid();
-        await using var claim = Command(
-            transaction,
-            """
-            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
-            eligible AS MATERIALIZED (
-                SELECT i.lease_id AS prior_lease, timing.now
-                FROM strategos_allocation.intent i CROSS JOIN timing
-                WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $5 AND i.outcome_kind IS NULL
-                    AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= timing.now)
-                    AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= timing.now)
-                    AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= timing.now)
-            ), claimed AS (
-                UPDATE strategos_allocation.intent i SET external_recheck_at = NULL, fast_claim = false, lease_id = $3, lease_expires_at = eligible.now + $4
-                FROM eligible
-                WHERE i.tenant = $1 AND i.work_id = $2
-                RETURNING i.lease_expires_at, i.payload, eligible.prior_lease, eligible.now, i.admitted_at
-            ), tracked AS (
-                SELECT c.now, a.lease_fingerprint IS NOT NULL AND a.lease_fingerprint = sha256(uuid_send(c.prior_lease)) AS observed_expiration,
-                    coalesce(a.sequence, 0) AS sequence, coalesce(a.attempt, 0) AS attempt
-                FROM claimed c LEFT JOIN LATERAL (
-                    SELECT sequence, attempt, lease_fingerprint FROM strategos_allocation.attempt_event
-                    WHERE tenant = $1 AND work_id = $2
-                    ORDER BY sequence DESC LIMIT 1
-                ) a ON true
-            ), journal AS (
-                INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
-                SELECT $1, $2, sequence + 1, attempt, 2, now, NULL::bytea FROM tracked WHERE observed_expiration
-                UNION ALL
-                SELECT $1, $2, sequence + CASE WHEN observed_expiration THEN 2 ELSE 1 END, attempt + 1, 1, now, sha256(uuid_send($3))
-                FROM tracked
-            )
-            SELECT c.lease_expires_at, c.payload,
-                CASE WHEN c.prior_lease IS NULL AND t.sequence = 0 THEN c.now - c.admitted_at END
-            FROM claimed c CROSS JOIN tracked t
-            """,
-            tenant, workId, leaseId, duration, scope.Generation);
+        await using var claim = Command(transaction, ClaimWithTimingSql);
+        AddTextParam(claim, tenant);
+        AddGuidParam(claim, workId);
+        AddGuidParam(claim, leaseId);
+        AddIntervalParam(claim, duration);
+        AddLongParam(claim, scope.Generation);
         AllocationLease result;
         TimeSpan? delay;
         await using (var reader = await claim.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
@@ -79,7 +178,7 @@ public sealed partial class PostgresAllocator
             delay = await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetTimeSpan(2);
         }
 
-        await this.ObserveWriteAsync(ExecutionTransaction.Admit, scope.InvocationId.ToString("N"), "lease", cancellationToken)
+        await this.ObserveWriteAsync(ExecutionTransaction.Admit, scope.InvocationId, "lease", cancellationToken)
             .ConfigureAwait(false);
         return (result, delay);
     }
@@ -96,14 +195,31 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
         CancellationToken cancellationToken = default)
     {
-        ValidateId(leaseId, nameof(leaseId));
-        ValidateOutcome(outcome);
-        if (outcome.Kind is AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.Superseded)
-        {
-            throw new ArgumentException("Worker leases cannot record cancellation or supersession.", nameof(outcome));
-        }
-
+        ValidateCompleteInputs(leaseId, outcome);
         return this.WriteOutcomeAsync(transaction, tenant, workId, leaseId, outcome, null, cancellationToken);
+    }
+
+    internal Task<OutcomeResult> CompleteLockedScopeAsync(
+        NpgsqlTransaction transaction,
+        DispatchAddress address,
+        long activeGeneration,
+        Guid workId,
+        Guid leaseId,
+        AllocationOutcome outcome,
+        CancellationToken cancellationToken)
+    {
+        ValidateKey(address.Tenant, nameof(address));
+        ValidateId(workId, nameof(workId));
+        ValidateCompleteInputs(leaseId, outcome);
+        return this.WriteScopedOutcomeAsync(
+            transaction,
+            address.Tenant,
+            workId,
+            new WorkScope(activeGeneration, address.InvocationId),
+            leaseId,
+            outcome,
+            decision: null,
+            cancellationToken);
     }
 
     /// <summary>Records a revision-checked cancellation or resolves work under review.</summary>
@@ -117,6 +233,44 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string tenant, Guid workId, AllocationDecision decision,
         CancellationToken cancellationToken = default)
     {
+        ValidateDecideInputs(decision);
+        return this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, cancellationToken);
+    }
+
+    internal Task<OutcomeResult> DecideLockedScopeAsync(
+        NpgsqlTransaction transaction,
+        DispatchAddress address,
+        long activeGeneration,
+        Guid workId,
+        AllocationDecision decision,
+        CancellationToken cancellationToken)
+    {
+        ValidateKey(address.Tenant, nameof(address));
+        ValidateId(workId, nameof(workId));
+        ValidateDecideInputs(decision);
+        return this.WriteScopedOutcomeAsync(
+            transaction,
+            address.Tenant,
+            workId,
+            new WorkScope(activeGeneration, address.InvocationId),
+            Guid.Empty,
+            decision.Outcome,
+            decision,
+            cancellationToken);
+    }
+
+    private static void ValidateCompleteInputs(Guid leaseId, AllocationOutcome outcome)
+    {
+        ValidateId(leaseId, nameof(leaseId));
+        ValidateOutcome(outcome);
+        if (outcome.Kind is AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.Superseded)
+        {
+            throw new ArgumentException("Worker leases cannot record cancellation or supersession.", nameof(outcome));
+        }
+    }
+
+    private static void ValidateDecideInputs(AllocationDecision decision)
+    {
         ArgumentNullException.ThrowIfNull(decision);
         ValidateId(decision.DecisionId, nameof(decision.DecisionId));
         ValidateKey(decision.Actor, nameof(decision.Actor));
@@ -127,8 +281,6 @@ public sealed partial class PostgresAllocator
         {
             throw new ArgumentException("The decision must resolve the allocation.", nameof(decision));
         }
-
-        return this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, cancellationToken);
     }
 
     /// <summary>Reads a specific committed or staged outcome revision for continuation.</summary>
@@ -145,13 +297,10 @@ public sealed partial class PostgresAllocator
         ValidateKey(tenant, nameof(tenant));
         ValidateId(workId, nameof(workId));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(revision);
-        await using var command = Command(
-            transaction,
-            """
-            SELECT revision, outcome_kind, result_reference, reason, recorded_at
-            FROM strategos_allocation.outcome WHERE tenant = $1 AND work_id = $2 AND revision = $3
-            """,
-            tenant, workId, revision);
+        await using var command = Command(transaction, FindOutcomeSql);
+        AddTextParam(command, tenant);
+        AddGuidParam(command, workId);
+        AddLongParam(command, revision);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? ReadOutcome(reader) : null;
     }
@@ -178,17 +327,10 @@ public sealed partial class PostgresAllocator
             return null;
         }
 
-        await using var command = Command(
-            transaction,
-            """
-            SELECT o.revision, o.outcome_kind, o.result_reference, o.reason, o.recorded_at,
-                   i.generation, i.work_id
-            FROM strategos_allocation.intent i
-            LEFT JOIN strategos_allocation.outcome o
-              ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = i.revision
-            WHERE i.tenant = $1 AND i.scope = $2 AND i.invocation_id = $3
-            """,
-            tenant, scope, invocationId);
+        await using var command = Command(transaction, ObserveVisitSql);
+        AddTextParam(command, tenant);
+        AddTextParam(command, scope);
+        AddGuidParam(command, invocationId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -204,26 +346,23 @@ public sealed partial class PostgresAllocator
     internal static async Task<Guid?> FindRetainedInvocationAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, CancellationToken cancellationToken)
     {
-        await using var command = ReadCommand(transaction, """
-            SELECT invocation_id FROM strategos_allocation.intent
-            WHERE tenant = $1 AND work_id = $2 AND pruned_at IS NULL
-            """, tenant, workId);
+        await using var command = ReadCommand(transaction, FindRetainedInvocationSql);
+        AddTextParam(command, tenant);
+        AddGuidParam(command, workId);
         return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as Guid?;
     }
 
     internal async Task<AllocationStatusSnapshot?> FindStatusAsync(
         NpgsqlTransaction transaction, DispatchIntent intent, string pool, CancellationToken cancellationToken, bool includeAttempts = false)
     {
-        await using var command = ReadCommand(transaction, """
-            SELECT invocation_id, work_id, admitted_at, revision, outcome_kind,
-                   COALESCE(lease_expires_at > statement_timestamp(), false),
-                   CASE WHEN $7 THEN COALESCE((SELECT MAX(attempt) FROM strategos_allocation.attempt_event a
-                       WHERE a.tenant = i.tenant AND a.work_id = i.work_id), 0) ELSE 0 END,
-                   supervisor_waiting, supervisor_retry_at <= statement_timestamp()
-            FROM strategos_allocation.intent i
-            WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4
-              AND pool = $5 AND operation_key = $6 AND work_id IS NOT NULL AND pruned_at IS NULL
-            """, intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId, pool, intent.OperationKey, includeAttempts);
+        await using var command = ReadCommand(transaction, FindStatusSql);
+        AddTextParam(command, intent.Run.Tenant);
+        AddTextParam(command, intent.Run.Scope);
+        AddLongParam(command, intent.Run.Generation);
+        AddGuidParam(command, intent.InvocationId);
+        AddTextParam(command, pool);
+        AddTextParam(command, intent.OperationKey);
+        AddBoolParam(command, includeAttempts);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -250,22 +389,67 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
         AllocationDecision? decision, CancellationToken cancellationToken, bool stop = false, bool replaceUnstarted = false, Guid? repeatReview = null)
     {
-        var scope = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
-        if (scope is null)
+        if (await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false) is not { } scope)
         {
             return new(OutcomeStatus.UnknownWork);
         }
 
+        return await this.WriteScopedOutcomeAsync(
+            transaction, tenant, workId, scope, leaseId, outcome, decision, cancellationToken, stop, replaceUnstarted, repeatReview)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<OutcomeResult> WriteScopedOutcomeAsync(
+        NpgsqlTransaction transaction,
+        string tenant,
+        Guid workId,
+        WorkScope scope,
+        Guid leaseId,
+        AllocationOutcome outcome,
+        AllocationDecision? decision,
+        CancellationToken cancellationToken,
+        bool stop = false,
+        bool replaceUnstarted = false,
+        Guid? repeatReview = null)
+    {
         var decisionId = decision?.DecisionId ?? Guid.Empty;
-        await using var replay = Command(
-            transaction,
-            """
-            SELECT revision, outcome_kind, result_reference, reason, recorded_at,
-                expected_revision, actor, decision_reason
-            FROM strategos_allocation.outcome WHERE tenant = $1 AND work_id = $2
-                AND (lease_id = $3 OR decision_id = $4)
-            """,
-            tenant, workId, leaseId, decisionId);
+        AllocationOutcomeReceipt? applied = null;
+        await using (var write = Command(transaction, WriteOutcomeSql))
+        {
+            AddTextParam(write, tenant);
+            AddGuidParam(write, workId);
+            AddShortParam(write, (short)outcome.Kind);
+            AddTextParam(write, outcome.ResultReference ?? string.Empty);
+            AddTextParam(write, outcome.Reason ?? string.Empty);
+            AddGuidParam(write, leaseId);
+            AddGuidParam(write, decisionId);
+            AddLongParam(write, decision?.ExpectedRevision ?? -1L);
+            AddTextParam(write, decision?.Actor ?? string.Empty);
+            AddTextParam(write, decision?.Reason ?? string.Empty);
+            AddLongParam(write, scope.Generation);
+            AddBoolParam(write, stop);
+            AddBoolParam(write, replaceUnstarted);
+            AddGuidParam(write, repeatReview ?? Guid.Empty);
+
+            await using var reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                applied = ReadOutcome(reader);
+            }
+        }
+
+        if (applied is { } receipt)
+        {
+            await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId, "outcome", cancellationToken)
+                .ConfigureAwait(false);
+            return new(OutcomeStatus.Applied, receipt);
+        }
+
+        await using var replay = Command(transaction, ReplayOutcomeSql);
+        AddTextParam(replay, tenant);
+        AddGuidParam(replay, workId);
+        AddGuidParam(replay, leaseId);
+        AddGuidParam(replay, decisionId);
         await using (var reader = await replay.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
             if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -278,70 +462,24 @@ public sealed partial class PostgresAllocator
             }
         }
 
-        await using var write = Command(
-            transaction,
-            """
-            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now), revised AS (
-                UPDATE strategos_allocation.intent i
-                SET external_recheck_at = NULL, outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL
-                FROM timing
-                WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $11 AND (
-                    ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.outcome_kind IS NULL
-                        AND i.lease_id = $6 AND i.lease_expires_at > timing.now)
-                    OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = $8
-                        AND (($13 AND $3 = 3 AND i.outcome_kind = 3 AND i.ever_leased IS FALSE
-                                AND NOT EXISTS (SELECT 1 FROM strategos_allocation.attempt_event a WHERE a.tenant = i.tenant AND a.work_id = i.work_id))
-                            OR ($12 AND i.outcome_kind IS NULL
-                                AND (($3 = 3 AND i.lease_id IS NULL AND i.external_recheck_at IS NULL AND i.ever_leased IS FALSE)
-                                    OR ($3 = 4 AND (i.lease_id IS NOT NULL OR i.external_recheck_at IS NOT NULL OR i.ever_leased IS DISTINCT FROM false))))
-                            OR ($14 <> '00000000-0000-0000-0000-000000000000'::uuid AND $3 = 2 AND i.outcome_kind = 2
-                                AND EXISTS (SELECT 1 FROM strategos_allocation.outcome reviewed
-                                    WHERE reviewed.tenant = i.tenant AND reviewed.work_id = i.work_id
-                                      AND reviewed.revision = i.revision AND reviewed.decision_id = $14))
-                            OR (NOT $12 AND NOT $13 AND $14 = '00000000-0000-0000-0000-000000000000'::uuid AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))))
-                )
-                RETURNING i.tenant, i.work_id, i.revision, timing.now
-            ), written AS (
-                INSERT INTO strategos_allocation.outcome (
-                    tenant, work_id, revision, outcome_kind, result_reference, reason,
-                    lease_id, decision_id, expected_revision, actor, decision_reason, recorded_at)
-                SELECT revised.tenant, revised.work_id, revised.revision, $3, NULLIF($4, ''), NULLIF($5, ''),
-                    NULLIF($6, '00000000-0000-0000-0000-000000000000'::uuid),
-                    NULLIF($7, '00000000-0000-0000-0000-000000000000'::uuid), NULLIF($8, -1),
-                    NULLIF($9, ''), NULLIF($10, ''), revised.now FROM revised
-                RETURNING tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at
-            ), finished AS (
-                INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, outcome_revision)
-                SELECT w.tenant, w.work_id, a.sequence + 1, a.attempt, 3, w.recorded_at, w.revision
-                FROM written w CROSS JOIN LATERAL (
-                    SELECT sequence, attempt, lease_fingerprint FROM strategos_allocation.attempt_event
-                    WHERE tenant = w.tenant AND work_id = w.work_id ORDER BY sequence DESC LIMIT 1
-                ) a
-                WHERE a.lease_fingerprint = sha256(uuid_send(w.lease_id))
-            )
-            SELECT revision, outcome_kind, result_reference, reason, recorded_at FROM written
-            """,
-            tenant, workId, (short)outcome.Kind, outcome.ResultReference ?? string.Empty, outcome.Reason ?? string.Empty,
-            leaseId, decisionId, decision?.ExpectedRevision ?? -1, decision?.Actor ?? string.Empty,
-            decision?.Reason ?? string.Empty, scope.Generation, stop, replaceUnstarted, repeatReview ?? Guid.Empty);
-        AllocationOutcomeReceipt receipt;
-        await using (var reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
-        {
-            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                return new(OutcomeStatus.Stale);
-            }
-
-            receipt = ReadOutcome(reader);
-        }
-
-        await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId.ToString("N"), "outcome", cancellationToken)
-            .ConfigureAwait(false);
-        return new(OutcomeStatus.Applied, receipt);
+        return new(OutcomeStatus.Stale);
     }
 
     private const string PrunableReceiptPredicate =
         "i.outcome_kind IN (1, 2, 3, 5) AND i.pruned_at IS NULL AND i.receipt_replay_until <= timing.now";
+
+    private const string PreviewReceiptPruningSql =
+        "WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)\n" +
+        "SELECT i.work_id\n" +
+        "FROM strategos_allocation.intent AS i CROSS JOIN timing\n" +
+        "WHERE i.tenant = $1 AND i.pool = $2 AND " + PrunableReceiptPredicate + "\n" +
+        "ORDER BY i.receipt_replay_until, i.work_id LIMIT $3";
+
+    private const string PruneReceiptSql =
+        "WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)\n" +
+        "UPDATE strategos_allocation.intent i SET payload = NULL, pruned_at = timing.now\n" +
+        "FROM timing\n" +
+        "WHERE i.tenant = $1 AND i.work_id = $2 AND " + PrunableReceiptPredicate;
 
     /// <summary>Previews one bounded batch of closed receipts eligible for pruning in an authorized tenant and pool.</summary>
     /// <remarks>Run with the trusted allocator role. The preview holds no claims and each explicit prune rechecks eligibility.</remarks>
@@ -352,13 +490,10 @@ public sealed partial class PostgresAllocator
         ValidateKey(pool, nameof(pool));
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 1000);
-        await using var preview = Command(transaction, $$"""
-            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)
-            SELECT i.work_id
-            FROM strategos_allocation.intent AS i CROSS JOIN timing
-            WHERE i.tenant = $1 AND i.pool = $2 AND {{PrunableReceiptPredicate}}
-            ORDER BY i.receipt_replay_until, i.work_id LIMIT $3
-            """, tenant, pool, limit);
+        await using var preview = Command(transaction, PreviewReceiptPruningSql);
+        AddTextParam(preview, tenant);
+        AddTextParam(preview, pool);
+        AddIntParam(preview, limit);
         var work = new List<Guid>();
         await using var rows = await preview.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await rows.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -378,27 +513,20 @@ public sealed partial class PostgresAllocator
     public async Task<bool> PruneReceiptAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, CancellationToken cancellationToken = default)
     {
-        var scope = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
-        if (scope is null)
+        if (await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false) is not { } scope)
         {
             return false;
         }
 
-        await using var prune = Command(
-            transaction,
-            $$"""
-            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)
-            UPDATE strategos_allocation.intent i SET payload = NULL, pruned_at = timing.now
-            FROM timing
-            WHERE i.tenant = $1 AND i.work_id = $2 AND {{PrunableReceiptPredicate}}
-            """,
-            tenant, workId);
+        await using var prune = Command(transaction, PruneReceiptSql);
+        AddTextParam(prune, tenant);
+        AddGuidParam(prune, workId);
         if (await prune.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
         {
             return false;
         }
 
-        await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId.ToString("N"), "pruned-receipt", cancellationToken)
+        await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId, "pruned-receipt", cancellationToken)
             .ConfigureAwait(false);
         return true;
     }
@@ -408,24 +536,16 @@ public sealed partial class PostgresAllocator
     {
         ValidateKey(tenant, nameof(tenant));
         ValidateId(workId, nameof(workId));
-        await using var scope = Command(
-            transaction,
-            """
-            SELECT g.generation, i.invocation_id
-            FROM strategos_allocation.intent AS i
-            JOIN strategos_allocation.generation AS g ON g.tenant = i.tenant AND g.scope = i.scope
-            WHERE i.tenant = $1 AND i.work_id = $2
-            FOR SHARE OF g
-            FOR NO KEY UPDATE OF i
-            """,
-            tenant, workId);
+        await using var scope = Command(transaction, LockWorkScopeSql);
+        AddTextParam(scope, tenant);
+        AddGuidParam(scope, workId);
         await using var reader = await scope.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
             ? new WorkScope(reader.GetInt64(0), reader.GetGuid(1))
             : null;
     }
 
-    private sealed record WorkScope(long Generation, Guid InvocationId);
+    private readonly record struct WorkScope(long Generation, Guid InvocationId);
 
     private static void ValidateOutcome(AllocationOutcome outcome)
     {

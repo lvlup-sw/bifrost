@@ -1,11 +1,12 @@
+using Npgsql;
+using NpgsqlTypes;
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Npgsql;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
+using Strategos.Services;
+using Strategos.Services.Compilation;
 
 using Wolverine;
 
@@ -15,6 +16,17 @@ namespace Strategos.Durable.Workflow;
 public sealed class DurableDispatcher(
     WorkflowTransactions transactions, PostgresAllocator allocator, TimeProvider? clock = null)
 {
+    private const string SelectSupervisedPendingHeadSql = """
+        SELECT p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
+        FROM strategos_allocation.workflow_pending AS p
+        JOIN strategos_allocation.generation AS g
+            ON g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation
+        JOIN strategos_allocation.intent AS i
+            ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
+        WHERE p.pool = $1 AND p.dispatch_deadline > clock_timestamp() AND i.work_id IS NULL AND i.deadline > clock_timestamp()
+        ORDER BY p.position LIMIT 1
+        """;
+
     private static readonly TimeSpan Deferral = TimeSpan.FromSeconds(1);
     private readonly TimeProvider clock = clock ?? TimeProvider.System;
 
@@ -65,7 +77,9 @@ public sealed class DurableDispatcher(
         {
             if (!grantNext || document.Visit.WorkId != released || observed?.WorkId != released ||
                 observed.VisitGeneration != address.Generation || observed.ActiveGeneration != address.Generation || observed.CurrentOutcome is null)
+            {
                 return new(AdmissionStatus.UnknownInvocation);
+            }
 
             return (await this.GrantNextAsync(context, document, cancellationToken).ConfigureAwait(false)).Result;
         }
@@ -119,11 +133,18 @@ public sealed class DurableDispatcher(
         if (grantNext && observed.ActiveGeneration == address.Generation && IsReserved(document))
         {
             var next = await this.GrantNextAsync(context, document, cancellationToken).ConfigureAwait(false);
-            if (next.Address == address && next.Result.Status != AdmissionStatus.Full) selectedResult = next.Result;
+            if (next.Address == address && next.Result.Status != AdmissionStatus.Full)
+            {
+                selectedResult = next.Result;
+            }
         }
 
-        var result = selectedResult ?? await allocator.AdmitWorkflowAsync(context.Transaction, request, document.Route.Limits,
-            cancellationToken, allowNewAllocation: !grantNext && !pausedRetry.HasValue).ConfigureAwait(false);
+        bool allowNewAllocation = !grantNext && !pausedRetry.HasValue;
+        var result = selectedResult ?? (allowNewAllocation
+            ? await allocator.AdmitWorkflowAsync(context.Transaction, request, document.Route.Limits, cancellationToken, allowNewAllocation: true)
+                .ConfigureAwait(false)
+            : await allocator.InspectDeferredWorkflowAsync(
+                context.Transaction, request, document.Route.Limits, observed.ActiveGeneration, cancellationToken).ConfigureAwait(false));
         return await this.SettleAsync(context, document, message, result, pausedRetry, cancellationToken, capacityRetry: grantNext).ConfigureAwait(false);
     }
 
@@ -131,20 +152,15 @@ public sealed class DurableDispatcher(
         TimeSpan duration, CancellationToken cancellationToken)
     {
         DispatchAddress source;
-        await using (var query = transactions.DataSource.CreateCommand("""
-            SELECT p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
-            FROM strategos_allocation.workflow_pending AS p
-            JOIN strategos_allocation.generation AS g
-                ON g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation
-            JOIN strategos_allocation.intent AS i
-                ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
-            WHERE p.pool = $1 AND p.dispatch_deadline > clock_timestamp() AND i.work_id IS NULL AND i.deadline > clock_timestamp()
-            ORDER BY p.position LIMIT 1
-            """))
+        await using (var query = transactions.DataSource.CreateCommand(SelectSupervisedPendingHeadSql))
         {
-            query.Parameters.AddWithValue(pool);
+            query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) return null;
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
             source = new(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetGuid(3));
         }
 
@@ -152,17 +168,51 @@ public sealed class DurableDispatcher(
             new(source.Tenant, source.Scope), async (context, ct) =>
             {
                 var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, ct).ConfigureAwait(false);
-                if (document?.Visit.Intent.Address != source || document.Route.Pool != pool) return null;
+                if (document?.Visit.Intent.Address != source || document.Route.Pool != pool)
+                {
+                    return null;
+                }
+
                 var next = await this.GrantNextAsync(context, document, ct, visit => CanDispatch(roles, visit), settleSource: true).ConfigureAwait(false);
-                if (next.Address is not { } address || next.Result.Receipt is not { } receipt) return null;
+                if (next.Address is not { } address || next.Result.Receipt is not { } receipt)
+                {
+                    return null;
+                }
+
                 var lease = await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, ct).ConfigureAwait(false);
                 return lease is null ? null : new(address, receipt.WorkId, lease.LeaseId);
             }, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static bool CanDispatch(IReadOnlyCollection<HostActivationCheck> roles, WorkflowVisitDocument visit) =>
-        roles.Any(role => role.Role == ServiceRole.Dispatcher && role.GraphDigest == visit.Visit.Intent.Run.GraphDigest &&
-            (role.ActivationId is null || role.ActivationId == visit.Visit.Intent.Run.ActivationId));
+    internal static bool CanDispatch(IReadOnlyCollection<HostActivationCheck> roles, WorkflowVisitDocument visit)
+    {
+        var run = visit.Visit.Intent.Run;
+        if (roles is HostActivationCheck[] array)
+        {
+            for (int i = 0; i < array.Length; i++)
+            {
+                var role = array[i];
+                if (role.Role == ServiceRole.Dispatcher && role.GraphDigest == run.GraphDigest &&
+                    (role.ActivationId is null || role.ActivationId == run.ActivationId))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        foreach (var role in roles)
+        {
+            if (role.Role == ServiceRole.Dispatcher && role.GraphDigest == run.GraphDigest &&
+                (role.ActivationId is null || role.ActivationId == run.ActivationId))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool IsReserved(WorkflowVisitDocument document) =>
         document is { PendingReserved: true, PendingOverloaded: false, Visit.Phase: DispatchPhase.AwaitingAdmission, Visit.WorkId: null }
@@ -182,7 +232,11 @@ public sealed class DurableDispatcher(
             await context.ReleaseRolledBackChildScopeAsync(ownerPermit).ConfigureAwait(false);
         }
 
-        if (next.Address == address && !settleSource) return next;
+        if (next.Address == address && !settleSource)
+        {
+            return next;
+        }
+
         if (owner is not null && next.Result.Status is AdmissionStatus.Accepted or AdmissionStatus.InvalidPolicy or AdmissionStatus.Expired)
         {
             await this.SettleAsync(context, owner, new(owner.Visit.Intent.Address, owner.WakeAt, owner.WakeToken),
@@ -191,16 +245,23 @@ public sealed class DurableDispatcher(
 
         return next;
 
-        async ValueTask<WorkflowGrantAuthorization?> AuthorizeAsync(DispatchAddress selected, CancellationToken ct)
+        async ValueTask<WorkflowGrantAuthorization?> AuthorizeAsync(DispatchAddress selected, PendingIntentFacts facts, CancellationToken ct)
         {
             owner = selected == address ? source :
                 await context.Documents.LoadAsync<WorkflowVisitDocument>(selected.InvocationId, ct).ConfigureAwait(false);
             if (owner is null || owner.Visit.Intent.Address != selected || !IsReserved(owner) ||
                 owner.Route.Pool != source.Route.Pool || ((selected != address || settleSource) && owner.WakeAt.HasValue && !owner.CapacityRetry) ||
-                (accepts is not null && !accepts(owner))) return null;
+                (accepts is not null && !accepts(owner)))
+            {
+                return null;
+            }
 
             var request = DurableDispatchRoutes.Request(owner);
-            if (!await PostgresAllocator.MatchesPendingRequestAsync(context.Transaction, request, ct).ConfigureAwait(false)) return null;
+            if (!facts.Matches(request))
+            {
+                return null;
+            }
+
             if (selected != address)
             {
                 try
@@ -243,7 +304,10 @@ public sealed class DurableDispatcher(
             return result;
         }
 
-        if (result.Status == AdmissionStatus.ReplayWindowTooLong) return result;
+        if (result.Status == AdmissionStatus.ReplayWindowTooLong)
+        {
+            return result;
+        }
 
         if (result.Status == AdmissionStatus.Full)
         {

@@ -1,4 +1,7 @@
+using System.Buffers;
 using System.Data;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 using Npgsql;
 using NpgsqlTypes;
@@ -237,24 +240,42 @@ public sealed partial class PostgresAllocator
         kinds = new short[count];
         results = new string[count];
         reasons = new string[count];
+        PackCompletionsInto(completions, tenants, workIds, leaseIds, kinds, results, reasons);
+    }
+
+    internal static void PackCompletionsInto(
+        IReadOnlyList<AllocationCompletionItem> completions,
+        Span<string> tenants,
+        Span<Guid> workIds,
+        Span<Guid> leaseIds,
+        Span<short> kinds,
+        Span<string> results,
+        Span<string> reasons)
+    {
+        ArgumentNullException.ThrowIfNull(completions);
+        if (completions is AllocationCompletionItem[] array)
+        {
+            PackCompletionsSpan(array, tenants, workIds, leaseIds, kinds, results, reasons);
+            return;
+        }
+
+        if (completions is List<AllocationCompletionItem> list)
+        {
+            PackCompletionsSpan(CollectionsMarshal.AsSpan(list), tenants, workIds, leaseIds, kinds, results, reasons);
+            return;
+        }
+
+        int count = completions.Count;
         for (int i = 0; i < count; i++)
         {
-            var item = completions[i];
-            ValidateKey(item.Tenant, nameof(completions));
-            ValidateId(item.WorkId, nameof(completions));
-            ValidateId(item.LeaseId, nameof(completions));
-            ValidateOutcome(item.Outcome);
-            if (item.Outcome.Kind is AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.Superseded)
-            {
-                throw new ArgumentException("Worker leases cannot record cancellation or supersession.", nameof(completions));
-            }
-
-            tenants[i] = item.Tenant;
-            workIds[i] = item.WorkId;
-            leaseIds[i] = item.LeaseId;
-            kinds[i] = (short)item.Outcome.Kind;
-            results[i] = item.Outcome.ResultReference ?? string.Empty;
-            reasons[i] = item.Outcome.Reason ?? string.Empty;
+            UnpackAndValidateCompletion(
+                completions[i],
+                out tenants[i],
+                out workIds[i],
+                out leaseIds[i],
+                out kinds[i],
+                out results[i],
+                out reasons[i]);
         }
     }
 
@@ -272,6 +293,56 @@ public sealed partial class PostgresAllocator
                 AsUtc(reader.GetDateTime(offset + 6)),
                 reader.GetString(offset + 5));
         return new AllocatedWorkGrant(tenant, invocationId, workId, admittedAt, lease);
+    }
+
+    private static void PackCompletionsSpan(
+        ReadOnlySpan<AllocationCompletionItem> items,
+        Span<string> tenants,
+        Span<Guid> workIds,
+        Span<Guid> leaseIds,
+        Span<short> kinds,
+        Span<string> results,
+        Span<string> reasons)
+    {
+        for (int i = 0; i < items.Length; i++)
+        {
+            UnpackAndValidateCompletion(
+                items[i],
+                out tenants[i],
+                out workIds[i],
+                out leaseIds[i],
+                out kinds[i],
+                out results[i],
+                out reasons[i]);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void UnpackAndValidateCompletion(
+        in AllocationCompletionItem item,
+        out string tenant,
+        out Guid workId,
+        out Guid leaseId,
+        out short kind,
+        out string result,
+        out string reason)
+    {
+        ValidateKey(item.Tenant, nameof(PackCompletions));
+        ValidateId(item.WorkId, nameof(PackCompletions));
+        ValidateId(item.LeaseId, nameof(PackCompletions));
+        var outcome = item.Outcome;
+        ValidateOutcome(outcome);
+        if (outcome.Kind is AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.Superseded)
+        {
+            throw new ArgumentException("Worker leases cannot record cancellation or supersession.", "completions");
+        }
+
+        tenant = item.Tenant;
+        workId = item.WorkId;
+        leaseId = item.LeaseId;
+        kind = (short)outcome.Kind;
+        result = outcome.ResultReference ?? string.Empty;
+        reason = outcome.Reason ?? string.Empty;
     }
 
     private static NpgsqlConnection RequireReadCommittedConnection(NpgsqlTransaction transaction)
@@ -323,26 +394,47 @@ public sealed partial class PostgresAllocator
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(completions);
-        if (completions.Count == 0)
+        int count = completions.Count;
+        if (count == 0)
         {
             return [];
         }
 
-        PackCompletions(completions, out var tenants, out var workIds, out var leaseIds, out var kinds, out var results, out var reasons);
-        await using var command = new NpgsqlCommand(CompleteBatchSql, connection, transaction);
-        AddCompletionArrayParameters(command, tenants, workIds, leaseIds, kinds, results, reasons);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        var applied = new List<AppliedOutcomeItem>(completions.Count);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        string[] tenants = ArrayPool<string>.Shared.Rent(count);
+        Guid[] workIds = ArrayPool<Guid>.Shared.Rent(count);
+        Guid[] leaseIds = ArrayPool<Guid>.Shared.Rent(count);
+        short[] kinds = ArrayPool<short>.Shared.Rent(count);
+        string[] results = ArrayPool<string>.Shared.Rent(count);
+        string[] reasons = ArrayPool<string>.Shared.Rent(count);
+        try
         {
-            applied.Add(new AppliedOutcomeItem(
-                reader.GetString(0),
-                reader.GetGuid(1),
-                reader.GetInt64(2),
-                AsUtc(reader.GetDateTime(3))));
-        }
+            PackCompletionsInto(
+                completions,
+                tenants.AsSpan(0, count),
+                workIds.AsSpan(0, count),
+                leaseIds.AsSpan(0, count),
+                kinds.AsSpan(0, count),
+                results.AsSpan(0, count),
+                reasons.AsSpan(0, count));
+            await using var command = new NpgsqlCommand(CompleteBatchSql, connection, transaction);
+            AddCompletionSegmentParameters(command, count, tenants, workIds, leaseIds, kinds, results, reasons);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            var applied = new List<AppliedOutcomeItem>(count);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                applied.Add(new AppliedOutcomeItem(
+                    reader.GetString(0),
+                    reader.GetGuid(1),
+                    reader.GetInt64(2),
+                    AsUtc(reader.GetDateTime(3))));
+            }
 
-        return applied;
+            return applied;
+        }
+        finally
+        {
+            ReturnPooledCompletionArrays(count, tenants, workIds, leaseIds, kinds, results, reasons);
+        }
     }
 
     private static async Task<AllocationHandoffResult> ExecuteHandoffBatchAsync(
@@ -365,58 +457,80 @@ public sealed partial class PostgresAllocator
             ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.FromMicroseconds(1));
         }
 
-        if (completions.Count == 0)
+        int count = completions.Count;
+        if (count == 0)
         {
             return new AllocationHandoffResult([], []);
         }
 
         var topology = limits.RelaxedPriority?.Bind();
-        PackCompletions(completions, out var tenants, out var workIds, out var leaseIds, out var kinds, out var results, out var reasons);
-        await using var command = new NpgsqlCommand(HandoffBatchSql, connection, transaction);
-        AddCompletionArrayParameters(command, tenants, workIds, leaseIds, kinds, results, reasons);
-        command.Parameters.AddWithValue(NpgsqlDbType.Text, pool);
-        command.Parameters.AddWithValue(maxGrants);
-        command.Parameters.AddWithValue(replaceAcceptedOnly);
-        AddPoolPolicyParameters(command, limits, topology, leaseDuration);
+        string[] tenants = ArrayPool<string>.Shared.Rent(count);
+        Guid[] workIds = ArrayPool<Guid>.Shared.Rent(count);
+        Guid[] leaseIds = ArrayPool<Guid>.Shared.Rent(count);
+        short[] kinds = ArrayPool<short>.Shared.Rent(count);
+        string[] results = ArrayPool<string>.Shared.Rent(count);
+        string[] reasons = ArrayPool<string>.Shared.Rent(count);
         try
         {
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            var completed = new List<AppliedOutcomeItem>(completions.Count);
-            var granted = new List<AllocatedWorkGrant>(Math.Min(maxGrants, 64));
-            bool hasLease = leaseDuration.HasValue;
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            PackCompletionsInto(
+                completions,
+                tenants.AsSpan(0, count),
+                workIds.AsSpan(0, count),
+                leaseIds.AsSpan(0, count),
+                kinds.AsSpan(0, count),
+                results.AsSpan(0, count),
+                reasons.AsSpan(0, count));
+            await using var command = new NpgsqlCommand(HandoffBatchSql, connection, transaction);
+            AddCompletionSegmentParameters(command, count, tenants, workIds, leaseIds, kinds, results, reasons);
+            AddTextParam(command, pool);
+            AddIntParam(command, maxGrants);
+            AddBoolParam(command, replaceAcceptedOnly);
+            AddPoolPolicyParameters(command, limits, topology, leaseDuration);
+            try
             {
-                if (reader.GetBoolean(0))
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var completed = new List<AppliedOutcomeItem>(count);
+                var granted = new List<AllocatedWorkGrant>(Math.Min(maxGrants, 64));
+                bool hasLease = leaseDuration.HasValue;
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    completed.Add(new AppliedOutcomeItem(
-                        reader.GetString(1),
-                        reader.GetGuid(3),
-                        reader.GetInt64(4),
-                        AsUtc(reader.GetDateTime(5))));
-                }
-                else
-                {
-                    AllocationLease? lease = !hasLease
-                        ? null
-                        : new AllocationLease(
+                    if (reader.GetBoolean(0))
+                    {
+                        completed.Add(new AppliedOutcomeItem(
+                            reader.GetString(1),
                             reader.GetGuid(3),
-                            reader.GetGuid(6),
-                            AsUtc(reader.GetDateTime(8)),
-                            reader.GetString(7));
-                    granted.Add(new AllocatedWorkGrant(
-                        reader.GetString(1),
-                        reader.GetGuid(2),
-                        reader.GetGuid(3),
-                        AsUtc(reader.GetDateTime(5)),
-                        lease));
+                            reader.GetInt64(4),
+                            AsUtc(reader.GetDateTime(5))));
+                    }
+                    else
+                    {
+                        Guid workId = reader.GetGuid(3);
+                        AllocationLease? lease = !hasLease
+                            ? null
+                            : new AllocationLease(
+                                workId,
+                                reader.GetGuid(6),
+                                AsUtc(reader.GetDateTime(8)),
+                                reader.GetString(7));
+                        granted.Add(new AllocatedWorkGrant(
+                            reader.GetString(1),
+                            reader.GetGuid(2),
+                            workId,
+                            AsUtc(reader.GetDateTime(5)),
+                            lease));
+                    }
                 }
-            }
 
-            return new AllocationHandoffResult(completed, granted);
+                return new AllocationHandoffResult(completed, granted);
+            }
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.RaiseException)
+            {
+                throw new InvalidOperationException(exception.MessageText, exception);
+            }
         }
-        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.RaiseException)
+        finally
         {
-            throw new InvalidOperationException(exception.MessageText, exception);
+            ReturnPooledCompletionArrays(count, tenants, workIds, leaseIds, kinds, results, reasons);
         }
     }
 
@@ -428,8 +542,8 @@ public sealed partial class PostgresAllocator
         RelaxedDispatchTopology? topology,
         TimeSpan? leaseDuration)
     {
-        command.Parameters.AddWithValue(NpgsqlDbType.Text, pool);
-        command.Parameters.AddWithValue(maxCount);
+        AddTextParam(command, pool);
+        AddIntParam(command, maxCount);
         AddPoolPolicyParameters(command, limits, topology, leaseDuration);
     }
 
@@ -439,23 +553,24 @@ public sealed partial class PostgresAllocator
         RelaxedDispatchTopology? topology,
         TimeSpan? leaseDuration)
     {
-        command.Parameters.AddWithValue(limits.Pool);
-        command.Parameters.AddWithValue(limits.PerTenant);
-        command.Parameters.AddWithValue(limits.FairnessKey?.Concurrency ?? 0);
-        command.Parameters.AddWithValue(limits.FairnessKey?.Pending ?? 0);
-        command.Parameters.AddWithValue(NpgsqlDbType.Text, limits.OrderingIdentity);
-        command.Parameters.AddWithValue(topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion);
-        command.Parameters.AddWithValue(topology?.SizingInput ?? 0);
-        command.Parameters.AddWithValue(topology?.ExplicitSizing ?? false);
-        command.Parameters.AddWithValue(topology?.StripeCount ?? 0);
-        command.Parameters.AddWithValue(NpgsqlDbType.Interval, limits.ReceiptRetention ?? TimeSpan.Zero);
-        command.Parameters.AddWithValue(NpgsqlDbType.Interval, (object?)limits.MaximumAdmissionWindow ?? DBNull.Value);
-        command.Parameters.AddWithValue(leaseDuration.HasValue);
-        command.Parameters.AddWithValue(NpgsqlDbType.Interval, leaseDuration ?? TimeSpan.Zero);
+        AddIntParam(command, limits.Pool);
+        AddIntParam(command, limits.PerTenant);
+        AddIntParam(command, limits.FairnessKey?.Concurrency ?? 0);
+        AddIntParam(command, limits.FairnessKey?.Pending ?? 0);
+        AddTextParam(command, limits.OrderingIdentity);
+        AddIntParam(command, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion);
+        AddIntParam(command, topology?.SizingInput ?? 0);
+        AddBoolParam(command, topology?.ExplicitSizing ?? false);
+        AddIntParam(command, topology?.StripeCount ?? 0);
+        AddIntervalParam(command, limits.ReceiptRetention ?? TimeSpan.Zero);
+        AddNullableIntervalParam(command, limits.MaximumAdmissionWindow);
+        AddBoolParam(command, leaseDuration.HasValue);
+        AddIntervalParam(command, leaseDuration ?? TimeSpan.Zero);
     }
 
-    private static void AddCompletionArrayParameters(
+    private static void AddCompletionSegmentParameters(
         NpgsqlCommand command,
+        int count,
         string[] tenants,
         Guid[] workIds,
         Guid[] leaseIds,
@@ -463,11 +578,31 @@ public sealed partial class PostgresAllocator
         string[] results,
         string[] reasons)
     {
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = tenants });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = workIds });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = leaseIds });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Smallint, Value = kinds });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = results });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = reasons });
+        AddArraySegmentParam(command, NpgsqlDbType.Text, new ArraySegment<string>(tenants, 0, count));
+        AddArraySegmentParam(command, NpgsqlDbType.Uuid, new ArraySegment<Guid>(workIds, 0, count));
+        AddArraySegmentParam(command, NpgsqlDbType.Uuid, new ArraySegment<Guid>(leaseIds, 0, count));
+        AddArraySegmentParam(command, NpgsqlDbType.Smallint, new ArraySegment<short>(kinds, 0, count));
+        AddArraySegmentParam(command, NpgsqlDbType.Text, new ArraySegment<string>(results, 0, count));
+        AddArraySegmentParam(command, NpgsqlDbType.Text, new ArraySegment<string>(reasons, 0, count));
+    }
+
+    private static void ReturnPooledCompletionArrays(
+        int count,
+        string[] tenants,
+        Guid[] workIds,
+        Guid[] leaseIds,
+        short[] kinds,
+        string[] results,
+        string[] reasons)
+    {
+        tenants.AsSpan(0, count).Clear();
+        results.AsSpan(0, count).Clear();
+        reasons.AsSpan(0, count).Clear();
+        ArrayPool<string>.Shared.Return(tenants);
+        ArrayPool<Guid>.Shared.Return(workIds);
+        ArrayPool<Guid>.Shared.Return(leaseIds);
+        ArrayPool<short>.Shared.Return(kinds);
+        ArrayPool<string>.Shared.Return(results);
+        ArrayPool<string>.Shared.Return(reasons);
     }
 }

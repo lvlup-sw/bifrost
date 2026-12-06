@@ -19,26 +19,47 @@ internal sealed class DurableCompletionBatch
         {
             if (this.collecting is not { } group || group[0].Cancellation != cancellationToken ||
                 !transactions.SharesBoundary(group[0].Transactions) ||
-                group.Any(item => item.Address.InvocationId == address.InvocationId))
+                ContainsInvocation(group, address.InvocationId))
             {
-                this.collecting = [entry];
-                _ = this.FlushAsync(this.collecting);
+                var nextGroup = new List<Entry>(4) { entry };
+                this.collecting = nextGroup;
+                _ = this.FlushAsync(nextGroup);
             }
             else
             {
                 group.Add(entry);
-                if (group.Count == 4) this.collecting = null;
+                if (group.Count == 4)
+                {
+                    this.collecting = null;
+                }
             }
         }
 
         return reply.Task;
     }
 
+    private static bool ContainsInvocation(List<Entry> group, Guid invocationId)
+    {
+        for (int i = 0; i < group.Count; i++)
+        {
+            if (group[i].Address.InvocationId == invocationId)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private async Task FlushAsync(List<Entry> entries)
     {
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         Entry first;
-        lock (this.gate) first = entries[0];
+        lock (this.gate)
+        {
+            first = entries[0];
+        }
+
         bool stagingFinished = false;
         try
         {
@@ -61,14 +82,21 @@ internal sealed class DurableCompletionBatch
                     stagingFinished = true;
                     return staged;
                 }, first.Cancellation).ConfigureAwait(false);
-            for (int i = 0; i < entries.Count; i++) entries[i].Reply.SetResult(results[i]);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                entries[i].Reply.SetResult(results[i]);
+            }
         }
         catch (Exception error)
         {
             this.Seal(entries);
             if (entries.Count > 1 && (!stagingFinished || error is PostgresException { SqlState: "40P01" }))
             {
-                foreach (var entry in entries) await this.FlushAsync([entry]).ConfigureAwait(false);
+                foreach (var entry in entries)
+                {
+                    await this.FlushAsync([entry]).ConfigureAwait(false);
+                }
+
                 return;
             }
 
@@ -94,7 +122,10 @@ internal sealed class DurableCompletionBatch
     {
         lock (this.gate)
         {
-            if (ReferenceEquals(this.collecting, entries)) this.collecting = null;
+            if (ReferenceEquals(this.collecting, entries))
+            {
+                this.collecting = null;
+            }
         }
     }
 

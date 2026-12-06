@@ -1,0 +1,1809 @@
+using System.Buffers.Binary;
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+using Bifrost.Contracts;
+
+using Npgsql;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Durable.Tests;
+
+public sealed class PostgresAllocatorOptimizationTests
+{
+    private const string Schema = "test.result.v1";
+    private const string DigestHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    [Test]
+    public async Task DeliveryIdMatchesReferenceAnonymousObjectHashByteForByteAcrossEdgeCases()
+    {
+        string?[] tenants =
+        [
+            "tenant-alpha",
+            "t",
+            "tenant-αβγ-日本語-🚀",
+            "tenant\"with\\quotes\nand\ttabs\r\0end",
+            "tenant+html<tag>&'single'",
+            new string('z', 5000),
+            null,
+        ];
+        string?[] kinds = ["job", "schedule", "kind-\u001f-control", null];
+        JobKeyV1[] jobs =
+        [
+            new JobKeyV1("svc-1", "job-1", 1),
+            new JobKeyV1("svc-unicode-ω-🧪", "job-\"quoted\"+1", 9_007_199_254_740_991L),
+            new JobKeyV1("svc", "job", long.MaxValue),
+            new JobKeyV1("svc", "job", long.MinValue),
+            new JobKeyV1("svc", "job", 0),
+            new JobKeyV1(null!, null!, 42),
+        ];
+        string?[] deliveryKeys =
+        [
+            "delivery-001",
+            "deliv/with\\slash\"quote<>&'+\n",
+            "emoji-🔥-key",
+            new string('k', 6000),
+            null,
+        ];
+
+        var cases = new List<(string? Tenant, string? Kind, JobKeyV1 Job, string? Key)>();
+        foreach (var t in tenants)
+        {
+            foreach (var k in kinds)
+            {
+                foreach (var j in jobs)
+                {
+                    foreach (var d in deliveryKeys)
+                    {
+                        cases.Add((t, k, j, d));
+                    }
+                }
+            }
+        }
+
+        foreach (var c in cases)
+        {
+            Guid expected = ReferenceDeliveryId(c.Tenant!, c.Kind!, c.Job, c.Key!);
+            Guid actual = DurableStandaloneJobStore.DeliveryId(c.Tenant!, c.Kind!, c.Job, c.Key!);
+            await Assert.That(actual).IsEqualTo(expected);
+        }
+
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, 64),
+            async (workerIdx, _) =>
+            {
+                for (int i = 0; i < cases.Count; i++)
+                {
+                    var c = cases[(i + workerIdx) % cases.Count];
+                    Guid expected = ReferenceDeliveryId(c.Tenant!, c.Kind!, c.Job, c.Key!);
+                    Guid actual = DurableStandaloneJobStore.DeliveryId(c.Tenant!, c.Kind!, c.Job, c.Key!);
+                    await Assert.That(actual).IsEqualTo(expected);
+                }
+            });
+    }
+
+    [Test]
+    public async Task TrySerializeValidatedJobStartInputMatchesWireJsonAcrossValidInvalidAndBoundaryEnvelopes()
+    {
+        var validKey = new JobKeyV1("Svc_01.a:b-c", "Job_99:run-1.v", 1);
+        string[] validPayloads =
+        [
+            "0",
+            "9223372036854775807",
+            "true",
+            "false",
+            "null",
+            "\"plain-string-🚀\"",
+            """{"a":1,"b":[1,2,3],"nested":{"ok":true,"msg":"hello + <world>"}}""",
+            "{\"big\":\"" + new string('a', 8192) + "\"}",
+        ];
+
+        long[] validVersions = [1L, 9L, 10L, 99L, 100L, 999999L, 9_007_199_254_740_991L];
+        foreach (long version in validVersions)
+        {
+            var key = validKey with { Version = version };
+            foreach (string raw in validPayloads)
+            {
+                using var doc = JsonDocument.Parse(raw);
+                var start = new JobStartV1(1, key, "deliv_1:a.b-c", "schema.input:v1", doc.RootElement);
+                byte[] expectedWire = WireJson.Serialize(start);
+                byte[] expectedInput = JsonSerializer.SerializeToUtf8Bytes(start.Input);
+
+                bool ok = DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(start, out byte[] actualInput, out int actualWireLen);
+                await Assert.That(ok).IsTrue();
+                await Assert.That(actualWireLen).IsEqualTo(expectedWire.Length);
+                await Assert.That(actualInput.AsSpan().SequenceEqual(expectedInput)).IsTrue();
+            }
+        }
+
+        var boundaryKey = new JobKeyV1("svc", "job", 1);
+        using (var probeDoc = JsonDocument.Parse("\"\""))
+        {
+            var probeStart = new JobStartV1(1, boundaryKey, "dk", "sc", probeDoc.RootElement);
+            int emptyStringWireLen = WireJson.Serialize(probeStart).Length;
+            int exactChars = 1_048_576 - emptyStringWireLen;
+
+            using var exactDoc = JsonDocument.Parse("\"" + new string('x', exactChars) + "\"");
+            var exactStart = new JobStartV1(1, boundaryKey, "dk", "sc", exactDoc.RootElement);
+            await Assert.That(WireJson.Serialize(exactStart).Length).IsEqualTo(1_048_576);
+            bool exactOk = DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(exactStart, out _, out int exactLen);
+            await Assert.That(exactOk).IsTrue();
+            await Assert.That(exactLen).IsEqualTo(1_048_576);
+
+            using var oneOverDoc = JsonDocument.Parse("\"" + new string('x', exactChars + 1) + "\"");
+            var oneOverStart = new JobStartV1(1, boundaryKey, "dk", "sc", oneOverDoc.RootElement);
+            await Assert.That(WireJson.Serialize(oneOverStart).Length).IsEqualTo(1_048_577);
+            bool oneOverOk = DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(oneOverStart, out _, out _);
+            await Assert.That(oneOverOk).IsFalse();
+        }
+
+        await Assert.That(DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(null, out _, out _)).IsFalse();
+
+        using var validObjDoc = JsonDocument.Parse("""{"k":1}""");
+        JsonElement validElem = validObjDoc.RootElement;
+        string maxIdent = new string('a', 128);
+        var maxIdentStart = new JobStartV1(1, new JobKeyV1(maxIdent, maxIdent, 1), maxIdent, maxIdent, validElem);
+        await Assert.That(DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(maxIdentStart, out _, out int maxIdentLen)).IsTrue();
+        await Assert.That(maxIdentLen).IsEqualTo(WireJson.Serialize(maxIdentStart).Length);
+
+        string tooLongIdent = new string('a', 129);
+        JobStartV1[] invalidStarts =
+        [
+            new JobStartV1(0, validKey, "dk", "sc", validElem),
+            new JobStartV1(2, validKey, "dk", "sc", validElem),
+            new JobStartV1(1, null!, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Service = string.Empty }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Service = "-bad" }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Service = ".bad" }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Service = "bad/slash" }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Service = "bad\nline" }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Service = "bad-α" }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Service = tooLongIdent }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Job = null! }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Job = "_bad" }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Version = 0 }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Version = -5 }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey with { Version = 9_007_199_254_740_992L }, "dk", "sc", validElem),
+            new JobStartV1(1, validKey, null!, "sc", validElem),
+            new JobStartV1(1, validKey, ":bad", "sc", validElem),
+            new JobStartV1(1, validKey, "dk", null!, validElem),
+            new JobStartV1(1, validKey, "dk", "bad space", validElem),
+            new JobStartV1(1, validKey, "dk", "sc", default),
+        ];
+
+        foreach (var bad in invalidStarts)
+        {
+            await Assert.That(DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(bad, out _, out _)).IsFalse();
+        }
+
+        using var dupInputDoc = JsonDocument.Parse("""{"dup":1,"dup":2}""");
+        var dupStart = new JobStartV1(1, validKey, "dk", "sc", dupInputDoc.RootElement);
+        Assert.Throws<JsonException>(() => WireJson.Serialize(dupStart));
+        await Assert.That(DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(dupStart, out _, out _)).IsFalse();
+
+        using var escapedDupDoc = JsonDocument.Parse("""{"a":1,"\u0061":2}""");
+        var escapedDupStart = new JobStartV1(1, validKey, "dk", "sc", escapedDupDoc.RootElement);
+        Assert.Throws<JsonException>(() => WireJson.Serialize(escapedDupStart));
+        await Assert.That(DurableStandaloneJobStore.TrySerializeValidatedJobStartInput(escapedDupStart, out _, out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task PreparedBatchSessionAndBatchMethodsSerializeExactArraySegmentsAcrossShrinkingAndGrowingBatches()
+    {
+        var invocationId = Guid.NewGuid();
+        var deadline = new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        var sample = new AllocationRequest("tenant-batch", "scope-batch", 1, invocationId, "pool-batch", "op-1", "{\"ok\":1}", deadline);
+        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(sample.Payload));
+
+        using var server = new MiniPgResponder(sample, fp);
+        await using var dataSource = server.CreateDataSource();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        var allocator = new PostgresAllocator();
+        var limits = new AllocationLimits(64, 32)
+        {
+            FairnessKey = new DurableFairnessLimits(256, 8),
+            RelaxedPriority = new DurableRelaxedPriority(4, 16),
+        };
+
+        await using var session = await PostgresWorkDispatcher.PreparedBatchSession.CreateAsync(
+            connection,
+            "pool-batch",
+            limits,
+            limits.RelaxedPriority.Bind(),
+            TimeSpan.FromMinutes(5),
+            initialCompletionCapacity: 16,
+            CancellationToken.None);
+
+        int[] batchSizes = [40, 7, 1, 25, 3];
+        var grantDest = new List<AllocatedWorkGrant>();
+        foreach (int size in batchSizes)
+        {
+            var batch = new List<AllocationCompletionItem>(size);
+            for (int i = 0; i < size; i++)
+            {
+                var outcome = (i & 1) == 0
+                    ? new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: $"ref-{size}-{i}")
+                    : new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: $"err-{size}-{i}");
+                batch.Add(new AllocationCompletionItem(
+                    $"tenant-{size}-{i}",
+                    new Guid(i + 1, (short)size, 0, 1, 2, 3, 4, 5, 6, 7, 8),
+                    new Guid(i + 501, (short)size, 0, 1, 2, 3, 4, 5, 6, 7, 8),
+                    outcome));
+            }
+
+            int completed = await session.ExecuteCompleteAsync(batch, CancellationToken.None);
+            await Assert.That(completed).IsEqualTo(size);
+            await Assert.That(server.LastArrayElementCounts).IsEquivalentTo([size, size, size, size, size, size]);
+            await Assert.That(server.LastFirstTenantElement).IsEqualTo($"tenant-{size}-0");
+            await Assert.That(server.LastFinalTenantElement).IsEqualTo($"tenant-{size}-{size - 1}");
+
+            grantDest.Clear();
+            server.BatchGrantsToReturn = 5;
+            int handoffCompleted = await session.ExecuteHandoffAsync(batch, maxGrants: 5, replaceAcceptedOnly: true, grantDest, CancellationToken.None);
+            await Assert.That(handoffCompleted).IsEqualTo(size);
+            await Assert.That(grantDest.Count).IsEqualTo(5);
+            await Assert.That(server.LastArrayElementCounts).IsEquivalentTo([size, size, size, size, size, size]);
+            await Assert.That(server.LastHandoffMaxGrants).IsEqualTo(5);
+            await Assert.That(server.LastHandoffReplaceOnly).IsTrue();
+
+            var oneShotCompleted = await allocator.CompleteBatchAsync(connection, batch, CancellationToken.None);
+            await Assert.That(oneShotCompleted.Count).IsEqualTo(size);
+            await Assert.That(server.LastArrayElementCounts).IsEquivalentTo([size, size, size, size, size, size]);
+
+            server.BatchGrantsToReturn = 3;
+            var oneShotHandoff = await allocator.HandoffBatchAsync(
+                connection, batch, "pool-batch", 3, limits, TimeSpan.FromMinutes(2), replaceAcceptedOnly: false, CancellationToken.None);
+            await Assert.That(oneShotHandoff.Completed.Count).IsEqualTo(size);
+            await Assert.That(oneShotHandoff.Granted.Count).IsEqualTo(3);
+            await Assert.That(server.LastArrayElementCounts).IsEquivalentTo([size, size, size, size, size, size]);
+        }
+    }
+
+    [Test]
+    public async Task ToPostgresTimestampAndPendingIntentFactsMatchNpgsqlPgTimestampAcrossSubMicrosecondTicks()
+    {
+        Type pgTimestampType = typeof(NpgsqlConnection).Assembly.GetType("Npgsql.Internal.Converters.PgTimestamp", throwOnError: true)!;
+        MethodInfo encode = pgTimestampType.GetMethod("Encode", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+        MethodInfo decode = pgTimestampType.GetMethod("DecodeDateTime", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+            ?? pgTimestampType.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).First(m => m.Name.Contains("Decode"));
+
+        DateTimeOffset[] bases =
+        [
+            new DateTimeOffset(1999, 12, 31, 23, 59, 59, TimeSpan.Zero),
+            new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            new DateTimeOffset(2026, 12, 6, 11, 30, 45, TimeSpan.Zero),
+            new DateTimeOffset(2027, 6, 15, 8, 15, 0, TimeSpan.FromHours(2)),
+            new DateTimeOffset(2027, 6, 15, 8, 15, 0, TimeSpan.FromMinutes(-330)),
+        ];
+
+        var samples = new List<DateTimeOffset> { DateTimeOffset.MinValue, DateTimeOffset.MaxValue };
+        foreach (var b in bases)
+        {
+            for (int deltaTicks = -15; deltaTicks <= 15; deltaTicks++)
+            {
+                samples.Add(b.AddTicks(deltaTicks));
+            }
+        }
+
+        foreach (var sample in samples)
+        {
+            long pgMicros = (long)encode.Invoke(null, [sample.UtcDateTime, true])!;
+            DateTime decodedUtc = (DateTime)decode.Invoke(null, [pgMicros, DateTimeKind.Utc, true])!;
+            var expected = new DateTimeOffset(decodedUtc, TimeSpan.Zero);
+            var actual = PostgresAllocator.ToPostgresTimestamp(sample);
+            await Assert.That(actual.UtcTicks).IsEqualTo(expected.UtcTicks);
+        }
+
+        string largePayload = "{\"blob\":\"" + new string('x', 2048) + "\"}";
+        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(largePayload));
+        var baseDeadline = new DateTimeOffset(2027, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var baseFirstGrant = baseDeadline.AddMinutes(-5);
+        long dbDeadlineMicros = (long)encode.Invoke(null, [baseDeadline.UtcDateTime, true])!;
+        long dbFirstGrantMicros = (long)encode.Invoke(null, [baseFirstGrant.UtcDateTime, true])!;
+        var dbDeadline = new DateTimeOffset((DateTime)decode.Invoke(null, [dbDeadlineMicros, DateTimeKind.Utc, true])!, TimeSpan.Zero);
+        var dbFirstGrant = new DateTimeOffset((DateTime)decode.Invoke(null, [dbFirstGrantMicros, DateTimeKind.Utc, true])!, TimeSpan.Zero);
+
+        var invocationId = Guid.NewGuid();
+        var facts = new PendingIntentFacts(
+            "tenant-a",
+            invocationId,
+            "scope-a",
+            3,
+            "pool-a",
+            "op-a",
+            fp,
+            dbDeadline,
+            "lane-α",
+            dbFirstGrant,
+            PendingEligible: true);
+
+        for (int extraTicks = 0; extraTicks < 10; extraTicks++)
+        {
+            var request = new AllocationRequest(
+                "tenant-a",
+                "scope-a",
+                3,
+                invocationId,
+                "pool-a",
+                "op-a",
+                largePayload,
+                baseDeadline.AddTicks(extraTicks))
+            {
+                FairnessKey = "lane-α",
+                FirstGrantAfter = baseFirstGrant.AddTicks(9 - extraTicks),
+            };
+
+            await Assert.That(facts.Matches(request)).IsTrue();
+        }
+
+        var baselineRequest = new AllocationRequest(
+            "tenant-a",
+            "scope-a",
+            3,
+            invocationId,
+            "pool-a",
+            "op-a",
+            largePayload,
+            baseDeadline.AddTicks(7))
+        {
+            FairnessKey = "lane-α",
+            FirstGrantAfter = baseFirstGrant.AddTicks(3),
+        };
+
+        await Assert.That(facts.Matches(baselineRequest with { Deadline = baseDeadline.AddTicks(10) })).IsFalse();
+        await Assert.That(facts.Matches(baselineRequest with { FirstGrantAfter = baseFirstGrant.AddTicks(10) })).IsFalse();
+        await Assert.That(facts.Matches(baselineRequest with { Payload = "{\"blob\":\"mutated\"}" })).IsFalse();
+        await Assert.That(facts.Matches(baselineRequest with { FairnessKey = "lane-β" })).IsFalse();
+        await Assert.That(facts.Matches(baselineRequest with { FairnessKey = null })).IsFalse();
+        await Assert.That(facts.Matches(baselineRequest with { OperationKey = "op-other" })).IsFalse();
+        await Assert.That(facts.Matches(baselineRequest with { FirstGrantAfter = null })).IsFalse();
+        await Assert.That((facts with { PendingEligible = false }).Matches(baselineRequest)).IsFalse();
+    }
+
+    [Test]
+    public async Task GrantAuthorizedWorkflowAndInspectDeferredWorkflowPreserveStatusOrderingAndSharedPoolCaps()
+    {
+        var invocationId = Guid.NewGuid();
+        var deadline = new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(7);
+        var request = new AllocationRequest("tenant-1", "scope-1", 2, invocationId, "shared-pool", "op-1", "{\"k\":1}", deadline);
+        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(request.Payload));
+
+        using var server = new MiniPgResponder(request, fp)
+        {
+            ActiveOpenRows = 2,
+            GenerationValue = 2L,
+        };
+        await using var dataSource = server.CreateDataSource();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        var allocator = new PostgresAllocator();
+
+        var batchLimits = new AllocationLimits(2, 2);
+        var interactiveLimits = new AllocationLimits(4, 4);
+
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            bool authorizeCalled = false;
+            var (winner, result) = await allocator.GrantAuthorizedWorkflowAsync(
+                tx,
+                "shared-pool",
+                batchLimits,
+                (_, facts, _) =>
+                {
+                    authorizeCalled = true;
+                    return ValueTask.FromResult<WorkflowGrantAuthorization?>(
+                        facts.Matches(request) ? new WorkflowGrantAuthorization(interactiveLimits, DateTimeOffset.MaxValue) : null);
+                },
+                CancellationToken.None,
+                poolCeiling: 4);
+
+            await Assert.That(authorizeCalled).IsTrue();
+            await Assert.That(winner).IsNotNull();
+            await Assert.That(result.Status).IsEqualTo(AdmissionStatus.Accepted);
+            await Assert.That(server.LastFusedPoolLimit).IsEqualTo(4);
+            await Assert.That(server.LastFusedTenantLimit).IsEqualTo(4);
+        }
+
+        server.ForceInvalidPolicy = true;
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            var (winner, result) = await allocator.GrantNextWorkflowAsync(
+                tx,
+                "shared-pool",
+                interactiveLimits,
+                static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.UnixEpoch),
+                CancellationToken.None);
+
+            await Assert.That(winner).IsNotNull();
+            await Assert.That(result.Status).IsEqualTo(AdmissionStatus.InvalidPolicy);
+            await Assert.That(server.FusedGrantCallCount).IsEqualTo(2);
+        }
+
+        var mismatchedLimits = new AllocationLimits(2, 2)
+        {
+            FairnessKey = new DurableFairnessLimits(4, 1),
+            RelaxedPriority = new DurableRelaxedPriority(0),
+        };
+
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<ArgumentNullException>(async () =>
+                await allocator.AdmitWorkflowAsync(tx, null!, mismatchedLimits, CancellationToken.None, allowNewAllocation: false));
+        }
+
+        server.InspectMode = MiniPgResponder.DeferredInspectMode.Conflict;
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            var res = await allocator.AdmitWorkflowAsync(tx, request, mismatchedLimits, CancellationToken.None, allowNewAllocation: false);
+            await Assert.That(res.Status).IsEqualTo(AdmissionStatus.Conflict);
+        }
+
+        server.InspectMode = MiniPgResponder.DeferredInspectMode.Pruned;
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            var res = await allocator.AdmitWorkflowAsync(tx, request, mismatchedLimits, CancellationToken.None, allowNewAllocation: false);
+            await Assert.That(res.Status).IsEqualTo(AdmissionStatus.Pruned);
+        }
+
+        server.InspectMode = MiniPgResponder.DeferredInspectMode.Duplicate;
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            var res = await allocator.AdmitWorkflowAsync(tx, request, mismatchedLimits, CancellationToken.None, allowNewAllocation: false);
+            await Assert.That(res.Status).IsEqualTo(AdmissionStatus.Duplicate);
+            await Assert.That(res.Receipt).IsNotNull();
+        }
+
+        server.InspectMode = MiniPgResponder.DeferredInspectMode.Superseded;
+        server.GenerationValue = 5L;
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            var res = await allocator.AdmitWorkflowAsync(tx, request, mismatchedLimits, CancellationToken.None, allowNewAllocation: false);
+            await Assert.That(res.Status).IsEqualTo(AdmissionStatus.Superseded);
+        }
+
+        server.InspectMode = MiniPgResponder.DeferredInspectMode.Missing;
+        server.GenerationValue = 2L;
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            var res = await allocator.AdmitWorkflowAsync(tx, request, mismatchedLimits, CancellationToken.None, allowNewAllocation: false);
+            await Assert.That(res.Status).IsEqualTo(AdmissionStatus.UnknownInvocation);
+        }
+
+        server.InspectMode = MiniPgResponder.DeferredInspectMode.PendingEligible;
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+                await allocator.AdmitWorkflowAsync(tx, request, mismatchedLimits, CancellationToken.None, allowNewAllocation: false));
+        }
+    }
+
+    [Test]
+    public async Task DigestAndResultValidationEnforceStrictRfc8259AcrossObjectsArraysPrimitivesAndDepth()
+    {
+        string small = """{"alpha":1,"nested":{"x":true,"y":false},"beta":{"x":true,"y":false},"unicode":"αβγ🚀"}""";
+        var manyPropsBuilder = new StringBuilder(8192);
+        manyPropsBuilder.Append('{');
+        for (int i = 0; i < 300; i++)
+        {
+            if (i > 0)
+            {
+                manyPropsBuilder.Append(',');
+            }
+
+            manyPropsBuilder.Append(CultureInfo.InvariantCulture, $"\"prop_{i}\":{i}");
+        }
+
+        manyPropsBuilder.Append('}');
+        string largeManyProps = manyPropsBuilder.ToString();
+
+        await Assert.That(DurableOutcomeWriter.Digest(small))
+            .IsEqualTo(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(small))));
+        await Assert.That(DurableOutcomeWriter.Digest(largeManyProps))
+            .IsEqualTo(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(largeManyProps))));
+
+        var writer = CreateOutcomeWriter(new AcceptAnyJsonReader());
+        var intent = CreateIntent();
+
+        foreach (string valid in new[] { small, largeManyProps, "[1,2,3]", "\"str-value\"", "42", "true" })
+        {
+            using var doc = JsonDocument.Parse(valid);
+            string expectedDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(valid)));
+            string? returned = InvokeValidateResult(
+                writer,
+                intent,
+                new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: expectedDigest),
+                new DurableTypedResult(Schema, doc.RootElement));
+            await Assert.That(returned).IsEqualTo(valid);
+        }
+
+        string[] invalidDuplicates =
+        [
+            """{"dup":1,"dup":2}""",
+            """{"outer":{"inner":1,"inner":2}}""",
+            """{"outer":{"a":1,"b":2},"outer":3}""",
+            """{"a":1,"\u0061":2}""",
+        ];
+
+        foreach (string dup in invalidDuplicates)
+        {
+            using var dupDoc = JsonDocument.Parse(dup);
+            Assert.Throws<JsonException>(() => InvokeValidateResult(
+                writer,
+                intent,
+                new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+                new DurableTypedResult(Schema, dupDoc.RootElement)));
+        }
+
+        Assert.Throws<JsonException>(() => DurableOutcomeWriter.EnsureUniqueJsonProperties("{\"a\":1} {\"b\":2}"u8));
+
+        using var trailingCommaArray = JsonDocument.Parse("[1, 2, ]", new JsonDocumentOptions { AllowTrailingCommas = true });
+        Assert.Throws<JsonException>(() => InvokeValidateResult(
+            writer,
+            intent,
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+            new DurableTypedResult(Schema, trailingCommaArray.RootElement)));
+
+        using var commentedArray = JsonDocument.Parse("[1 /*comment*/, 2]", new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip });
+        Assert.Throws<JsonException>(() => InvokeValidateResult(
+            writer,
+            intent,
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+            new DurableTypedResult(Schema, commentedArray.RootElement)));
+
+        string deepArray = new string('[', 65) + "1" + new string(']', 65);
+        using var deepArrayDoc = JsonDocument.Parse(deepArray, new JsonDocumentOptions { MaxDepth = 128 });
+        Assert.Throws<JsonException>(() => InvokeValidateResult(
+            writer,
+            intent,
+            new AllocationOutcome(AllocationOutcomeKind.Succeeded),
+            new DurableTypedResult(Schema, deepArrayDoc.RootElement)));
+    }
+
+    [Test]
+    public async Task PreparedShardSessionAndStripeShardedSqlInvariantsPreserveRankAssignedShardAndSentinels()
+    {
+        var deadline = new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        var sample = new AllocationRequest("tenant-1", "scope-1", 1, Guid.NewGuid(), "pool-sharded", "op-1", "{}", deadline)
+        {
+            FairnessKey = "lane-1",
+        };
+        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(sample.Payload));
+        using var server = new MiniPgResponder(sample, fp);
+        await using var dataSource = server.CreateDataSource();
+        await using var connection = await dataSource.OpenConnectionAsync();
+
+        var relaxedLimits = new AllocationLimits(32, 16)
+        {
+            FairnessKey = new DurableFairnessLimits(256, 8),
+            RelaxedPriority = new DurableRelaxedPriority(4, 16),
+            ReceiptRetention = TimeSpan.FromMinutes(10),
+            MaximumAdmissionWindow = TimeSpan.FromMinutes(30),
+        };
+
+        await using var shardSession = await PostgresWorkDispatcher.PreparedShardSession.CreateAsync(
+            connection,
+            "pool-sharded",
+            shardIndex: 1,
+            relaxedLimits,
+            TimeSpan.FromMinutes(3),
+            initialCompletionCapacity: 16,
+            CancellationToken.None);
+
+        var shardGrants = new List<PostgresWorkDispatcher.ShardedWorkItem>();
+        server.BatchGrantsToReturn = 4;
+        await shardSession.ExecuteGrantAsync(wanted: 6, shardGrants, CancellationToken.None);
+        await Assert.That(shardGrants.Count).IsEqualTo(4);
+        await Assert.That(server.LastShardIndex).IsEqualTo(1);
+        await Assert.That(server.LastGrantWanted).IsEqualTo(6);
+        await Assert.That(shardGrants[0].AssignedShard).IsEqualTo(1);
+        await Assert.That(shardGrants[0].Grant.Rank).IsEqualTo(-42L);
+        await Assert.That(shardGrants[3].Grant.Rank).IsEqualTo(-39L);
+
+        int[] batchSizes = [0, 1, 7, 16, 40, 9, 0, 12];
+        foreach (int size in batchSizes)
+        {
+            var batch = new List<AllocationCompletionItem>(size);
+            for (int i = 0; i < size; i++)
+            {
+                batch.Add(new AllocationCompletionItem(
+                    $"shard-tenant-{size}-{i}",
+                    Guid.NewGuid(),
+                    Guid.NewGuid(),
+                    new AllocationOutcome(
+                        i % 2 == 0 ? AllocationOutcomeKind.Succeeded : AllocationOutcomeKind.Failed,
+                        ResultReference: i % 2 == 0 ? $"res-{i}" : null,
+                        Reason: i % 2 == 0 ? null : $"err-{i}")));
+            }
+
+            int completed = await shardSession.ExecuteCompleteAsync(batch, CancellationToken.None);
+            await Assert.That(completed).IsEqualTo(size);
+            await Assert.That(server.LastArrayElementCounts).IsEquivalentTo([size, size, size, size, size, size]);
+            if (size == 0)
+            {
+                await Assert.That(server.LastFirstTenantElement).IsNull();
+            }
+            else
+            {
+                await Assert.That(server.LastFirstTenantElement).IsEqualTo($"shard-tenant-{size}-0");
+                await Assert.That(server.LastFinalTenantElement).IsEqualTo($"shard-tenant-{size}-{size - 1}");
+            }
+
+            shardGrants.Clear();
+            server.BatchGrantsToReturn = 3;
+            int handoffApplied = await shardSession.ExecuteHandoffAsync(batch, maxGrants: 7, shardGrants, CancellationToken.None);
+            await Assert.That(handoffApplied).IsEqualTo(size);
+            await Assert.That(shardGrants.Count).IsEqualTo(3);
+            await Assert.That(server.LastShardIndex).IsEqualTo(1);
+            await Assert.That(server.LastHandoffMaxGrants).IsEqualTo(7);
+            await Assert.That(shardGrants[0].AssignedShard).IsEqualTo(1);
+            await Assert.That(shardGrants[0].Grant.Rank).IsEqualTo(-42L);
+        }
+
+        server.RemainingShardedGrants = 24;
+        long observedRanks = 0;
+        await using (var shardedDispatcher = new PostgresWorkDispatcher(
+            dataSource,
+            "pool-sharded",
+            relaxedLimits,
+            (grant, _) =>
+            {
+                if (grant.Rank != 0)
+                {
+                    Interlocked.Increment(ref observedRanks);
+                }
+
+                return ValueTask.FromResult(new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: "ok"));
+            },
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 2,
+                PrefetchPerWorker = 3,
+                MaxShardSessions = 2,
+                MaxGrantBatchSize = 8,
+                CompletionBatchSize = 8,
+                CompletionFlushInterval = TimeSpan.Zero,
+                PollDelay = TimeSpan.Zero,
+            }))
+        {
+            long drained = await shardedDispatcher.DrainAsync();
+            await Assert.That(drained).IsEqualTo(24L);
+            await Assert.That(observedRanks).IsEqualTo(24L);
+            await Assert.That(server.EnsurePoolShardsCallCount).IsGreaterThanOrEqualTo(1);
+        }
+
+        var allocator = new PostgresAllocator();
+        var pendingBounds = new WorkflowPendingLimits(128, 64);
+        var unkeyedSample = sample with { FairnessKey = null };
+
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            var fifoStatus = await allocator.RecordWorkflowIntentAsync(
+                tx, unkeyedSample, pendingBounds, 3, new AllocationLimits(8, 4) { FirstInFirstOut = true });
+            await Assert.That(fifoStatus).IsEqualTo(IntentStatus.Recorded);
+            await Assert.That(server.LastRecordedInitialStripe).IsEqualTo(-10002);
+
+            var poolRankStatus = await allocator.RecordWorkflowIntentAsync(
+                tx,
+                unkeyedSample,
+                pendingBounds,
+                3,
+                new AllocationLimits(8, 4) { VirtualPriority = new DurableVirtualPriority(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), PoolWide: true) });
+            await Assert.That(poolRankStatus).IsEqualTo(IntentStatus.Recorded);
+            await Assert.That(server.LastRecordedInitialStripe).IsEqualTo(-10001);
+
+            var relaxedStatus = await allocator.RecordWorkflowIntentAsync(
+                tx, sample, pendingBounds, 3, relaxedLimits);
+            await Assert.That(relaxedStatus).IsEqualTo(IntentStatus.Recorded);
+            await Assert.That(server.LastRecordedInitialStripe).IsEqualTo(-16);
+
+            var exactStatus = await allocator.RecordWorkflowIntentAsync(
+                tx,
+                sample,
+                pendingBounds,
+                3,
+                new AllocationLimits(8, 4) { FairnessKey = new DurableFairnessLimits(64, 4) });
+            await Assert.That(exactStatus).IsEqualTo(IntentStatus.Recorded);
+            await Assert.That(server.LastRecordedInitialStripe).IsEqualTo(0);
+
+            _ = await allocator.ClaimAsync(tx, sample.Tenant, Guid.NewGuid(), TimeSpan.FromMinutes(1));
+            await Assert.That(server.LastClaimSql).Contains("fast_claim = false");
+
+            server.ActiveOpenRows = 0;
+            _ = await allocator.GrantNextWorkflowAsync(
+                tx,
+                sample.Pool,
+                new AllocationLimits(8, 4) { FirstInFirstOut = true },
+                static (_, _) => ValueTask.FromResult<DateTimeOffset?>(null),
+                CancellationToken.None);
+            await Assert.That(server.LastSelectionSql).Contains("p.dispatch_stripe = -2");
+
+            _ = await allocator.GrantNextWorkflowAsync(
+                tx,
+                sample.Pool,
+                new AllocationLimits(8, 4) { VirtualPriority = new DurableVirtualPriority(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), PoolWide: true) },
+                static (_, _) => ValueTask.FromResult<DateTimeOffset?>(null),
+                CancellationToken.None);
+            await Assert.That(server.LastSelectionSql).Contains("p.dispatch_stripe = -1");
+
+            _ = await allocator.GrantNextWorkflowAsync(
+                tx,
+                sample.Pool,
+                new AllocationLimits(8, 4) { FairnessKey = new DurableFairnessLimits(64, 4) },
+                static (_, _) => ValueTask.FromResult<DateTimeOffset?>(null),
+                CancellationToken.None);
+            await Assert.That(server.LastSelectionSql).Contains("p.dispatch_stripe >= 0");
+
+            _ = await allocator.GrantNextWorkflowAsync(
+                tx,
+                sample.Pool,
+                relaxedLimits,
+                static (_, _) => ValueTask.FromResult<DateTimeOffset?>(null),
+                CancellationToken.None);
+            await Assert.That(server.LastSelectionSql).Contains("p.dispatch_stripe >= 0");
+            await Assert.That(server.LastSelectionSql).Contains("p.dispatch_stripe >= 0 AND p.dispatch_stripe < $8");
+        }
+    }
+
+    private static Guid ReferenceDeliveryId(string tenant, string kind, JobKeyV1 job, string deliveryKey) =>
+        new(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { tenant, kind, job.Service, job.Job, job.Version, deliveryKey })).AsSpan(0, 16));
+
+    private static DurableOutcomeWriter CreateOutcomeWriter(IDurableResultReader reader)
+    {
+        var writer = (DurableOutcomeWriter)RuntimeHelpers.GetUninitializedObject(typeof(DurableOutcomeWriter));
+        var field = typeof(DurableOutcomeWriter)
+            .GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(f => f.FieldType == typeof(IDurableResultReader));
+        field.SetValue(writer, reader);
+        return writer;
+    }
+
+    private static DispatchIntent CreateIntent()
+    {
+        var job = new VersionedKey("opt-job", 1);
+        var run = new WorkflowRunIdentity("tenant", "scope", 1, new VersionedKey("opt-wf", 1), new string('b', 64))
+        {
+            ActivationId = "act-1",
+        };
+        return new DispatchIntent(
+            run,
+            "step",
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            job,
+            "in.v1",
+            Schema,
+            "op-1",
+            DateTimeOffset.UtcNow.AddMinutes(5),
+            ImmutableArray.Create("{}"u8.ToArray()))
+        {
+            Executable = new ActivatedJobExecutable(job, "handler", DigestHex, DigestHex, DigestHex, DigestHex),
+        };
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ValidateResult")]
+    private static extern string? InvokeValidateResult(
+        DurableOutcomeWriter writer,
+        DispatchIntent intent,
+        AllocationOutcome outcome,
+        DurableTypedResult? result);
+
+    private sealed class AcceptAnyJsonReader : IDurableResultReader
+    {
+        public bool Accepts(string schema, string readerDigest, JsonElement result) =>
+            schema == Schema && readerDigest == DigestHex && result.ValueKind != JsonValueKind.Undefined;
+    }
+
+    private sealed class MiniPgResponder : IDisposable
+    {
+        private const int OidBool = 16;
+        private const int OidBytea = 17;
+        private const int OidInt8 = 20;
+        private const int OidInt4 = 23;
+        private const int OidText = 25;
+        private const int OidTimestampTz = 1184;
+        private const int OidUuid = 2950;
+        private static readonly DateTime PgEpoch = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        private readonly string socketDir;
+        private readonly string socketPath;
+        private readonly Socket listener;
+        private readonly CancellationTokenSource cts = new();
+        private readonly Task acceptTask;
+        private readonly AllocationRequest sample;
+        private readonly byte[] fingerprint;
+
+        public MiniPgResponder(AllocationRequest sample, byte[] fingerprint)
+        {
+            this.sample = sample;
+            this.fingerprint = fingerprint;
+            this.socketDir = ResolveShortSocketDirectory();
+            this.Port = Random.Shared.Next(20000, 58000);
+            this.socketPath = Path.Combine(this.socketDir, $".s.PGSQL.{this.Port}");
+            if (File.Exists(this.socketPath))
+            {
+                File.Delete(this.socketPath);
+            }
+
+            this.listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            this.listener.Bind(new UnixDomainSocketEndPoint(this.socketPath));
+            this.listener.Listen(4);
+            this.acceptTask = Task.Run(() => this.AcceptLoopAsync(this.cts.Token));
+        }
+
+        public enum DeferredInspectMode
+        {
+            Conflict,
+            Pruned,
+            Duplicate,
+            Superseded,
+            Missing,
+            PendingEligible,
+        }
+
+        public int Port { get; }
+
+        public int ActiveOpenRows { get; set; }
+
+        public bool ForceInvalidPolicy { get; set; }
+
+        public int LastFusedPoolLimit { get; private set; }
+
+        public int LastFusedTenantLimit { get; private set; }
+
+        public int FusedGrantCallCount { get; private set; }
+
+        public long GenerationValue { get; set; } = 1L;
+
+        public DeferredInspectMode InspectMode { get; set; } = DeferredInspectMode.PendingEligible;
+
+        public int BatchGrantsToReturn { get; set; }
+
+        public int[] LastArrayElementCounts { get; private set; } = [];
+
+        public string? LastFirstTenantElement { get; private set; }
+
+        public string? LastFinalTenantElement { get; private set; }
+
+        public int LastHandoffMaxGrants { get; private set; }
+
+        public bool LastHandoffReplaceOnly { get; private set; }
+
+        public int LastShardIndex { get; private set; } = -1;
+
+        public int LastGrantWanted { get; private set; }
+
+        public int RemainingShardedGrants
+        {
+            get => Volatile.Read(ref this.remainingShardedGrants);
+            set => Volatile.Write(ref this.remainingShardedGrants, value);
+        }
+
+        public int EnsurePoolShardsCallCount => Volatile.Read(ref this.ensurePoolShardsCalls);
+
+        public int LastRecordedInitialStripe { get; private set; } = int.MinValue;
+
+        public string LastClaimSql { get; private set; } = string.Empty;
+
+        public string LastSelectionSql { get; private set; } = string.Empty;
+
+        private int remainingShardedGrants;
+        private int ensurePoolShardsCalls;
+
+        public NpgsqlDataSource CreateDataSource()
+        {
+            var csb = new NpgsqlConnectionStringBuilder
+            {
+                Host = this.socketDir,
+                Port = this.Port,
+                Username = "test",
+                Database = "test",
+                Pooling = false,
+                ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
+                NoResetOnClose = true,
+            };
+            return NpgsqlDataSource.Create(csb.ConnectionString);
+        }
+
+        public void Dispose()
+        {
+            this.cts.Cancel();
+            this.listener.Dispose();
+            try
+            {
+                if (File.Exists(this.socketPath))
+                {
+                    File.Delete(this.socketPath);
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+
+        private static string ResolveShortSocketDirectory()
+        {
+            var candidates = new List<string?>
+            {
+                Environment.GetEnvironmentVariable("BENCH_SOCKET_DIR"),
+                Environment.GetEnvironmentVariable("TMPDIR"),
+                Path.GetTempPath(),
+            };
+            if (Environment.GetEnvironmentVariable("DOTNET_CLI_HOME") is { Length: > 0 } cliHome)
+            {
+                var info = new DirectoryInfo(cliHome);
+                candidates.Add(info.Parent?.FullName);
+                candidates.Add(info.Parent?.Parent?.FullName);
+            }
+
+            foreach (string? candidate in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(candidate))
+                {
+                    continue;
+                }
+
+                string trimmed = candidate.TrimEnd(Path.DirectorySeparatorChar);
+                if (trimmed.Length > 88)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    Directory.CreateDirectory(trimmed);
+                    string probe = Path.Combine(trimmed, $".probe-{Guid.NewGuid():N}");
+                    File.WriteAllBytes(probe, []);
+                    File.Delete(probe);
+                    return trimmed;
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+
+            throw new InvalidOperationException("No writable short Unix-domain socket directory (<89 bytes) was found.");
+        }
+
+        private async Task AcceptLoopAsync(CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                Socket client;
+                try
+                {
+                    client = await this.listener.AcceptAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+
+                _ = Task.Run(() => this.ServeClientAsync(client, ct), CancellationToken.None);
+            }
+        }
+
+        private async Task ServeClientAsync(Socket socket, CancellationToken ct)
+        {
+            await using var stream = new NetworkStream(socket, ownsSocket: true);
+            byte[] hdr = new byte[8];
+            await stream.ReadExactlyAsync(hdr, ct).ConfigureAwait(false);
+            int startupLen = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(0, 4));
+            int code = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(4, 4));
+            if (code == 80877103)
+            {
+                await stream.WriteAsync(new byte[] { (byte)'N' }, ct).ConfigureAwait(false);
+                await stream.ReadExactlyAsync(hdr, ct).ConfigureAwait(false);
+                startupLen = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(0, 4));
+            }
+
+            if (startupLen > 8)
+            {
+                byte[] rest = new byte[startupLen - 8];
+                await stream.ReadExactlyAsync(rest, ct).ConfigureAwait(false);
+            }
+
+            var init = new List<byte>(256);
+            init.Add((byte)'R');
+            AddInt32(init, 8);
+            AddInt32(init, 0);
+            WriteParam(init, "server_version", "16.16");
+            WriteParam(init, "client_encoding", "UTF8");
+            WriteParam(init, "integer_datetimes", "on");
+            WriteParam(init, "TimeZone", "UTC");
+            init.Add((byte)'K');
+            AddInt32(init, 12);
+            AddInt32(init, 1);
+            AddInt32(init, 2);
+            WriteReady(init, (byte)'I');
+            await stream.WriteAsync(init.ToArray(), ct).ConfigureAwait(false);
+
+            var statements = new Dictionary<string, (string Sql, int[] ParamOids)>(StringComparer.Ordinal);
+            var portals = new Dictionary<string, (string Sql, byte[][] Params)>(StringComparer.Ordinal);
+            byte txState = (byte)'I';
+            var outBuf = new List<byte>(4096);
+            byte[] msgHdr = new byte[5];
+
+            while (!ct.IsCancellationRequested)
+            {
+                int read = await ReadHeaderAsync(stream, msgHdr, ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                byte msgType = msgHdr[0];
+                int len = BinaryPrimitives.ReadInt32BigEndian(msgHdr.AsSpan(1, 4)) - 4;
+                byte[] payload = len > 0 ? new byte[len] : [];
+                if (len > 0)
+                {
+                    await stream.ReadExactlyAsync(payload, ct).ConfigureAwait(false);
+                }
+
+                if (msgType == (byte)'X')
+                {
+                    break;
+                }
+
+                if (msgType == (byte)'Q')
+                {
+                    string q = ReadCString(payload, 0, out _);
+                    UpdateTx(q, ref txState);
+                    outBuf.Clear();
+                    WriteComplete(outBuf, "OK");
+                    WriteReady(outBuf, txState);
+                    await stream.WriteAsync(outBuf.ToArray(), ct).ConfigureAwait(false);
+                    outBuf.Clear();
+                    continue;
+                }
+
+                if (msgType == (byte)'P')
+                {
+                    string stmtName = ReadCString(payload, 0, out int idx);
+                    string sql = ReadCString(payload, idx, out int oidIdx);
+                    int paramCount = oidIdx + 2 <= payload.Length
+                        ? BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(oidIdx, 2))
+                        : 0;
+                    int[] paramOids = paramCount > 0 ? new int[paramCount] : [];
+                    for (int k = 0; k < paramCount; k++)
+                    {
+                        int rawOid = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(oidIdx + 2 + (k * 4), 4));
+                        paramOids[k] = rawOid == 0 ? OidText : rawOid;
+                    }
+
+                    statements[stmtName] = (sql, paramOids);
+                    WriteSimple(outBuf, (byte)'1');
+                }
+                else if (msgType == (byte)'B')
+                {
+                    string portalName = ReadCString(payload, 0, out int idx);
+                    string stmtName = ReadCString(payload, idx, out int fmtIdx);
+                    byte[][] boundParams = ParseBindParameters(payload, fmtIdx);
+                    string sql = statements.TryGetValue(stmtName, out var s) ? s.Sql : string.Empty;
+                    portals[portalName] = (sql, boundParams);
+                    WriteSimple(outBuf, (byte)'2');
+                }
+                else if (msgType == (byte)'D')
+                {
+                    byte target = payload[0];
+                    string name = ReadCString(payload, 1, out _);
+                    string sql;
+                    if (target == (byte)'S')
+                    {
+                        var stmt = statements.TryGetValue(name, out var s) ? s : (string.Empty, Array.Empty<int>());
+                        outBuf.Add((byte)'t');
+                        AddInt32(outBuf, 6 + (stmt.Item2.Length * 4));
+                        AddInt16(outBuf, (short)stmt.Item2.Length);
+                        foreach (int oid in stmt.Item2)
+                        {
+                            AddInt32(outBuf, oid);
+                        }
+
+                        sql = stmt.Item1;
+                    }
+                    else
+                    {
+                        sql = portals.TryGetValue(name, out var p) ? p.Sql : string.Empty;
+                    }
+
+                    var spec = this.Resolve(sql, [], ref txState, execute: false);
+                    if (spec.Oids.Length == 0)
+                    {
+                        WriteSimple(outBuf, (byte)'n');
+                    }
+                    else
+                    {
+                        WriteRowDesc(outBuf, spec.Oids);
+                    }
+                }
+                else if (msgType == (byte)'E')
+                {
+                    string portalName = ReadCString(payload, 0, out _);
+                    var portal = portals.TryGetValue(portalName, out var p) ? p : (string.Empty, Array.Empty<byte[]>());
+                    var spec = this.Resolve(portal.Item1, portal.Item2, ref txState, execute: true);
+                    foreach (var r in spec.Rows)
+                    {
+                        WriteRow(outBuf, r);
+                    }
+
+                    WriteComplete(outBuf, spec.Tag);
+                }
+                else if (msgType == (byte)'C')
+                {
+                    WriteSimple(outBuf, (byte)'3');
+                }
+                else if (msgType == (byte)'S')
+                {
+                    WriteReady(outBuf, txState);
+                    await stream.WriteAsync(outBuf.ToArray(), ct).ConfigureAwait(false);
+                    outBuf.Clear();
+                }
+            }
+        }
+
+        private RowSpec Resolve(string sql, byte[][] boundParams, ref byte txState, bool execute)
+        {
+            if (execute)
+            {
+                UpdateTx(sql, ref txState);
+            }
+
+            if (sql.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase)
+                || sql.StartsWith("COMMIT", StringComparison.OrdinalIgnoreCase)
+                || sql.StartsWith("ROLLBACK", StringComparison.OrdinalIgnoreCase)
+                || sql.StartsWith("SAVEPOINT", StringComparison.OrdinalIgnoreCase)
+                || sql.StartsWith("RELEASE", StringComparison.OrdinalIgnoreCase))
+            {
+                return new RowSpec([], [], "OK");
+            }
+
+            if (sql.Contains("ensure_pool_shards", StringComparison.Ordinal))
+            {
+                int[] oids = [OidInt4];
+                if (!execute)
+                {
+                    return new RowSpec(oids, [], "SELECT 0");
+                }
+
+                Interlocked.Increment(ref this.ensurePoolShardsCalls);
+                int desired = boundParams.Length > 1 && boundParams[1].Length == 4
+                    ? BinaryPrimitives.ReadInt32BigEndian(boundParams[1])
+                    : 1;
+                int actual = Volatile.Read(ref this.remainingShardedGrants) > 0 ? Math.Clamp(desired, 1, 4) : 0;
+                return new RowSpec(oids, [[EncodeInt4(actual)]], "SELECT 1");
+            }
+
+            if (sql.Contains("grant_relaxed_shard_batch", StringComparison.Ordinal))
+            {
+                int[] oids = [OidText, OidUuid, OidUuid, OidTimestampTz, OidUuid, OidText, OidTimestampTz, OidInt8, OidInt4];
+                if (!execute)
+                {
+                    return new RowSpec(oids, [], "SELECT 0");
+                }
+
+                int shard = boundParams.Length > 1 && boundParams[1].Length == 4
+                    ? BinaryPrimitives.ReadInt32BigEndian(boundParams[1])
+                    : 0;
+                int wanted = boundParams.Length > 2 && boundParams[2].Length == 4
+                    ? BinaryPrimitives.ReadInt32BigEndian(boundParams[2])
+                    : 0;
+                this.LastShardIndex = shard;
+                this.LastGrantWanted = wanted;
+                int grants = this.TakeShardedGrants(wanted);
+                var ts = EncodeTimestamp(this.sample.Deadline.UtcDateTime);
+                byte[]?[][] rows = new byte[]?[grants][];
+                for (int i = 0; i < grants; i++)
+                {
+                    rows[i] =
+                    [
+                        EncodeText("t-shard"),
+                        EncodeUuid(Guid.NewGuid()),
+                        EncodeUuid(Guid.NewGuid()),
+                        ts,
+                        EncodeUuid(Guid.NewGuid()),
+                        EncodeText("{}"),
+                        ts,
+                        EncodeInt8(-42L + i),
+                        EncodeInt4(shard),
+                    ];
+                }
+
+                return new RowSpec(oids, rows, $"SELECT {grants}");
+            }
+
+            if (sql.Contains("complete_relaxed_shard_batch", StringComparison.Ordinal))
+            {
+                int[] oids = [OidText, OidUuid, OidInt8, OidTimestampTz];
+                if (!execute)
+                {
+                    return new RowSpec(oids, [], "SELECT 0");
+                }
+
+                int count = this.RecordCompletionArrays(boundParams);
+                var ts = EncodeTimestamp(this.sample.Deadline.UtcDateTime);
+                byte[]?[][] rows = new byte[]?[count][];
+                for (int i = 0; i < count; i++)
+                {
+                    rows[i] = [EncodeText($"t-{i}"), EncodeUuid(Guid.NewGuid()), EncodeInt8(1L), ts];
+                }
+
+                return new RowSpec(oids, rows, $"SELECT {count}");
+            }
+
+            if (sql.Contains("handoff_relaxed_shard_batch", StringComparison.Ordinal))
+            {
+                int[] oids = [OidBool, OidText, OidUuid, OidUuid, OidInt8, OidTimestampTz, OidUuid, OidText, OidTimestampTz, OidInt8, OidInt4];
+                if (!execute)
+                {
+                    return new RowSpec(oids, [], "SELECT 0");
+                }
+
+                int count = this.RecordCompletionArrays(boundParams);
+                int shard = boundParams.Length > 7 && boundParams[7].Length == 4
+                    ? BinaryPrimitives.ReadInt32BigEndian(boundParams[7])
+                    : 0;
+                int maxGrants = boundParams.Length > 8 && boundParams[8].Length == 4
+                    ? BinaryPrimitives.ReadInt32BigEndian(boundParams[8])
+                    : -1;
+                this.LastShardIndex = shard;
+                this.LastHandoffMaxGrants = maxGrants;
+                int grants = this.TakeShardedGrants(maxGrants);
+                int total = count + grants;
+                var ts = EncodeTimestamp(this.sample.Deadline.UtcDateTime);
+                byte[]?[][] rows = new byte[]?[total][];
+                for (int i = 0; i < count; i++)
+                {
+                    rows[i] = [EncodeBool(true), EncodeText($"t-{i}"), null, EncodeUuid(Guid.NewGuid()), EncodeInt8(1L), ts, null, null, null, null, null];
+                }
+
+                for (int i = 0; i < grants; i++)
+                {
+                    rows[count + i] =
+                    [
+                        EncodeBool(false),
+                        EncodeText("t-shard"),
+                        EncodeUuid(Guid.NewGuid()),
+                        EncodeUuid(Guid.NewGuid()),
+                        null,
+                        ts,
+                        EncodeUuid(Guid.NewGuid()),
+                        EncodeText("{}"),
+                        ts,
+                        EncodeInt8(-42L + i),
+                        EncodeInt4(shard),
+                    ];
+                }
+
+                return new RowSpec(oids, rows, $"SELECT {total}");
+            }
+
+            if (sql.Contains("complete_workflow_batch", StringComparison.Ordinal))
+            {
+                int[] oids = [OidText, OidUuid, OidInt8, OidTimestampTz];
+                if (!execute)
+                {
+                    return new RowSpec(oids, [], "SELECT 0");
+                }
+
+                int count = this.RecordCompletionArrays(boundParams);
+                var ts = EncodeTimestamp(this.sample.Deadline.UtcDateTime);
+                byte[]?[][] rows = new byte[]?[count][];
+                for (int i = 0; i < count; i++)
+                {
+                    rows[i] = [EncodeText($"t-{i}"), EncodeUuid(Guid.NewGuid()), EncodeInt8(1L), ts];
+                }
+
+                return new RowSpec(oids, rows, $"SELECT {count}");
+            }
+
+            if (sql.Contains("handoff_workflow_batch", StringComparison.Ordinal))
+            {
+                int[] oids = [OidBool, OidText, OidUuid, OidUuid, OidInt8, OidTimestampTz, OidUuid, OidText, OidTimestampTz];
+                if (!execute)
+                {
+                    return new RowSpec(oids, [], "SELECT 0");
+                }
+
+                int count = this.RecordCompletionArrays(boundParams);
+                this.LastHandoffMaxGrants = boundParams.Length > 7 && boundParams[7].Length == 4
+                    ? BinaryPrimitives.ReadInt32BigEndian(boundParams[7])
+                    : -1;
+                this.LastHandoffReplaceOnly = boundParams.Length > 8 && boundParams[8].Length == 1 && boundParams[8][0] != 0;
+                int grants = this.BatchGrantsToReturn;
+                int total = count + grants;
+                var ts = EncodeTimestamp(this.sample.Deadline.UtcDateTime);
+                byte[]?[][] rows = new byte[]?[total][];
+                for (int i = 0; i < count; i++)
+                {
+                    rows[i] = [EncodeBool(true), EncodeText($"t-{i}"), null, EncodeUuid(Guid.NewGuid()), EncodeInt8(1L), ts, null, null, null];
+                }
+
+                for (int i = 0; i < grants; i++)
+                {
+                    rows[count + i] =
+                    [
+                        EncodeBool(false),
+                        EncodeText("t-grant"),
+                        EncodeUuid(Guid.NewGuid()),
+                        EncodeUuid(Guid.NewGuid()),
+                        null,
+                        ts,
+                        EncodeUuid(Guid.NewGuid()),
+                        EncodeText("{}"),
+                        ts,
+                    ];
+                }
+
+                return new RowSpec(oids, rows, $"SELECT {total}");
+            }
+
+            if (sql.Contains("grant_workflow_batch", StringComparison.Ordinal))
+            {
+                return new RowSpec([OidText, OidUuid, OidUuid, OidTimestampTz, OidUuid, OidText, OidTimestampTz], [], "SELECT 0");
+            }
+
+            if (sql.Contains("SELECT generation FROM strategos_allocation.generation", StringComparison.Ordinal))
+            {
+                return new RowSpec([OidInt8], [[EncodeInt8(this.GenerationValue)]], "SELECT 1");
+            }
+
+            if (sql.Contains("SELECT (SELECT count(*) FROM (", StringComparison.Ordinal)
+                && sql.Contains("LIMIT $9) AS open_rows) >= $9", StringComparison.Ordinal))
+            {
+                int ceiling = boundParams.Length > 8 && boundParams[8].Length == 4
+                    ? BinaryPrimitives.ReadInt32BigEndian(boundParams[8])
+                    : 0;
+                return new RowSpec([OidBool], [[EncodeBool(this.ActiveOpenRows >= ceiling)]], "SELECT 1");
+            }
+
+            if (sql.Contains("SELECT last_workflow_tenant, last_workflow_position", StringComparison.Ordinal))
+            {
+                return new RowSpec([OidText, OidInt8], [[null, EncodeInt8(10L)]], "SELECT 1");
+            }
+
+            if (sql.Contains("SELECT tenant, lane_key, scope, generation, invocation_id FROM fast", StringComparison.Ordinal))
+            {
+                if (execute)
+                {
+                    this.LastSelectionSql = sql;
+                }
+
+                return new RowSpec(
+                    [OidText, OidText, OidText, OidInt8, OidUuid],
+                    [[
+                        EncodeText(this.sample.Tenant),
+                        EncodeText(string.Empty),
+                        EncodeText(this.sample.Scope),
+                        EncodeInt8(this.sample.Generation),
+                        EncodeUuid(this.sample.InvocationId),
+                    ]],
+                    "SELECT 1");
+            }
+
+            if (sql.Contains("SELECT i.deadline, i.fairness_key, i.pool, i.operation_key", StringComparison.Ordinal))
+            {
+                return new RowSpec(
+                    [OidTimestampTz, OidText, OidText, OidText, OidBytea, OidTimestampTz, OidBool],
+                    [[
+                        EncodeTimestamp(this.sample.Deadline.UtcDateTime),
+                        null,
+                        EncodeText(this.sample.Pool),
+                        EncodeText(this.sample.OperationKey),
+                        this.fingerprint,
+                        null,
+                        EncodeBool(true),
+                    ]],
+                    "SELECT 1");
+            }
+
+            if (sql.Contains("SELECT i.deadline, i.fairness_key", StringComparison.Ordinal))
+            {
+                return new RowSpec(
+                    [OidTimestampTz, OidText],
+                    [[EncodeTimestamp(this.sample.Deadline.UtcDateTime), null]],
+                    "SELECT 1");
+            }
+
+            if (sql.Contains("SELECT checks.too_long, checks.expired, checks.invalid_policy, checks.available, allocated.admitted_at", StringComparison.Ordinal))
+            {
+                int poolCap = boundParams.Length > 2 ? BinaryPrimitives.ReadInt32BigEndian(boundParams[2]) : 0;
+                int tenantCap = boundParams.Length > 3 ? BinaryPrimitives.ReadInt32BigEndian(boundParams[3]) : 0;
+                if (execute)
+                {
+                    this.LastFusedPoolLimit = poolCap;
+                    this.LastFusedTenantLimit = tenantCap;
+                    this.FusedGrantCallCount++;
+                }
+
+                bool available = this.ActiveOpenRows < poolCap && this.ActiveOpenRows < tenantCap;
+                bool invalidPolicy = this.ForceInvalidPolicy;
+                bool granted = available && !invalidPolicy;
+                return new RowSpec(
+                    [OidBool, OidBool, OidBool, OidBool, OidTimestampTz],
+                    [[
+                        EncodeBool(false),
+                        EncodeBool(false),
+                        EncodeBool(invalidPolicy),
+                        EncodeBool(available),
+                        granted ? EncodeTimestamp(this.sample.Deadline.UtcDateTime.AddMinutes(-1)) : null,
+                    ]],
+                    "SELECT 1");
+            }
+
+            if (sql.Contains("SELECT e.invocation_id IS NOT NULL, e.matches, e.pruned", StringComparison.Ordinal))
+            {
+                int[] oids = [OidBool, OidBool, OidBool, OidUuid, OidUuid, OidTimestampTz, OidBool, OidBool, OidBool, OidBool];
+                byte[]?[] row = this.InspectMode switch
+                {
+                    DeferredInspectMode.Conflict =>
+                    [
+                        EncodeBool(true), EncodeBool(false), EncodeBool(false), EncodeUuid(this.sample.InvocationId), null, null,
+                        EncodeBool(true), EncodeBool(false), EncodeBool(false), EncodeBool(false),
+                    ],
+                    DeferredInspectMode.Pruned =>
+                    [
+                        EncodeBool(true), EncodeBool(true), EncodeBool(true), EncodeUuid(this.sample.InvocationId), null, null,
+                        EncodeBool(true), EncodeBool(false), EncodeBool(false), EncodeBool(false),
+                    ],
+                    DeferredInspectMode.Duplicate =>
+                    [
+                        EncodeBool(true), EncodeBool(true), EncodeBool(false), EncodeUuid(this.sample.InvocationId),
+                        EncodeUuid(Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")),
+                        EncodeTimestamp(this.sample.Deadline.UtcDateTime.AddMinutes(-2)),
+                        EncodeBool(true), EncodeBool(false), EncodeBool(false), EncodeBool(false),
+                    ],
+                    DeferredInspectMode.Superseded =>
+                    [
+                        EncodeBool(true), EncodeBool(true), EncodeBool(false), EncodeUuid(this.sample.InvocationId), null, null,
+                        EncodeBool(true), EncodeBool(false), EncodeBool(false), EncodeBool(false),
+                    ],
+                    DeferredInspectMode.Missing =>
+                    [
+                        EncodeBool(false), null, null, null, null, null,
+                        EncodeBool(true), EncodeBool(false), EncodeBool(false), EncodeBool(false),
+                    ],
+                    _ =>
+                    [
+                        EncodeBool(true), EncodeBool(true), EncodeBool(false), EncodeUuid(this.sample.InvocationId), null, null,
+                        EncodeBool(true), EncodeBool(false), EncodeBool(false), EncodeBool(false),
+                    ],
+                };
+                return new RowSpec(oids, [row], "SELECT 1");
+            }
+
+            if (sql.Contains("FROM strategos_allocation.intent", StringComparison.Ordinal)
+                && sql.Contains("request_fingerprint = $7", StringComparison.Ordinal))
+            {
+                return new RowSpec([OidUuid, OidUuid, OidTimestampTz, OidBool, OidBool], [], "SELECT 0");
+            }
+
+            if (sql.Contains("INSERT INTO strategos_allocation.intent", StringComparison.Ordinal))
+            {
+                return new RowSpec([], [], "INSERT 0 1");
+            }
+
+            if (sql.Contains("SELECT workflow_capacity = $2 AND workflow_tenant_capacity = $3", StringComparison.Ordinal))
+            {
+                return new RowSpec([OidBool], [[EncodeBool(true)]], "SELECT 1");
+            }
+
+            if (sql.Contains("INSERT INTO strategos_allocation.workflow_pending", StringComparison.Ordinal))
+            {
+                if (execute && boundParams.Length > 11 && boundParams[11].Length == 4)
+                {
+                    this.LastRecordedInitialStripe = BinaryPrimitives.ReadInt32BigEndian(boundParams[11]);
+                }
+
+                return new RowSpec([], [], "INSERT 0 1");
+            }
+
+            if (sql.Contains("SELECT g.generation, i.invocation_id", StringComparison.Ordinal))
+            {
+                return new RowSpec([OidInt8, OidUuid], [[EncodeInt8(1L), EncodeUuid(this.sample.InvocationId)]], "SELECT 1");
+            }
+
+            if (sql.Contains("SELECT c.lease_expires_at, c.payload", StringComparison.Ordinal))
+            {
+                if (execute)
+                {
+                    this.LastClaimSql = sql;
+                }
+
+                return new RowSpec([OidTimestampTz, OidText, OidInt8], [], "SELECT 0");
+            }
+
+            return new RowSpec([], [], "SELECT 0");
+        }
+
+        private int RecordCompletionArrays(byte[][] boundParams)
+        {
+            var counts = new int[6];
+            for (int i = 0; i < 6 && i < boundParams.Length; i++)
+            {
+                counts[i] = ReadBinaryArrayCount(boundParams[i]);
+            }
+
+            this.LastArrayElementCounts = counts;
+            string[] decodedTenants = DecodeTextArray(boundParams[0]);
+            this.LastFirstTenantElement = decodedTenants.Length > 0 ? decodedTenants[0] : null;
+            this.LastFinalTenantElement = decodedTenants.Length > 0 ? decodedTenants[^1] : null;
+            return counts[0];
+        }
+
+        private int TakeShardedGrants(int wanted)
+        {
+            if (wanted <= 0)
+            {
+                return 0;
+            }
+
+            while (true)
+            {
+                int rem = Volatile.Read(ref this.remainingShardedGrants);
+                if (rem <= 0)
+                {
+                    int fixedBatch = this.BatchGrantsToReturn;
+                    this.BatchGrantsToReturn = 0;
+                    return Math.Min(fixedBatch, wanted);
+                }
+
+                int take = Math.Min(rem, wanted);
+                if (Interlocked.CompareExchange(ref this.remainingShardedGrants, rem - take, rem) == rem)
+                {
+                    return take;
+                }
+            }
+        }
+
+        private static int ReadBinaryArrayCount(byte[] raw)
+        {
+            if (raw.Length < 16)
+            {
+                return 0;
+            }
+
+            int ndim = BinaryPrimitives.ReadInt32BigEndian(raw.AsSpan(0, 4));
+            return ndim <= 0 ? 0 : BinaryPrimitives.ReadInt32BigEndian(raw.AsSpan(12, 4));
+        }
+
+        private static string[] DecodeTextArray(byte[] raw)
+        {
+            int count = ReadBinaryArrayCount(raw);
+            if (count == 0)
+            {
+                return [];
+            }
+
+            var items = new string[count];
+            int cursor = 20;
+            for (int i = 0; i < count; i++)
+            {
+                int elemLen = BinaryPrimitives.ReadInt32BigEndian(raw.AsSpan(cursor, 4));
+                cursor += 4;
+                items[i] = elemLen <= 0 ? string.Empty : Encoding.UTF8.GetString(raw, cursor, elemLen);
+                if (elemLen > 0)
+                {
+                    cursor += elemLen;
+                }
+            }
+
+            return items;
+        }
+
+        private static byte[][] ParseBindParameters(byte[] payload, int fmtIdx)
+        {
+            int formatCount = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(fmtIdx, 2));
+            int idx = fmtIdx + 2 + (formatCount * 2);
+            int paramCount = BinaryPrimitives.ReadInt16BigEndian(payload.AsSpan(idx, 2));
+            idx += 2;
+            var values = new byte[paramCount][];
+            for (int i = 0; i < paramCount; i++)
+            {
+                int plen = BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(idx, 4));
+                idx += 4;
+                if (plen <= 0)
+                {
+                    values[i] = [];
+                }
+                else
+                {
+                    values[i] = payload.AsSpan(idx, plen).ToArray();
+                    idx += plen;
+                }
+            }
+
+            return values;
+        }
+
+        private static void UpdateTx(string sql, ref byte txState)
+        {
+            if (sql.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase))
+            {
+                txState = (byte)'T';
+            }
+            else if (sql.StartsWith("COMMIT", StringComparison.OrdinalIgnoreCase)
+                || sql.StartsWith("ROLLBACK", StringComparison.OrdinalIgnoreCase))
+            {
+                txState = (byte)'I';
+            }
+        }
+
+        private static async Task<int> ReadHeaderAsync(NetworkStream stream, byte[] buf, CancellationToken ct)
+        {
+            int read = 0;
+            while (read < 5)
+            {
+                int n = await stream.ReadAsync(buf.AsMemory(read, 5 - read), ct).ConfigureAwait(false);
+                if (n == 0)
+                {
+                    return 0;
+                }
+
+                read += n;
+            }
+
+            return read;
+        }
+
+        private static string ReadCString(byte[] buf, int offset, out int next)
+        {
+            int end = Array.IndexOf(buf, (byte)0, offset);
+            if (end < 0)
+            {
+                end = buf.Length;
+            }
+
+            next = Math.Min(buf.Length, end + 1);
+            return Encoding.UTF8.GetString(buf, offset, end - offset);
+        }
+
+        private static void WriteSimple(List<byte> buf, byte t)
+        {
+            buf.Add(t);
+            AddInt32(buf, 4);
+        }
+
+        private static void WriteParam(List<byte> buf, string k, string v)
+        {
+            byte[] kb = Encoding.UTF8.GetBytes(k);
+            byte[] vb = Encoding.UTF8.GetBytes(v);
+            buf.Add((byte)'S');
+            AddInt32(buf, 4 + kb.Length + 1 + vb.Length + 1);
+            buf.AddRange(kb);
+            buf.Add(0);
+            buf.AddRange(vb);
+            buf.Add(0);
+        }
+
+        private static void WriteReady(List<byte> buf, byte state)
+        {
+            buf.Add((byte)'Z');
+            AddInt32(buf, 5);
+            buf.Add(state);
+        }
+
+        private static void WriteComplete(List<byte> buf, string tag)
+        {
+            byte[] tb = Encoding.UTF8.GetBytes(tag);
+            buf.Add((byte)'C');
+            AddInt32(buf, 4 + tb.Length + 1);
+            buf.AddRange(tb);
+            buf.Add(0);
+        }
+
+        private static void WriteRowDesc(List<byte> buf, int[] oids)
+        {
+            buf.Add((byte)'T');
+            AddInt32(buf, 6 + (oids.Length * 21));
+            AddInt16(buf, (short)oids.Length);
+            for (int i = 0; i < oids.Length; i++)
+            {
+                buf.Add((byte)'c');
+                buf.Add((byte)('0' + (i % 10)));
+                buf.Add(0);
+                AddInt32(buf, 0);
+                AddInt16(buf, 0);
+                AddInt32(buf, oids[i]);
+                AddInt16(buf, oids[i] switch
+                {
+                    OidBool => 1,
+                    OidInt4 => 4,
+                    OidInt8 or OidTimestampTz => 8,
+                    OidUuid => 16,
+                    _ => -1,
+                });
+                AddInt32(buf, -1);
+                AddInt16(buf, 1);
+            }
+        }
+
+        private static void WriteRow(List<byte> buf, byte[]?[] cols)
+        {
+            int body = 2;
+            foreach (byte[]? c in cols)
+            {
+                body += 4 + (c?.Length ?? 0);
+            }
+
+            buf.Add((byte)'D');
+            AddInt32(buf, 4 + body);
+            AddInt16(buf, (short)cols.Length);
+            foreach (byte[]? c in cols)
+            {
+                if (c is null)
+                {
+                    AddInt32(buf, -1);
+                }
+                else
+                {
+                    AddInt32(buf, c.Length);
+                    buf.AddRange(c);
+                }
+            }
+        }
+
+        private static byte[] EncodeBool(bool v) => [v ? (byte)1 : (byte)0];
+
+        private static byte[] EncodeInt4(int v)
+        {
+            byte[] b = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(b, v);
+            return b;
+        }
+
+        private static byte[] EncodeInt8(long v)
+        {
+            byte[] b = new byte[8];
+            BinaryPrimitives.WriteInt64BigEndian(b, v);
+            return b;
+        }
+
+        private static byte[] EncodeTimestamp(DateTime utc) => EncodeInt8((utc.Ticks - PgEpoch.Ticks) / 10);
+
+        private static byte[] EncodeUuid(Guid g)
+        {
+            byte[] b = new byte[16];
+            g.TryWriteBytes(b, bigEndian: true, out _);
+            return b;
+        }
+
+        private static byte[] EncodeText(string s) => Encoding.UTF8.GetBytes(s);
+
+        private static void AddInt16(List<byte> buf, short v)
+        {
+            Span<byte> s = stackalloc byte[2];
+            BinaryPrimitives.WriteInt16BigEndian(s, v);
+            buf.Add(s[0]);
+            buf.Add(s[1]);
+        }
+
+        private static void AddInt32(List<byte> buf, int v)
+        {
+            Span<byte> s = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(s, v);
+            buf.Add(s[0]);
+            buf.Add(s[1]);
+            buf.Add(s[2]);
+            buf.Add(s[3]);
+        }
+
+        private sealed record RowSpec(int[] Oids, byte[]?[][] Rows, string Tag);
+    }
+}
