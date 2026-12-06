@@ -70,6 +70,14 @@ async function loadSchema(name) {
   return JSON.parse(await readFile(path.join(schemaDir, `${name}.json`), "utf8"));
 }
 
+// Transitive closure of everything reachable from the root.
+//
+// Build definitions (drop per-doc $schema/$id; rewrite refs to local pointers).
+//
+// Inline the root schema's body at the top level (rather than a bare `$ref`
+// root) so validators resolve `#/definitions/*` against this document without
+// a separate registration step. The root's own definition is also retained
+// under definitions for completeness.
 async function main() {
   const available = new Set(
     (await readdir(schemaDir))
@@ -81,7 +89,6 @@ async function main() {
     process.exit(1);
   }
 
-  // Transitive closure of everything reachable from the root.
   const reachable = new Set([ROOT]);
   const queue = [ROOT];
   while (queue.length > 0) {
@@ -97,7 +104,6 @@ async function main() {
     }
   }
 
-  // Build definitions (drop per-doc $schema/$id; rewrite refs to local pointers).
   const defs = {};
   for (const name of [...reachable].sort()) {
     const doc = rewriteRefs(await loadSchema(name));
@@ -106,10 +112,6 @@ async function main() {
     defs[name] = doc;
   }
 
-  // Inline the root schema's body at the top level (rather than a bare `$ref`
-  // root) so validators resolve `#/definitions/*` against this document without
-  // a separate registration step. The root's own definition is also retained
-  // under definitions for completeness.
   const rootBody = defs[ROOT];
 
   const bundle = {

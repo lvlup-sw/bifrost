@@ -36,6 +36,12 @@ if (!outDir) {
   process.exit(2);
 }
 
+// (1) dereference — resolve cross-file $refs against the schema dir so the
+// converter sees a self-contained document (no manual flattening).
+//
+// (2) convert to Zod — straight through, no post-processing.
+//
+// (3) barrel index.
 async function main() {
   await mkdir(outDir, { recursive: true });
 
@@ -51,8 +57,6 @@ async function main() {
     const name = path.basename(file, ".json");
     const raw = JSON.parse(await readFile(path.join(schemaDir, file), "utf8"));
 
-    // (1) dereference — resolve cross-file $refs against the schema dir so the
-    // converter sees a self-contained document (no manual flattening).
     let dereferenced;
     try {
       dereferenced = await $RefParser.dereference(path.join(schemaDir, file), raw, {});
@@ -61,7 +65,6 @@ async function main() {
       process.exit(1);
     }
 
-    // (2) convert to Zod — straight through, no post-processing.
     let zod;
     try {
       zod = jsonSchemaToZod(dereferenced, { module: "esm", name: `${name}Schema` });
@@ -74,7 +77,6 @@ async function main() {
     moduleNames.push(name);
   }
 
-  // (3) barrel index.
   const barrel =
     moduleNames
       .sort()

@@ -721,6 +721,9 @@ function isStringScalar(type) {
   return false;
 }
 
+// A reference is a string moniker, never a typed handle (INV-8). Rejecting the
+// type here is what keeps the emitter total: it lowers one shape, and cannot
+// meet a reference it has no lowering for.
 function referencesDecorator(context, property, collection, idField) {
   let valid = true;
 
@@ -748,9 +751,6 @@ function referencesDecorator(context, property, collection, idField) {
     valid = false;
   }
 
-  // A reference is a string moniker, never a typed handle (INV-8). Rejecting the
-  // type here is what keeps the emitter total: it lowers one shape, and cannot
-  // meet a reference it has no lowering for.
   if (!isStringScalar(property.type)) {
     reportDiagnostic(context.program, {
       code: "contract-references-target-type",

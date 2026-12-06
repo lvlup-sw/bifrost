@@ -52,6 +52,10 @@ function report(message) {
   console.error(`  FAIL ${message}`);
 }
 
+// tsc emits .js; NodeNext output is ESM, so the build dir declares it as such.
+// It sits inside node_modules so `import { z } from "zod"` resolves from the
+// project's own toolchain rather than a copy.
+
 /** Compiles Generated/zod into runnable ESM under the project's node_modules cache. */
 async function build() {
   await rm(buildDir, { recursive: true, force: true });
@@ -73,9 +77,6 @@ async function build() {
     throw new Error("the emitted Zod projection does not type-check");
   }
 
-  // tsc emits .js; NodeNext output is ESM, so the build dir declares it as such.
-  // It sits inside node_modules so `import { z } from "zod"` resolves from the
-  // project's own toolchain rather than a copy.
   await writeFile(
     path.join(buildDir, "package.json"), `${JSON.stringify({ type: "module" }, null, 2)}\n`, "utf8");
 }
@@ -167,6 +168,15 @@ async function gateIdArm(schema) {
   }
 }
 
+// (1) ACCEPTS — every corpus fixture.
+//
+// (2) AGREES WITH AGWF032 — the same two hand-authored documents the generator
+//     test runs, with the same verdicts. The builder corpus cannot serve here:
+//     gates are consumer-plane data the DSL never emits (DR-3), so a gate step
+//     with a gateId exists only on the import path.
+//
+// (3) REJECTS — a transition endpoint naming no step (the kernel's edges[]
+//     integrity case, on the construct the kernel maps a sequence onto).
 async function main() {
   console.log("zod-conformance: building the emitted projection ...");
   await build();
@@ -179,7 +189,6 @@ async function main() {
     report(`corpus has ${fixtures.length} fixtures; the #53 floor is 100`);
   }
 
-  // (1) ACCEPTS — every corpus fixture.
   let accepted = 0;
   for (const fixture of fixtures) {
     const result = WorkflowDefinitionV1Schema.safeParse(fixture.document);
@@ -195,14 +204,8 @@ async function main() {
   }
   console.log(`zod-conformance: accepted ${accepted}/${fixtures.length} corpus fixture(s)`);
 
-  // (2) AGREES WITH AGWF032 — the same two hand-authored documents the generator
-  //     test runs, with the same verdicts. The builder corpus cannot serve here:
-  //     gates are consumer-plane data the DSL never emits (DR-3), so a gate step
-  //     with a gateId exists only on the import path.
   await gateIdArm(WorkflowDefinitionV1Schema);
 
-  // (3) REJECTS — a transition endpoint naming no step (the kernel's edges[]
-  //     integrity case, on the construct the kernel maps a sequence onto).
   const transitionFixture = fixtures.find(
     (fixture) => Array.isArray(fixture.document.transitions) && fixture.document.transitions.length > 0);
   if (transitionFixture === undefined) {

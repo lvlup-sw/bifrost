@@ -210,6 +210,9 @@ function closureFor(graph) {
   return cachedClosure;
 }
 
+// A declaration that never reaches a root is unreachable at the point it is
+// read. Nested carriers are rejected in resolveReferenceRoot; this catches the
+// remaining shape — an annotation on a document no root schema refers to.
 function collectReferenceRules(documents, graph) {
   const rules = [];
 
@@ -240,9 +243,6 @@ function collectReferenceRules(documents, graph) {
     }
   }
 
-  // A declaration that never reaches a root is unreachable at the point it is
-  // read. Nested carriers are rejected in resolveReferenceRoot; this catches the
-  // remaining shape — an annotation on a document no root schema refers to.
   return rules;
 }
 
@@ -385,6 +385,9 @@ function discriminatorOf(arms, context) {
   return null;
 }
 
+// Object and literal parsing still run when an enclosing encode precheck skips refinements.
+// The loose object preserves the payload. The discriminated union supplies the full type.
+
 /**
  * The encode-direction guard for a discriminated union inside a reference cycle.
  *
@@ -400,8 +403,6 @@ function discriminatorGuard(node, keyword, discriminator, context) {
   const member = JSON.stringify(discriminator.key);
   const values = discriminator.values.join(", ");
   const error = JSON.stringify(`${discriminator.key} must be one of ${values}`);
-  // Object and literal parsing still run when an enclosing encode precheck skips refinements.
-  // The loose object preserves the payload. The discriminated union supplies the full type.
   return `.pipe(z.looseObject({ [${member}]: z.literal([${values}], { error: ${error} }) }) ` +
     `as unknown as z.ZodType<${type}, ${type}>)`;
 }
@@ -445,6 +446,15 @@ function assertLinearUnion(arms, context) {
     }
   }
 }
+// The empty schema `{}` admits any value. It appears as the value shape of an
+// untyped record (`Record<unknown>`), and lowering it to anything narrower
+// would make the Zod arm reject documents the contract accepts.
+//
+// A `$ref` can carry sibling constraints that refine what it points at —
+// `ForkOccurrence.evidence` is a reference to a record PLUS `minProperties: 1`.
+// Returning the reference alone would drop that, which is exactly the silent
+// weakening this emitter exists to prevent, so the siblings are applied here
+// and then declared consumed.
 function compile(node, context) {
   if (node === null || typeof node !== "object" || Array.isArray(node)) {
     fail(`${context.where}: expected a schema object, got ${JSON.stringify(node)}`);
@@ -456,19 +466,11 @@ function compile(node, context) {
     }
   }
 
-  // The empty schema `{}` admits any value. It appears as the value shape of an
-  // untyped record (`Record<unknown>`), and lowering it to anything narrower
-  // would make the Zod arm reject documents the contract accepts.
   if (!Object.keys(node).some((key) => LOWERED.has(key))) {
     return "z.unknown()";
   }
 
   if ("$ref" in node) {
-    // A `$ref` can carry sibling constraints that refine what it points at —
-    // `ForkOccurrence.evidence` is a reference to a record PLUS `minProperties: 1`.
-    // Returning the reference alone would drop that, which is exactly the silent
-    // weakening this emitter exists to prevent, so the siblings are applied here
-    // and then declared consumed.
     let expression = reference(refName(node.$ref), context);
     const consumed = ["$ref"];
     if ("minProperties" in node) {
@@ -538,6 +540,12 @@ function compile(node, context) {
   }
 }
 
+// The empty schema admits any value. `unknown` is its honest type — not `any`,
+// which would let a consumer read members the contract never promised.
+//
+// A sibling `minProperties` refines the VALUE, never the type, so the
+// reference alone is the whole type here.
+
 /**
  * Lowers one schema node into a TypeScript TYPE (#223).
  *
@@ -555,8 +563,6 @@ function compile(node, context) {
  * permissive.
  */
 function typeExpression(node, context) {
-  // The empty schema admits any value. `unknown` is its honest type — not `any`,
-  // which would let a consumer read members the contract never promised.
   if (!Object.keys(node).some((key) => LOWERED.has(key))) {
     return "unknown";
   }
@@ -567,8 +573,6 @@ function typeExpression(node, context) {
       fail(`${context.where}: $ref to '${name}.json', which is not an emitted schema`);
     }
 
-    // A sibling `minProperties` refines the VALUE, never the type, so the
-    // reference alone is the whole type here.
     context.typeImports.add(name);
     return name;
   }
@@ -665,6 +669,10 @@ function reference(name, context) {
   return inCycle ? `z.lazy(() => ${name}Schema)` : `${name}Schema`;
 }
 
+// A JSON Schema object with no `additionalProperties: false` admits unknown
+// members. `looseObject` keeps them on the
+// parsed value rather than stripping them, so a consumer that reads a document
+// from a newer producer and writes it back does not silently drop its slots.
 function objectExpression(node, context) {
   const required = new Set(node.required ?? []);
   for (const name of required) {
@@ -679,10 +687,6 @@ function objectExpression(node, context) {
     return `${JSON.stringify(name)}: ${expression}${suffix}`;
   });
 
-  // A JSON Schema object with no `additionalProperties: false` admits unknown
-  // members. `looseObject` keeps them on the
-  // parsed value rather than stripping them, so a consumer that reads a document
-  // from a newer producer and writes it back does not silently drop its slots.
   const shape = members.length === 0 ? "{}" : `{\n    ${members.join(",\n    ")},\n  }`;
   if ("additionalProperties" in node && node.additionalProperties !== false) {
     fail(`${context.where}: only additionalProperties: false is supported beside named properties`);
@@ -788,6 +792,8 @@ function arrayExpression(node, context) {
   return expression;
 }
 
+// JSON Schema `pattern` is an unanchored search, which is what RegExp.test
+// does — so the pattern transfers verbatim, with no added anchors.
 function stringExpression(node, context) {
   let expression = "z.string()";
   if ("minLength" in node) {
@@ -797,8 +803,6 @@ function stringExpression(node, context) {
     expression = `${expression}.max(${node.maxLength})`;
   }
   if ("pattern" in node) {
-    // JSON Schema `pattern` is an unanchored search, which is what RegExp.test
-    // does — so the pattern transfers verbatim, with no added anchors.
     requireLinearSearch(node.pattern, context);
     expression = `${expression}.regex(new RegExp(${JSON.stringify(node.pattern)}))`;
   }
@@ -886,14 +890,22 @@ function typeDeclaration(name, document, context) {
   return `export type ${name} = ${typeExpression(document, where)};`;
 }
 
+// #223: a schema inside a reference cycle gets an AUTHORED type, because its
+// own cannot be inferred. Everything else keeps `z.infer`, which preserves the
+// concrete Zod class (and so `.shape`, `.extend()` and the rest of its surface)
+// that a `z.ZodType<T>` annotation would erase. The cycle is the only place
+// that trade is forced, so it is the only place it is made.
+//
+// A schema inside a reference cycle reads a sibling that reads it back, so its
+// own type cannot be inferred from its initializer. The authored declaration
+// breaks that loop, and the annotation binds the schema to it.
+//
+// An object or discriminated union keeps an object input and `propValues` in
+// its annotation, so a cyclic schema can still be an arm of a
+// `z.discriminatedUnion`; `z.ZodType` alone declares neither.
 function moduleSource(name, document, context, rules) {
   const expression = compile(document, { ...context, self: name, where: name });
 
-  // #223: a schema inside a reference cycle gets an AUTHORED type, because its
-  // own cannot be inferred. Everything else keeps `z.infer`, which preserves the
-  // concrete Zod class (and so `.shape`, `.extend()` and the rest of its surface)
-  // that a `z.ZodType<T>` annotation would erase. The cycle is the only place
-  // that trade is forced, so it is the only place it is made.
   const cyclic = context.cycles.get(name) !== undefined;
   const declaration = cyclic
     ? typeDeclaration(name, document, context)
@@ -924,13 +936,6 @@ function moduleSource(name, document, context, rules) {
         .join("\n")}))`
     : expression;
 
-  // A schema inside a reference cycle reads a sibling that reads it back, so its
-  // own type cannot be inferred from its initializer. The authored declaration
-  // breaks that loop, and the annotation binds the schema to it.
-  //
-  // An object or discriminated union keeps an object input and `propValues` in
-  // its annotation, so a cyclic schema can still be an arm of a
-  // `z.discriminatedUnion`; `z.ZodType` alone declares neither.
   if (cyclic) {
     const discriminable = expression.startsWith("z.discriminatedUnion(") ||
       (document.type === "object" && !("unevaluatedProperties" in document) && !("$ref" in document));
@@ -1069,15 +1074,16 @@ export function referenceRules(
 }
 `;
 
+// Loaded here and not at the top: the fail-closed tests run a copy of this
+// file with no node_modules and no sibling modules, and must reach the
+// schema keyword that stops the emit.
+
 /**
  * Emits each published data document (scripts/published-data.mjs) as a module
  * that exports one constant typed by its root model. The source must satisfy
  * the JSON Schema of that model, or the emit stops.
  */
 async function emitDataModules(documents) {
-  // Loaded here and not at the top: the fail-closed tests run a copy of this
-  // file with no node_modules and no sibling modules, and must reach the
-  // schema keyword that stops the emit.
   const { DATA_MODULES } = await import("./published-data.mjs");
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
@@ -1141,6 +1147,8 @@ async function emitDataModules(documents) {
   return modules;
 }
 
+// Stale-clean, for the same reason the schema emit does it: a removed or
+// renamed model must not linger as an orphan module the guard never notices.
 async function main() {
   const documents = await loadDocuments();
 
@@ -1167,8 +1175,6 @@ async function main() {
     rulesByRoot.get(root).push({ root, ...rest });
   }
 
-  // Stale-clean, for the same reason the schema emit does it: a removed or
-  // renamed model must not linger as an orphan module the guard never notices.
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
 

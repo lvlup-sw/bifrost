@@ -5,8 +5,8 @@
 // under test: the static type of a published constant is read-only, so an
 // importer cannot change the table that the other importers read, and the type
 // still names the contract values (a state is a DesignUnitLifecycleStateV1, not
-// any string). Nothing calls the function below; each `@ts-expect-error` fails
-// the check when the write it marks becomes legal.
+// any string). The unreachable block is checked without running its writes.
+// Each `@ts-expect-error` fails the check when the write it marks becomes legal.
 // =============================================================================
 
 import { DESIGN_UNIT_LIFECYCLE } from "../Generated/zod/DesignUnitLifecycle.js";
@@ -24,7 +24,7 @@ type To = (typeof DESIGN_UNIT_LIFECYCLE)["transitions"][number]["to"];
 export type StateNamesTheContractValues = Assert<MutuallyAssignable<State, DesignUnitLifecycleStateV1>>;
 export type ToNamesTheContractValues = Assert<MutuallyAssignable<To, DesignUnitLifecycleStateV1>>;
 
-export function writesThatMustNotTypeCheck(): void {
+if (false) {
   // @ts-expect-error The transitions of the table are read-only.
   DESIGN_UNIT_LIFECYCLE.transitions.push({ to: "settled", trigger: { eventType: "x" } });
   // @ts-expect-error A state entry of the table is read-only.
