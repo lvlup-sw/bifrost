@@ -187,15 +187,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             };
             if (restore is not null)
             {
-                this.RequireHistory().KeepCommand(attempt.WorkId, () =>
-                {
-                    var replacement = restore() with { HandlerRetry = request.HandlerRetry, AttemptTimeout = request.AttemptTimeout };
-                    return ancestry =>
-                    {
-                        var admitted = this.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry, payload);
-                        return (admitted.Outcome, admitted.Ticket?.WorkId);
-                    };
-                });
+                this.KeepRerunCommand(attempt.WorkId, job, request, fairnessKey, handler, restore, payload);
             }
 
             if (this.Observer is { } observer)
@@ -234,6 +226,21 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
             return new(outcome);
         }
+    }
+
+    private void KeepRerunCommand<TRequest, TResult>(Guid workId, VersionedKey job, LocalDispatchRequest<TRequest> request,
+        string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler,
+        Func<LocalDispatchRequest<TRequest>> restore, LocalObservedPayload payload)
+    {
+        this.RequireHistory().KeepCommand(workId, () =>
+        {
+            var replacement = restore() with { HandlerRetry = request.HandlerRetry, AttemptTimeout = request.AttemptTimeout };
+            return ancestry =>
+            {
+                var admitted = this.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry, payload);
+                return (admitted.Outcome, admitted.Ticket?.WorkId);
+            };
+        });
     }
 
     internal LocalWorkSnapshot? FindWork(string tenant, Guid id)

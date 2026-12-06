@@ -271,6 +271,6 @@ internal sealed partial class LocalPool
         }
 
         private static ConcurrentPriorityQueue<int, DispatchRank> Create(int stripes) =>
-            ConcurrentPriorityQueue<int, DispatchRank>.Create(new() { SubQueueCount = stripes });
+            new(subQueueCount: stripes, boundedCapacity: -1, comparer: null, deferStripes: true);
     }
 }

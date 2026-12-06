@@ -25,6 +25,39 @@ namespace Bifrost.Tests.Concurrency;
 /// </remarks>
 public class SparseRoutingTests
 {
+    /// <summary>A shallow lane allocates storage only for the stripes it selects.</summary>
+    [Test]
+    public async Task DeferredStripes_KeepLogicalTopologyWithoutAllocatingEveryHeap()
+    {
+        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 256, boundedCapacity: -1, comparer: null, deferStripes: true);
+        var empty = queue.SubQueuesForTest[0];
+        await Assert.That(queue.SubQueueCount).IsEqualTo(256);
+        await Assert.That(queue.SubQueuesForTest.All(stripe => stripe == empty)).IsTrue();
+        for (int i = 0; i < 4; ++i) queue.Enqueue(i, i);
+        int physicalStripes = queue.SubQueuesForTest.Count(stripe => stripe != empty);
+        await Assert.That(physicalStripes is >= 1 and <= 4).IsTrue();
+        await Assert.That(empty.VolatileCount).IsEqualTo(0);
+        await Assert.That(queue.ToArray().Length).IsEqualTo(4);
+        queue.Clear();
+        await Assert.That(queue.TryDequeue(out _, out _)).IsFalse();
+    }
+
+    /// <summary>Racing first writes to one deferred stripe must reach the same heap.</summary>
+    [Test]
+    public async Task DeferredStripes_ConcurrentFirstWritersKeepEveryItem()
+    {
+        const int count = 256;
+        var queue = new ConcurrentPriorityQueue<int, int>(subQueueCount: 1, boundedCapacity: -1, comparer: null, deferStripes: true);
+        Parallel.For(0, count, i => queue.Enqueue(i, i));
+        for (int i = 0; i < count; ++i)
+        {
+            bool found = queue.TryDequeue(out int element, out int rank);
+            await Assert.That(found && element == i && rank == i).IsTrue();
+        }
+
+        await Assert.That(queue.IsEmpty).IsTrue();
+    }
+
     /// <summary>
     /// With one item in a single sub-queue and all others empty, the post-sampling path routes via
     /// the occupancy bitmask straight to that sub-queue and pops it, without entering the O(n)
