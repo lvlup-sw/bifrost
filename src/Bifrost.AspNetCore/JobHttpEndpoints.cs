@@ -533,7 +533,7 @@ public static partial class JobHttpEndpoints
 
         int maxRentBytes = (int)Math.Min((long)maxBytes + 1L, Array.MaxLength);
         int initialRent = request.ContentLength is { } knownLength
-            ? (int)Math.Clamp(knownLength + 1L, 256L, maxRentBytes)
+            ? (int)Math.Min(Math.Max(knownLength + 1L, 256L), maxRentBytes)
             : Math.Min(maxRentBytes, DefaultPooledChunkBytes);
 
         byte[] buffer = ArrayPool<byte>.Shared.Rent(initialRent);

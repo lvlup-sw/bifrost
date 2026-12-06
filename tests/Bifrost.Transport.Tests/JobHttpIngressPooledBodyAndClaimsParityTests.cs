@@ -160,6 +160,106 @@ public sealed partial class JobHttpIngressPooledBodyAndClaimsParityTests
     }
 
     [Test]
+    public async Task PooledRequestReader_SmallMaxBodyBytesBelow256_HandlesSizedEmptyValidAndOversizedRequests()
+    {
+        var principal = CreatePrincipal("t", "a");
+        var compactJob = new JobKeyV1("s", "j", 1);
+        var store = new EchoAdmissionStore(BaseInstant);
+
+        var builder240 = WebApplication.CreateSlimBuilder();
+        builder240.Services.AddSingleton<IJobAdmissionStore>(store);
+        builder240.Services.AddBifrostJobHttp();
+        builder240.Services.AddBifrostHttpJob(
+            compactJob,
+            "x",
+            IngressTestJsonContext.Default.ImportEnvelope,
+            static (_, _) => true);
+
+        await using var app240 = builder240.Build();
+        app240.MapBifrostJobHttp(maxBodyBytes: 240);
+        var endpoint240 = ((IEndpointRouteBuilder)app240).DataSources.Single().Endpoints.OfType<RouteEndpoint>()
+            .Single(e => e.RoutePattern.RawText == "/bifrost/v1/jobs");
+
+        var compactRequest = new JobRequestV1(
+            1,
+            compactJob,
+            "t",
+            "i",
+            "k",
+            1,
+            "x",
+            JsonSerializer.SerializeToElement(new ImportEnvelope("v"), IngressTestJsonContext.Default.ImportEnvelope),
+            BaseInstant.AddMinutes(5));
+        byte[] compactBytes = WireJson.Serialize(compactRequest);
+        await Assert.That(compactBytes.Length).IsLessThanOrEqualTo(240);
+
+        int admitted240 = await SendRawAsync(
+            endpoint240,
+            app240.Services,
+            principal,
+            "k",
+            new DripStream(compactBytes, maxReadSize: 32),
+            contentLength: compactBytes.Length);
+        await Assert.That(admitted240).IsEqualTo(StatusCodes.Status202Accepted);
+
+        foreach (int tinyCap in new[] { 1, 128 })
+        {
+            var tinyBuilder = WebApplication.CreateSlimBuilder();
+            tinyBuilder.Services.AddSingleton<IJobAdmissionStore>(store);
+            tinyBuilder.Services.AddBifrostJobHttp();
+            tinyBuilder.Services.AddBifrostHttpJob(
+                compactJob,
+                "x",
+                IngressTestJsonContext.Default.ImportEnvelope,
+                static (_, _) => true);
+
+            await using var tinyApp = tinyBuilder.Build();
+            tinyApp.MapBifrostJobHttp(maxBodyBytes: tinyCap);
+            var tinyEndpoint = ((IEndpointRouteBuilder)tinyApp).DataSources.Single().Endpoints.OfType<RouteEndpoint>()
+                .Single(e => e.RoutePattern.RawText == "/bifrost/v1/jobs");
+
+            int emptySizedStatus = await SendRawAsync(
+                tinyEndpoint,
+                tinyApp.Services,
+                principal,
+                "k",
+                new DripStream([], maxReadSize: 16),
+                contentLength: 0);
+            await Assert.That(emptySizedStatus).IsEqualTo(StatusCodes.Status400BadRequest);
+
+            byte[] oneByte = [(byte)'{'];
+            int withinCapInvalidJsonStatus = await SendRawAsync(
+                tinyEndpoint,
+                tinyApp.Services,
+                principal,
+                "k",
+                new DripStream(oneByte, maxReadSize: 16),
+                contentLength: 1);
+            await Assert.That(withinCapInvalidJsonStatus).IsEqualTo(StatusCodes.Status400BadRequest);
+
+            byte[] overCap = new byte[tinyCap + 1];
+            overCap.AsSpan().Fill((byte)' ');
+            int sizedOverCapStatus = await SendRawAsync(
+                tinyEndpoint,
+                tinyApp.Services,
+                principal,
+                "k",
+                new DripStream(overCap, maxReadSize: 16),
+                contentLength: overCap.Length);
+            await Assert.That(sizedOverCapStatus).IsEqualTo(StatusCodes.Status413PayloadTooLarge);
+
+            int lyingOverCapStatus = await SendRawAsync(
+                tinyEndpoint,
+                tinyApp.Services,
+                principal,
+                "k",
+                new DripStream(overCap, maxReadSize: 16),
+                contentLength: 1);
+            await Assert.That(lyingOverCapStatus).IsEqualTo(StatusCodes.Status413PayloadTooLarge);
+        }
+    }
+
+    [Test]
     public async Task ClaimsResolver_PreservesStrictSingleIdentityAndDuplicateClaimRejection()
     {
         var resolver = new JobHttpClaimsResolver();
