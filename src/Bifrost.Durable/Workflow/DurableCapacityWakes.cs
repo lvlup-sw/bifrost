@@ -6,10 +6,9 @@ namespace Strategos.Durable.Workflow;
 // Only the standard durable registration has both the admission route and its pool-aware handler.
 internal sealed class DurableCapacityWakes
 {
+    // An indexed read finds a retry to wake the pool. The dispatcher chooses the fair winner under lock.
     public async Task NotifyAsync(WorkflowTransactionContext context, string pool, CancellationToken cancellationToken)
     {
-        // Any current retry can wake the pool. The dispatcher chooses the fair winner under lock.
-        // This read never locks another generation or changes a waiting visit.
         await using var pending = new NpgsqlCommand("""
             SELECT invocation_id FROM strategos_allocation.workflow_pending WHERE pool=$1
             ORDER BY tenant, priority DESC, position LIMIT 1

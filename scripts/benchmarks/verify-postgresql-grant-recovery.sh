@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run in the repository with .NET 10 and a local container engine.
+# Pass a PostgresAllocatorTests crash case to exercise a benchmark overlay.
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 project="$root/tests/Bifrost.Durable.Tests"
@@ -33,7 +33,7 @@ echo "PostgreSQL $(sql 'SHOW server_version') with fsync and synchronous_commit 
 export STRATEGOS_ALLOCATION_TEST_CONN="Host=127.0.0.1;Port=${port##*:};Database=postgres;Username=postgres;Password=$password;Pooling=false"
 export BIFROST_GRANT_CRASH_SIGNALS="$signals"
 dotnet "$project/bin/Release/net10.0/Strategos.Durable.Tests.dll" \
-    --treenode-filter '/*/*/PostgresAllocatorTests/KeyedGrantRecoversAfterServerCrashWithOneTransactionOpen' &
+    --treenode-filter "/*/*/PostgresAllocatorTests/${1:-KeyedGrantRecoversAfterServerCrashWithOneTransactionOpen}" &
 test_pid=$!
 for ((i=0; i<600; i++)); do
     [[ -e "$signals/ready" ]] && break

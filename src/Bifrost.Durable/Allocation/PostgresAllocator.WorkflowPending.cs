@@ -161,6 +161,7 @@ public sealed partial class PostgresAllocator
 
     // Named admissions lock generation before pool. Never wait for a generation while holding
     // the pool, and never grant a runner-up when the winning generation is busy.
+    // Routes can share ordering while retaining their own caps and receipt retention.
     internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
         Func<DispatchAddress, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize, CancellationToken cancellationToken)
@@ -193,7 +194,6 @@ public sealed partial class PostgresAllocator
         if (authorization is not { } owner) return (winner, new(AdmissionStatus.Full));
         if (owner.Limits != limits)
         {
-            // Routes can share ordering while retaining different caps and receipt retention.
             ValidateLimits(owner.Limits);
             if (owner.Limits.OrderingIdentity != limits.OrderingIdentity || owner.Limits.RelaxedPriority != limits.RelaxedPriority ||
                 owner.Limits.FairnessKey != limits.FairnessKey) return (winner, new(AdmissionStatus.Full));
