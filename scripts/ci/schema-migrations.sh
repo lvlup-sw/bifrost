@@ -55,7 +55,7 @@ for store in allocator effects scheduler control catalog runner; do
     case "$store" in
         allocator)
             run_tool apply allocator 20261204000002_AllocationAndRetention
-            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==16' >/dev/null
+            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==17' >/dev/null
             run_tool apply allocator "$target"
             reject run_tool apply allocator 20261204000002_AllocationAndRetention
             ;;
@@ -160,7 +160,53 @@ sql "$candidate_db" -c "UPDATE strategos_allocation.workflow_pending SET virtual
 run_tool apply allocator 20261204000016_FirstGrantEligibility
 run_tool apply allocator 20261204000017_WorkHistory
 run_tool apply allocator 20261204000018_KeyedPriority
+
+# A populated v18 pool has stamped siblings and later arrivals that have no stamp.
+# Use the same key across both tenants and pools to check the scope of the backfill.
+sql "$candidate_db" <<'SQL'
+SET search_path TO strategos_allocation;
+INSERT INTO generation VALUES ('t1','upgrade',1),('t2','upgrade',1);
+INSERT INTO pool(pool,workflow_capacity,workflow_tenant_capacity,fairness_pending,fairness_concurrency)
+VALUES ('p1',64,16,8,4),('p2',64,16,8,4);
+INSERT INTO intent(tenant,invocation_id,scope,generation,pool,operation_key,request_fingerprint,payload,deadline,fairness_key)
+SELECT tenant,gen_random_uuid(),'upgrade',1,pool,key || suffix,decode(repeat('ab',32),'hex'),'',now()+interval '1 hour',key
+FROM (VALUES ('t1','p1','hot'),('t1','p1','cold'),('t2','p1','hot'),('t1','p2','hot')) AS groups(tenant,pool,key)
+CROSS JOIN (VALUES ('first'),('sibling'),('late')) AS ops(suffix);
+INSERT INTO workflow_pending(tenant,invocation_id,pool,priority)
+SELECT tenant,invocation_id,pool,0 FROM intent WHERE scope='upgrade' AND operation_key NOT LIKE '%late';
+WITH turns AS MATERIALIZED (
+    SELECT groups.*, nextval(pg_get_serial_sequence('workflow_pending','position')) AS turn
+    FROM (SELECT DISTINCT pool,tenant,fairness_key FROM intent WHERE scope='upgrade' AND fairness_key='hot') AS groups
+)
+UPDATE workflow_pending p SET key_turn=t.turn FROM intent i JOIN turns t USING(pool,tenant,fairness_key)
+WHERE p.tenant=i.tenant AND p.invocation_id=i.invocation_id;
+INSERT INTO workflow_pending(tenant,invocation_id,pool,priority)
+SELECT tenant,invocation_id,pool,0 FROM intent WHERE scope='upgrade' AND operation_key LIKE '%late';
+SQL
+v18_scores=$(sql "$candidate_db" -c 'SELECT position,greatest(position,key_turn) FROM strategos_allocation.workflow_pending ORDER BY position')
+run_tool apply allocator 20261204000019_KeyTurnMarker
 assert_current allocator
+v19_scores=$(sql "$candidate_db" -c '
+    SELECT p.position,greatest(p.position,t.last_turn)
+    FROM strategos_allocation.workflow_pending p JOIN strategos_allocation.intent i USING(tenant,invocation_id)
+    LEFT JOIN strategos_allocation.workflow_key_turn t ON (t.pool,t.tenant,t.fairness_key)=(p.pool,p.tenant,i.fairness_key)
+    ORDER BY p.position')
+[[ "$v18_scores" == "$v19_scores" ]]
+# An old writer cannot silently create a reservation without v19 turn accounting.
+sql "$candidate_db" <<'SQL'
+DO $$
+DECLARE rejected_column text;
+BEGIN
+    INSERT INTO strategos_allocation.workflow_pending(tenant,invocation_id,pool,priority)
+        SELECT tenant,invocation_id,pool,0 FROM strategos_allocation.intent
+        WHERE tenant='old-tenant' AND operation_key='accepted';
+    RAISE EXCEPTION 'Accepted a v18 writer after migration';
+EXCEPTION WHEN not_null_violation THEN
+    GET STACKED DIAGNOSTICS rejected_column = COLUMN_NAME;
+    IF rejected_column <> 'rotates_keys' THEN RAISE; END IF;
+END $$;
+SQL
+echo "Preserved pending turn order across EF18 to EF19 for old siblings, late arrivals and independent keys."
 [[ $(sql "$candidate_db" -c "SELECT count(*) FROM strategos_allocation.work_history") == 0 ]]
 [[ $(sql "$candidate_db" -c "SELECT bool_and(first_grant_after IS NULL) AND count(*)=2 FROM strategos_allocation.intent WHERE tenant='old-tenant'") == t ]]
 [[ $(sql "$candidate_db" -c "SELECT virtual_time=4123 FROM strategos_allocation.workflow_pending WHERE tenant='old-tenant'") == t ]]
