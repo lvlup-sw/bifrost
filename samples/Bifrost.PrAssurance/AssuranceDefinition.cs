@@ -12,6 +12,7 @@ using Strategos.Execution.Continuation;
 namespace Strategos.PrAssurance;
 
 [Service(ServiceKey)]
+[Services.Routes.IncludesWorkflow(typeof(ReviewGeneration))]
 internal static partial class AssuranceDefinition
 {
     internal const string ServiceKey = "pr-assurance";
@@ -23,7 +24,22 @@ internal static partial class AssuranceDefinition
     internal const string Handler = "assurance.static-review";
     internal const string Flow = "review-generation";
 
-    internal static void Define(ServiceBuilder service)
+    internal static Services.Routes.Pool Reviews { get; } = new(Pool)
+    {
+        PerTenantConcurrency = 1,
+        PendingCapacity = new(16, 1, 64),
+    };
+
+    internal static Services.Routes.Job<ReviewRequest, ArtifactRefV1> StaticReview { get; } =
+        new(Job, 1, InputSchema, ResultSchema)
+        {
+            Pool = Reviews,
+            HandlerKey = Handler,
+            Recovery = JobRecovery.Idempotent,
+        };
+
+    // The original fluent declaration remains an independent compatibility fixture.
+    private static void DefineFluentBaseline(ServiceBuilder service)
     {
         var reviews = service.Pool(Pool).PerTenantConcurrency(1).PendingCapacity(16, 1, 64);
         var review = service.Job(Job, 1, new Schema<ReviewRequest>(InputSchema), new Schema<ArtifactRefV1>(ResultSchema))
@@ -37,18 +53,18 @@ internal static partial class AssuranceDefinition
             .End("done");
     }
 
-    internal static CompiledService CompileCSharp()
+    private static CompiledService CompileFluentBaseline()
     {
         var builder = Service.Create(ServiceKey);
-        Define(builder);
+        DefineFluentBaseline(builder);
         return Require(ServiceCompiler.Compile(builder.Build()));
     }
 
     internal static CompiledService CheckDefinition()
     {
-        var csharp = CompileCSharp();
+        var csharp = CompileFluentBaseline();
         var portable = Require(ServiceCompiler.CompileJson(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "assurance.bifrost.json"))));
-        if (csharp.Digest != portable.Digest || RoleArtifacts.Write(csharp.Coordinator) != RoleArtifacts.Write(portable.Coordinator) ||
+        if (CompiledService.PortableJson != csharp.PortableJson || csharp.Digest != portable.Digest || RoleArtifacts.Write(csharp.Coordinator) != RoleArtifacts.Write(portable.Coordinator) ||
             RoleArtifacts.Write(csharp.Dispatcher) != RoleArtifacts.Write(portable.Dispatcher) ||
             RoleArtifacts.Write(csharp.Worker) != RoleArtifacts.Write(portable.Worker))
         {
@@ -63,7 +79,7 @@ internal static partial class AssuranceDefinition
             throw new InvalidOperationException("The source analyzer and portable PR Assurance declaration differ.");
         }
 
-        return csharp;
+        return CompiledService;
     }
 
     internal static WorkflowRunIdentity Run(ReviewSnapshot snapshot, string graphDigest) =>
@@ -72,15 +88,19 @@ internal static partial class AssuranceDefinition
     private static CompiledService Require(ServiceCompilation result) => result.Service ??
         throw new InvalidOperationException(string.Join("\n", result.Diagnostics));
 
-    private static ReviewRequest Request(ReviewState state) => new(state.Snapshot, state.Summary);
+    [Services.Routes.Binding("assurance.request")]
+    internal static ReviewRequest Request(ReviewState state) => new(state.Snapshot, state.Summary);
 
-    private static OperationKey Operation(ReviewState state) =>
+    [Services.Routes.Binding("assurance.operation")]
+    internal static OperationKey Operation(ReviewState state) =>
         new("review." + AssuranceIdentity.Digest(state.Snapshot.Scope, state.Snapshot.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture),
             state.Snapshot.Head, state.Snapshot.Base, state.Snapshot.Policy));
 
-    private static DateTimeOffset Deadline(ReviewState state) => state.Deadline;
+    [Services.Routes.Binding("assurance.deadline")]
+    internal static DateTimeOffset Deadline(ReviewState state) => state.Deadline;
 
-    private static ReviewState SelectEvidence(ReviewState state, ArtifactRefV1 artifact) => state with { Evidence = artifact };
+    [Services.Routes.Binding("assurance.select-evidence")]
+    internal static ReviewState SelectEvidence(ReviewState state, ArtifactRefV1 artifact) => state with { Evidence = artifact };
 
     internal static string ImageDigest { get; } = Convert.ToHexStringLower(
         SHA256.HashData(File.ReadAllBytes(typeof(AssuranceDefinition).Assembly.Location)));

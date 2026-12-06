@@ -35,6 +35,7 @@
          output dir so LinearWorkflowOutputRegressionTests reads it at runtime. Read the
          provenance note before touching the baseline: re-capturing it to make a failing
          comparison pass destroys the only "before" the guard has. -->
+    <Content Include="Services/RouteFixtures/*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Baselines\*.txt"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />

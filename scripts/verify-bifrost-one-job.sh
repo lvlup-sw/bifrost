@@ -44,7 +44,18 @@ build_consumer() {
     )
 }
 
-mkdir "$probe"/{root,host,client,shared}
+mkdir "$probe"/{root,host,client,shared,routes}
+routes="$repo/tests/Bifrost.Generators.Tests/Services/RouteFixtures"
+cp "$routes/AssuranceRoutes.cs.txt" "$probe/routes/Assurance.cs"
+cp "$routes/AssuranceBindings.cs.txt" "$probe/routes/Bindings.cs"
+cp "$fixture/Routes/Program.cs" "$probe/routes/"
+cp "$fixture/Consumer.csproj.in" "$probe/routes/Consumer.csproj"
+(
+    props+=(-p:StrategosServiceRole=Coordinator)
+    build_consumer "$probe/routes" Consumer
+)
+dotnet "$probe/routes/bin/Release/net10.0/Consumer.dll" "$routes/assurance.service.json"
+
 cp "$fixture"/{Program,Echo,EchoRequest}.cs "$probe/root"
 cp "$fixture/Consumer.csproj.in" "$probe/root/Consumer.csproj"
 build_consumer "$probe/root" Consumer

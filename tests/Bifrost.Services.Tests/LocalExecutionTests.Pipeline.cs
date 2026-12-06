@@ -76,7 +76,9 @@ public sealed partial class LocalExecutionTests
     private static string ProjectClass(ScheduleOccurrence occurrence) => occurrence.Schedule;
 
     [Test]
-    public async Task ProducerReadsTheFrozenResultAfterTheHandlerScopeIsDisposed()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ProducerReadsTheFrozenResultAfterTheHandlerScopeIsDisposed(bool useTypedWorker)
     {
         var definition = Service.Create("snapshot");
         definition.Job("copy", 1, new Schema<int>("int"), new Schema<JsonElement>("json"))
@@ -87,8 +89,18 @@ public sealed partial class LocalExecutionTests
         builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
         builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
         builder.Services.AddScoped(_ => JsonDocument.Parse("42"));
-        builder.Services.AddBifrost(graph, new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() })
-            .UseLocalExecution().Bind(handle, (services, _, _, _) => ValueTask.FromResult(services.GetRequiredService<JsonDocument>().RootElement));
+        builder.Services.AddScoped<SnapshotWorker>();
+        var jobs = builder.Services.AddBifrost(graph, new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() })
+            .UseLocalExecution();
+        if (useTypedWorker)
+        {
+            jobs.For(handle).Use<SnapshotWorker>();
+        }
+        else
+        {
+            jobs.Bind(handle, (services, _, _, _) => ValueTask.FromResult(services.GetRequiredService<JsonDocument>().RootElement));
+        }
+
         using var host = builder.Build();
         await host.StartAsync();
         await using var scope = host.Services.CreateAsyncScope();
@@ -100,6 +112,12 @@ public sealed partial class LocalExecutionTests
         var replay = await client.GetResultAsync(handle, id);
         await Assert.That(first!.Value.GetInt32()).IsEqualTo(42);
         await Assert.That(replay!.Value.GetInt32()).IsEqualTo(42);
+    }
+
+    private sealed class SnapshotWorker(JsonDocument document) : IJobHandler<int, JsonElement>
+    {
+        public ValueTask<JsonElement> HandleAsync(int request, JobAttemptContext context, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(document.RootElement);
     }
 
     [Test]
