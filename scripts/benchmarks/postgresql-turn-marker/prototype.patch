@@ -1,0 +1,736 @@
+diff --git a/scripts/ci/schema-migrations.sh b/scripts/ci/schema-migrations.sh
+index 6d41e7c0f865ea1c94f885d5cd5f81a7650aeebb..ee26a507cc16991fb8e4ded1eb81900c07ff6e41 100755
+--- a/scripts/ci/schema-migrations.sh
++++ b/scripts/ci/schema-migrations.sh
+@@ -55,7 +55,7 @@ for store in allocator effects scheduler control catalog runner; do
+     case "$store" in
+         allocator)
+             run_tool apply allocator 20261204000002_AllocationAndRetention
+-            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==16' >/dev/null
++            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==17' >/dev/null
+             run_tool apply allocator "$target"
+             reject run_tool apply allocator 20261204000002_AllocationAndRetention
+             ;;
+@@ -160,7 +160,56 @@ sql "$candidate_db" -c "UPDATE strategos_allocation.workflow_pending SET virtual
+ run_tool apply allocator 20261204000016_FirstGrantEligibility
+ run_tool apply allocator 20261204000017_WorkHistory
+ run_tool apply allocator 20261204000018_KeyedPriority
++
++# A populated v18 pool has stamped siblings and later arrivals that have no stamp.
++# Use the same key across both tenants and pools to check the scope of the backfill.
++sql "$candidate_db" <<'SQL'
++SET search_path TO strategos_allocation;
++INSERT INTO generation VALUES ('t1','upgrade',1),('t2','upgrade',1);
++INSERT INTO pool(pool,workflow_capacity,workflow_tenant_capacity,fairness_pending,fairness_concurrency)
++VALUES ('p1',64,16,8,4),('p2',64,16,8,4),('fifo',64,16,8,4);
++UPDATE pool SET virtual_policy='' WHERE pool='p2';
++UPDATE pool SET virtual_policy='fifo:1' WHERE pool='fifo';
++INSERT INTO intent(tenant,invocation_id,scope,generation,pool,operation_key,request_fingerprint,payload,deadline,fairness_key)
++SELECT tenant,gen_random_uuid(),'upgrade',1,pool,key || suffix,decode(repeat('ab',32),'hex'),'',now()+interval '1 hour',key
++FROM (VALUES ('t1','p1','hot'),('t1','p1','cold'),('t2','p1','hot'),('t1','p2','hot'),('t1','fifo','hot')) AS groups(tenant,pool,key)
++CROSS JOIN (VALUES ('first'),('sibling'),('late')) AS ops(suffix);
++INSERT INTO workflow_pending(tenant,invocation_id,pool,priority)
++SELECT tenant,invocation_id,pool,0 FROM intent WHERE scope='upgrade' AND operation_key NOT LIKE '%late';
++WITH turns AS MATERIALIZED (
++    SELECT groups.*, nextval(pg_get_serial_sequence('workflow_pending','position')) AS turn
++    FROM (SELECT DISTINCT pool,tenant,fairness_key FROM intent WHERE scope='upgrade' AND fairness_key='hot' AND pool<>'fifo') AS groups
++)
++UPDATE workflow_pending p SET key_turn=t.turn FROM intent i JOIN turns t USING(pool,tenant,fairness_key)
++WHERE p.tenant=i.tenant AND p.invocation_id=i.invocation_id;
++INSERT INTO workflow_pending(tenant,invocation_id,pool,priority)
++SELECT tenant,invocation_id,pool,0 FROM intent WHERE scope='upgrade' AND operation_key LIKE '%late';
++SQL
++v18_scores=$(sql "$candidate_db" -c 'SELECT position,greatest(position,key_turn) FROM strategos_allocation.workflow_pending ORDER BY position')
++run_tool apply allocator 20261204000019_KeyTurnMarker
+ assert_current allocator
++v19_scores=$(sql "$candidate_db" -c '
++    SELECT p.position,greatest(p.position,t.last_turn)
++    FROM strategos_allocation.workflow_pending p JOIN strategos_allocation.intent i USING(tenant,invocation_id)
++    LEFT JOIN strategos_allocation.workflow_key_turn t ON (t.pool,t.tenant,t.fairness_key)=(p.pool,p.tenant,i.fairness_key)
++    ORDER BY p.position')
++[[ "$v18_scores" == "$v19_scores" ]]
++[[ $(sql "$candidate_db" -c "SELECT count(*) FROM strategos_allocation.workflow_key_turn WHERE pool='fifo'") == 0 ]]
++# An old writer cannot silently create a reservation without v19 turn accounting.
++sql "$candidate_db" <<'SQL'
++DO $$
++DECLARE rejected_column text;
++BEGIN
++    INSERT INTO strategos_allocation.workflow_pending(tenant,invocation_id,pool,priority)
++        SELECT tenant,invocation_id,pool,0 FROM strategos_allocation.intent
++        WHERE tenant='old-tenant' AND operation_key='accepted';
++    RAISE EXCEPTION 'Accepted a v18 writer after migration';
++EXCEPTION WHEN not_null_violation THEN
++    GET STACKED DIAGNOSTICS rejected_column = COLUMN_NAME;
++    IF rejected_column <> 'rotates_keys' THEN RAISE; END IF;
++END $$;
++SQL
++echo "Preserved pending turn order across EF18 to EF19 for old siblings, late arrivals and independent keys."
+ [[ $(sql "$candidate_db" -c "SELECT count(*) FROM strategos_allocation.work_history") == 0 ]]
+ [[ $(sql "$candidate_db" -c "SELECT bool_and(first_grant_after IS NULL) AND count(*)=2 FROM strategos_allocation.intent WHERE tenant='old-tenant'") == t ]]
+ [[ $(sql "$candidate_db" -c "SELECT virtual_time=4123 FROM strategos_allocation.workflow_pending WHERE tenant='old-tenant'") == t ]]
+diff --git a/src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs b/src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs
+index c98d7b5d2ccfd106e9d784a2f6e1e78165c653b8..a683ebec1fb0bccc56fb579cbb76adb6859356b3 100644
+--- a/src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs
++++ b/src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs
+@@ -93,9 +93,9 @@ public sealed partial class PostgresAllocator
+         }
+
+         await using var reserve = Command(transaction, """
+-            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority, virtual_time)
++            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority, virtual_time, rotates_keys)
+             SELECT $1, $2, $3, $4, CASE WHEN $9 THEN
+-                (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END
++                (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END, $11
+             WHERE (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $3) < $5
+                 AND (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $3 AND tenant = $1) < $6
+                 AND ($7 IS NULL OR (SELECT count(*) FROM strategos_allocation.workflow_pending AS p
+@@ -106,6 +106,7 @@ public sealed partial class PostgresAllocator
+         reserve.Parameters.AddWithValue(fairness?.Pending ?? 0);
+         reserve.Parameters.AddWithValue(rank is not null);
+         reserve.Parameters.AddWithValue(rank?.Offset(request.WorkClass) ?? 0L);
++        reserve.Parameters.AddWithValue(limits.RotatesFairnessKeys);
+         if (await reserve.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+         {
+             await transaction.RollbackAsync(savepoint, cancellationToken).ConfigureAwait(false);
+@@ -143,9 +144,14 @@ public sealed partial class PostgresAllocator
+         // A key starts at its oldest reservation and moves behind waiting keys after a grant.
+         // Keep the existing global ordering for FIFO and pool-wide priority.
+         bool rotateKeys = limits.RotatesFairnessKeys;
+-        string turn = rotateKeys
+-            ? tenantTurn + ", min(greatest(p.position, p.key_turn)) OVER (PARTITION BY p.tenant, i.fairness_key)"
+-            : tenantTurn;
++        // Look up the marker after eligibility is established. Joining on pool and tenant first
++        // lets the planner expand each reservation across every key before it finds its intent.
++        const string keyTurn = """
++            , greatest(min(p.position) OVER (PARTITION BY p.tenant, i.fairness_key),
++                (SELECT m.last_turn FROM strategos_allocation.workflow_key_turn m
++                 WHERE m.pool = p.pool AND m.tenant = p.tenant AND m.fairness_key = i.fairness_key))
++            """;
++        string turn = rotateKeys ? tenantTurn + keyTurn : tenantTurn;
+         string orderBy = topology is not null ? turn : limits switch
+         {
+             { FirstInFirstOut: true } => "p.position",
+@@ -229,17 +235,37 @@ public sealed partial class PostgresAllocator
+             return;
+         }
+
+-        await using var close = Command(transaction, """
+-            DELETE FROM strategos_allocation.workflow_pending AS p
+-            USING strategos_allocation.intent AS i, unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])
++        await ReleaseClosedReservationsAsync(transaction, """
++            JOIN unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])
+                 AS occurrence(tenant, scope, generation, invocation, operation)
+-            WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id
+-                AND i.tenant = occurrence.tenant AND i.scope = occurrence.scope AND i.generation = occurrence.generation
++                ON i.tenant = occurrence.tenant AND i.scope = occurrence.scope AND i.generation = occurrence.generation
+                 AND i.invocation_id = occurrence.invocation AND i.operation_key = occurrence.operation
+-            """, scheduled.Select(item => item.Tenant).ToArray(), scheduled.Select(item => item.Scope).ToArray(),
++            """, cancellationToken, scheduled.Select(item => item.Tenant).ToArray(), scheduled.Select(item => item.Scope).ToArray(),
+             scheduled.Select(item => item.Generation).ToArray(), scheduled.Select(item => item.InvocationId).ToArray(),
+-            scheduled.Select(item => item.OperationKey).ToArray());
+-        await close.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
++            scheduled.Select(item => item.OperationKey).ToArray()).ConfigureAwait(false);
++    }
++
++    // The caller holds the generation or occurrence locks, so the reservation set cannot grow.
++    // Materialize every affected physical-pool lock in order before retiring any keyed rows.
++    // A later reservation in this transaction must never acquire a pool after its key marker.
++    private static async Task ReleaseClosedReservationsAsync(NpgsqlTransaction transaction, string scopeFilter,
++        CancellationToken cancellationToken, params object[] parameters)
++    {
++        await using var release = Command(transaction, $"""
++            WITH closing AS MATERIALIZED (
++                SELECT p.tenant, p.invocation_id, p.pool, p.rotates_keys FROM strategos_allocation.workflow_pending p
++                JOIN strategos_allocation.intent i USING (tenant, invocation_id)
++                {scopeFilter}
++            ), pools AS MATERIALIZED (
++                SELECT pool FROM strategos_allocation.pool
++                WHERE pool IN (SELECT c.pool FROM closing c WHERE c.rotates_keys)
++                ORDER BY pool FOR UPDATE
++            )
++            DELETE FROM strategos_allocation.workflow_pending p USING closing c
++            WHERE p.tenant = c.tenant AND p.invocation_id = c.invocation_id
++                AND (NOT c.rotates_keys OR c.pool = ANY(ARRAY(SELECT pool FROM pools)))
++            """, parameters);
++        await release.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+     }
+
+     private static async Task ReleaseWorkflowPendingAsync(
+@@ -252,23 +278,22 @@ public sealed partial class PostgresAllocator
+
+         if (granted is { } limits && position is long admittedPosition)
+         {
+-            if (limits.RotatesFairnessKeys && request.FairnessKey is { } key)
++            // Both cursors move with the receipt. The delete trigger already retired an empty key.
++            string rotate = limits.RotatesFairnessKeys ? """
++                WITH rotated AS (
++                    UPDATE strategos_allocation.workflow_key_turn
++                    SET last_turn = nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
++                    WHERE pool = $1 AND tenant = $2 AND fairness_key = $4)
++                """ : string.Empty;
++            await using var advance = Command(transaction, $"""
++                {rotate}
++                UPDATE strategos_allocation.pool SET last_workflow_tenant = $2, last_workflow_position = $3 WHERE pool = $1
++                """, request.Pool, request.Tenant, admittedPosition);
++            if (limits.RotatesFairnessKeys)
+             {
+-                // Use the same sequence as reservations so a new key and a returning key share one turn order.
+-                await using var rotate = Command(transaction, """
+-                    WITH turn AS MATERIALIZED (
+-                        SELECT nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position')) AS position)
+-                    UPDATE strategos_allocation.workflow_pending AS p SET key_turn = turn.position
+-                    FROM strategos_allocation.intent AS i, turn
+-                    WHERE p.pool = $1 AND p.tenant = $2 AND i.tenant = p.tenant
+-                        AND i.invocation_id = p.invocation_id AND i.fairness_key = $3
+-                    """, request.Pool, request.Tenant, key);
+-                await rotate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
++                AddFairnessKey(advance, request.FairnessKey);
+             }
+
+-            await using var advance = Command(transaction, """
+-                UPDATE strategos_allocation.pool SET last_workflow_tenant = $2, last_workflow_position = $3 WHERE pool = $1
+-                """, request.Pool, request.Tenant, admittedPosition);
+             await advance.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+         }
+     }
+diff --git a/src/Bifrost.Durable/Allocation/PostgresAllocator.cs b/src/Bifrost.Durable/Allocation/PostgresAllocator.cs
+index aaa30fbcf33b17ed27710c4d8fae8bd39cf92fd5..87fba2bb18c82e6a56f366b7733dc8b149d5556e 100644
+--- a/src/Bifrost.Durable/Allocation/PostgresAllocator.cs
++++ b/src/Bifrost.Durable/Allocation/PostgresAllocator.cs
+@@ -102,15 +102,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
+             await this.ObserveWriteAsync(ExecutionTransaction.Request, checkpoint, "superseded-outcomes", cancellationToken).ConfigureAwait(false);
+         }
+
+-        await using (var release = Command(transaction, """
+-            DELETE FROM strategos_allocation.workflow_pending AS p
+-            USING strategos_allocation.intent AS i
+-            WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id
+-                AND i.tenant = $1 AND i.scope = $2 AND i.generation < $3
+-            """, tenant, scope, generation))
+-        {
+-            await release.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+-        }
++        await ReleaseClosedReservationsAsync(transaction,
++            "WHERE i.tenant = $1 AND i.scope = $2 AND i.generation < $3", cancellationToken, tenant, scope, generation)
++            .ConfigureAwait(false);
+
+         return new(true, retired.AsReadOnly());
+     }
+diff --git a/src/Bifrost.Schema/Allocator/AllocatorContext.cs b/src/Bifrost.Schema/Allocator/AllocatorContext.cs
+index 88863de1c7630eed3d13d1ec6e4c6bfefc346302..a5701fd0be9e1ec249d7e71ab5434dd5cf1b9519 100644
+--- a/src/Bifrost.Schema/Allocator/AllocatorContext.cs
++++ b/src/Bifrost.Schema/Allocator/AllocatorContext.cs
+@@ -306,6 +306,20 @@ internal partial class AllocatorContext : DbContext
+             entity.Property(e => e.WorkflowTenantCapacity).HasColumnName("workflow_tenant_capacity");
+         });
+
++        modelBuilder.Entity<WorkflowKeyTurn>(entity =>
++        {
++            entity.ToTable("workflow_key_turn", "strategos_allocation", table =>
++                table.HasCheckConstraint("workflow_key_turn_pending_count_check", "(pending_count >= 0)"));
++            entity.HasKey(e => new { e.Pool, e.Tenant, e.FairnessKey }).HasName("workflow_key_turn_pkey");
++            entity.HasOne<Pool>().WithMany().HasForeignKey(e => e.Pool)
++                .OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("workflow_key_turn_pool_fkey");
++            entity.Property(e => e.Pool).HasColumnName("pool").UseCollation("C");
++            entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
++            entity.Property(e => e.FairnessKey).HasColumnName("fairness_key").UseCollation("C");
++            entity.Property(e => e.LastTurn).HasColumnName("last_turn");
++            entity.Property(e => e.PendingCount).HasColumnName("pending_count");
++        });
++
+         modelBuilder.Entity<WorkflowPending>(entity =>
+         {
+             entity.HasKey(e => new { e.Tenant, e.InvocationId }).HasName("workflow_pending_pkey");
+@@ -323,7 +337,7 @@ internal partial class AllocatorContext : DbContext
+             entity.Property(e => e.Pool)
+                 .UseCollation("C")
+                 .HasColumnName("pool");
+-            entity.Property(e => e.KeyTurn).HasColumnName("key_turn");
++            entity.Property(e => e.RotatesKeys).HasColumnName("rotates_keys");
+             entity.Property(e => e.Position)
+                 .ValueGeneratedOnAdd()
+                 .UseIdentityAlwaysColumn()
+diff --git a/src/Bifrost.Schema/Allocator/Migrations/20261204000019_KeyTurnMarker.cs b/src/Bifrost.Schema/Allocator/Migrations/20261204000019_KeyTurnMarker.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a7541acd12553b03fb1098a891eb5dae140055ef
+--- /dev/null
++++ b/src/Bifrost.Schema/Allocator/Migrations/20261204000019_KeyTurnMarker.cs
+@@ -0,0 +1,74 @@
++using Microsoft.EntityFrameworkCore.Infrastructure;
++using Microsoft.EntityFrameworkCore.Migrations;
++
++namespace Bifrost.Schema.Allocator.Migrations;
++
++[DbContext(typeof(AllocatorContext))]
++[Migration("20261204000019_KeyTurnMarker")]
++internal sealed class KeyTurnMarker : Microsoft.EntityFrameworkCore.Migrations.Migration
++{
++    protected override void Up(MigrationBuilder migrationBuilder)
++    {
++        migrationBuilder.Sql("""
++            ALTER TABLE strategos_allocation.workflow_pending ADD COLUMN rotates_keys boolean NOT NULL DEFAULT false;
++            ALTER TABLE strategos_allocation.workflow_pending ALTER COLUMN rotates_keys DROP DEFAULT;
++            UPDATE strategos_allocation.workflow_pending p SET rotates_keys = true
++            FROM strategos_allocation.intent i, strategos_allocation.pool pool
++            WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id AND pool.pool = p.pool
++                AND i.fairness_key IS NOT NULL AND
++                    (COALESCE(pool.virtual_policy, '') = '' OR split_part(pool.virtual_policy, ':', 4) = '0');
++
++            CREATE TABLE strategos_allocation.workflow_key_turn (
++                pool text COLLATE "C" NOT NULL REFERENCES strategos_allocation.pool(pool),
++                tenant text COLLATE "C" NOT NULL, fairness_key text COLLATE "C" NOT NULL,
++                pending_count bigint NOT NULL CHECK (pending_count >= 0), last_turn bigint,
++                PRIMARY KEY (pool, tenant, fairness_key));
++            INSERT INTO strategos_allocation.workflow_key_turn(pool, tenant, fairness_key, pending_count, last_turn)
++            SELECT p.pool, p.tenant, i.fairness_key, count(*), max(p.key_turn)
++            FROM strategos_allocation.workflow_pending p JOIN strategos_allocation.intent i USING (tenant, invocation_id)
++            WHERE p.rotates_keys GROUP BY p.pool, p.tenant, i.fairness_key;
++            ALTER TABLE strategos_allocation.workflow_pending DROP COLUMN key_turn;
++
++            CREATE FUNCTION strategos_allocation.track_key_reservation() RETURNS trigger LANGUAGE plpgsql AS $$
++            BEGIN
++                INSERT INTO strategos_allocation.workflow_key_turn AS k(pool, tenant, fairness_key, pending_count)
++                SELECT NEW.pool, NEW.tenant, i.fairness_key, 1 FROM strategos_allocation.intent i
++                WHERE i.tenant = NEW.tenant AND i.invocation_id = NEW.invocation_id
++                ON CONFLICT (pool, tenant, fairness_key) DO UPDATE SET pending_count = k.pending_count + 1;
++                RETURN NULL;
++            END
++            $$;
++            CREATE TRIGGER track_key_reservation AFTER INSERT ON strategos_allocation.workflow_pending
++                FOR EACH ROW WHEN (NEW.rotates_keys)
++                EXECUTE FUNCTION strategos_allocation.track_key_reservation();
++
++            CREATE FUNCTION strategos_allocation.release_key_reservations() RETURNS trigger LANGUAGE plpgsql AS $$
++            DECLARE retired record;
++            DECLARE remaining bigint;
++            BEGIN
++                FOR retired IN
++                    SELECT p.pool, p.tenant, i.fairness_key, count(*) AS removed FROM removed_reservations p
++                    JOIN strategos_allocation.intent i USING (tenant, invocation_id)
++                    WHERE p.rotates_keys GROUP BY p.pool, p.tenant, i.fairness_key ORDER BY p.pool, p.tenant, i.fairness_key
++                LOOP
++                    UPDATE strategos_allocation.workflow_key_turn SET pending_count = pending_count - retired.removed
++                    WHERE pool = retired.pool AND tenant = retired.tenant AND fairness_key = retired.fairness_key
++                    RETURNING pending_count INTO STRICT remaining;
++                    IF remaining = 0 THEN
++                        DELETE FROM strategos_allocation.workflow_key_turn
++                        WHERE pool = retired.pool AND tenant = retired.tenant AND fairness_key = retired.fairness_key;
++                    END IF;
++                END LOOP;
++                RETURN NULL;
++            END
++            $$;
++            CREATE TRIGGER release_key_reservations AFTER DELETE ON strategos_allocation.workflow_pending
++                REFERENCING OLD TABLE AS removed_reservations FOR EACH STATEMENT
++                EXECUTE FUNCTION strategos_allocation.release_key_reservations();
++            """);
++        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 19, schema: "strategos_allocation");
++    }
++
++    protected override void Down(MigrationBuilder migrationBuilder) =>
++        throw new NotSupportedException("Restore a verified backup to undo a store migration.");
++}
+diff --git a/src/Bifrost.Schema/Allocator/Migrations/AllocatorContextModelSnapshot.cs b/src/Bifrost.Schema/Allocator/Migrations/AllocatorContextModelSnapshot.cs
+index e2b3bebb02adcb367e5302bd7ee2c6f7cf80eeea..49a6b4dd33166592786baeb2fe17370534a26355 100644
+--- a/src/Bifrost.Schema/Allocator/Migrations/AllocatorContextModelSnapshot.cs
++++ b/src/Bifrost.Schema/Allocator/Migrations/AllocatorContextModelSnapshot.cs
+@@ -475,6 +475,40 @@ namespace Bifrost.Schema.Allocator.Migrations
+                         });
+                 });
+
++            modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
++                {
++                    b.Property<string>("Pool")
++                        .HasColumnType("text")
++                        .HasColumnName("pool")
++                        .UseCollation("C");
++
++                    b.Property<string>("Tenant")
++                        .HasColumnType("text")
++                        .HasColumnName("tenant")
++                        .UseCollation("C");
++
++                    b.Property<string>("FairnessKey")
++                        .HasColumnType("text")
++                        .HasColumnName("fairness_key")
++                        .UseCollation("C");
++
++                    b.Property<long?>("LastTurn")
++                        .HasColumnType("bigint")
++                        .HasColumnName("last_turn");
++
++                    b.Property<long>("PendingCount")
++                        .HasColumnType("bigint")
++                        .HasColumnName("pending_count");
++
++                    b.HasKey("Pool", "Tenant", "FairnessKey")
++                        .HasName("workflow_key_turn_pkey");
++
++                    b.ToTable("workflow_key_turn", "strategos_allocation", t =>
++                        {
++                            t.HasCheckConstraint("workflow_key_turn_pending_count_check", "(pending_count >= 0)");
++                        });
++                });
++
+             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowPending", b =>
+                 {
+                     b.Property<string>("Tenant")
+@@ -492,9 +526,9 @@ namespace Bifrost.Schema.Allocator.Migrations
+                         .HasColumnName("pool")
+                         .UseCollation("C");
+
+-                    b.Property<long?>("KeyTurn")
+-                        .HasColumnType("bigint")
+-                        .HasColumnName("key_turn");
++                    b.Property<bool>("RotatesKeys")
++                        .HasColumnType("boolean")
++                        .HasColumnName("rotates_keys");
+
+                     b.Property<long>("Position")
+                         .ValueGeneratedOnAdd()
+@@ -644,6 +678,15 @@ namespace Bifrost.Schema.Allocator.Migrations
+                     b.Navigation("Intent");
+                 });
+
++            modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
++                {
++                    b.HasOne("Bifrost.Schema.Allocator.Pool", null)
++                        .WithMany()
++                        .HasForeignKey("Pool")
++                        .IsRequired()
++                        .HasConstraintName("workflow_key_turn_pool_fkey");
++                });
++
+             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowPending", b =>
+                 {
+                     b.HasOne("Bifrost.Schema.Allocator.Pool", "PoolNavigation")
+diff --git a/src/Bifrost.Schema/Allocator/WorkflowKeyTurn.cs b/src/Bifrost.Schema/Allocator/WorkflowKeyTurn.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f064460f21c959ad96ef7a35498afd8d3656b30
+--- /dev/null
++++ b/src/Bifrost.Schema/Allocator/WorkflowKeyTurn.cs
+@@ -0,0 +1,14 @@
++namespace Bifrost.Schema.Allocator;
++
++internal sealed class WorkflowKeyTurn
++{
++    public string Pool { get; set; } = null!;
++
++    public string Tenant { get; set; } = null!;
++
++    public string FairnessKey { get; set; } = null!;
++
++    public long? LastTurn { get; set; }
++
++    public long PendingCount { get; set; }
++}
+diff --git a/src/Bifrost.Schema/Allocator/WorkflowPending.cs b/src/Bifrost.Schema/Allocator/WorkflowPending.cs
+index 951d1fa3a646eaf7c5dc9e36d3298e9a849e8c0a..55cf6a54c1459bedd2130536d7ac69077728aabf 100644
+--- a/src/Bifrost.Schema/Allocator/WorkflowPending.cs
++++ b/src/Bifrost.Schema/Allocator/WorkflowPending.cs
+@@ -17,7 +17,7 @@ internal partial class WorkflowPending
+
+     public long? VirtualTime { get; set; }
+
+-    public long? KeyTurn { get; set; }
++    public bool RotatesKeys { get; set; }
+
+     public long Position { get; set; }
+
+diff --git a/src/Bifrost.Schema/LegacyStoreData.cs b/src/Bifrost.Schema/LegacyStoreData.cs
+index c376adac43d9ce38d5629a7c9dccf502104e27fa..5540bb69acf7f891916167d0a3b4b9642964d2e1 100644
+--- a/src/Bifrost.Schema/LegacyStoreData.cs
++++ b/src/Bifrost.Schema/LegacyStoreData.cs
+@@ -45,6 +45,24 @@ internal static class LegacyStoreData
+                 """));
+         }
+
++        if (store.Name == "allocator" && store.History.Take(versionCount).Any(step => step.Id == "20261204000019_KeyTurnMarker"))
++        {
++            checks.Add(("key-turn-reservations", """
++                WITH expected AS (
++                    SELECT p.pool, p.tenant, i.fairness_key, count(*) AS reservations
++                    FROM strategos_allocation.workflow_pending p JOIN strategos_allocation.intent i USING (tenant, invocation_id)
++                    WHERE p.rotates_keys GROUP BY p.pool, p.tenant, i.fairness_key
++                )
++                SELECT EXISTS (SELECT 1 FROM expected e FULL JOIN strategos_allocation.workflow_key_turn m
++                    USING (pool, tenant, fairness_key) WHERE m.pending_count IS DISTINCT FROM e.reservations)
++                    OR EXISTS (SELECT 1 FROM strategos_allocation.workflow_pending p
++                        JOIN strategos_allocation.intent i USING (tenant, invocation_id)
++                        JOIN strategos_allocation.pool q ON q.pool = p.pool
++                        WHERE p.rotates_keys <> (i.fairness_key IS NOT NULL AND
++                            (COALESCE(q.virtual_policy, '') = '' OR split_part(q.virtual_policy, ':', 4) = '0')))
++                """));
++        }
++
+         foreach (var (name, sql) in checks)
+         {
+             await using var query = new NpgsqlCommand(sql, tx.Connection, tx);
+diff --git a/src/Bifrost.Schema/StoreDefinition.cs b/src/Bifrost.Schema/StoreDefinition.cs
+index f4d5fb78710c5697ad57fbab64c87aa3cccd4a8d..c68408a0c208e9d2de68f96a535ef1514b958348 100644
+--- a/src/Bifrost.Schema/StoreDefinition.cs
++++ b/src/Bifrost.Schema/StoreDefinition.cs
+@@ -31,6 +31,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
+                 ("20261204000016_FirstGrantEligibility", "9252c4c0d0c807e8846aa0fb216570fab58676a52ba418ea80146c701bb45db6"),
+                 ("20261204000017_WorkHistory", "efc02c5549846cf04df7386192dbd76948d7af7a055c6f5fd621f672d0a20d36"),
+                 ("20261204000018_KeyedPriority", "632362bd87083704700eb683d327d44a1d87d7645afca2f195ddc67664479b02"),
++                ("20261204000019_KeyTurnMarker", "885f9c5987190b22934c1c74724d400eee5f59576f601852d7595a97f9cce85b"),
+             ]),
+         "effects" => new("effects", "strategos_effects", "903188073508112117", true,
+             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()
+diff --git a/tests/Bifrost.Durable.Tests/PostgresAllocatorTests.TurnMarker.cs b/tests/Bifrost.Durable.Tests/PostgresAllocatorTests.TurnMarker.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..754fc8f94b393b5af6ef17cf5472a1cfe6c2ff3f
+--- /dev/null
++++ b/tests/Bifrost.Durable.Tests/PostgresAllocatorTests.TurnMarker.cs
+@@ -0,0 +1,220 @@
++using Npgsql;
++
++using Strategos.Durable.Allocation;
++
++namespace Strategos.Durable.Tests;
++
++public sealed partial class PostgresAllocatorTests
++{
++    [Test]
++    [Arguments(false)]
++    [Arguments(true)]
++    public async Task KeyMarkerAndReceiptRecoverTogetherAfterConnectionDeath(bool committed)
++    {
++        await using var database = await this.StartAsync();
++        await using var inspector = await database.OpenConnectionAsync();
++        var first = NewRequest() with { FairnessKey = "one" };
++        var sibling = first with { InvocationId = Guid.NewGuid(), Scope = "sibling", OperationKey = "sibling" };
++        var second = first with { InvocationId = Guid.NewGuid(), Scope = "next", OperationKey = "next", FairnessKey = "two" };
++        var limits = new AllocationLimits(2, 2) { FairnessKey = new(4, 1) };
++        await this.ReserveTurnsAsync(inspector, limits, first, sibling, second);
++
++        await using var worker = await database.OpenConnectionAsync();
++        await using var interrupted = await worker.BeginTransactionAsync();
++        var original = await this.allocator.AdmitWorkflowAsync(interrupted, first, limits, default);
++        await Assert.That(original.Status).IsEqualTo(AdmissionStatus.Accepted);
++        if (committed)
++        {
++            await interrupted.CommitAsync();
++        }
++
++        await Assert.That(await ExecuteAsync(inspector, null, "SELECT pg_terminate_backend($1)", worker.ProcessID)).IsEqualTo(true);
++        await Assert.ThrowsAsync<NpgsqlException>(() => ExecuteAsync(worker, committed ? null : interrupted, "SELECT 1"));
++        var marked = await ExecuteAsync(inspector, null, """
++            SELECT last_turn IS NOT NULL FROM strategos_allocation.workflow_key_turn
++            WHERE pool = $1 AND tenant = $2 AND fairness_key = $3
++            """, first.Pool, first.Tenant, first.FairnessKey!);
++        await Assert.That(marked).IsEqualTo(committed);
++        var pending = await ExecuteAsync(inspector, null,
++            "SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1", first.Pool);
++        await Assert.That(pending).IsEqualTo(committed ? 2L : 3L);
++
++        var retry = await InTransactionAsync(inspector, tx => this.allocator.AdmitWorkflowAsync(tx, first, limits, default));
++        await Assert.That(retry.Status).IsEqualTo(committed ? AdmissionStatus.Duplicate : AdmissionStatus.Accepted);
++        await Assert.That(retry.Receipt!.WorkId == original.Receipt!.WorkId).IsEqualTo(committed);
++        await Assert.That((await InTransactionAsync(inspector, tx => this.allocator.AdmitWorkflowAsync(tx, first, limits, default))).Receipt)
++            .IsEqualTo(retry.Receipt);
++        await Assert.That((await InTransactionAsync(inspector, tx => this.allocator.AdmitWorkflowAsync(tx, sibling, limits, default))).Status)
++            .IsEqualTo(AdmissionStatus.Full);
++        await Assert.That((await InTransactionAsync(inspector, tx => this.allocator.AdmitWorkflowAsync(tx, second, limits, default))).Status)
++            .IsEqualTo(AdmissionStatus.Accepted);
++        await Assert.That(await ExecuteAsync(inspector, null,
++            "SELECT count(*) FROM strategos_allocation.workflow_key_turn WHERE pool = $1", first.Pool)).IsEqualTo(1L);
++
++        // Generation cleanup has no grant to rotate. It must reclaim the last key marker as well.
++        await InTransactionAsync(inspector, tx => this.allocator.SetGenerationAsync(tx, sibling.Tenant, sibling.Scope, 2));
++        await Assert.That(await ExecuteAsync(inspector, null,
++            "SELECT count(*) FROM strategos_allocation.workflow_key_turn WHERE pool = $1", first.Pool)).IsEqualTo(0L);
++    }
++
++    [Test]
++    [Arguments(false)]
++    [Arguments(true)]
++    public async Task IndependentScopesRespectKeyRotationAndPoolCapacityDuringConcurrentGrants(bool relaxed)
++    {
++        await using var database = await this.StartAsync();
++        await using var firstConnection = await database.OpenConnectionAsync();
++        await using var secondConnection = await database.OpenConnectionAsync();
++        await using var reader = await database.OpenConnectionAsync();
++        var first = NewRequest() with { FairnessKey = "hot" };
++        var sibling = first with { InvocationId = Guid.NewGuid(), Scope = "sibling", OperationKey = "sibling" };
++        var cold = first with { InvocationId = Guid.NewGuid(), Scope = "cold", FairnessKey = "cold", OperationKey = "cold" };
++        var limits = new AllocationLimits(1, 1) { FairnessKey = new(4, 1), RelaxedPriority = relaxed ? new(1, 1) : null };
++        await this.ReserveTurnsAsync(reader, limits, first, sibling);
++        await using var grant = await firstConnection.BeginTransactionAsync();
++        var accepted = await this.allocator.AdmitWorkflowAsync(grant, first, limits, default);
++        await Assert.That(accepted.Status).IsEqualTo(AdmissionStatus.Accepted);
++        // Cold arrival waits on the physical pool. Its position follows the just-granted hot turn.
++        var arrival = this.ReserveTurnsAsync(secondConnection, limits, cold);
++        await WaitUntilBlockedAsync(reader, secondConnection.ProcessID);
++        await grant.CommitAsync();
++        await arrival;
++        var full = await InTransactionAsync(secondConnection, tx => this.allocator.AdmitWorkflowAsync(tx, cold, limits, default));
++        await Assert.That(full.Status).IsEqualTo(AdmissionStatus.Full);
++        await Assert.That(await ExecuteAsync(reader, null, """
++            SELECT count(*) FROM strategos_allocation.intent WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
++            """, first.Pool)).IsEqualTo(1L);
++
++        await InTransactionAsync(firstConnection, async tx =>
++        {
++            var lease = await this.allocator.ClaimAsync(tx, first.Tenant, accepted.Receipt!.WorkId, TimeSpan.FromMinutes(1));
++            return await this.allocator.CompleteAsync(tx, first.Tenant, accepted.Receipt.WorkId, lease!.LeaseId, Success);
++        });
++        // A later arrival follows the hot key's existing turn; a grant moves hot behind cold.
++        var losingPoll = await InTransactionAsync(secondConnection, tx => this.allocator.AdmitWorkflowAsync(tx, cold, limits, default));
++        await Assert.That(losingPoll.Status).IsEqualTo(AdmissionStatus.Full);
++        var next = await InTransactionAsync(firstConnection, tx => this.allocator.AdmitWorkflowAsync(tx, sibling, limits, default));
++        await Assert.That(next.Status).IsEqualTo(AdmissionStatus.Accepted);
++        await InTransactionAsync(firstConnection, async tx =>
++        {
++            var lease = await this.allocator.ClaimAsync(tx, first.Tenant, next.Receipt!.WorkId, TimeSpan.FromMinutes(1));
++            return await this.allocator.CompleteAsync(tx, first.Tenant, next.Receipt.WorkId, lease!.LeaseId, Success);
++        });
++        var last = await InTransactionAsync(secondConnection, tx => this.allocator.AdmitWorkflowAsync(tx, cold, limits, default));
++        await Assert.That(last.Status).IsEqualTo(AdmissionStatus.Accepted);
++        await Assert.That(await ExecuteAsync(reader, null,
++            "SELECT count(*) FROM strategos_allocation.workflow_key_turn WHERE pool = $1", first.Pool)).IsEqualTo(0L);
++    }
++
++    [Test]
++    [Arguments(false)]
++    [Arguments(true)]
++    public async Task CleanupAndReserveTakePoolBeforeSharedMarker(bool scheduled)
++    {
++        await using var database = await this.StartAsync();
++        await using var reserver = await database.OpenConnectionAsync();
++        await using var closer = await database.OpenConnectionAsync();
++        await using var observer = await database.OpenConnectionAsync();
++        var prior = NewRequest() with { FairnessKey = "shared" };
++        var next = prior with { InvocationId = Guid.NewGuid(), OperationKey = "replacement", Generation = scheduled ? 1 : 2 };
++        var competing = prior with { InvocationId = Guid.NewGuid(), Scope = "other", OperationKey = "other" };
++        var limits = new AllocationLimits(2, 2) { FairnessKey = new(8, 2) };
++        await this.ReserveTurnsAsync(observer, limits, prior);
++        await using var writer = await reserver.BeginTransactionAsync();
++        await this.allocator.SetGenerationAsync(writer, competing.Tenant, competing.Scope, competing.Generation);
++        await ExecuteAsync(reserver, writer, "SELECT pool FROM strategos_allocation.pool WHERE pool=$1 FOR UPDATE", prior.Pool);
++        var replace = ReplaceAsync();
++        await WaitUntilBlockedAsync(observer, closer.ProcessID);
++        var reservation = await this.allocator.RecordWorkflowIntentAsync(writer, competing, new(8, 8), 0, limits, default);
++        await Assert.That(reservation).IsEqualTo(IntentStatus.Recorded);
++        await writer.CommitAsync();
++        await replace;
++        await Assert.That(await ExecuteAsync(observer, null, """
++            SELECT pending_count FROM strategos_allocation.workflow_key_turn WHERE pool = $1 AND tenant = $2 AND fairness_key = $3
++            """, prior.Pool, prior.Tenant, prior.FairnessKey!)).IsEqualTo(2L);
++
++        async Task ReplaceAsync()
++        {
++            await using var tx = await closer.BeginTransactionAsync();
++            if (scheduled)
++            {
++                await PostgresAllocator.CloseScheduledPendingAsync(tx,
++                    [new(prior.Tenant, prior.Scope, prior.Generation, prior.InvocationId, prior.OperationKey)], default);
++            }
++            else
++            {
++                await this.allocator.SetGenerationAsync(tx, next.Tenant, next.Scope, next.Generation);
++            }
++
++            var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, next, new(8, 8), 0, limits, default);
++            await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
++            await tx.CommitAsync();
++        }
++    }
++
++    [Test]
++    [Arguments(false)]
++    [Arguments(true)]
++    public async Task EachTenantOwnsItsKeyTurnWhenKeyNamesMatch(bool relaxed)
++    {
++        await using var database = await this.StartAsync();
++        await using var connection = await database.OpenConnectionAsync();
++        var baseRequest = NewRequest();
++        var limits = new AllocationLimits(1, 1) { FairnessKey = new(4, 1), RelaxedPriority = relaxed ? new(1, 1) : null };
++        var pending = new List<AllocationRequest>();
++        foreach (string tenant in new[] { "left", "right" })
++        {
++            foreach (string key in new[] { "hot", "hot", "cold" })
++            {
++                var id = Guid.NewGuid();
++                pending.Add(baseRequest with { Tenant = tenant, Scope = id.ToString("N"), InvocationId = id,
++                    OperationKey = id.ToString("N"), FairnessKey = key });
++            }
++        }
++
++        await this.ReserveTurnsAsync(connection, limits, pending.ToArray());
++        var grants = new List<string>();
++        while (pending.Count > 0)
++        {
++            // Reverse polling order so the client does not impose the expected rotation.
++            AllocationRequest? winner = null;
++            foreach (var request in pending.AsEnumerable().Reverse())
++            {
++                var grant = await InTransactionAsync(connection, tx => this.allocator.AdmitWorkflowAsync(tx, request, limits, default));
++                if (grant.Status == AdmissionStatus.Full)
++                {
++                    continue;
++                }
++
++                await Assert.That(grant.Status).IsEqualTo(AdmissionStatus.Accepted);
++                var work = grant.Receipt!.WorkId;
++                await InTransactionAsync(connection, async tx =>
++                {
++                    var lease = await this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1));
++                    return await this.allocator.CompleteAsync(tx, request.Tenant, work, lease!.LeaseId, Success);
++                });
++                winner = request;
++                break;
++            }
++
++            await Assert.That(winner).IsNotNull();
++            grants.Add(winner!.Tenant + "/" + winner.FairnessKey);
++            pending.Remove(winner);
++        }
++
++        await Assert.That(string.Join(",", grants)).IsEqualTo("left/hot,right/hot,left/cold,right/cold,left/hot,right/hot");
++    }
++
++    private async Task ReserveTurnsAsync(NpgsqlConnection connection, AllocationLimits limits, params AllocationRequest[] requests)
++    {
++        await using var tx = await connection.BeginTransactionAsync();
++        foreach (var request in requests)
++        {
++            await this.allocator.SetGenerationAsync(tx, request.Tenant, request.Scope, request.Generation);
++            var reserved = await this.allocator.RecordWorkflowIntentAsync(tx, request, new(8, 8), 0, limits, default);
++            await Assert.That(reserved).IsEqualTo(IntentStatus.Recorded);
++        }
++
++        await tx.CommitAsync();
++    }
++}
+diff --git a/tests/Bifrost.Durable.Tests/WorkflowEffectJournalTests.Operator.cs b/tests/Bifrost.Durable.Tests/WorkflowEffectJournalTests.Operator.cs
+index 3752701febad379e2bf51f90f300a33f5ad1da22..81755d61bd468f88d6e009b173776ac368336e4a 100644
+--- a/tests/Bifrost.Durable.Tests/WorkflowEffectJournalTests.Operator.cs
++++ b/tests/Bifrost.Durable.Tests/WorkflowEffectJournalTests.Operator.cs
+@@ -23,8 +23,8 @@ public sealed partial class WorkflowCoordinatorTests
+         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Status).IsEqualTo(AdmissionStatus.Expired);
+         var stored = (await fixture.ReadRunAsync(run))!;
+         await fixture.ExecuteEffectFixtureSqlAsync("""
+-            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority)
+-            SELECT tenant, invocation_id, pool, 0 FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2
++            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority, rotates_keys)
++            SELECT tenant, invocation_id, pool, 0, false FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2
+             """, intent.Run.Tenant, intent.InvocationId);
+
+         var schema = "operator" + Guid.NewGuid().ToString("N");
+diff --git a/tests/Bifrost.Durable.Tests/WorkflowEffectJournalTests.cs b/tests/Bifrost.Durable.Tests/WorkflowEffectJournalTests.cs
+index 31053f9e94a74386a7f8f0e2262c02f1a582d274..42ec701354524c006c515291fb446fea8d7a781e 100644
+--- a/tests/Bifrost.Durable.Tests/WorkflowEffectJournalTests.cs
++++ b/tests/Bifrost.Durable.Tests/WorkflowEffectJournalTests.cs
+@@ -237,8 +237,8 @@ public sealed partial class WorkflowCoordinatorTests
+         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Status).IsEqualTo(AdmissionStatus.Expired);
+
+         await fixture.ExecuteEffectFixtureSqlAsync("""
+-            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority)
+-            SELECT tenant, invocation_id, pool, 0 FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2
++            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority, rotates_keys)
++            SELECT tenant, invocation_id, pool, 0, false FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2
+             """, intent.Run.Tenant, intent.InvocationId);
+         var effect = (await fixture.Effects.OpenPreAdmissionReviewAsync(intent.Address)).Case!;
+         var stored = (await fixture.ReadRunAsync(run))!;

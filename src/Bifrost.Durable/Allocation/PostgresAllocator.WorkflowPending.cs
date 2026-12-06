@@ -93,9 +93,9 @@ public sealed partial class PostgresAllocator
         }
 
         await using var reserve = Command(transaction, """
-            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority, virtual_time, rotates_keys)
+            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority, virtual_time)
             SELECT $1, $2, $3, $4, CASE WHEN $9 THEN
-                (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END, $11
+                (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END
             WHERE (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $3) < $5
                 AND (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $3 AND tenant = $1) < $6
                 AND ($7 IS NULL OR (SELECT count(*) FROM strategos_allocation.workflow_pending AS p
@@ -106,7 +106,6 @@ public sealed partial class PostgresAllocator
         reserve.Parameters.AddWithValue(fairness?.Pending ?? 0);
         reserve.Parameters.AddWithValue(rank is not null);
         reserve.Parameters.AddWithValue(rank?.Offset(request.WorkClass) ?? 0L);
-        reserve.Parameters.AddWithValue(limits.RotatesFairnessKeys);
         if (await reserve.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
         {
             await transaction.RollbackAsync(savepoint, cancellationToken).ConfigureAwait(false);
@@ -144,14 +143,9 @@ public sealed partial class PostgresAllocator
         // A key starts at its oldest reservation and moves behind waiting keys after a grant.
         // Keep the existing global ordering for FIFO and pool-wide priority.
         bool rotateKeys = limits.RotatesFairnessKeys;
-        // Look up the marker after eligibility is established. Joining on pool and tenant first
-        // lets the planner expand each reservation across every key before it finds its intent.
-        const string keyTurn = """
-            , greatest(min(p.position) OVER (PARTITION BY p.tenant, i.fairness_key),
-                (SELECT m.last_turn FROM strategos_allocation.workflow_key_turn m
-                 WHERE m.pool = p.pool AND m.tenant = p.tenant AND m.fairness_key = i.fairness_key))
-            """;
-        string turn = rotateKeys ? tenantTurn + keyTurn : tenantTurn;
+        string turn = rotateKeys
+            ? tenantTurn + ", min(greatest(p.position, p.key_turn)) OVER (PARTITION BY p.tenant, i.fairness_key)"
+            : tenantTurn;
         string orderBy = topology is not null ? turn : limits switch
         {
             { FirstInFirstOut: true } => "p.position",
@@ -235,37 +229,17 @@ public sealed partial class PostgresAllocator
             return;
         }
 
-        await ReleaseClosedReservationsAsync(transaction, """
-            JOIN unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])
+        await using var close = Command(transaction, """
+            DELETE FROM strategos_allocation.workflow_pending AS p
+            USING strategos_allocation.intent AS i, unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])
                 AS occurrence(tenant, scope, generation, invocation, operation)
-                ON i.tenant = occurrence.tenant AND i.scope = occurrence.scope AND i.generation = occurrence.generation
+            WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id
+                AND i.tenant = occurrence.tenant AND i.scope = occurrence.scope AND i.generation = occurrence.generation
                 AND i.invocation_id = occurrence.invocation AND i.operation_key = occurrence.operation
-            """, cancellationToken, scheduled.Select(item => item.Tenant).ToArray(), scheduled.Select(item => item.Scope).ToArray(),
+            """, scheduled.Select(item => item.Tenant).ToArray(), scheduled.Select(item => item.Scope).ToArray(),
             scheduled.Select(item => item.Generation).ToArray(), scheduled.Select(item => item.InvocationId).ToArray(),
-            scheduled.Select(item => item.OperationKey).ToArray()).ConfigureAwait(false);
-    }
-
-    // The caller holds the generation or occurrence locks, so the reservation set cannot grow.
-    // Materialize every affected physical-pool lock in order before retiring any keyed rows.
-    // A later reservation in this transaction must never acquire a pool after its key marker.
-    private static async Task ReleaseClosedReservationsAsync(NpgsqlTransaction transaction, string scopeFilter,
-        CancellationToken cancellationToken, params object[] parameters)
-    {
-        await using var release = Command(transaction, $"""
-            WITH closing AS MATERIALIZED (
-                SELECT p.tenant, p.invocation_id, p.pool, p.rotates_keys FROM strategos_allocation.workflow_pending p
-                JOIN strategos_allocation.intent i USING (tenant, invocation_id)
-                {scopeFilter}
-            ), pools AS MATERIALIZED (
-                SELECT pool FROM strategos_allocation.pool
-                WHERE pool IN (SELECT c.pool FROM closing c WHERE c.rotates_keys)
-                ORDER BY pool FOR UPDATE
-            )
-            DELETE FROM strategos_allocation.workflow_pending p USING closing c
-            WHERE p.tenant = c.tenant AND p.invocation_id = c.invocation_id
-                AND (NOT c.rotates_keys OR c.pool = ANY(ARRAY(SELECT pool FROM pools)))
-            """, parameters);
-        await release.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            scheduled.Select(item => item.OperationKey).ToArray());
+        await close.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task ReleaseWorkflowPendingAsync(
@@ -278,22 +252,23 @@ public sealed partial class PostgresAllocator
 
         if (granted is { } limits && position is long admittedPosition)
         {
-            // Both cursors move with the receipt. The delete trigger already retired an empty key.
-            string rotate = limits.RotatesFairnessKeys ? """
-                WITH rotated AS (
-                    UPDATE strategos_allocation.workflow_key_turn
-                    SET last_turn = nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
-                    WHERE pool = $1 AND tenant = $2 AND fairness_key = $4)
-                """ : string.Empty;
-            await using var advance = Command(transaction, $"""
-                {rotate}
-                UPDATE strategos_allocation.pool SET last_workflow_tenant = $2, last_workflow_position = $3 WHERE pool = $1
-                """, request.Pool, request.Tenant, admittedPosition);
-            if (limits.RotatesFairnessKeys)
+            if (limits.RotatesFairnessKeys && request.FairnessKey is { } key)
             {
-                AddFairnessKey(advance, request.FairnessKey);
+                // Use the same sequence as reservations so a new key and a returning key share one turn order.
+                await using var rotate = Command(transaction, """
+                    WITH turn AS MATERIALIZED (
+                        SELECT nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position')) AS position)
+                    UPDATE strategos_allocation.workflow_pending AS p SET key_turn = turn.position
+                    FROM strategos_allocation.intent AS i, turn
+                    WHERE p.pool = $1 AND p.tenant = $2 AND i.tenant = p.tenant
+                        AND i.invocation_id = p.invocation_id AND i.fairness_key = $3
+                    """, request.Pool, request.Tenant, key);
+                await rotate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            await using var advance = Command(transaction, """
+                UPDATE strategos_allocation.pool SET last_workflow_tenant = $2, last_workflow_position = $3 WHERE pool = $1
+                """, request.Pool, request.Tenant, admittedPosition);
             await advance.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
     }

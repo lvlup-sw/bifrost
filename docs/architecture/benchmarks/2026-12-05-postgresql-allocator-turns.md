@@ -2,7 +2,7 @@
 
 **The first prototype should give each fairness key one durable turn marker. The next should wake the winning reservation directly.** Both changes can preserve the public request-addressed admission API, strict tenant/key rotation and per-job receipts. PostgreSQL already runs handlers under separate fenced leases. Sharing an in-process cancellation source across workers would leave its expensive admission transaction intact.
 
-The per-key marker has since been tested against the allocator described below. The comparison includes committed grants at 4 and 16 clients, writer races, and a full database restart. [Turn marker measurements and recovery tests](2026-12-06-postgresql-turn-marker.md)
+The opt-in per-key marker has since been tested against the allocator described below. The package keeps allocator migration 18 as its default. The comparison includes committed grants at 4 and 16 clients, writer races, and a full database restart. [Turn marker measurements and recovery tests](2026-12-06-postgresql-turn-marker.md)
 
 ## Current cost
 

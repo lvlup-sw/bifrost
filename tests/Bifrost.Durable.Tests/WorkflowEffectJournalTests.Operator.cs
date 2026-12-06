@@ -23,8 +23,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Status).IsEqualTo(AdmissionStatus.Expired);
         var stored = (await fixture.ReadRunAsync(run))!;
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority, rotates_keys)
-            SELECT tenant, invocation_id, pool, 0, false FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2
+            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority)
+            SELECT tenant, invocation_id, pool, 0 FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2
             """, intent.Run.Tenant, intent.InvocationId);
 
         var schema = "operator" + Guid.NewGuid().ToString("N");
