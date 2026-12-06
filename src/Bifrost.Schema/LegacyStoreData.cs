@@ -45,6 +45,24 @@ internal static class LegacyStoreData
                 """));
         }
 
+        if (store.Name == "allocator" && store.History.Take(versionCount).Any(step => step.Id == "20261204000019_KeyTurnMarker"))
+        {
+            checks.Add(("key-turn-reservations", """
+                WITH expected AS (
+                    SELECT p.pool, p.tenant, i.fairness_key, count(*) AS reservations
+                    FROM strategos_allocation.workflow_pending p JOIN strategos_allocation.intent i USING (tenant, invocation_id)
+                    WHERE p.rotates_keys GROUP BY p.pool, p.tenant, i.fairness_key
+                )
+                SELECT EXISTS (SELECT 1 FROM expected e FULL JOIN strategos_allocation.workflow_key_turn m
+                    USING (pool, tenant, fairness_key) WHERE m.pending_count IS DISTINCT FROM e.reservations)
+                    OR EXISTS (SELECT 1 FROM strategos_allocation.workflow_pending p
+                        JOIN strategos_allocation.intent i USING (tenant, invocation_id)
+                        JOIN strategos_allocation.pool q ON q.pool = p.pool
+                        WHERE p.rotates_keys <> (i.fairness_key IS NOT NULL AND
+                            (q.virtual_policy IS NULL OR split_part(q.virtual_policy, ':', 4) = '0')))
+                """));
+        }
+
         foreach (var (name, sql) in checks)
         {
             await using var query = new NpgsqlCommand(sql, tx.Connection, tx);
