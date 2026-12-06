@@ -39,6 +39,8 @@ An explicit stripe count must be a power of two from 1 through 1024. With one st
 
 Set `LocalPoolLimits.UseConcurrentKeyedDequeue = true` on a relaxed in-memory pool to try the prototype. Without a fairness projection, each tenant has one implicit key. The option defaults to `false`.
 
-The scheduler reserves a slot and any dependency permit before a worker takes a ticket from the concurrent priority queue. Once warm, workers serving a single tenant and key can keep their slots and claim more tickets without entering the pool lock. A competing key or tenant, a lower concurrency target, or a waiting producer sends workers back through normal turn selection. Pools with shared dependencies, observation, or history use normal turn selection for every job. Pending capacity stays charged until claim or cancellation.
+The scheduler reserves a slot and any dependency permit before a worker takes a ticket from the concurrent priority queue. Once warm, workers serving a single tenant and key can keep their slots and claim more tickets without entering the pool lock. When keys compete, the scheduler selects the next tenant and key in the usual rotation. The finishing worker can run that reservation directly. Lowering the concurrency target or admitting a waiting producer also makes workers recheck their grants. Pools with shared dependencies, observation, or history use normal turn selection for every job. Pending capacity stays charged until claim or cancellation.
 
-[Worker reuse measurements](../../../../architecture/benchmarks/persistent-keyed-workers.md)
+Repeated caller tokens share internal registrations across several cancellation sources. Each ticket still has its own result, and a running handler still receives cancellation when its caller cancels or the pool aborts.
+
+[Dispatch and bare queue measurements](../../../../architecture/benchmarks/2026-12-05-allocator-handoff.md)
