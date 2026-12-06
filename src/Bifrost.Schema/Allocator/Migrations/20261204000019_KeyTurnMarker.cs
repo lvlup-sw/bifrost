@@ -16,7 +16,7 @@ internal sealed class KeyTurnMarker : Microsoft.EntityFrameworkCore.Migrations.M
             FROM strategos_allocation.intent i, strategos_allocation.pool pool
             WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id AND pool.pool = p.pool
                 AND i.fairness_key IS NOT NULL AND
-                    (pool.virtual_policy IS NULL OR split_part(pool.virtual_policy, ':', 4) = '0');
+                    (COALESCE(pool.virtual_policy, '') = '' OR split_part(pool.virtual_policy, ':', 4) = '0');
 
             CREATE TABLE strategos_allocation.workflow_key_turn (
                 pool text COLLATE "C" NOT NULL REFERENCES strategos_allocation.pool(pool),

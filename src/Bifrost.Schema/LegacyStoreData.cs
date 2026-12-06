@@ -59,7 +59,7 @@ internal static class LegacyStoreData
                         JOIN strategos_allocation.intent i USING (tenant, invocation_id)
                         JOIN strategos_allocation.pool q ON q.pool = p.pool
                         WHERE p.rotates_keys <> (i.fairness_key IS NOT NULL AND
-                            (q.virtual_policy IS NULL OR split_part(q.virtual_policy, ':', 4) = '0')))
+                            (COALESCE(q.virtual_policy, '') = '' OR split_part(q.virtual_policy, ':', 4) = '0')))
                 """));
         }
 
