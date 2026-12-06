@@ -55,19 +55,58 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.ReadVisitAsync(waiting.InvocationId))!.CapacityRetry).IsEqualTo(!paused);
         var lease = (await fixture.ClaimAsync(active.Run.Tenant, work.WorkId))!;
         fixture.Fault.Cut(ExecutionTransaction.Outcome, "capacity-wake");
-        if (!paused)
-        {
-            await Assert.ThrowsAsync<FixtureFault>(() => fixture.Writer.CompleteAsync(active.Address, work.WorkId, lease.LeaseId,
-                new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1))));
-            await Assert.That(await fixture.FindOutcomeAsync(active.Run.Tenant, work.WorkId, 1)).IsNull();
-        }
+        await Assert.ThrowsAsync<FixtureFault>(() => fixture.Writer.CompleteAsync(active.Address, work.WorkId, lease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1))));
+        await Assert.That(await fixture.FindOutcomeAsync(active.Run.Tenant, work.WorkId, 1)).IsNull();
+        var release = new DurableAdmissionMessage(active.Address) { ReleasedWorkId = work.WorkId };
+        await Assert.That((await fixture.Dispatcher.DispatchNextAsync(release, null, default)).Status)
+            .IsEqualTo(AdmissionStatus.UnknownInvocation);
 
         await fixture.Writer.CompleteAsync(active.Address, work.WorkId, lease.LeaseId,
             new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)));
-        var otherWake = await fixture.Dispatcher.DispatchNextAsync(new(source.Address), null, default);
-        await Assert.That(otherWake.Receipt).IsNull();
+        var otherWake = await fixture.Dispatcher.DispatchNextAsync(release, null, default);
+        await Assert.That(otherWake.Receipt?.InvocationId).IsEqualTo(paused ? (Guid?)null : waiting.InvocationId);
+        await fixture.Dispatcher.DispatchNextAsync(release, null, default);
         await Assert.That(await fixture.FindReceiptAsync(waiting) is not null).IsEqualTo(!paused);
         await Assert.That(await fixture.FindReceiptAsync(source)).IsNull();
+    }
+
+    [Test]
+    public async Task CommittedReleasesRefillDifferentSlotsAfterRetriesChange()
+    {
+        await using var fixture = await Fixture.StartAsync(pending: new(8, 8), allocationLimits: new(2, 2),
+            configureProducer: services => services.AddSingleton<DurableCapacityWakes>());
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var releases = new List<DurableAdmissionMessage>();
+        var completed = new List<Func<Task>>();
+        for (int i = 0; i < 2; i++)
+        {
+            var active = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs))!;
+            var work = (await fixture.Dispatcher.DispatchNextAsync(new(active.Address), null, default)).Receipt!;
+            var lease = (await fixture.ClaimAsync(active.Run.Tenant, work.WorkId))!;
+            completed.Add(() => fixture.Writer.CompleteAsync(active.Address, work.WorkId, lease.LeaseId,
+                new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1))));
+            releases.Add(new(active.Address) { ReleasedWorkId = work.WorkId });
+        }
+
+        var waiting = new List<Guid>();
+        for (int i = 0; i < 3; i++)
+        {
+            var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i + 2), inputs))!;
+            await Assert.That((await fixture.Dispatcher.DispatchNextAsync(new(intent.Address), null, default)).Status)
+                .IsEqualTo(AdmissionStatus.Full);
+            waiting.Add(intent.InvocationId);
+        }
+
+        await Task.WhenAll(completed.Select(finish => finish()));
+        fixture.Fault.Cut(ExecutionTransaction.Admit, "workflow-link");
+        await Assert.ThrowsAsync<FixtureFault>(() => fixture.Dispatcher.DispatchNextAsync(releases[0], null, default));
+        var first = await fixture.Dispatcher.DispatchNextAsync(releases[0], null, default);
+        var second = await fixture.Dispatcher.DispatchNextAsync(releases[1], null, default);
+        await Assert.That(first.Receipt!.InvocationId).IsEqualTo(waiting[0]);
+        await Assert.That(second.Receipt!.InvocationId).IsEqualTo(waiting[1]);
+        await Assert.That((await fixture.Dispatcher.DispatchNextAsync(releases[0], null, default)).Status).IsEqualTo(AdmissionStatus.Full);
+        await Assert.That((await fixture.ReadVisitAsync(waiting[2]))!.Visit.WorkId).IsNull();
     }
 
     [Test]

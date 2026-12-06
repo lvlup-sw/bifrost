@@ -196,7 +196,7 @@ public sealed class DurableOutcomeWriter(
 
         if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && transactions.CapacityWakes is { } wakes)
         {
-            await wakes.NotifyAsync(context, document.Route.Pool, ct).ConfigureAwait(false);
+            await wakes.NotifyAsync(context, address, workId, document.Route.Pool, ct).ConfigureAwait(false);
         }
 
         if (document.Origin is not null)
