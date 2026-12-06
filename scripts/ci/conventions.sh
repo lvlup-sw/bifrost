@@ -13,7 +13,12 @@ report=${LVLUP_POLICY_REPORT:-artifacts/conventions.json}
 
 dotnet tool restore
 python3 tools/conventions/typescript/tests/comment-placement-dotnet.py dotnet tool run lvlup-policy --
-exec dotnet tool run lvlup-policy -- check \
+dotnet tool run lvlup-policy -- check \
   --root "$PWD" --mode pr --base "$base" --subject "$subject" \
   --policy verification/policy/repository.json \
   --baseline verification/policy/comment-baseline.json --report "$report"
+
+npm --prefix contracts ci --ignore-scripts --no-audit --no-fund
+mkdir -p artifacts
+npm --prefix contracts run --silent conventions:comments:all \
+  | tee artifacts/comment-placement-typescript.log

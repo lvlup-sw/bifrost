@@ -87,15 +87,26 @@ steps:
     command: scripts/ci/conventions.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 10
-    artifact_paths: artifacts/conventions.json
+    artifact_paths:
+      - artifacts/conventions.json
+      - artifacts/comment-placement-typescript.log
     if_changed:
       - "**/*.cs"
       - "**/*.csx"
+      - "**/*.ts"
+      - "**/*.tsx"
+      - "**/*.mts"
+      - "**/*.cts"
+      - "**/*.js"
+      - "**/*.jsx"
+      - "**/*.mjs"
+      - "**/*.cjs"
       - ".config/dotnet-tools.json"
       - "verification/policy/**"
       - "scripts/ci/conventions.sh"
-      - "tools/conventions/typescript/comment-placement.json"
-      - "tools/conventions/typescript/tests/comment-placement-dotnet.py"
+      - "tools/conventions/**"
+      - "contracts/package.json"
+      - "contracts/package-lock.json"
       - "NuGet.Config"
       - "nuget.config"
 

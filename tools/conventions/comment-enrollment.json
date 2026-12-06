@@ -1,0 +1,13 @@
+{
+  "projects": [
+    {
+      "id": "bifrost-authored",
+      "sources": ["."],
+      "excluded": [
+        "contracts/typescript/generated.ts",
+        "src/Bifrost.Platform.Contracts/Generated/zod",
+        "tools/conventions/typescript"
+      ]
+    }
+  ]
+}

@@ -90,11 +90,13 @@ export async function loadPublishedBases() {
   return bases;
 }
 
+// Every example is valid on every arm, and is its own case.
+//
+// What the C# arm writes back: the document without the members it drops.
 export async function loadCorpus() {
   const examples = await loadExamples();
   const published = await loadPublishedBases();
 
-  // Every example is valid on every arm, and is its own case.
   const cases = [...examples].map(([key, document]) => ({
     name: key,
     model: key.split("/")[0],
@@ -125,7 +127,6 @@ export async function loadCorpus() {
       csharpValid: test.valid || test.csharp === "accepts",
       rule: test.rule,
       document,
-      // What the C# arm writes back: the document without the members it drops.
       csharpDocument: test.csharpDrops === undefined
         ? document
         : applyCase(document, { name: test.name, unset: test.csharpDrops }),

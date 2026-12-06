@@ -59,6 +59,15 @@ if (!fixturesDir && !smqFixturesDir) {
   process.exit(2);
 }
 
+// EXTERNAL SEAM: load Exarchos's pinned barrel (exarchos#1247). The barrel
+// must export `WorkflowSchema`. This path is intentionally unexercised in
+// this milestone (no Exarchos repo here) — present so the production swap
+// is a config change.
+//
+// Self path: dereference our bundled schema, convert to a Zod ESM module,
+// write it next to our node_modules so `import { z } from "zod"` resolves,
+// then import it and pull out WorkflowSchema.
+
 /**
  * Resolve the Zod `WorkflowSchema` to validate against.
  *  - "self": derive it from our own bundled JSON Schema (offline, this milestone).
@@ -66,10 +75,6 @@ if (!fixturesDir && !smqFixturesDir) {
  */
 async function resolveWorkflowZod() {
   if (zodSource !== "self") {
-    // EXTERNAL SEAM: load Exarchos's pinned barrel (exarchos#1247). The barrel
-    // must export `WorkflowSchema`. This path is intentionally unexercised in
-    // this milestone (no Exarchos repo here) — present so the production swap
-    // is a config change.
     const barrel = path.resolve(zodSource, "index.mjs");
     const mod = await import(pathToFileURL(barrel).href);
     if (!mod.WorkflowSchema) {
@@ -78,9 +83,6 @@ async function resolveWorkflowZod() {
     return { schema: mod.WorkflowSchema, origin: `pinned Exarchos barrel (${barrel})` };
   }
 
-  // Self path: dereference our bundled schema, convert to a Zod ESM module,
-  // write it next to our node_modules so `import { z } from "zod"` resolves,
-  // then import it and pull out WorkflowSchema.
   const raw = JSON.parse(await readFile(bundledSchema, "utf8"));
   const deref = await $RefParser.dereference(bundledSchema, raw, {});
   const code = jsonSchemaToZod(deref, { module: "esm", name: "WorkflowSchema", type: false });
@@ -167,9 +169,9 @@ async function collectFixtures(dir) {
   return out;
 }
 
+// SMQ mode (S1–S4): validate the four new top-level types against per-model
+// schema-derived Zod. Self-contained; does not touch the workflow path.
 async function main() {
-  // SMQ mode (S1–S4): validate the four new top-level types against per-model
-  // schema-derived Zod. Self-contained; does not touch the workflow path.
   if (smqFixturesDir) {
     await runSmqRoundTrip(smqFixturesDir);
     return;
