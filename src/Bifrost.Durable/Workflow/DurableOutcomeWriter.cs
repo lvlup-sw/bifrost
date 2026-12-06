@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -314,8 +316,19 @@ public sealed class DurableOutcomeWriter(
             return committed;
         }
 
-        await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, receipt.Revision))).ConfigureAwait(false);
+        var notice = new OutcomeNotification(address, workId, receipt.Revision);
+        await context.Outbox.SendAsync(new DurableOutcomeMessage(notice)).ConfigureAwait(false);
         await context.ObserveWriteAsync("outcome-notice", ct).ConfigureAwait(false);
+        if (transactions.FastPathEnabled && transactions.EagerBridge?.CanEagerResume(intent.Run) == true)
+        {
+            if (resultJson is not null && result is not null)
+            {
+                DurableCoordinator.CacheVerifiedResult(receipt.Outcome.ResultReference!, resultJson, result.Value);
+            }
+
+            context.StageEagerOutcomeResume(notice);
+        }
+
         return committed;
     }
 
@@ -335,7 +348,7 @@ public sealed class DurableOutcomeWriter(
 
         if (activations?.Find(activationId) is { } active)
         {
-            return InferenceCompletion.RequiresEvidence(active.Manifest.EffectiveSettings, intent.Job);
+            return InferenceCompletion.RequiresEvidence(active.Manifest, intent.Job);
         }
 
         var saved = await context.Documents.LoadAsync<WorkflowRunDocument>(
@@ -393,34 +406,19 @@ public sealed class DurableOutcomeWriter(
             throw new ArgumentException("Success requires the activation's typed result.", nameof(result));
         }
 
-        string json = result.Value.GetRawText();
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(json.Length);
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        if (maxBytes <= 1024)
+        ReadOnlySpan<byte> rawUtf8 = JsonMarshal.GetRawUtf8Value(result.Value);
+        if (rawUtf8.IndexOf((byte)'/') >= 0)
         {
-            Span<byte> utf8 = stackalloc byte[maxBytes];
-            int written = Encoding.UTF8.GetBytes(json, utf8);
-            ReadOnlySpan<byte> slice = utf8[..written];
-            EnsureUniqueJsonProperties(slice, rentedMemory: default);
-            SHA256.HashData(slice, hash);
-            computedDigest = Convert.ToHexStringLower(hash);
+            EnsureUniqueJsonProperties(rawUtf8, rentedMemory: default);
         }
         else
         {
-            byte[] rented = ArrayPool<byte>.Shared.Rent(maxBytes);
-            try
-            {
-                int written = Encoding.UTF8.GetBytes(json, rented);
-                ReadOnlySpan<byte> slice = rented.AsSpan(0, written);
-                EnsureUniqueJsonProperties(slice, rented.AsMemory(0, written));
-                SHA256.HashData(slice, hash);
-                computedDigest = Convert.ToHexStringLower(hash);
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
+            EnsureUniqueElementProperties(result.Value, depth: 1);
         }
+
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(rawUtf8, hash);
+        computedDigest = Convert.ToHexStringLower(hash);
 
         if (!readers.Accepts(result.Schema, executable.ResultReaderDigest, result.Value) ||
             (outcome.ResultReference is not null && outcome.ResultReference != computedDigest))
@@ -428,7 +426,109 @@ public sealed class DurableOutcomeWriter(
             throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(result));
         }
 
-        return json;
+        return Encoding.UTF8.GetString(rawUtf8);
+    }
+
+    internal static void EnsureUniqueElementProperties(JsonElement element, int depth = 1)
+    {
+        if (depth > 64)
+        {
+            ThrowMaxDepthExceeded();
+        }
+
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                ValidateObjectProperties(element, depth);
+                break;
+            case JsonValueKind.Array:
+                EnsureNoTrailingComma(JsonMarshal.GetRawUtf8Value(element));
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                    {
+                        EnsureUniqueElementProperties(item, depth + 1);
+                    }
+                }
+
+                break;
+        }
+    }
+
+    private static void EnsureNoTrailingComma(ReadOnlySpan<byte> containerUtf8)
+    {
+        int idx = containerUtf8.Length - 2;
+        while (idx >= 0 && containerUtf8[idx] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+        {
+            idx--;
+        }
+
+        if (idx >= 0 && containerUtf8[idx] == (byte)',')
+        {
+            ThrowTrailingComma();
+        }
+    }
+
+    private static void ValidateObjectProperties(JsonElement obj, int depth)
+    {
+        ReadOnlySpan<byte> objUtf8 = JsonMarshal.GetRawUtf8Value(obj);
+        EnsureNoTrailingComma(objUtf8);
+        Span<(int Offset, int Length)> seen = stackalloc (int Offset, int Length)[64];
+        int count = 0;
+        ref byte objBase = ref MemoryMarshal.GetReference(objUtf8);
+
+        foreach (var prop in obj.EnumerateObject())
+        {
+            ReadOnlySpan<byte> nameUtf8 = JsonMarshal.GetRawUtf8PropertyName(prop);
+            int len = nameUtf8.Length;
+            if (count >= seen.Length || nameUtf8.IndexOf((byte)'\\') >= 0)
+            {
+                ValidateObjectPropertiesWithSet(obj, depth);
+                return;
+            }
+
+            nint rel = len == 0 ? 0 : Unsafe.ByteOffset(ref objBase, ref MemoryMarshal.GetReference(nameUtf8));
+            if (len > 0 && (nuint)rel > (nuint)(objUtf8.Length - len))
+            {
+                ValidateObjectPropertiesWithSet(obj, depth);
+                return;
+            }
+
+            int offset = (int)rel;
+            for (int i = 0; i < count; i++)
+            {
+                var prev = seen[i];
+                if (prev.Length == len && (len == 0 || objUtf8.Slice(prev.Offset, len).SequenceEqual(nameUtf8)))
+                {
+                    ThrowDuplicateJsonProperty();
+                }
+            }
+
+            seen[count++] = (offset, len);
+            var val = prop.Value;
+            if (val.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+            {
+                EnsureUniqueElementProperties(val, depth + 1);
+            }
+        }
+    }
+
+    private static void ValidateObjectPropertiesWithSet(JsonElement obj, int depth)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (!names.Add(prop.Name))
+            {
+                ThrowDuplicateJsonProperty();
+            }
+
+            var val = prop.Value;
+            if (val.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+            {
+                EnsureUniqueElementProperties(val, depth + 1);
+            }
+        }
     }
 
     private static void FallbackParseCheck(ReadOnlySpan<byte> utf8, ReadOnlyMemory<byte> rentedMemory)
@@ -440,4 +540,12 @@ public sealed class DurableOutcomeWriter(
     [DoesNotReturn]
     private static void ThrowDuplicateJsonProperty() =>
         throw new JsonException("Duplicate JSON object property names are not permitted.");
+
+    [DoesNotReturn]
+    private static void ThrowTrailingComma() =>
+        throw new JsonException("Trailing commas are not permitted in RFC 8259 JSON.");
+
+    [DoesNotReturn]
+    private static void ThrowMaxDepthExceeded() =>
+        throw new JsonException("The JSON value exceeds the maximum allowed depth of 64.");
 }

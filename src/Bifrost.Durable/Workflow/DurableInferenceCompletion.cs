@@ -1,4 +1,8 @@
+using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Immutable;
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 
@@ -180,6 +184,16 @@ internal sealed record InferenceCompletion(
             item.RetrievalProfile == profile && item.IndexVersion == index && item.RetrievalModel == model);
     }
 
+    private const int MaxCachedManifestSets = 256;
+    private static readonly ConcurrentDictionary<string, FrozenSet<VersionedKey>> ManifestInferenceJobs = new(StringComparer.Ordinal);
+    private static readonly ConditionalWeakTable<ActivationManifest, FrozenSet<VersionedKey>> CompiledManifestInferenceJobs = new();
+
+    [ThreadStatic]
+    private static (string? Json, FrozenSet<VersionedKey>? Jobs) mruManifestJobs;
+
+    internal static bool RequiresEvidence(ActivationManifest manifest, VersionedKey job) =>
+        CompiledManifestInferenceJobs.GetValue(manifest, static m => ExtractInferenceJobs(m.EffectiveSettings)).Contains(job);
+
     internal static bool RequiresEvidence(JsonElement settings, VersionedKey job) =>
         TryGetPin(settings, job, out _);
 
@@ -187,15 +201,64 @@ internal sealed record InferenceCompletion(
 
     internal static bool RequiresEvidence(string manifestJson, VersionedKey job)
     {
-        using var manifest = JsonDocument.Parse(manifestJson);
-        return TryGet(manifest.RootElement, "settings", out var settings) && RequiresEvidence(settings, job);
+        var mru = mruManifestJobs;
+        if (mru.Jobs is not null && string.Equals(mru.Json, manifestJson, StringComparison.Ordinal))
+        {
+            return mru.Jobs.Contains(job);
+        }
+
+        if (!ManifestInferenceJobs.TryGetValue(manifestJson, out var jobs))
+        {
+            using var manifest = JsonDocument.Parse(manifestJson);
+            jobs = TryGet(manifest.RootElement, "settings", out var settings)
+                ? ExtractInferenceJobs(settings)
+                : FrozenSet<VersionedKey>.Empty;
+            if (ManifestInferenceJobs.Count >= MaxCachedManifestSets)
+            {
+                ManifestInferenceJobs.Clear();
+            }
+
+            jobs = ManifestInferenceJobs.GetOrAdd(manifestJson, jobs);
+        }
+
+        mruManifestJobs = (manifestJson, jobs);
+        return jobs.Contains(job);
+    }
+
+    private static FrozenSet<VersionedKey> ExtractInferenceJobs(JsonElement settings)
+    {
+        if (!TryGet(settings, "workerInference", out var configured) || configured.ValueKind != JsonValueKind.Object)
+        {
+            return FrozenSet<VersionedKey>.Empty;
+        }
+
+        HashSet<VersionedKey>? set = null;
+        foreach (var entry in configured.EnumerateObject())
+        {
+            int atIdx = entry.Name.LastIndexOf('@');
+            if (atIdx > 0 &&
+                atIdx < entry.Name.Length - 1 &&
+                int.TryParse(entry.Name.AsSpan(atIdx + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int version) &&
+                version > 0)
+            {
+                set ??= [];
+                set.Add(new VersionedKey(entry.Name[..atIdx], version));
+            }
+        }
+
+        return set is null ? FrozenSet<VersionedKey>.Empty : set.ToFrozenSet();
     }
 
     private static bool TryGetPin(JsonElement settings, VersionedKey job, out JsonElement pin)
     {
         pin = default;
+        if (!TryGet(settings, "workerInference", out var configured) || configured.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
         string key = FormattableString.Invariant($"{job.Name}@{job.Version}");
-        return TryGet(settings, "workerInference", out var configured) && TryGet(configured, key, out pin);
+        return TryGet(configured, key, out pin);
     }
 
     private static bool Fits(string? value, int maximum) =>

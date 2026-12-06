@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
@@ -18,6 +19,9 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
 {
     private List<(Guid RunId, WorkflowHistoryEntry Entry)>? history;
     private List<(Supervisor.SupervisorRefillSlot Slot, Supervisor.SupervisedClaim Claim)>? refills;
+    private List<AdmissionResult>? stagedAdmissions;
+    private HashSet<string>? stagedPoolWakes;
+    private List<OutcomeNotification>? stagedOutcomeResumes;
     private readonly ExecutionTransaction step;
     private readonly string invocationId;
     private readonly ITransactionObserver? observer;
@@ -102,6 +106,36 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     {
         if (this.refills is null) return;
         foreach (var (slot, claim) in this.refills) slot.Replacement = claim;
+    }
+
+    internal void StageCommittedAdmission(AdmissionResult result) =>
+        (this.stagedAdmissions ??= []).Add(result);
+
+    internal void StagePoolWake(string pool) =>
+        (this.stagedPoolWakes ??= new HashSet<string>(StringComparer.Ordinal)).Add(pool);
+
+    internal void StageEagerOutcomeResume(OutcomeNotification notice) =>
+        (this.stagedOutcomeResumes ??= []).Add(notice);
+
+    internal List<AdmissionResult>? TakeStagedAdmissions()
+    {
+        var items = this.stagedAdmissions;
+        this.stagedAdmissions = null;
+        return items;
+    }
+
+    internal HashSet<string>? TakeStagedPoolWakes()
+    {
+        var items = this.stagedPoolWakes;
+        this.stagedPoolWakes = null;
+        return items;
+    }
+
+    internal List<OutcomeNotification>? TakeStagedOutcomeResumes()
+    {
+        var items = this.stagedOutcomeResumes;
+        this.stagedOutcomeResumes = null;
+        return items;
     }
 
     internal async Task StageChildScopeReceiptsAsync(CancellationToken cancellationToken)

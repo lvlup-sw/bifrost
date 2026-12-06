@@ -582,6 +582,7 @@ public static class Program
             }).ConfigureAwait(false);
 
             await this.MeasureWakeLatencyAsync(output, "PostgresWorkDispatcher Idle Wake Latency (PollDelay=50ms)", 40).ConfigureAwait(false);
+            await this.MeasureCoalescedNotifyAsync(output, "PostgresWakeNotifier.NotifyAsync (64 concurrent coalesced)", 120).ConfigureAwait(false);
         }
 
         public void Dispose()
@@ -820,6 +821,50 @@ public static class Program
             long allocPerOp = allocTotal / iterations;
             await output.WriteLineAsync(
                 FormattableString.Invariant($"| {name} | {meanUs:F2} | {p95Us:F2} | {opsPerSec:F0} | {allocPerOp} | 1 |")).ConfigureAwait(false);
+        }
+
+        private async Task MeasureCoalescedNotifyAsync(TextWriter output, string name, int iterations)
+        {
+            const int concurrency = 64;
+            await using var notifier = new PostgresWakeNotifier(this.dataSource);
+            var tasks = new Task[concurrency];
+            for (int w = 0; w < 10; w++)
+            {
+                for (int c = 0; c < concurrency; c++)
+                {
+                    tasks[c] = notifier.NotifyAsync(Pool).AsTask();
+                }
+
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            long cmdsBefore = notifier.SentNotifyCommandCount;
+            var samples = new double[iterations];
+            long allocStart = GC.GetTotalAllocatedBytes(precise: true);
+            for (int i = 0; i < iterations; i++)
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                for (int c = 0; c < concurrency; c++)
+                {
+                    tasks[c] = notifier.NotifyAsync(Pool).AsTask();
+                }
+
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+                samples[i] = Stopwatch.GetElapsedTime(t0).TotalMicroseconds;
+            }
+
+            long allocPerBatch = (GC.GetTotalAllocatedBytes(precise: true) - allocStart) / iterations;
+            long cmdsPerBatch = Math.Max(1, (notifier.SentNotifyCommandCount - cmdsBefore) / iterations);
+            Array.Sort(samples);
+            double meanUs = samples.Average();
+            double p95Us = samples[(int)(iterations * 0.95)];
+            double batchesPerSec = 1_000_000.0 / meanUs;
+            await output.WriteLineAsync(
+                FormattableString.Invariant($"| {name} | {meanUs:F2} | {p95Us:F2} | {batchesPerSec:F0} | {allocPerBatch} | {cmdsPerBatch} |")).ConfigureAwait(false);
         }
 
         private static string ResolveSocketDirectory()

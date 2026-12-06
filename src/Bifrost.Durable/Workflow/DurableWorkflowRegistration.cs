@@ -61,6 +61,31 @@ public static class DurableWorkflowRegistration
         string documentSchema,
         string messageSchema,
         string queueSchema,
+        params HostActivationCheck[] roles) =>
+        options.UseStrategosDurableWorkflow(
+            connectionString,
+            documentSchema,
+            messageSchema,
+            queueSchema,
+            workflowOptions: null,
+            roles);
+
+    /// <summary>Registers durable workflow storage, message routes, co-located fast-path options and the selected role listeners.</summary>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="connectionString">The connection string for the shared PostgreSQL database.</param>
+    /// <param name="documentSchema">Marten document schema.</param>
+    /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
+    /// <param name="queueSchema">Wolverine transport schema.</param>
+    /// <param name="workflowOptions">Optional eager co-located fast-path and pool wake configuration.</param>
+    /// <param name="roles">The compiled roles hosted in this process.</param>
+    /// <returns>The same Wolverine options.</returns>
+    public static WolverineOptions UseStrategosDurableWorkflow(
+        this WolverineOptions options,
+        string connectionString,
+        string documentSchema,
+        string messageSchema,
+        string queueSchema,
+        DurableWorkflowOptions? workflowOptions,
         params HostActivationCheck[] roles)
     {
         ArgumentNullException.ThrowIfNull(roles);
@@ -69,10 +94,25 @@ public static class DurableWorkflowRegistration
             throw new ArgumentException("Register at least one valid durable workflow role.", nameof(roles));
         }
 
+        if (workflowOptions is not null)
+        {
+            options.Services.AddSingleton(workflowOptions);
+        }
+        else
+        {
+            options.Services.TryAddSingleton<DurableWorkflowOptions>();
+        }
+
         options.UseStrategosWorkflowPostgresql(
             connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure);
         options.Discovery.DisableConventionalDiscovery();
         options.Services.TryAddSingleton<DurableCapacityWakes>();
+        options.Services.TryAddSingleton(services => PostgresWakeNotifier.SharedFor(DataSource(services)));
+        options.Services.TryAddSingleton(services => new DurableEagerCoordinatorBridge(
+            services.GetServices<HostActivationCheck>(),
+            services.GetRequiredService<IServiceScopeFactory>(),
+            services.GetRequiredService<ILogger<DurableEagerCoordinatorBridge>>(),
+            services.GetService<DurableWorkflowOptions>()));
         options.Services.TryAddSingleton(services => new DurableCompletionBatch(services.GetService<DurableCompletionBatchOptions>()));
         options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(AdmissionQueue).UseDurableOutbox();
         options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();

@@ -37,6 +37,12 @@ public sealed record PostgresWorkDispatcherOptions
 
     /// <summary>Idle backoff between empty grant polls when running continuously.</summary>
     public TimeSpan PollDelay { get; init; } = TimeSpan.FromMilliseconds(5);
+
+    /// <summary>Enables multiplexed PostgreSQL <c>LISTEN</c>/<c>NOTIFY</c> wakeups before falling back to <see cref="PollDelay"/>.</summary>
+    public bool EnableListenNotifyWake { get; init; } = true;
+
+    /// <summary>Optional explicit <see cref="PostgresWakeNotifier"/> instance; defaults to <see cref="PostgresWakeNotifier.SharedFor"/> when enabled.</summary>
+    public PostgresWakeNotifier? WakeNotifier { get; init; }
 }
 
 /// <summary>High-throughput PostgreSQL workflow pool dispatcher using prepared set-based grant, completion and handoff batches.</summary>
@@ -49,6 +55,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private readonly RelaxedDispatchTopology? topology;
     private readonly Func<AllocatedWorkGrant, CancellationToken, ValueTask<AllocationOutcome>> handler;
     private readonly PostgresWorkDispatcherOptions options;
+    private readonly PostgresWakeNotifier? wakeNotifier;
     private readonly int targetWindow;
     private readonly int flushThreshold;
     private long completedCount;
@@ -84,6 +91,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         this.topology = boundTopology;
         this.handler = handler;
         this.options = resolved;
+        this.wakeNotifier = resolved.EnableListenNotifyWake && resolved.PollDelay > TimeSpan.Zero
+            ? (resolved.WakeNotifier ?? PostgresWakeNotifier.SharedFor(dataSource))
+            : null;
         long desiredWindow = (long)resolved.WorkerCount * (1L + resolved.PrefetchPerWorker);
         this.targetWindow = (int)Math.Clamp(desiredWindow, 1L, limits.Pool);
         this.flushThreshold = Math.Min(resolved.CompletionBatchSize, this.targetWindow);
@@ -125,6 +135,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 .ConfigureAwait(false);
         }
 
+        await using var wakeScope = !stopWhenDrained && this.wakeNotifier is not null
+            ? this.wakeNotifier.AcquireScope()
+            : default;
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var session = await PreparedBatchSession.CreateAsync(
             connection,
@@ -256,6 +269,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     continue;
                 }
 
+                long wakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
+                    ? this.wakeNotifier.ReadEpoch(this.pool)
+                    : 0L;
                 if (inFlight < this.targetWindow)
                 {
                     int wanted = Math.Min(this.options.MaxGrantBatchSize, this.targetWindow - inFlight);
@@ -294,7 +310,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
                 else if (this.options.PollDelay > TimeSpan.Zero)
                 {
-                    await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                    if (!stopWhenDrained && this.wakeNotifier is { } notifier)
+                    {
+                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                    }
                 }
                 else
                 {
@@ -442,6 +466,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         long? expectedCompletions,
         CancellationToken cancellationToken)
     {
+        await using var wakeScope = !stopWhenDrained && this.wakeNotifier is not null
+            ? this.wakeNotifier.AcquireScope()
+            : default;
         var primaryConnection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         int desiredShards = Math.Min(this.options.MaxShardSessions, this.targetWindow);
         int actualShards = 0;
@@ -449,6 +476,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         {
             while (true)
             {
+                long wakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
+                    ? this.wakeNotifier.ReadEpoch(this.pool)
+                    : 0L;
                 actualShards = await this.EnsurePoolShardsAsync(primaryConnection, desiredShards, cancellationToken)
                     .ConfigureAwait(false);
                 if (actualShards > 0)
@@ -464,7 +494,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                 if (this.options.PollDelay > TimeSpan.Zero)
                 {
-                    await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                    if (this.wakeNotifier is { } notifier)
+                    {
+                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                    }
                 }
                 else
                 {
@@ -813,6 +851,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 continue;
             }
 
+            long wakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
+                ? this.wakeNotifier.ReadEpoch(this.pool)
+                : 0L;
             int currentShardOpen = Volatile.Read(ref state.ShardOutstanding[shardIndex]);
             if (currentShardOpen < shardWindow)
             {
@@ -906,7 +947,15 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
                 else if (this.options.PollDelay > TimeSpan.Zero)
                 {
-                    await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                    if (!stopWhenDrained && this.wakeNotifier is { } notifier)
+                    {
+                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                    }
                 }
                 else
                 {

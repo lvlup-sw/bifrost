@@ -138,7 +138,7 @@ public sealed partial class DurableCoordinator
     {
         var link = parentExecution.Table.Nodes[node].Subworkflow!;
         var child = parent with { Scope = $"{ChildScopePrefix}{callId:N}", Generation = 1, Workflow = link.Workflow };
-        var execution = GetExecution(parentExecution.Activation, child, parentExecution.Inputs, recordedAt, parentExecution.IngressActor);
+        var execution = this.GetExecution(parentExecution.Activation, child, parentExecution.Inputs, recordedAt, parentExecution.IngressActor);
         var input = parentExecution.Bindings.Invoke(link.Input, [cursor.State]).Clone();
         if (input.ValueKind == JsonValueKind.Undefined)
         {

@@ -47,40 +47,44 @@ internal static partial class RecoveryPostgresSnapshot
     // forward-migration identities in the physical snapshot when they are present.
     private static async Task<string> ReadMigrationStateAsync(NpgsqlTransaction snapshot, ImmutableArray<string> schemas, CancellationToken ct)
     {
-        await using var command = Command(snapshot, SchemaStateQuery);
-        command.Parameters.AddWithValue(schemas.ToArray());
-        await using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         var entries = ImmutableArray.CreateBuilder<string>();
         var seenSchemas = new HashSet<string>(StringComparer.Ordinal);
-        while (await rows.ReadAsync(ct).ConfigureAwait(false))
-        {
-            string text = rows.GetString(0);
-            entries.Add(text);
-            using var row = Parse(text, "snapshot-migration-state-invalid");
-            if (row.RootElement[0].GetString() == "schema")
-            {
-                seenSchemas.Add(row.RootElement[1].GetString()!);
-            }
-        }
-
-        if (!seenSchemas.SetEquals(schemas))
-        {
-            throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
-        }
-
-        await rows.DisposeAsync().ConfigureAwait(false);
-        await using var findMigrations = Command(snapshot, """
-            SELECT n.nspname FROM pg_namespace n
-             WHERE n.nspname IN ('strategos_allocation', 'strategos_effects', 'strategos_schedule')
-              AND to_regclass(format('%I.migration', n.nspname)) IS NOT NULL
-             ORDER BY n.nspname COLLATE "C"
-            """);
         var installed = new List<string>();
-        await using (var migrations = await findMigrations.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        await using (var discovery = new NpgsqlBatch(snapshot.Connection, snapshot))
         {
-            while (await migrations.ReadAsync(ct).ConfigureAwait(false))
+            var schemaState = new NpgsqlBatchCommand(SchemaStateQuery);
+            schemaState.Parameters.AddWithValue(schemas.ToArray());
+            discovery.BatchCommands.Add(schemaState);
+            discovery.BatchCommands.Add(new NpgsqlBatchCommand("""
+                SELECT n.nspname FROM pg_namespace n
+                 WHERE n.nspname IN ('strategos_allocation', 'strategos_effects', 'strategos_schedule')
+                  AND to_regclass(format('%I.migration', n.nspname)) IS NOT NULL
+                 ORDER BY n.nspname COLLATE "C"
+                """));
+
+            await using var rows = await discovery.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await rows.ReadAsync(ct).ConfigureAwait(false))
             {
-                installed.Add(migrations.GetString(0));
+                string text = rows.GetString(0);
+                entries.Add(text);
+                using var row = Parse(text, "snapshot-migration-state-invalid");
+                if (row.RootElement[0].GetString() == "schema")
+                {
+                    seenSchemas.Add(row.RootElement[1].GetString()!);
+                }
+            }
+
+            if (!seenSchemas.SetEquals(schemas))
+            {
+                throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+            }
+
+            if (await rows.NextResultAsync(ct).ConfigureAwait(false))
+            {
+                while (await rows.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    installed.Add(rows.GetString(0));
+                }
             }
         }
 
@@ -89,45 +93,84 @@ internal static partial class RecoveryPostgresSnapshot
             throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
         }
 
-        foreach (string schema in installed)
+        var legacyStores = new List<string>(3);
+        foreach (var (legacy, store) in new[] { ("strategos_allocation", "allocator"), ("strategos_effects", "effects"), ("strategos_schedule", "scheduler") })
         {
-            await using var migration = Command(snapshot,
-                $"SELECT jsonb_build_array('migration', '{schema}', version)::text FROM {QuoteIdentifier(schema)}.migration ORDER BY version");
-            bool any = false;
-            await using var versions = await migration.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await versions.ReadAsync(ct).ConfigureAwait(false))
+            if (installed.Contains(legacy, StringComparer.Ordinal))
             {
-                any = true;
-                entries.Add(versions.GetString(0));
-            }
-
-            if (!any)
-            {
-                throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+                legacyStores.Add(store);
             }
         }
 
-        foreach (var (legacy, store) in new[] { ("strategos_allocation", "allocator"), ("strategos_effects", "effects"), ("strategos_schedule", "scheduler") })
+        var presentHistoryStores = new List<string>(legacyStores.Count);
+        await using (var details = new NpgsqlBatch(snapshot.Connection, snapshot))
         {
-            if (!installed.Contains(legacy, StringComparer.Ordinal))
+            foreach (string schema in installed)
             {
-                continue;
+                details.BatchCommands.Add(new NpgsqlBatchCommand(
+                    $"SELECT jsonb_build_array('migration', '{schema}', version)::text FROM {QuoteIdentifier(schema)}.migration ORDER BY version"));
             }
 
-            string historyTable = $"bifrost_{store}_history.history";
-            await using var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL");
-            exists.Parameters.AddWithValue(historyTable);
-            if (await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
+            foreach (string store in legacyStores)
             {
-                continue;
+                var exists = new NpgsqlBatchCommand("SELECT to_regclass($1) IS NOT NULL");
+                exists.Parameters.AddWithValue($"bifrost_{store}_history.history");
+                details.BatchCommands.Add(exists);
             }
 
-            await using var history = Command(snapshot,
-                $"SELECT jsonb_build_array('ef-migration', '{store}', \"MigrationId\", \"ProductVersion\")::text FROM {historyTable} ORDER BY \"MigrationId\" COLLATE \"C\"");
-            await using var items = await history.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await items.ReadAsync(ct).ConfigureAwait(false))
+            await using var reader = await details.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            for (int i = 0; i < installed.Count; i++)
             {
-                entries.Add(items.GetString(0));
+                if (i > 0 && !await reader.NextResultAsync(ct).ConfigureAwait(false))
+                {
+                    throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+                }
+
+                bool any = false;
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    any = true;
+                    entries.Add(reader.GetString(0));
+                }
+
+                if (!any)
+                {
+                    throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
+                }
+            }
+
+            foreach (string store in legacyStores)
+            {
+                if (await reader.NextResultAsync(ct).ConfigureAwait(false) &&
+                    await reader.ReadAsync(ct).ConfigureAwait(false) &&
+                    reader.GetBoolean(0))
+                {
+                    presentHistoryStores.Add(store);
+                }
+            }
+        }
+
+        if (presentHistoryStores.Count > 0)
+        {
+            await using var historyBatch = new NpgsqlBatch(snapshot.Connection, snapshot);
+            foreach (string store in presentHistoryStores)
+            {
+                historyBatch.BatchCommands.Add(new NpgsqlBatchCommand(
+                    $"SELECT jsonb_build_array('ef-migration', '{store}', \"MigrationId\", \"ProductVersion\")::text FROM bifrost_{store}_history.history ORDER BY \"MigrationId\" COLLATE \"C\""));
+            }
+
+            await using var items = await historyBatch.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            for (int i = 0; i < presentHistoryStores.Count; i++)
+            {
+                if (i > 0 && !await items.NextResultAsync(ct).ConfigureAwait(false))
+                {
+                    break;
+                }
+
+                while (await items.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    entries.Add(items.GetString(0));
+                }
             }
         }
 

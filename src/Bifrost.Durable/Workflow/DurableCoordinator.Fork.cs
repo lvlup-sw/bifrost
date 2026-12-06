@@ -124,7 +124,7 @@ public sealed partial class DurableCoordinator
             };
             foreach (var visit in visits)
             {
-                await StageWorkflowVisitAsync(context, visit, status, recordedAt, cancellationToken).ConfigureAwait(false);
+                await this.StageWorkflowVisitAsync(context, visit, status, recordedAt, cancellationToken).ConfigureAwait(false);
             }
 
             return new CursorEntry(cursor, id, FirstIntent: intents[0].Intent);

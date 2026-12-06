@@ -525,6 +525,28 @@ public sealed partial class PostgresAllocator
         return (long)(await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
 
+    internal NpgsqlBatchCommand CreateTenantPendingBatchCommand(NpgsqlTransaction transaction, string pool, string tenant)
+    {
+        _ = this;
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (transaction.Connection is null)
+        {
+            throw new InvalidOperationException("The transaction must be active.");
+        }
+
+        if (transaction.IsolationLevel is not (System.Data.IsolationLevel.ReadCommitted or System.Data.IsolationLevel.RepeatableRead))
+        {
+            throw new InvalidOperationException("Allocation reads require a read-committed or repeatable-read transaction.");
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        var query = new NpgsqlBatchCommand(ReadTenantPendingSql);
+        AddTextParam(query, pool);
+        AddTextParam(query, tenant);
+        return query;
+    }
+
     internal async Task<int> ReadBoundedPoolPendingAsync(
         NpgsqlTransaction transaction, string pool, int limit, CancellationToken cancellationToken)
     {
