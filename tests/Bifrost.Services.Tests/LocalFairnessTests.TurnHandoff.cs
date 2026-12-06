@@ -9,10 +9,13 @@ namespace Strategos.Services.Tests;
 public sealed partial class LocalFairnessTests
 {
     [Test]
-    public async Task CompletingWorkerRotatesThroughBothTenantsAndAllEightKeys()
+    [Arguments(PoolOrdering.TenantRotation)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority)]
+    public async Task CompletingWorkerRotatesThroughBothTenantsAndAllEightKeys(PoolOrdering ordering)
     {
-        const int count = 48;
-        var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority, count, 1);
+        const int rounds = 5;
+        const int count = 2 * 8 * rounds;
+        var (compiled, job, fairness) = Compile(ordering, count, 1);
         var starts = new ConcurrentQueue<(string Tenant, string Key)>();
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "keyed.worker", (context, turn, _) =>
         {
@@ -23,7 +26,7 @@ public sealed partial class LocalFairnessTests
         {
             ["documents"] = new(count, count, 1, TimeSpan.Zero)
             {
-                FairnessKey = new(3, 1), RelaxedStripeCount = 16,
+                FairnessKey = new(rounds, 1), RelaxedStripeCount = ordering == PoolOrdering.TenantRotationRelaxedPriority ? 16 : null,
             },
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
@@ -31,7 +34,7 @@ public sealed partial class LocalFairnessTests
         var tasks = new List<Task<int>>();
         foreach (var tenant in new[] { "one", "two" })
         {
-            for (int round = 0; round < 3; ++round)
+            for (int round = 0; round < rounds; ++round)
             {
                 for (int key = 0; key < 8; ++key)
                 {
@@ -51,10 +54,12 @@ public sealed partial class LocalFairnessTests
     }
 
     [Test]
-    public async Task CompletingWorkersHonorAContractedTargetAndAJoiningTenant()
+    [Arguments(PoolOrdering.TenantRotation)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority)]
+    public async Task CompletingWorkersHonorAContractedTargetAndAJoiningTenant(PoolOrdering ordering)
     {
         const int count = 32;
-        var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority, count, 2);
+        var (compiled, job, fairness) = Compile(ordering, count, 2);
         var starts = Channel.CreateUnbounded<(string Tenant, Turn Turn)>();
         var holds = Enumerable.Range(0, count + 1)
             .Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
@@ -68,7 +73,7 @@ public sealed partial class LocalFairnessTests
         {
             ["documents"] = new(count, count, 4, TimeSpan.Zero)
             {
-                FairnessKey = new(2, 1), RelaxedStripeCount = 16,
+                FairnessKey = new(2, 1), RelaxedStripeCount = ordering == PoolOrdering.TenantRotationRelaxedPriority ? 16 : null,
             },
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);

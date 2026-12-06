@@ -154,7 +154,7 @@ internal sealed partial class LocalPool
         internal bool Cancel(QueuedAttempt attempt)
         {
             var lane = this.Find(attempt.Dependency);
-            if (lane is null || lane.Take(attempt.LaneSlot, attempt.Rank) is null) return false;
+            if (lane is null || !lane.Cancel(attempt)) return false;
             --this.Count;
             --lane.Count;
             if (lane.Count == 0 && lane.Reserved == 0)
@@ -228,6 +228,10 @@ internal sealed partial class LocalPool
         {
             if (++this.nextSlot == this.tickets.Length) this.nextSlot = 0;
         }
+
+        // A late cancellation can refer to an old lane whose replacement has fewer slots.
+        internal bool Cancel(QueuedAttempt attempt) => (uint)attempt.LaneSlot < (uint)this.tickets.Length &&
+            this.Take(attempt.LaneSlot, attempt.Rank) is not null;
 
         // A cancelled entry can outlive its slot. The admission sequence identifies the occupant that
         // the heap entry may claim.

@@ -8,6 +8,39 @@ namespace Strategos.Services.Tests;
 public sealed partial class LocalFairnessTests
 {
     [Test]
+    public async Task RemovingOriginalAndMirroredTicketsDuringPromotionPreservesOneOutcome()
+    {
+        const int stripes = 16;
+        var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority, 64, 1);
+        var starts = new ConcurrentQueue<int>();
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "keyed.worker", (_, turn, _) =>
+        {
+            starts.Enqueue(turn.Number);
+            return ValueTask.FromResult(turn.Number);
+        }).Build();
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            ["documents"] = new(64, 64, 1, TimeSpan.Zero) { FairnessKey = new(40, 1), RelaxedStripeCount = stripes },
+        };
+        await using var local = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
+        local.SetPoolConcurrencyTarget("documents", 0);
+        using var stop = new CancellationTokenSource();
+        var cancelled = Enumerable.Range(0, stripes + 1).Select(i => Submit("hot", i, stop.Token)).ToArray();
+        var cold = Submit("cold", 100);
+        var survivor = Submit("hot", 101);
+        await stop.CancelAsync();
+        await Assert.That(cancelled.All(t => t.IsCanceled)).IsTrue();
+        var survivors = Enumerable.Range(0, 2 * stripes + 4).Select(i => Submit("hot", i + 200)).ToArray();
+        local.SetPoolConcurrencyTarget("documents", 1);
+        await Task.WhenAll(survivors.Append(cold).Append(survivor)).WaitAsync(Timeout);
+        await Assert.That(starts.ElementAt(1)).IsEqualTo(100);
+        await Assert.That(starts.Order().SequenceEqual(Enumerable.Range(200, survivors.Length).Prepend(101).Prepend(100))).IsTrue();
+
+        Task<int> Submit(string key, int id, CancellationToken token = default) => local.TryDispatch(job,
+            new("tenant", Guid.NewGuid(), new($"op-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false)), token).Ticket!.Completion;
+    }
+
+    [Test]
     [Arguments(4)]
     [Arguments(16)]
     [Arguments(256)]
