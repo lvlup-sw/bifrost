@@ -150,12 +150,19 @@ public sealed partial class DurableCoordinator
         string actor, CancellationToken cancellationToken)
     {
         var now = await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
-        if (entries.Any(entry => entry.Visit.Visit.Intent.AdmissionDeadline <= now))
+        var visits = new WorkflowVisitDocument[entries.Count];
+        for (int i = 0; i < entries.Count; i++)
         {
-            return DurablePendingRecovery.Expired;
+            var visit = entries[i].Visit;
+            if (visit.Visit.Intent.AdmissionDeadline <= now)
+            {
+                return DurablePendingRecovery.Expired;
+            }
+
+            visits[i] = visit;
         }
 
-        var reservation = await this.ReservePendingBatchAsync(context, entries.Select(entry => entry.Visit).ToArray(),
+        var (reservation, checkedAt) = await this.ReservePendingBatchAsync(context, visits,
             recovering: true, cancellationToken).ConfigureAwait(false);
         if (reservation != PendingBatchReservation.Reserved)
         {
@@ -167,7 +174,7 @@ public sealed partial class DurableCoordinator
             };
         }
 
-        now = await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
+        now = checkedAt ?? await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
         foreach (var (visit, reconciliation) in entries)
         {
             var token = Guid.NewGuid();
@@ -187,15 +194,17 @@ public sealed partial class DurableCoordinator
     }
 
     // Reserve SQL capacity for every sibling before staging any visit documents or admission wakes.
-    private async Task<PendingBatchReservation> ReservePendingBatchAsync(
+    private async Task<(PendingBatchReservation Status, DateTimeOffset? CheckedAt)> ReservePendingBatchAsync(
         WorkflowTransactionContext context, IReadOnlyList<WorkflowVisitDocument> visits, bool recovering,
         CancellationToken cancellationToken)
     {
         const string reservation = "strategos_workflow_pending_batch";
         await context.Transaction.SaveAsync(reservation, cancellationToken).ConfigureAwait(false);
         var result = PendingBatchReservation.Reserved;
-        foreach (var visit in visits.OrderBy(visit => visit.Route.Pool, StringComparer.Ordinal))
+        IReadOnlyList<WorkflowVisitDocument> ordered = OrderVisitsByPool(visits);
+        for (int index = 0; index < ordered.Count; index++)
         {
+            var visit = ordered[index];
             var status = await allocator.RecordWorkflowIntentAsync(context.Transaction,
                 DurableDispatchRoutes.Request(visit), visit.Route.Pending, visit.Route.Priority, visit.Route.Limits,
                 cancellationToken)
@@ -212,12 +221,18 @@ public sealed partial class DurableCoordinator
             }
         }
 
+        DateTimeOffset? checkedAt = null;
         if (recovering)
         {
             var now = await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
-            if (visits.Any(visit => visit.Visit.Intent.AdmissionDeadline <= now))
+            checkedAt = now;
+            for (int index = 0; index < visits.Count; index++)
             {
-                result = PendingBatchReservation.Expired;
+                if (visits[index].Visit.Intent.AdmissionDeadline <= now)
+                {
+                    result = PendingBatchReservation.Expired;
+                    break;
+                }
             }
         }
 
@@ -227,7 +242,54 @@ public sealed partial class DurableCoordinator
         }
 
         await context.Transaction.ReleaseAsync(reservation, cancellationToken).ConfigureAwait(false);
-        return result;
+        return (result, checkedAt);
+    }
+
+    private static IReadOnlyList<WorkflowVisitDocument> OrderVisitsByPool(IReadOnlyList<WorkflowVisitDocument> visits)
+    {
+        if (visits.Count <= 1)
+        {
+            return visits;
+        }
+
+        string previousPool = visits[0].Route.Pool;
+        bool alreadySorted = true;
+        for (int i = 1; i < visits.Count; i++)
+        {
+            string currentPool = visits[i].Route.Pool;
+            if (string.CompareOrdinal(previousPool, currentPool) > 0)
+            {
+                alreadySorted = false;
+                break;
+            }
+
+            previousPool = currentPool;
+        }
+
+        if (alreadySorted)
+        {
+            return visits;
+        }
+
+        var keys = new (string Pool, int Index)[visits.Count];
+        for (int i = 0; i < visits.Count; i++)
+        {
+            keys[i] = (visits[i].Route.Pool, i);
+        }
+
+        Array.Sort(keys, static (left, right) =>
+        {
+            int cmp = string.CompareOrdinal(left.Pool, right.Pool);
+            return cmp != 0 ? cmp : left.Index.CompareTo(right.Index);
+        });
+
+        var sorted = new WorkflowVisitDocument[visits.Count];
+        for (int i = 0; i < keys.Length; i++)
+        {
+            sorted[i] = visits[keys[i].Index];
+        }
+
+        return sorted;
     }
 
     private enum PendingBatchReservation

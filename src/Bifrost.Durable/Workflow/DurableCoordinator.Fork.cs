@@ -1,9 +1,14 @@
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 using Strategos.Durable.Allocation;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
+using Strategos.Services.Compilation;
 
 namespace Strategos.Durable.Workflow;
 
@@ -27,6 +32,14 @@ public sealed record WorkflowForkDocument(
 public sealed partial class DurableCoordinator
 {
     private const int MaxForkArms = 32;
+    private const int MaxPooledJoinBufferCapacity = 64 * 1024;
+    private static readonly ConditionalWeakTable<WorkflowTransitionTable, ConcurrentDictionary<string, WorkflowForkPlan?>> ForkPlans = new();
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? joinMergeBuffer;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? joinMergeWriter;
 
     private async Task<CursorEntry> EnterCursorAsync(
         WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, long revision, Cursor cursor, Guid? cursorId,
@@ -59,7 +72,7 @@ public sealed partial class DurableCoordinator
                 return new CursorEntry(cursor, id, intent, intent);
             }
 
-            var plan = execution.Table.FindFork(node)
+            var plan = FindCachedFork(execution.Table, node)
                 ?? throw new InvalidOperationException("The fork does not have a compiled all-terminal join.");
             if (plan.Arms.Length > MaxForkArms)
             {
@@ -67,7 +80,7 @@ public sealed partial class DurableCoordinator
             }
 
             var arms = ImmutableArray.CreateBuilder<WorkflowForkArmState>(plan.Arms.Length);
-            var intents = new List<(DispatchIntent Intent, WorkflowForkArmAddress Arm)>();
+            List<(DispatchIntent Intent, WorkflowForkArmAddress Arm)>? intents = null;
             for (int index = 0; index < plan.Arms.Length; index++)
             {
                 var branch = plan.Arms[index];
@@ -76,12 +89,13 @@ public sealed partial class DurableCoordinator
                 arms.Add(prepared.Arm);
                 if (prepared.Intent is { } armIntent)
                 {
+                    intents ??= new List<(DispatchIntent Intent, WorkflowForkArmAddress Arm)>(plan.Arms.Length - index);
                     intents.Add((armIntent, new WorkflowForkArmAddress(id, index)));
                 }
             }
 
-            var frame = new WorkflowForkDocument(id, run, node, plan.Join, cursor.State, arms.ToImmutable());
-            if (intents.Count == 0)
+            var frame = new WorkflowForkDocument(id, run, node, plan.Join, cursor.State, arms.MoveToImmutable());
+            if (intents is null || intents.Count == 0)
             {
                 cursor = ResolveAfterJoin(execution, frame, cursor.Iterations);
                 cursorId = null;
@@ -89,9 +103,15 @@ public sealed partial class DurableCoordinator
                 continue;
             }
 
-            var visits = intents.Select(pair => routes.CreateVisit(pair.Intent, pair.Arm)).ToArray();
-            var reservation = await this.ReservePendingBatchAsync(context, visits, recovering: false, cancellationToken)
-                .ConfigureAwait(false);
+            var visits = new WorkflowVisitDocument[intents.Count];
+            for (int index = 0; index < intents.Count; index++)
+            {
+                var pair = intents[index];
+                visits[index] = routes.CreateVisit(pair.Intent, pair.Arm);
+            }
+
+            var reservation = (await this.ReservePendingBatchAsync(context, visits, recovering: false, cancellationToken)
+                .ConfigureAwait(false)).Status;
             frame = frame with { AdmissionParked = reservation != PendingBatchReservation.Reserved };
             context.Documents.Insert(frame);
             await context.ObserveWriteAsync("workflow-fork", cancellationToken).ConfigureAwait(false);
@@ -150,7 +170,7 @@ public sealed partial class DurableCoordinator
             return result;
         }
 
-        var cursor = ResolveCursor(execution, mutation.NextNode, mutation.State, arm.Iterations);
+        var cursor = ResolveCursor(execution, mutation.NextNode, mutation.State, arm.Iterations, stateAlreadyCloned: true);
         var prepared = PrepareArm(execution, run.Run, frame.Join, arm.Label, cursor, OutcomeName(outcome.Kind), mutation.NextIntent);
         frame = frame with { Arms = frame.Arms.SetItem(address.Index, prepared.Arm) };
         if (prepared.Intent is { } successor)
@@ -158,7 +178,7 @@ public sealed partial class DurableCoordinator
             await this.StoreIntentAsync(context, successor, receipt.RecordedAt, cancellationToken, address).ConfigureAwait(false);
         }
 
-        if (frame.Arms.Any(entry => entry.Terminal is null))
+        if (HasPendingArm(frame.Arms))
         {
             context.Documents.Store(frame);
             context.Documents.Store(run with { Revision = checked(run.Revision + 1) });
@@ -217,10 +237,88 @@ public sealed partial class DurableCoordinator
         CoordinatorExecution execution, WorkflowForkDocument frame, ImmutableDictionary<string, int> iterations)
     {
         var merge = execution.Table.Nodes[frame.Join].Function!;
-        var arms = frame.Arms.Select(arm => new JoinedWorkflowArm<JsonElement>(arm.Label, arm.Terminal!, arm.State)).ToArray();
-        var values = JsonSerializer.SerializeToElement(arms, JsonSerializerOptions.Web);
-        var state = execution.Bindings.Invoke(merge, [frame.Seed, values]);
-        return ResolveCursor(execution, execution.Table.FindEdge(frame.Join, EdgeKind.Next)?.Target, state, iterations);
+        var state = InvokeJoinMerge(execution.Bindings, merge, frame.Seed, frame.Arms);
+        return ResolveCursor(execution, execution.Table.FindEdge(frame.Join, EdgeKind.Next)?.Target, state, iterations, stateAlreadyCloned: true);
+    }
+
+    private static WorkflowForkPlan? FindCachedFork(WorkflowTransitionTable table, string node)
+    {
+        var plans = ForkPlans.GetValue(table, static _ => new ConcurrentDictionary<string, WorkflowForkPlan?>(StringComparer.Ordinal));
+        return plans.TryGetValue(node, out var plan)
+            ? plan
+            : plans.GetOrAdd(node, static (key, source) => source.FindFork(key), table);
+    }
+
+    private static bool HasPendingArm(ImmutableArray<WorkflowForkArmState> arms)
+    {
+        foreach (var entry in arms)
+        {
+            if (entry.Terminal is null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static JsonElement InvokeJoinMerge(
+        IContinuationBindings bindings,
+        BindingReference merge,
+        JsonElement seed,
+        ImmutableArray<WorkflowForkArmState> arms)
+    {
+        var buffer = joinMergeBuffer;
+        if (buffer is null)
+        {
+            buffer = new ArrayBufferWriter<byte>(512);
+        }
+        else
+        {
+            joinMergeBuffer = null;
+            buffer.Clear();
+        }
+
+        var writer = joinMergeWriter;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { SkipValidation = true });
+        }
+        else
+        {
+            joinMergeWriter = null;
+            writer.Reset(buffer);
+        }
+
+        try
+        {
+            writer.WriteStartArray();
+            foreach (var arm in arms)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("arm"u8, arm.Label);
+                writer.WriteString("outcome"u8, arm.Terminal);
+                writer.WritePropertyName("state"u8);
+                writer.WriteRawValue(JsonMarshal.GetRawUtf8Value(arm.State), skipInputValidation: true);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+            writer.Flush();
+
+            using var valuesDoc = JsonDocument.Parse(buffer.WrittenMemory);
+            return bindings.Invoke(merge, [seed, valuesDoc.RootElement]).Clone();
+        }
+        finally
+        {
+            writer.Reset(Stream.Null);
+            joinMergeWriter = writer;
+            if (buffer.Capacity <= MaxPooledJoinBufferCapacity)
+            {
+                buffer.Clear();
+                joinMergeBuffer = buffer;
+            }
+        }
     }
 
     private static string OutcomeName(EdgeKind outcome) => outcome switch

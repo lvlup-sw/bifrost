@@ -1,5 +1,7 @@
 using Bifrost.Schema;
 
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Data;
 using System.Security.Cryptography;
 using System.Text;
@@ -53,14 +55,15 @@ public sealed partial class WorkflowEffectJournal(
         var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
             new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
         {
-            if (!await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
+            var (owned, visit) = await this.OwnsAsync(context, claim, ct).ConfigureAwait(false);
+            if (!owned)
             {
                 return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
             }
 
             const string savepoint = "effect_grant";
             await context.Transaction.SaveAsync(savepoint, ct).ConfigureAwait(false);
-            var transfer = await ReadTransferAsync(context, claim, ct).ConfigureAwait(false);
+            var transfer = visit!.EffectTransfer;
             if (transfer is not null && (transfer.Intent != intent || (await ReadAsync(context.Transaction.Connection!,
                 context.Transaction, transfer.Original, transfer.CaseId, true, ct).ConfigureAwait(false))?.Case.WorkId != transfer.OriginalWorkId))
             {
@@ -70,7 +73,7 @@ public sealed partial class WorkflowEffectJournal(
             var granted = await ReserveAsync(context, transfer?.Original ?? claim.Address, transfer?.OriginalWorkId ?? claim.WorkId,
                 claim.LeaseId, intent, External, ct).ConfigureAwait(false);
             if (granted.Disposition == WorkflowEffectDisposition.SendAuthorized &&
-                !await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
+                !(await this.OwnsAsync(context, claim, ct).ConfigureAwait(false)).Owned)
             {
                 await context.Transaction.RollbackAsync(savepoint, ct).ConfigureAwait(false);
                 return new(WorkflowEffectDisposition.Ineligible);
@@ -99,12 +102,13 @@ public sealed partial class WorkflowEffectJournal(
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
             new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
         {
-            if (!await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
+            var (owned, visit) = await this.OwnsAsync(context, claim, ct).ConfigureAwait(false);
+            if (!owned)
             {
                 return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
             }
 
-            var transfer = await ReadTransferAsync(context, claim, ct).ConfigureAwait(false);
+            var transfer = visit!.EffectTransfer;
             if (transfer is not null && transfer.CaseId != caseId)
             {
                 return new(WorkflowEffectDisposition.Ineligible);
@@ -132,7 +136,7 @@ public sealed partial class WorkflowEffectJournal(
             await context.Transaction.SaveAsync(savepoint, ct).ConfigureAwait(false);
             var recorded = await RecordAsync(context, existing.Case, observation, claim.LeaseId, existing.Case.Owner, ct)
                 .ConfigureAwait(false);
-            if (!await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
+            if (!(await this.OwnsAsync(context, claim, ct).ConfigureAwait(false)).Owned)
             {
                 await context.Transaction.RollbackAsync(savepoint, ct).ConfigureAwait(false);
                 return new(WorkflowEffectDisposition.Ineligible);
@@ -159,14 +163,10 @@ public sealed partial class WorkflowEffectJournal(
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
             new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
         {
-            if (!await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
+            var (owned, visit) = await this.OwnsAsync(context, claim, ct).ConfigureAwait(false);
+            if (!owned || visit!.EffectTransfer is not null)
             {
                 return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
-            }
-
-            if (await ReadTransferAsync(context, claim, ct).ConfigureAwait(false) is not null)
-            {
-                return new(WorkflowEffectDisposition.Ineligible);
             }
 
             const string savepoint = "effect_transactional";
@@ -181,7 +181,7 @@ public sealed partial class WorkflowEffectJournal(
             var receipt = await write(context.Transaction, effect.Id, ct).ConfigureAwait(false);
             await context.ObserveWriteAsync("effect-destination", ct).ConfigureAwait(false);
             var completed = await RecordAsync(context, effect, receipt, claim.LeaseId, effect.Owner, ct).ConfigureAwait(false);
-            if (!await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
+            if (!(await this.OwnsAsync(context, claim, ct).ConfigureAwait(false)).Owned)
             {
                 await context.Transaction.RollbackAsync(savepoint, ct).ConfigureAwait(false);
                 return new(WorkflowEffectDisposition.Ineligible);
@@ -226,7 +226,8 @@ public sealed partial class WorkflowEffectJournal(
         return cases;
     }
 
-    private async Task<bool> OwnsAsync(WorkflowTransactionContext context, WorkflowEffectClaim claim, CancellationToken ct)
+    private async Task<(bool Owned, WorkflowVisitDocument? Visit)> OwnsAsync(
+        WorkflowTransactionContext context, WorkflowEffectClaim claim, CancellationToken ct)
     {
         var address = claim.Address;
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
@@ -234,14 +235,14 @@ public sealed partial class WorkflowEffectJournal(
         if (observed?.ActiveGeneration != address.Generation || observed.VisitGeneration != address.Generation ||
             observed.WorkId != claim.WorkId || observed.CurrentOutcome is not null)
         {
-            return false;
+            return (false, null);
         }
 
         var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
         if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId != claim.WorkId ||
             visit.Visit.Phase != DispatchPhase.AwaitingOutcome || visit.Visit.CancellationRequested)
         {
-            return false;
+            return (false, null);
         }
 
         await using var lease = Command(context.Transaction, """
@@ -249,7 +250,8 @@ public sealed partial class WorkflowEffectJournal(
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4
                 AND work_id = $5 AND lease_id = $6 AND outcome_kind IS NULL
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, claim.WorkId, claim.LeaseId);
-        return await lease.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+        bool activeLease = await lease.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+        return (activeLease, activeLease ? visit : null);
     }
 
     private bool Accepts(WorkflowEffectCase effect, WorkflowEffectObservation observation) => observation switch
@@ -304,18 +306,24 @@ public sealed partial class WorkflowEffectJournal(
             return new(WorkflowEffectDisposition.SendAuthorized, next);
         }
 
-        await using var insert = Command(transaction, """
+        await using var insert = Command(transaction, $"""
             WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS value)
             INSERT INTO strategos_effects.review_case
                 (tenant, scope, generation, invocation_id, case_id, work_id, kind, occurrence_id, item_key,
                  destination, account, adapter_version, payload_digest, replay_ticks, first_send_at, replay_until, last_send_revision)
             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, value,
                    value + $15, 1 FROM instant
+            RETURNING {Fields}
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, id, workId, kind,
             intent.Key.OccurrenceId, intent.Key.ItemKey, intent.Destination.Name, intent.Destination.Account,
             intent.Destination.AdapterVersion, intent.PayloadDigest, intent.ReplayWindow.Ticks, intent.ReplayWindow);
-        await insert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        var created = (await ReadAsync(transaction.Connection!, transaction, address, id, true, ct).ConfigureAwait(false))!.Case;
+        WorkflowEffectCase created;
+        await using (var reader = await insert.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            _ = await reader.ReadAsync(ct).ConfigureAwait(false);
+            created = ReadCase(reader, address).Case;
+        }
+
         await RecordEventAsync(context, created, leaseId, ct).ConfigureAwait(false);
         return new(WorkflowEffectDisposition.SendAuthorized, created);
     }
@@ -386,22 +394,56 @@ public sealed partial class WorkflowEffectJournal(
 
     private static Guid Identity(DispatchAddress address, WorkflowEffectKey? key)
     {
-        using var stream = new MemoryStream();
-        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+        int maxBytes = 5 + Encoding.UTF8.GetMaxByteCount(address.Tenant.Length)
+            + 5 + Encoding.UTF8.GetMaxByteCount(address.Scope.Length)
+            + 8 + 16 + 1
+            + (key is not null ? 16 + 5 + Encoding.UTF8.GetMaxByteCount(key.ItemKey.Length) : 0);
+        byte[]? rented = null;
+        Span<byte> buffer = maxBytes <= 1024
+            ? stackalloc byte[1024]
+            : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
+        try
         {
-            writer.Write(address.Tenant);
-            writer.Write(address.Scope);
-            writer.Write(address.Generation);
-            writer.Write(address.InvocationId.ToByteArray());
-            writer.Write(key is not null);
+            int offset = 0;
+            WriteLengthPrefixedUtf8(buffer, ref offset, address.Tenant);
+            WriteLengthPrefixedUtf8(buffer, ref offset, address.Scope);
+            BinaryPrimitives.WriteInt64LittleEndian(buffer.Slice(offset, 8), address.Generation);
+            offset += 8;
+            _ = address.InvocationId.TryWriteBytes(buffer.Slice(offset, 16));
+            offset += 16;
+            buffer[offset++] = key is not null ? (byte)1 : (byte)0;
             if (key is not null)
             {
-                writer.Write(key.OccurrenceId.ToByteArray());
-                writer.Write(key.ItemKey);
+                _ = key.OccurrenceId.TryWriteBytes(buffer.Slice(offset, 16));
+                offset += 16;
+                WriteLengthPrefixedUtf8(buffer, ref offset, key.ItemKey);
+            }
+
+            Span<byte> hash = stackalloc byte[32];
+            SHA256.HashData(buffer[..offset], hash);
+            return new Guid(hash[..16]);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
             }
         }
+    }
 
-        return new(SHA256.HashData(stream.GetBuffer().AsSpan(0, (int)stream.Length)).AsSpan(0, 16));
+    private static void WriteLengthPrefixedUtf8(Span<byte> buffer, ref int offset, string text)
+    {
+        int byteCount = Encoding.UTF8.GetByteCount(text);
+        uint remaining = (uint)byteCount;
+        while (remaining > 0x7Fu)
+        {
+            buffer[offset++] = (byte)(remaining | ~0x7Fu);
+            remaining >>= 7;
+        }
+
+        buffer[offset++] = (byte)remaining;
+        offset += Encoding.UTF8.GetBytes(text.AsSpan(), buffer.Slice(offset, byteCount));
     }
 
     private static ObservationValue Encode(WorkflowEffectObservation observation)
@@ -440,7 +482,7 @@ public sealed partial class WorkflowEffectJournal(
         CheckText(intent.Destination.Name, 128);
         CheckText(intent.Destination.Account, 256);
         CheckText(intent.Destination.AdapterVersion, 128);
-        if (intent.PayloadDigest is not { Length: 64 } || intent.PayloadDigest.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')) ||
+        if (!RecoveryReference.IsSha256(intent.PayloadDigest) ||
             intent.ReplayWindow < TimeSpan.Zero || intent.ReplayWindow > TimeSpan.FromDays(366) ||
             intent.ReplayWindow.Ticks % TimeSpan.TicksPerMicrosecond != 0)
         {

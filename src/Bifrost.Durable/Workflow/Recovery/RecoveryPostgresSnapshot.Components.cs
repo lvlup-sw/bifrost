@@ -1,5 +1,8 @@
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -11,19 +14,32 @@ namespace Strategos.Durable.Workflow.Recovery;
 internal static partial class RecoveryPostgresSnapshot
 {
     private const string ActivationInvalid = "snapshot-activation-invalid";
+    private const int MaxCachedActivations = 256;
+    private static readonly ConcurrentDictionary<(string Scope, string Identity, string Graph), CachedActivation> VerifiedActivations = new();
+
+    [ThreadStatic]
+    private static CachedActivation? lastVerifiedActivation;
 
     private static async Task<ImmutableArray<RecoveryComponentRequirement>> ReadComponentsAsync(NpgsqlTransaction snapshot,
         RecoverySnapshotWitness witness, CancellationToken ct)
     {
         var output = new HashSet<RecoveryComponentRequirement>();
         var schema = QuoteIdentifier(witness.Enrollment.DocumentSchema);
+        IEnumerable<RecoveryComponentRequirement>? previousBatch = null;
         await using (var command = Command(snapshot, $"SELECT data::text FROM {schema}.mt_doc_workflowrundocument"))
         await using (var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false))
         {
             while (await rows.ReadAsync(ct).ConfigureAwait(false))
             {
                 using var document = Parse(rows.GetString(0), ActivationInvalid);
-                foreach (var component in ReadActivation(document.RootElement))
+                var batch = ReadActivation(document.RootElement);
+                if (ReferenceEquals(batch, previousBatch))
+                {
+                    continue;
+                }
+
+                previousBatch = batch;
+                foreach (var component in batch)
                 {
                     output.Add(component);
                 }
@@ -171,11 +187,41 @@ internal static partial class RecoveryPostgresSnapshot
             throw new RecoveryAssemblyFailure("snapshot-unpinned-legacy-run");
         }
 
-        string scope = ReadText(run, "Tenant", ActivationInvalid, insensitive: true);
-        string graph = ReadText(run, "GraphDigest", ActivationInvalid, insensitive: true);
-        string identity = ReadText(run, "ActivationId", ActivationInvalid, insensitive: true);
-        string json = ReadText(document, "ActivationManifest", ActivationInvalid, insensitive: true);
-        if (Digest(json) != identity)
+        var tenantElement = ReadMember(run, "Tenant", ActivationInvalid, insensitive: true);
+        var graphElement = ReadMember(run, "GraphDigest", ActivationInvalid, insensitive: true);
+        var identityElement = ReadMember(run, "ActivationId", ActivationInvalid, insensitive: true);
+        if (tenantElement.ValueKind != JsonValueKind.String
+            || graphElement.ValueKind != JsonValueKind.String
+            || identityElement.ValueKind != JsonValueKind.String
+            || captured.ValueKind != JsonValueKind.String)
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid);
+        }
+
+        var recent = lastVerifiedActivation;
+        if (recent is not null
+            && JsonMarshal.GetRawUtf8Value(identityElement).SequenceEqual(recent.RawIdentityToken)
+            && JsonMarshal.GetRawUtf8Value(tenantElement).SequenceEqual(recent.RawTenantToken)
+            && JsonMarshal.GetRawUtf8Value(graphElement).SequenceEqual(recent.RawGraphToken)
+            && JsonMarshal.GetRawUtf8Value(captured).SequenceEqual(recent.RawManifestToken))
+        {
+            return recent.Components;
+        }
+
+        string scope = RequireNonEmptyString(tenantElement, ActivationInvalid);
+        string graph = RequireNonEmptyString(graphElement, ActivationInvalid);
+        string identity = RequireNonEmptyString(identityElement, ActivationInvalid);
+        string json = RequireNonEmptyString(captured, ActivationInvalid);
+
+        var key = (scope, identity, graph);
+        if (VerifiedActivations.TryGetValue(key, out var cached)
+            && string.Equals(cached.Json, json, StringComparison.Ordinal))
+        {
+            lastVerifiedActivation = cached;
+            return cached.Components;
+        }
+
+        if (!DigestEquals(json, identity))
         {
             throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
         }
@@ -190,17 +236,13 @@ internal static partial class RecoveryPostgresSnapshot
             throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
         }
 
-        yield return new(scope, RecoveryReferenceKind.ActivationManifest, identity, identity, json);
-        yield return Component(scope, RecoveryReferenceKind.CoordinatorExecutable, $"{identity}:coordinator", ReadText(root, "coordinatorArtifact", ActivationInvalid));
-        foreach (var entry in Components(root, "coordinatorBindings", scope, identity, RecoveryReferenceKind.CoordinatorBinding))
+        var list = new List<RecoveryComponentRequirement>(16)
         {
-            yield return entry;
-        }
-
-        foreach (var entry in Components(root, "coordinatorReaders", scope, identity, RecoveryReferenceKind.SchemaReader))
-        {
-            yield return entry;
-        }
+            new(scope, RecoveryReferenceKind.ActivationManifest, identity, identity, json),
+            Component(scope, RecoveryReferenceKind.CoordinatorExecutable, $"{identity}:coordinator", ReadText(root, "coordinatorArtifact", ActivationInvalid)),
+        };
+        AddComponents(list, root, "coordinatorBindings", scope, identity, RecoveryReferenceKind.CoordinatorBinding);
+        AddComponents(list, root, "coordinatorReaders", scope, identity, RecoveryReferenceKind.SchemaReader);
 
         var workers = ReadMember(root, "workers", ActivationInvalid);
         if (workers.ValueKind != JsonValueKind.Array)
@@ -219,18 +261,37 @@ internal static partial class RecoveryPostgresSnapshot
                 throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
             }
 
-            string key = string.Create(CultureInfo.InvariantCulture, $"{identity}:worker:{job}:{number}");
-            yield return Component(scope, RecoveryReferenceKind.WorkerExecutable, key, ReadText(worker, "artifactDigest", ActivationInvalid));
+            string workerKey = string.Create(CultureInfo.InvariantCulture, $"{identity}:worker:{job}:{number}");
+            list.Add(Component(scope, RecoveryReferenceKind.WorkerExecutable, workerKey, ReadText(worker, "artifactDigest", ActivationInvalid)));
             string handler = ReadText(worker, "handler", ActivationInvalid);
-            yield return Component(scope, RecoveryReferenceKind.WorkerHandler, $"{key}:handler:{handler}",
-                ReadText(worker, "handlerDigest", ActivationInvalid));
-            yield return Component(scope, RecoveryReferenceKind.SchemaReader, $"{key}:input", ReadText(worker, "inputReaderDigest", ActivationInvalid));
-            yield return Component(scope, RecoveryReferenceKind.SchemaReader, $"{key}:result", ReadText(worker, "resultReaderDigest", ActivationInvalid));
+            list.Add(Component(scope, RecoveryReferenceKind.WorkerHandler, $"{workerKey}:handler:{handler}",
+                ReadText(worker, "handlerDigest", ActivationInvalid)));
+            list.Add(Component(scope, RecoveryReferenceKind.SchemaReader, $"{workerKey}:input", ReadText(worker, "inputReaderDigest", ActivationInvalid)));
+            list.Add(Component(scope, RecoveryReferenceKind.SchemaReader, $"{workerKey}:result", ReadText(worker, "resultReaderDigest", ActivationInvalid)));
         }
+
+        var components = list.ToArray();
+        var verified = new CachedActivation(
+            json,
+            JsonMarshal.GetRawUtf8Value(tenantElement).ToArray(),
+            JsonMarshal.GetRawUtf8Value(graphElement).ToArray(),
+            JsonMarshal.GetRawUtf8Value(identityElement).ToArray(),
+            JsonMarshal.GetRawUtf8Value(captured).ToArray(),
+            components);
+        if (VerifiedActivations.Count < MaxCachedActivations)
+        {
+            VerifiedActivations.TryAdd(key, verified);
+        }
+
+        lastVerifiedActivation = verified;
+        return components;
     }
 
-    private static IEnumerable<RecoveryComponentRequirement> Components(JsonElement root, string property, string scope, string identity,
-        RecoveryReferenceKind kind)
+    private static string RequireNonEmptyString(JsonElement element, string diagnostic) =>
+        element.GetString() is { Length: > 0 } text ? text : throw new RecoveryAssemblyFailure(diagnostic);
+
+    private static void AddComponents(List<RecoveryComponentRequirement> destination, JsonElement root, string property, string scope,
+        string identity, RecoveryReferenceKind kind)
     {
         var items = ReadMember(root, property, ActivationInvalid);
         if (items.ValueKind != JsonValueKind.Object)
@@ -241,17 +302,75 @@ internal static partial class RecoveryPostgresSnapshot
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in items.EnumerateObject())
         {
-            if (!names.Add(entry.Name) || string.IsNullOrWhiteSpace(entry.Name) || entry.Value.ValueKind != JsonValueKind.String)
+            string entryName = entry.Name;
+            if (!names.Add(entryName) || string.IsNullOrWhiteSpace(entryName) || entry.Value.ValueKind != JsonValueKind.String)
             {
                 throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
             }
 
-            yield return Component(scope, kind, $"{identity}:{property}:{entry.Name}", entry.Value.GetString()!);
+            destination.Add(Component(scope, kind, $"{identity}:{property}:{entryName}", entry.Value.GetString()!));
         }
     }
 
     private static RecoveryComponentRequirement Component(string scope, RecoveryReferenceKind kind, string identity, string digest) =>
         RecoveryReference.IsSha256(digest) ? new(scope, kind, identity, digest) : throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
 
-    private static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private static string Digest(string value)
+    {
+        Span<byte> hash = stackalloc byte[32];
+        ComputeSha256(value, hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    private static bool DigestEquals(string value, string expectedHex)
+    {
+        if (expectedHex.Length != 64)
+        {
+            return false;
+        }
+
+        Span<byte> hash = stackalloc byte[32];
+        ComputeSha256(value, hash);
+        const string hexAlphabet = "0123456789abcdef";
+        for (int i = 0; i < 32; i++)
+        {
+            byte b = hash[i];
+            if (expectedHex[i * 2] != hexAlphabet[b >> 4]
+                || expectedHex[(i * 2) + 1] != hexAlphabet[b & 0xF])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void ComputeSha256(string value, Span<byte> destination)
+    {
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+        byte[]? rented = null;
+        Span<byte> utf8 = maxBytes <= 512
+            ? stackalloc byte[512]
+            : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
+        try
+        {
+            int written = Encoding.UTF8.GetBytes(value.AsSpan(), utf8);
+            SHA256.HashData(utf8[..written], destination);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+    }
+
+    private sealed record CachedActivation(
+        string Json,
+        byte[] RawTenantToken,
+        byte[] RawGraphToken,
+        byte[] RawIdentityToken,
+        byte[] RawManifestToken,
+        RecoveryComponentRequirement[] Components);
 }

@@ -44,63 +44,103 @@ internal static class RuntimeRewindReconciliation
 {
     internal static IReadOnlyList<string> Assess(RecoveryScopeEvidence evidence)
     {
-        var reasons = new List<string>();
+        List<string>? reasons = null;
         if (evidence.RestorePoint.Offset != TimeSpan.Zero || evidence.ObservedThrough.Offset != TimeSpan.Zero
             || evidence.ObservedThrough < evidence.RestorePoint)
         {
-            reasons.Add("The recovery interval has no verified UTC order.");
+            AddUniqueReason(ref reasons, "The recovery interval has no verified UTC order.");
         }
 
-        var required = new HashSet<string>(StringComparer.Ordinal) { "ingress", "workload" };
-        foreach (string destination in evidence.RequiredDestinations)
+        int destCount = evidence.RequiredDestinations.Count;
+        var required = new HashSet<string>(destCount + 2, StringComparer.Ordinal) { "ingress", "workload" };
+        var requiredDestinations = new HashSet<string?>(destCount, StringComparer.Ordinal);
+        for (int i = 0; i < destCount; i++)
         {
+            string destination = evidence.RequiredDestinations[i];
+            requiredDestinations.Add(destination);
             if (string.IsNullOrWhiteSpace(destination) || !required.Add(destination))
             {
-                reasons.Add("The required destination inventory is ambiguous.");
+                AddUniqueReason(ref reasons, "The required destination inventory is ambiguous.");
+            }
+        }
+
+        int enumCount = evidence.Enumerations.Count;
+        var enumerationsByAuthority = new Dictionary<string, (RecoveryEnumeration First, int Count)>(enumCount, StringComparer.Ordinal);
+        for (int i = 0; i < enumCount; i++)
+        {
+            var item = evidence.Enumerations[i];
+            if (item.Authority is not null)
+            {
+                if (enumerationsByAuthority.TryGetValue(item.Authority, out var existing))
+                {
+                    enumerationsByAuthority[item.Authority] = (existing.First, existing.Count + 1);
+                }
+                else
+                {
+                    enumerationsByAuthority.Add(item.Authority, (item, 1));
+                }
             }
         }
 
         foreach (string authority in required)
         {
-            var sources = evidence.Enumerations.Where(item => item.Authority == authority).ToArray();
-            if (sources.Length != 1 || !sources[0].Complete || sources[0].After.Offset != TimeSpan.Zero
-                || sources[0].Through.Offset != TimeSpan.Zero || sources[0].After > evidence.RestorePoint
-                || sources[0].Through < evidence.ObservedThrough)
+            if (!enumerationsByAuthority.TryGetValue(authority, out var matched)
+                || matched.Count != 1
+                || !matched.First.Complete
+                || matched.First.After.Offset != TimeSpan.Zero
+                || matched.First.Through.Offset != TimeSpan.Zero
+                || matched.First.After > evidence.RestorePoint
+                || matched.First.Through < evidence.ObservedThrough)
             {
-                reasons.Add("An independent authority could not enumerate the complete rewind interval.");
+                AddUniqueReason(ref reasons, "An independent authority could not enumerate the complete rewind interval.");
+                break;
             }
         }
 
-        var operations = new HashSet<Guid>();
-        var identities = new HashSet<(Guid OperationId, Guid? PermitId)>();
-        var permits = new HashSet<Guid>();
-        foreach (var mutation in evidence.Mutations)
+        int mutationCount = evidence.Mutations.Count;
+        var operations = new HashSet<Guid>(mutationCount);
+        var identities = new HashSet<(Guid OperationId, Guid? PermitId)>(mutationCount);
+        HashSet<Guid>? permits = null;
+        for (int i = 0; i < mutationCount; i++)
         {
+            var mutation = evidence.Mutations[i];
             operations.Add(mutation.OperationId);
             if (mutation.OperationId == Guid.Empty || !identities.Add((mutation.OperationId, mutation.PermitId))
                 || mutation.PermitId.HasValue != mutation.Mutation.HasValue
-                || (mutation.PermitId is { } permit && (permit == Guid.Empty || !permits.Add(permit)
+                || (mutation.PermitId is { } permit && (permit == Guid.Empty
+                    || !(permits ??= new HashSet<Guid>()).Add(permit)
                     || !Enum.IsDefined(mutation.Mutation!.Value)))
                 || string.IsNullOrWhiteSpace(mutation.ReceiptId) || !mutation.MatchedInRestoredState
                 || mutation.Disposition is not (RecoveryEvidenceDisposition.Applied or RecoveryEvidenceDisposition.Excluded))
             {
-                reasons.Add("An original operation has no unique reconciled receipt or exclusion.");
+                AddUniqueReason(ref reasons, "An original operation has no unique reconciled receipt or exclusion.");
             }
         }
 
-        var effects = new HashSet<Guid>();
-        foreach (var effect in evidence.Effects)
+        int effectCount = evidence.Effects.Count;
+        var effects = new HashSet<Guid>(effectCount);
+        for (int i = 0; i < effectCount; i++)
         {
+            var effect = evidence.Effects[i];
             if (effect.EffectId == Guid.Empty || !effects.Add(effect.EffectId) || effect.OperationId == Guid.Empty
-                || !operations.Contains(effect.OperationId) || !evidence.RequiredDestinations.Contains(effect.Destination, StringComparer.Ordinal)
-                || effect.PayloadDigest.Length != 64 || !effect.PayloadDigest.All(value => value is >= '0' and <= '9' or >= 'a' and <= 'f')
+                || !operations.Contains(effect.OperationId) || !requiredDestinations.Contains(effect.Destination)
+                || !RecoveryReference.IsSha256(effect.PayloadDigest)
                 || string.IsNullOrWhiteSpace(effect.ProofId) || !effect.MatchedInRestoredState || !PreservesOriginalHorizon(effect))
             {
-                reasons.Add("An original effect lacks exact destination proof, identity or horizon.");
+                AddUniqueReason(ref reasons, "An original effect lacks exact destination proof, identity or horizon.");
             }
         }
 
-        return reasons.Distinct(StringComparer.Ordinal).ToArray();
+        return reasons is null ? [] : reasons.ToArray();
+    }
+
+    private static void AddUniqueReason(ref List<string>? reasons, string reason)
+    {
+        reasons ??= new List<string>(4);
+        if (!reasons.Contains(reason))
+        {
+            reasons.Add(reason);
+        }
     }
 
     private static bool PreservesOriginalHorizon(RecoveryEffectEvidence effect)

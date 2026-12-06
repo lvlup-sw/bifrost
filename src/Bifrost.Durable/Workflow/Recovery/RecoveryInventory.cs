@@ -86,8 +86,23 @@ public sealed record RecoveryReference
     /// <summary>The exact decryption key version when encryption applies.</summary>
     public string? KeyVersion { get; }
 
-    internal static bool IsSha256(string? value) =>
-        value is { Length: 64 } && value.All(digit => digit is >= '0' and <= '9' or >= 'a' and <= 'f');
+    internal static bool IsSha256(string? value)
+    {
+        if (value is not { Length: 64 })
+        {
+            return false;
+        }
+
+        for (int i = 0; i < 64; i++)
+        {
+            if (value[i] is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
 
 /// <summary>A proposed joint recovery point and the complete inventory recorded at that exact point.</summary>

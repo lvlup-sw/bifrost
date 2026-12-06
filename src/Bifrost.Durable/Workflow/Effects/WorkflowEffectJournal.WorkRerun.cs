@@ -38,10 +38,6 @@ public sealed partial class WorkflowEffectJournal
         return new(address, workId.Value, effect.Id, expected);
     }
 
-    private static async Task<WorkflowEffectTransfer?> ReadTransferAsync(
-        WorkflowTransactionContext context, WorkflowEffectClaim claim, CancellationToken ct) =>
-        (await context.Documents.LoadAsync<WorkflowVisitDocument>(claim.Address.InvocationId, ct).ConfigureAwait(false))?.EffectTransfer;
-
     internal static async Task<bool> HasVisitEffectCasesAsync(
         WorkflowTransactionContext context, DispatchAddress address, CancellationToken ct, bool unclaimed = false)
     {
