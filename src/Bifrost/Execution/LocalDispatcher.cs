@@ -20,6 +20,8 @@ public sealed class LocalDispatcher : IAsyncDisposable
     private readonly FrozenDictionary<VersionedKey, DispatchJobContract> jobs;
     private readonly FrozenDictionary<string, LocalPool> pools;
     private readonly FrozenDictionary<string, LocalFairnessBinding> fairness;
+    private readonly FrozenDictionary<VersionedKey, CompiledJobRoute> routes;
+    private readonly CompiledJobRoute? soleRoute;
 
     /// <summary>Checks the compiled role, worker bindings, and supported deployment policy.</summary>
     /// <param name="manifest">The compiled dispatcher manifest.</param>
@@ -148,6 +150,22 @@ public sealed class LocalDispatcher : IAsyncDisposable
         {
             throw new ArgumentException("A fairness projection names an unknown dispatcher pool.", nameof(fairness));
         }
+
+        var probe = new LocalDispatchRequest<object?>("probe", Guid.Empty, new("probe"), default, null);
+        CompiledJobRoute? onlyRoute = null;
+        this.routes = this.jobs.Values.ToFrozenDictionary(
+            job => job.Key,
+            job =>
+            {
+                var compiledRoute = new CompiledJobRoute(
+                    job.Pool,
+                    this.pools[job.Pool],
+                    this.fairness.GetValueOrDefault(job.Pool),
+                    !ReferenceEquals(this.worker.ApplyBudget(job.Key, probe), probe));
+                onlyRoute = compiledRoute;
+                return compiledRoute;
+            });
+        this.soleRoute = this.routes.Count == 1 ? onlyRoute : null;
     }
 
     /// <summary>Attempts to admit one request without waiting for a pending slot.</summary>
@@ -188,9 +206,13 @@ public sealed class LocalDispatcher : IAsyncDisposable
     private LocalAdmission<TResult> Dispatch<TRequest, TResult>(TypedJob<TRequest, TResult> job, LocalDispatchRequest<TRequest> request,
         Func<LocalDispatchRequest<TRequest>>? restore, CancellationToken cancellationToken)
     {
-        var route = this.Prepare(job, request);
-        request = this.worker.ApplyBudget(job.Key, request);
-        var admission = route.Pool.Admit(job.Key, request, route.Key, route.Handler, cancellationToken, restore, null,
+        var (route, key, handler) = this.Prepare(job, request);
+        if (route.HasRetry)
+        {
+            request = this.worker.ApplyBudget(job.Key, request);
+        }
+
+        var admission = route.Pool.Admit(job.Key, request, key, handler, cancellationToken, restore, null,
             route.Pool.Observer?.CapturePayload(request.Input) ?? default);
         ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
         return admission;
@@ -199,18 +221,38 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <summary>Waits for a pending slot until the request deadline, cancellation or pool shutdown.</summary>
     /// <remarks>Each pool can hold up to its configured pending capacity in waiting producers.
     /// Pools with explicit priority admission always return immediately. Further callers receive the current full disposition. Accepted tickets retain the caller's cancellation token.</remarks>
-    public async ValueTask<LocalAdmission<TResult>> DispatchAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
+    public ValueTask<LocalAdmission<TResult>> DispatchAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
     {
-        var route = this.Prepare(job, request);
-        request = this.worker.ApplyBudget(job.Key, request);
-        var admission = await route.Pool.AdmitAsync(job.Key, request, route.Key, route.Handler, cancellationToken,
-            route.Pool.Observer?.CapturePayload(request.Input) ?? default).ConfigureAwait(false);
-        ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
+        var (route, key, handler) = this.Prepare(job, request);
+        if (route.HasRetry)
+        {
+            request = this.worker.ApplyBudget(job.Key, request);
+        }
+
+        var pending = route.Pool.AdmitAsync(job.Key, request, key, handler, cancellationToken,
+            route.Pool.Observer?.CapturePayload(request.Input) ?? default);
+        if (pending.IsCompletedSuccessfully)
+        {
+#pragma warning disable VSTHRD103
+            var immediate = pending.Result;
+#pragma warning restore VSTHRD103
+            ExecutionTelemetry.ObserveAdmission(request.Class, immediate.Outcome);
+            return new(immediate);
+        }
+
+        return ObserveSlowAsync(pending, request.Class);
+    }
+
+    private static async ValueTask<LocalAdmission<TResult>> ObserveSlowAsync<TResult>(
+        ValueTask<LocalAdmission<TResult>> pending, PoolWorkClass workClass)
+    {
+        var admission = await pending.ConfigureAwait(false);
+        ExecutionTelemetry.ObserveAdmission(workClass, admission.Outcome);
         return admission;
     }
 
-    private (LocalPool Pool, string Key, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> Handler)
+    private (CompiledJobRoute Route, string Key, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> Handler)
         Prepare<TRequest, TResult>(TypedJob<TRequest, TResult> job, LocalDispatchRequest<TRequest> request)
     {
         ArgumentNullException.ThrowIfNull(job);
@@ -219,8 +261,8 @@ public sealed class LocalDispatcher : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request.Operation);
         if (request.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
             request.Class is not (PoolWorkClass.Batch or PoolWorkClass.Interactive or PoolWorkClass.Default) || request.Generation is < 1 or > 9007199254740991 ||
-            request.Tenant.Contains('\0') || (request.Tenant.Length > 170 && Encoding.UTF8.GetByteCount(request.Tenant) > 512) ||
-            (request.Scope is { } scope && (string.IsNullOrWhiteSpace(scope) || scope.Contains('\0') || (scope.Length > 170 && Encoding.UTF8.GetByteCount(scope) > 512))))
+            request.Tenant.Contains('\0', StringComparison.Ordinal) || (request.Tenant.Length > 170 && Encoding.UTF8.GetByteCount(request.Tenant) > 512) ||
+            (request.Scope is { } scope && (string.IsNullOrWhiteSpace(scope) || scope.Contains('\0', StringComparison.Ordinal) || (scope.Length > 170 && Encoding.UTF8.GetByteCount(scope) > 512))))
         {
             throw new ArgumentException("Dispatch requires a valid tenant, optional workflow scope, generation, invocation, effect identity and supported class.", nameof(request));
         }
@@ -230,20 +272,43 @@ public sealed class LocalDispatcher : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(request), "The local attempt timeout must be positive and fit a timer.");
         }
 
-        if (!this.jobs.TryGetValue(job.Key, out var dispatch))
+        if (this.soleRoute is { } only && request.ActivationId is null && request.Executable is null &&
+            Volatile.Read(ref only.CachedUnactivated) is { } soleCached && ReferenceEquals(soleCached.Job, job))
+        {
+            string soleKey = only.Fairness is { } soleFairness ? soleFairness.Select(request.Input) : string.Empty;
+            var soleHandler = (Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>>)soleCached.Handler;
+            return (only, soleKey, soleHandler);
+        }
+
+        if (!this.routes.TryGetValue(job.Key, out var route))
         {
             throw new InvalidOperationException("The dispatcher has no route for this job version.");
         }
 
-        this.worker.RequireActivation(job, request.ActivationId, request.Executable);
-        string key = this.fairness.TryGetValue(dispatch.Pool, out var binding) ? binding.Select(request.Input) : string.Empty;
-        return (this.pools[dispatch.Pool], key, this.worker.Resolve(job));
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler;
+        if (request.ActivationId is null && request.Executable is null &&
+            Volatile.Read(ref route.CachedUnactivated) is { } cached && ReferenceEquals(cached.Job, job))
+        {
+            handler = (Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>>)cached.Handler;
+        }
+        else
+        {
+            this.worker.RequireActivation(job, request.ActivationId, request.Executable);
+            handler = this.worker.Resolve(job);
+            if (request.ActivationId is null && request.Executable is null)
+            {
+                Volatile.Write(ref route.CachedUnactivated, new(job, handler));
+            }
+        }
+
+        string key = route.Fairness is { } binding ? binding.Select(request.Input) : string.Empty;
+        return (route, key, handler);
     }
 
     /// <summary>Finds the history-enabled compiled pool for the selected service and job.</summary>
     public string? FindManagedPool(string service, VersionedKey job) =>
-        this.worker.Manifest.Header.ServiceKey == service && this.jobs.TryGetValue(job, out var declaration) && this.pools[declaration.Pool].HasHistory
-            ? declaration.Pool : null;
+        this.worker.Manifest.Header.ServiceKey == service && this.routes.TryGetValue(job, out var route) && route.Pool.HasHistory
+            ? route.PoolKey : null;
 
     /// <summary>Reads retained state counts across jobs for an authorized tenant in this process.</summary>
     public LocalWorkCounts ReadWorkCounts(string pool, string tenant) => this.RequirePool(pool).TenantCounts(tenant);
@@ -383,5 +448,20 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
         configured.Autoscaling?.Validate(configured.Concurrency);
         return configured;
+    }
+
+    private sealed record CachedUnactivatedRoute(object Job, Delegate Handler);
+
+    private sealed class CompiledJobRoute(string poolKey, LocalPool pool, LocalFairnessBinding? fairness, bool hasRetry)
+    {
+        internal string PoolKey { get; } = poolKey;
+
+        internal LocalPool Pool { get; } = pool;
+
+        internal LocalFairnessBinding? Fairness { get; } = fairness;
+
+        internal bool HasRetry { get; } = hasRetry;
+
+        internal CachedUnactivatedRoute? CachedUnactivated;
     }
 }

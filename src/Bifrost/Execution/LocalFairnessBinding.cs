@@ -8,9 +8,9 @@ namespace Strategos.Execution;
 public sealed class LocalFairnessBinding
 {
     private readonly Type inputType;
-    private readonly Func<object?, string> select;
+    private readonly Delegate select;
 
-    private LocalFairnessBinding(string pool, BindingReference requirement, Type inputType, Func<object?, string> select)
+    private LocalFairnessBinding(string pool, BindingReference requirement, Type inputType, Delegate select)
     {
         this.Pool = pool;
         this.Requirement = requirement;
@@ -29,7 +29,7 @@ public sealed class LocalFairnessBinding
         ArgumentException.ThrowIfNullOrWhiteSpace(binding);
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(select);
-        return new(pool, new(binding, [input.Id], PlatformSchemas.FairnessKey), typeof(T), value => select((T)value!));
+        return new(pool, new(binding, [input.Id], PlatformSchemas.FairnessKey), typeof(T), select);
     }
 
     internal bool Matches(BindingReference required) =>
@@ -43,8 +43,8 @@ public sealed class LocalFairnessBinding
             throw new InvalidOperationException("The fairness projection is bound to a different input type.");
         }
 
-        string key = this.select(input);
-        if (key is null || key.Contains('\0') || Encoding.UTF8.GetByteCount(key) > 512)
+        string key = ((Func<T, string>)this.select)(input);
+        if (key is null || key.Contains('\0', StringComparison.Ordinal) || (key.Length > 170 && Encoding.UTF8.GetByteCount(key) > 512))
         {
             throw new InvalidOperationException("The fairness projection must return a bounded key without NUL characters.");
         }

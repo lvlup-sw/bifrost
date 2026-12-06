@@ -17,12 +17,19 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     private readonly long clockOrigin = clock.GetTimestamp();
 
     private TaskCompletionSource? idle;
-    private TaskCompletionSource? capacityChanged;
+    private CapacityWaiter? waiterHead;
+    private CapacityWaiter? waiterTail;
+    private long capacityEpoch;
     private int waitingProducers;
     private long admissionSequence;
     private readonly int batchCeiling = (int)((limits.PriorityAdmission?.Batch ?? 1) * limits.Pending);
     private readonly int defaultCeiling = (int)((limits.PriorityAdmission?.Default ?? 1) * limits.Pending);
     private readonly int interactiveCeiling = (int)((limits.PriorityAdmission?.Interactive ?? 1) * limits.Pending);
+    private readonly int projectedRelaxedStripes = topology is null ? 0 :
+        topology.StripeCount == 1 ? 1 :
+        Math.Min(
+            topology.StripeCount,
+            (int)BitOperations.RoundUpToPowerOf2(4u * (uint)Math.Max(1, Math.Min(limits.Concurrency, limits.FairnessKey?.Concurrency ?? perTenantConcurrency))));
     private int pending;
     private int blocked;
     private int active;
@@ -47,67 +54,104 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     // The host clock can advance between reading the deadline and arming the timer.
     // Admission uses this pool's clock to resolve the exclusive deadline.
     // Re-enter admission to record the terminal disposition once.
-    internal async ValueTask<LocalAdmission<TResult>> AdmitAsync<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request,
+    internal ValueTask<LocalAdmission<TResult>> AdmitAsync<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request,
         string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
         LocalObservedPayload payload)
     {
-        bool waiting = false;
+        CapacityWaiter waiter;
+        TimeSpan remaining;
+        using (this.EnterPool())
+        {
+            bool canWait = limits.PriorityAdmission is null && this.waitingProducers < limits.Pending;
+            var admission = this.AdmitLocked(job, request, fairnessKey, handler, cancellationToken, null, null, payload, canWait);
+            if (!canWait || !IsFull(admission.Outcome))
+            {
+                return new(admission);
+            }
+
+            ++this.waitingProducers;
+            waiter = this.EnqueueCapacityWaiter(this.capacityEpoch, head: false);
+            remaining = request.Deadline - clock.GetUtcNow();
+        }
+
+        return this.AdmitSlowAsync(job, request, fairnessKey, handler, cancellationToken, payload, waiter, remaining);
+    }
+
+    private async ValueTask<LocalAdmission<TResult>> AdmitSlowAsync<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request,
+        string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
+        LocalObservedPayload payload, CapacityWaiter? currentWaiter, TimeSpan remaining)
+    {
         try
         {
             while (true)
             {
-                Task capacity;
-                TimeSpan remaining;
-                using (this.EnterPool())
-                {
-                    bool canWait = limits.PriorityAdmission is null && (waiting || this.waitingProducers < limits.Pending);
-                    var admission = this.Admit(job, request, fairnessKey, handler, cancellationToken, null, null, payload, canWait);
-                    if (!canWait || !IsFull(admission.Outcome))
-                    {
-                        return admission;
-                    }
-
-                    if (!waiting)
-                    {
-                        ++this.waitingProducers;
-                        waiting = true;
-                    }
-
-                    this.capacityChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
-                    capacity = this.capacityChanged.Task;
-                    remaining = request.Deadline - clock.GetUtcNow();
-                }
-
                 if (remaining > TimeSpan.Zero)
                 {
                     var maximum = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
                     var delay = TimeSpan.FromMilliseconds(Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 1, maximum.TotalMilliseconds));
-                    using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    var signal = capacity.WaitAsync(delay, clock, wake.Token);
-                    if (clock.GetUtcNow() >= request.Deadline)
+                    var signal = currentWaiter!.Completion.Task.WaitAsync(delay, clock, cancellationToken);
+                    if (clock.GetUtcNow() < request.Deadline)
                     {
-                        await wake.CancelAsync().ConfigureAwait(false);
+                        try
+                        {
+                            await signal.ConfigureAwait(false);
+                        }
+                        catch (TimeoutException)
+                        {
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                        }
+                    }
+                }
+
+                using (this.EnterPool())
+                {
+                    var activeWaiter = currentWaiter!;
+                    bool wasWoken = activeWaiter.Woken;
+                    long wokenEpoch = activeWaiter.WokenEpoch;
+                    this.RemoveCapacityWaiter(activeWaiter);
+                    activeWaiter.Completion.TrySetResult(0);
+                    var admission = this.AdmitLocked(job, request, fairnessKey, handler, cancellationToken, null, null, payload, waitOnFull: true);
+                    if (!IsFull(admission.Outcome))
+                    {
+                        if (wasWoken && admission.Outcome != LocalAdmissionOutcome.Accepted && !this.stopped && this.pending < limits.Pending)
+                        {
+                            this.WakeNextForEpoch(wokenEpoch);
+                        }
+
+                        --this.waitingProducers;
+                        currentWaiter = null;
+                        return admission;
                     }
 
-                    try
+                    if (wasWoken && !this.stopped && this.pending < limits.Pending)
                     {
-                        await signal.ConfigureAwait(false);
+                        this.WakeNextForEpoch(wokenEpoch);
                     }
-                    catch (TimeoutException)
-                    {
-                    }
-                    catch (OperationCanceledException) when (wake.IsCancellationRequested)
-                    {
-                    }
+
+                    bool stolePoolSlot = wasWoken && admission.Outcome == LocalAdmissionOutcome.PoolFull;
+                    long nextEpoch = wasWoken && !stolePoolSlot ? wokenEpoch : this.capacityEpoch;
+                    currentWaiter = this.EnqueueCapacityWaiter(nextEpoch, head: stolePoolSlot);
+                    remaining = request.Deadline - clock.GetUtcNow();
                 }
             }
         }
         finally
         {
-            if (waiting)
+            if (currentWaiter is not null)
             {
                 using (this.EnterPool())
                 {
+                    bool wasWoken = currentWaiter.Woken;
+                    long wokenEpoch = currentWaiter.WokenEpoch;
+                    this.RemoveCapacityWaiter(currentWaiter);
+                    currentWaiter.Completion.TrySetResult(0);
+                    if (wasWoken && !this.stopped && this.pending < limits.Pending)
+                    {
+                        this.WakeNextForEpoch(wokenEpoch);
+                    }
+
                     --this.waitingProducers;
                 }
             }
@@ -128,119 +172,127 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         using (this.EnterPool())
         {
-            if (this.stopped)
-            {
-                return Reject(LocalAdmissionOutcome.Stopped);
-            }
-
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return Reject(LocalAdmissionOutcome.Cancelled);
-            }
-
-            var now = clock.GetUtcNow();
-            if (now >= request.Deadline)
-            {
-                return Reject(LocalAdmissionOutcome.DeadlineElapsed);
-            }
-
-            if (this.pending >= limits.Pending)
-            {
-                return Reject(LocalAdmissionOutcome.PoolFull);
-            }
-
-            if (limits.PriorityAdmission is not null && this.pending >= request.Class switch
-                {
-                    PoolWorkClass.Batch => this.batchCeiling,
-                    PoolWorkClass.Interactive => this.interactiveCeiling,
-                    _ => this.defaultCeiling,
-                })
-            {
-                return Reject(LocalAdmissionOutcome.WatermarkExceeded);
-            }
-
-            int ceiling = request.Class == PoolWorkClass.Batch ? limits.BatchPendingPerTenant ?? limits.PendingPerTenant : limits.PendingPerTenant;
-            if (!this.tenants.TryGetValue(request.Tenant, out var tenant))
-            {
-                tenant = new(request.Tenant);
-                this.tenants.Add(request.Tenant, tenant);
-            }
-            else if (tenant.Pending >= ceiling)
-            {
-                return Reject(LocalAdmissionOutcome.TenantFull);
-            }
-
-            if (!tenant.Keys.TryGetValue(fairnessKey, out var key))
-            {
-                key = new(fairnessKey, topology, limits.FairnessKey is not null);
-                tenant.Keys.Add(fairnessKey, key);
-            }
-            else if (limits.FairnessKey is { } keyLimit && key.Count >= keyLimit.Pending)
-            {
-                return Reject(LocalAdmissionOutcome.FairnessKeyFull);
-            }
-
-            var timestamp = clock.GetTimestamp();
-            long admittedAt = 0;
-            if (ordering != PoolOrdering.FirstInFirstOut)
-            {
-                long frequency = clock.TimestampFrequency;
-                long delta = timestamp - this.clockOrigin;
-                if (frequency == 1_000_000_000L && delta >= 0)
-                {
-                    admittedAt = delta / 1_000L;
-                }
-                else if (frequency == 10_000_000L && delta >= 0)
-                {
-                    admittedAt = delta / 10L;
-                }
-                else
-                {
-                    var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / frequency;
-                    admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
-                }
-            }
-
-            long sequence = checked(++this.admissionSequence);
-            var rank = ordering == PoolOrdering.FirstInFirstOut ? new DispatchRank(0, sequence) : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost, limits.BatchPenalty);
-            var attempt = new TypedAttempt<TRequest, TResult>(this, tenant, key, rank, request, handler, timestamp, cancellationToken)
-            {
-                Dependency = dependencies.GetValueOrDefault(job),
-            };
-            if (restore is not null)
-            {
-                this.KeepRerunCommand(attempt.WorkId, job, request, fairnessKey, handler, restore, payload);
-            }
-
-            if (this.Observer is { } observer)
-            {
-                var notice = new LocalWorkNotification(now, request.Tenant, job, request.InvocationId, attempt.WorkId,
-                    LocalAdmissionOutcome.Accepted, LocalWorkState.Pending, payload.Value)
-                {
-                    PayloadCaptureFailed = payload.Failed,
-                };
-                attempt.Observed = new(notice);
-                observer.Record(notice);
-            }
-
-            this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, now, lineage);
-            key.Add(attempt);
-            ++tenant.Pending;
-            ++this.pending;
-            ExecutionTelemetry.ChangePending(1);
-            this.UpdateTurn(tenant, key);
-            this.queuedStops?.Add(attempt.WorkId, attempt.CancelIfQueued);
-            var relay = this.RentCallerRelay(cancellationToken, sequence);
-            attempt.CallerRelay = relay;
-            attempt.Watch(cancellationToken);
-            this.SelectWork();
-            if (relay is not null && relay.IsCallerCancelled)
-            {
-                this.CancelQueued(tenant, key, attempt);
-            }
-
-            return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
+            return this.AdmitLocked(job, request, fairnessKey, handler, cancellationToken, restore, lineage, payload, waitOnFull);
         }
+    }
+
+    private LocalAdmission<TResult> AdmitLocked<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request, string fairnessKey,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
+        Func<LocalDispatchRequest<TRequest>>? restore, LocalWorkLineage? lineage, LocalObservedPayload payload, bool waitOnFull)
+    {
+        if (this.stopped)
+        {
+            return Reject(LocalAdmissionOutcome.Stopped);
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Reject(LocalAdmissionOutcome.Cancelled);
+        }
+
+        var now = clock.GetUtcNow();
+        if (now >= request.Deadline)
+        {
+            return Reject(LocalAdmissionOutcome.DeadlineElapsed);
+        }
+
+        if (this.pending >= limits.Pending)
+        {
+            return Reject(LocalAdmissionOutcome.PoolFull);
+        }
+
+        if (limits.PriorityAdmission is not null && this.pending >= request.Class switch
+            {
+                PoolWorkClass.Batch => this.batchCeiling,
+                PoolWorkClass.Interactive => this.interactiveCeiling,
+                _ => this.defaultCeiling,
+            })
+        {
+            return Reject(LocalAdmissionOutcome.WatermarkExceeded);
+        }
+
+        int ceiling = request.Class == PoolWorkClass.Batch ? limits.BatchPendingPerTenant ?? limits.PendingPerTenant : limits.PendingPerTenant;
+        if (!this.tenants.TryGetValue(request.Tenant, out var tenant))
+        {
+            tenant = new(request.Tenant);
+            this.tenants.Add(request.Tenant, tenant);
+        }
+        else if (tenant.Pending >= ceiling)
+        {
+            return Reject(LocalAdmissionOutcome.TenantFull);
+        }
+
+        if (!tenant.Keys.TryGetValue(fairnessKey, out var key))
+        {
+            key = new(fairnessKey, topology, limits.FairnessKey is not null, this.projectedRelaxedStripes);
+            tenant.Keys.Add(fairnessKey, key);
+        }
+        else if (limits.FairnessKey is { } keyLimit && key.Count >= keyLimit.Pending)
+        {
+            return Reject(LocalAdmissionOutcome.FairnessKeyFull);
+        }
+
+        var timestamp = clock.GetTimestamp();
+        long admittedAt = 0;
+        if (ordering != PoolOrdering.FirstInFirstOut)
+        {
+            long frequency = clock.TimestampFrequency;
+            long delta = timestamp - this.clockOrigin;
+            if (frequency == 1_000_000_000L && delta >= 0)
+            {
+                admittedAt = delta / 1_000L;
+            }
+            else if (frequency == 10_000_000L && delta >= 0)
+            {
+                admittedAt = delta / 10L;
+            }
+            else
+            {
+                var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / frequency;
+                admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
+            }
+        }
+
+        long sequence = checked(++this.admissionSequence);
+        var rank = ordering == PoolOrdering.FirstInFirstOut ? new DispatchRank(0, sequence) : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost, limits.BatchPenalty);
+        var attempt = new TypedAttempt<TRequest, TResult>(this, tenant, key, rank, request, handler, timestamp, cancellationToken)
+        {
+            Dependency = dependencies.GetValueOrDefault(job),
+        };
+        if (restore is not null)
+        {
+            this.KeepRerunCommand(attempt.WorkId, job, request, fairnessKey, handler, restore, payload);
+        }
+
+        if (this.Observer is { } observer)
+        {
+            var notice = new LocalWorkNotification(now, request.Tenant, job, request.InvocationId, attempt.WorkId,
+                LocalAdmissionOutcome.Accepted, LocalWorkState.Pending, payload.Value)
+            {
+                PayloadCaptureFailed = payload.Failed,
+            };
+            attempt.Observed = new(notice);
+            observer.Record(notice);
+        }
+
+        this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, now, lineage);
+        var relay = this.RentCallerRelay(cancellationToken, sequence, out byte relayShard);
+        attempt.CallerRelay = relay;
+        attempt.RelayShard = relayShard;
+        key.Add(attempt);
+        ++tenant.Pending;
+        ++this.pending;
+        ExecutionTelemetry.ChangePending(1);
+        this.UpdateTurn(tenant, key);
+        this.queuedStops?.Add(attempt.WorkId, attempt.CancelIfQueued);
+        attempt.Watch(cancellationToken);
+        this.SelectWork();
+        if (relay is not null && relay.IsCallerCancelled)
+        {
+            this.CancelQueued(tenant, key, attempt);
+        }
+
+        return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
 
         LocalAdmission<TResult> Reject(LocalAdmissionOutcome outcome)
         {
@@ -529,7 +581,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             }
 
             this.stopped = true;
-            this.SignalCapacity();
+            this.WakeAllCapacityWaiters();
             this.SelectWork();
             this.SignalDrained();
             return new(this.drained.Task);
@@ -545,19 +597,9 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             if (this.drained.Task.IsCompleted) return Task.CompletedTask;
             this.aborting = true;
             this.stopped = true;
-            this.SignalCapacity();
+            this.WakeAllCapacityWaiters();
             this.abortCompletion = this.FinishAbortAsync();
-            foreach (var tenant in this.tenants.Values.ToArray())
-            {
-                foreach (var key in tenant.Keys.Values.ToArray())
-                {
-                    while (key.Count != 0)
-                    {
-                        this.CancelQueued(tenant, key, key.Any());
-                    }
-                }
-            }
-
+            this.CancelMatchingQueued(null);
             this.SignalDrained();
             return this.abortCompletion;
         }
@@ -591,15 +633,20 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             this.SignalCapacity();
             --tenant.Pending;
             ExecutionTelemetry.ChangePending(-1);
-            this.queuedStops?.Remove(attempt.WorkId);
-            attempt.LeaveQueue();
             this.UpdateTurn(tenant, key);
-            ExecutionTelemetry.Finish(this.aborting ? ExecutionTelemetry.Terminal.Abandoned : ExecutionTelemetry.Terminal.Canceled);
-            this.Transition(attempt, this.aborting ? LocalWorkState.Abandoned : LocalWorkState.Cancelled);
-            attempt.Cancel();
-            attempt.CallerRelay?.Release();
+            this.FinalizeCancelledAttempt(attempt);
             this.SignalDrained();
         }
+    }
+
+    private void FinalizeCancelledAttempt(QueuedAttempt attempt)
+    {
+        this.queuedStops?.Remove(attempt.WorkId);
+        attempt.LeaveQueue();
+        ExecutionTelemetry.Finish(this.aborting ? ExecutionTelemetry.Terminal.Abandoned : ExecutionTelemetry.Terminal.Canceled);
+        this.Transition(attempt, this.aborting ? LocalWorkState.Abandoned : LocalWorkState.Cancelled);
+        attempt.Cancel();
+        attempt.CallerRelay?.Release(attempt.RelayShard);
     }
 
     // Give other thread-pool work a chance to run after a burst of immediate handlers.
@@ -628,17 +675,20 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         {
             var tenant = first.Value;
             var key = tenant.ReadyKeys.First!.Value;
-            if (ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.PoolWidePriority)
+            if (ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.PoolWidePriority &&
+                (this.turns.Count > 1 || tenant.ReadyKeys.Count > 1))
             {
                 var earliest = this.SelectReady(key).Rank;
-                foreach (var candidateTenant in this.turns)
+                for (var tNode = this.turns.First; tNode is not null; tNode = tNode.Next)
                 {
-                    foreach (var candidateKey in candidateTenant.ReadyKeys)
+                    for (var kNode = tNode.Value.ReadyKeys.First; kNode is not null; kNode = kNode.Next)
                     {
+                        var candidateKey = kNode.Value;
+                        if (ReferenceEquals(candidateKey, key)) continue;
                         var rank = this.SelectReady(candidateKey).Rank;
                         if (rank < earliest)
                         {
-                            tenant = candidateTenant;
+                            tenant = tNode.Value;
                             key = candidateKey;
                             earliest = rank;
                         }
@@ -666,7 +716,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 }
                 else
                 {
-                    _ = Task.Run(() => this.DequeueAndRunAsync(tenant, key, lane, queue));
+                    this.SpawnConcurrent(new(tenant, key, lane, queue));
                 }
 
                 continue;
@@ -680,11 +730,17 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             if (handoff is Handoff.Ordered or Handoff.Any && ordered is null && next is null)
                 ordered = new(tenant, key, attempt);
             else
-                _ = Task.Run(() => this.RunAsync(tenant, key, attempt));
+                this.SpawnOrdered(tenant, key, attempt);
         }
 
         return next;
     }
+
+    private void SpawnConcurrent(DequeueTurn turn) =>
+        _ = Task.Run(() => this.DequeueAndRunAsync(turn.Tenant, turn.Key, turn.Lane, turn.Queue));
+
+    private void SpawnOrdered(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt) =>
+        _ = Task.Run(() => this.RunAsync(tenant, key, attempt));
 
     private void CommitStart(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
     {
@@ -720,9 +776,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             {
                 using (this.EnterPool())
                 {
-                    bool canHandoff = completed && handoffs < MaximumOrderedHandoffs &&
-                        ordering is PoolOrdering.TenantRotation or PoolOrdering.TenantRotationRelaxedPriority &&
-                        (limits.FairnessKey is not null || ordering == PoolOrdering.TenantRotationRelaxedPriority);
+                    bool canHandoff = completed && handoffs < MaximumOrderedHandoffs;
                     var mode = !canHandoff ? Handoff.None : this.workerReuse is not null ? Handoff.Any : Handoff.Ordered;
                     nextConcurrent = this.ReleaseSlot(tenant, key, attempt.Dependency, mode, out nextOrdered);
                 }
@@ -771,9 +825,11 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     }
 
     // Keep the scrape independent of queue topology, without scanning the other keys on each turn.
-    private void UpdateTurn(TenantQueue tenant, KeyQueue key)
+    private void UpdateTurn(TenantQueue tenant, KeyQueue key) => this.UpdateTurnCore(tenant, key, removeEmpty: true);
+
+    private void UpdateTurnCore(TenantQueue tenant, KeyQueue key, bool removeEmpty)
     {
-        int available = key.Concurrent?.Available ?? (dependencies.Count == 0 ? key.Count : key.Ordered!.CountEligible());
+        int available = key.CountAvailable(dependencies.Count != 0);
         bool keyEligible = available > 0 && key.Active < (limits.FairnessKey?.Concurrency ?? perTenantConcurrency);
         UpdateQueue(tenant.ReadyKeys, key.Turn, keyEligible);
         bool tenantHasSlot = tenant.Active < perTenantConcurrency;
@@ -790,6 +846,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             ExecutionTelemetry.ChangeBlocked(difference);
             tenant.Blocked = blocked;
         }
+
+        if (!removeEmpty) return;
 
         if (key.Active == 0 && key.Count == 0)
         {
@@ -841,8 +899,82 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private void SignalCapacity()
     {
-        this.capacityChanged?.TrySetResult();
-        this.capacityChanged = null;
+        if (this.waiterHead is not null)
+        {
+            this.WakeOneCapacityWaiter(++this.capacityEpoch);
+        }
+    }
+
+    private CapacityWaiter EnqueueCapacityWaiter(long epoch, bool head)
+    {
+        var waiter = new CapacityWaiter(epoch) { InList = true };
+        if (this.waiterHead is null)
+        {
+            this.waiterHead = this.waiterTail = waiter;
+        }
+        else if (head)
+        {
+            waiter.Next = this.waiterHead;
+            this.waiterHead.Prev = waiter;
+            this.waiterHead = waiter;
+        }
+        else
+        {
+            waiter.Prev = this.waiterTail;
+            this.waiterTail!.Next = waiter;
+            this.waiterTail = waiter;
+        }
+
+        return waiter;
+    }
+
+    private void RemoveCapacityWaiter(CapacityWaiter waiter)
+    {
+        if (!waiter.InList) return;
+        if (waiter.Prev is not null) waiter.Prev.Next = waiter.Next;
+        else this.waiterHead = waiter.Next;
+        if (waiter.Next is not null) waiter.Next.Prev = waiter.Prev;
+        else this.waiterTail = waiter.Prev;
+        waiter.Prev = null;
+        waiter.Next = null;
+        waiter.InList = false;
+    }
+
+    private void WakeOneCapacityWaiter(long epoch)
+    {
+        if (this.waiterHead is not { } head) return;
+        this.RemoveCapacityWaiter(head);
+        head.Woken = true;
+        head.WokenEpoch = epoch;
+        head.Completion.TrySetResult(epoch);
+    }
+
+    private void WakeNextForEpoch(long epoch)
+    {
+        if (this.waiterHead is { } head && head.EnqueuedEpoch < epoch)
+        {
+            this.WakeOneCapacityWaiter(epoch);
+        }
+    }
+
+    private void WakeAllCapacityWaiters()
+    {
+        long epoch = ++this.capacityEpoch;
+        while (this.waiterHead is not null)
+        {
+            this.WakeOneCapacityWaiter(epoch);
+        }
+    }
+
+    private sealed class CapacityWaiter(long enqueuedEpoch)
+    {
+        internal readonly TaskCompletionSource<long> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal long EnqueuedEpoch = enqueuedEpoch;
+        internal long WokenEpoch;
+        internal bool InList;
+        internal bool Woken;
+        internal CapacityWaiter? Prev;
+        internal CapacityWaiter? Next;
     }
 
     private void SignalDrained()
@@ -884,14 +1016,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private sealed class KeyQueue
     {
-        // Above one ticket per logical stripe, each admission mirrors one more source stripe.
-        // The compact queue selects every turn until all stripes are mirrored. Admission and
-        // removal also update already copied stripes while holding the pool gate.
+        // Above one ticket per logical stripe, each admission moves one source stripe into the growing
+        // concurrent queue without duplicating tickets across both structures.
         private readonly RelaxedDispatchTopology? shallowTopology;
+        private readonly int cpqStripes;
         private ConcurrentKeyQueue? growing;
         private int copiedStripes;
 
-        internal KeyQueue(string name, RelaxedDispatchTopology? topology, bool projected)
+        internal KeyQueue(string name, RelaxedDispatchTopology? topology, bool projected, int projectedStripes)
         {
             this.Name = name;
             if (topology is null)
@@ -901,11 +1033,13 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             else if (projected && topology.StripeCount > 1)
             {
                 this.shallowTopology = topology;
+                this.cpqStripes = projectedStripes;
                 this.Ordered = new(topology);
             }
             else
             {
-                this.Concurrent = new(topology.StripeCount);
+                this.cpqStripes = projected ? projectedStripes : topology.StripeCount;
+                this.Concurrent = new(this.cpqStripes);
             }
         }
 
@@ -923,31 +1057,23 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal ConcurrentKeyQueue? Concurrent { get; private set; }
 
-        internal int Count => this.Concurrent?.Count ?? this.Ordered!.Count;
+        internal int Count => this.Concurrent is { } concurrent ? concurrent.Count : this.Ordered!.Count + (this.growing?.Count ?? 0);
+
+        internal int CountAvailable(bool hasDependencies)
+        {
+            if (this.Concurrent is { } concurrent) return concurrent.Available;
+            if (!hasDependencies) return this.Ordered!.Count + (this.growing?.Count ?? 0);
+            return this.Ordered!.CountEligible() + (this.growing?.Available ?? 0);
+        }
 
         internal void PromoteForDispatch()
         {
             if (this.growing is null) return;
-            var ordered = this.Ordered!;
-            int stripeCount = this.shallowTopology!.StripeCount;
-            if (ordered.Count <= stripeCount)
-            {
-                this.growing = null;
-                this.copiedStripes = 0;
-                return;
-            }
-
-            if (this.copiedStripes >= stripeCount / 2)
-            {
-                while (this.copiedStripes < stripeCount)
-                {
-                    ordered.CopyStripeTo(this.copiedStripes++, this.growing);
-                }
-
-                this.Concurrent = this.growing;
-                this.Ordered = null;
-                this.growing = null;
-            }
+            this.Ordered!.MoveAllTo(this.growing);
+            this.Concurrent = this.growing;
+            this.Ordered = null;
+            this.growing = null;
+            this.copiedStripes = 0;
         }
 
         internal void Add(QueuedAttempt attempt)
@@ -965,167 +1091,267 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 return;
             }
 
-            this.growing ??= new(this.shallowTopology.StripeCount);
-            ordered.Add(attempt);
-            if (this.shallowTopology.GetStripe(attempt.Rank.AdmissionSequence) < this.copiedStripes)
+            this.growing ??= new(this.cpqStripes);
+            int stripe = this.shallowTopology.GetStripe(attempt.Rank.AdmissionSequence);
+            if (stripe < this.copiedStripes)
             {
                 this.growing.Add(attempt);
             }
+            else
+            {
+                ordered.Add(attempt);
+            }
 
-            ordered.CopyStripeTo(this.copiedStripes++, this.growing);
+            ordered.MoveStripeTo(this.copiedStripes++, this.growing);
             if (this.copiedStripes == this.shallowTopology.StripeCount)
             {
                 this.Concurrent = this.growing;
                 this.Ordered = null;
                 this.growing = null;
+                this.copiedStripes = 0;
             }
         }
 
         internal bool Remove(QueuedAttempt attempt)
         {
             if (this.Concurrent is { } concurrent) return concurrent.Cancel(attempt);
-            if (!this.Ordered!.Remove(attempt)) return false;
+            if (this.growing is null) return this.Ordered!.Remove(attempt);
+
+            int stripe = this.shallowTopology!.GetStripe(attempt.Rank.AdmissionSequence);
+            bool removed = stripe < this.copiedStripes ? this.growing.Cancel(attempt) : this.Ordered!.Remove(attempt);
+            if (!removed) return false;
+            if (this.Ordered!.Count + this.growing.Count == 0)
+            {
+                this.growing = null;
+                this.copiedStripes = 0;
+            }
+
+            return true;
+        }
+
+        internal QueuedAttempt Any() =>
+            this.Concurrent?.Any() ?? (this.Ordered!.Count > 0 ? this.Ordered.Select() : this.growing!.Any());
+
+        internal int CancelMatching(CallerRelay? relay, LocalPool pool)
+        {
+            if (this.Concurrent is { } concurrent)
+            {
+                return concurrent.CancelMatching(relay, pool);
+            }
+
+            int cancelled = this.Ordered!.CancelMatching(relay, pool);
             if (this.growing is { } growing)
             {
-                if (this.shallowTopology!.GetStripe(attempt.Rank.AdmissionSequence) < this.copiedStripes)
-                    growing.Cancel(attempt);
-                if (this.Ordered.Count == 0)
+                cancelled += growing.CancelMatching(relay, pool);
+                if (this.Ordered.Count + growing.Count == 0)
                 {
                     this.growing = null;
                     this.copiedStripes = 0;
                 }
             }
 
-            return true;
-        }
-
-        internal QueuedAttempt Any() => this.Concurrent?.Any() ?? this.Ordered!.Select();
-
-        internal void CollectRelayAttempts(CallerRelay relay, TenantQueue tenant,
-            ref List<(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt)>? matches)
-        {
-            if (this.Concurrent is { } concurrent)
-            {
-                concurrent.CollectRelayAttempts(relay, tenant, this, ref matches);
-                return;
-            }
-
-            this.Ordered!.CollectRelayAttempts(relay, tenant, this, ref matches);
+            return cancelled;
         }
     }
 
     private sealed class PendingAttempts
     {
-        private static readonly IComparer<QueuedAttempt> Order =
-            Comparer<QueuedAttempt>.Create(static (left, right) => left.Rank.CompareTo(right.Rank));
+        private const int SmallStripeThreshold = 8;
 
-        private readonly SortedSet<QueuedAttempt>? exact;
         private readonly RelaxedDispatchTopology? topology;
-        private readonly Dictionary<int, object>? stripes;
         private readonly ulong[]? occupied;
+        private QueuedAttempt?[]? fifoRing;
+        private int fifoHead;
+        private int fifoTail;
+        private int fifoOccupied;
+        private DispatchRank lastFifoRank = new(long.MinValue, long.MinValue);
+        private (DispatchRank Rank, QueuedAttempt Attempt)[]? minHeap;
+        private QueuedAttempt?[]? smallStripes;
+        private int smallStripeUsed;
+        private object?[]? stripeBuckets;
 
         internal PendingAttempts(RelaxedDispatchTopology? topology)
         {
             this.topology = topology;
             if (topology is null)
             {
-                this.exact = new(Order);
+                this.fifoRing = new QueuedAttempt?[8];
                 return;
             }
 
-            this.stripes = [];
             this.occupied = new ulong[(topology.StripeCount + 63) / 64];
         }
 
         internal int Count { get; private set; }
 
-        internal void CopyStripeTo(int index, ConcurrentKeyQueue target)
+        internal void MoveStripeTo(int index, ConcurrentKeyQueue target)
         {
-            if (!this.stripes!.TryGetValue(index, out var existing)) return;
-            if (existing is QueuedAttempt single)
+            var words = this.occupied!;
+            ulong mask = 1UL << (index & 63);
+            if ((words[index >> 6] & mask) == 0) return;
+            words[index >> 6] &= ~mask;
+
+            if (this.stripeBuckets is { } buckets)
             {
-                target.Add(single);
+                var existing = buckets[index];
+                buckets[index] = null;
+                if (existing is QueuedAttempt single)
+                {
+                    --this.Count;
+                    target.Add(single);
+                }
+                else if (existing is StripeBucket bucket)
+                {
+                    this.Count -= bucket.Count;
+                    for (int i = 0; i < bucket.Count; i++)
+                    {
+                        target.Add(bucket.Items[i]!);
+                    }
+                }
+
+                return;
             }
-            else
+
+            var small = this.smallStripes!;
+            int iPos = 0;
+            while (iPos < this.smallStripeUsed)
             {
-                foreach (var item in (SortedSet<QueuedAttempt>)existing) target.Add(item);
+                var candidate = small[iPos]!;
+                if (candidate.LaneSlot == index)
+                {
+                    small[iPos] = small[--this.smallStripeUsed];
+                    small[this.smallStripeUsed] = null;
+                    --this.Count;
+                    target.Add(candidate);
+                }
+                else
+                {
+                    ++iPos;
+                }
+            }
+        }
+
+        internal void MoveAllTo(ConcurrentKeyQueue target)
+        {
+            var words = this.occupied!;
+            for (int w = 0; w < words.Length; w++)
+            {
+                ulong word = words[w];
+                while (word != 0)
+                {
+                    int bit = BitOperations.TrailingZeroCount(word);
+                    this.MoveStripeTo((w << 6) + bit, target);
+                    word &= word - 1;
+                }
             }
         }
 
         internal void Add(QueuedAttempt attempt)
         {
-            if (this.exact is { } queue)
+            if (this.topology is null)
             {
-                queue.Add(attempt);
-            }
-            else
-            {
-                int stripe = this.topology!.GetStripe(attempt.Rank.AdmissionSequence);
-                var map = this.stripes!;
-                if (!map.TryGetValue(stripe, out var existing))
+                if (this.minHeap is not null)
                 {
-                    map.Add(stripe, attempt);
-                    this.occupied![stripe >> 6] |= 1UL << (stripe & 63);
+                    this.HeapAdd(attempt);
+                    return;
                 }
-                else if (existing is QueuedAttempt single)
+
+                if (this.Count > 0 && attempt.Rank < this.lastFifoRank)
                 {
-                    map[stripe] = new SortedSet<QueuedAttempt>(Order) { single, attempt };
+                    this.PromoteFifoToHeap();
+                    this.HeapAdd(attempt);
+                    return;
                 }
-                else
-                {
-                    ((SortedSet<QueuedAttempt>)existing).Add(attempt);
-                }
+
+                this.lastFifoRank = attempt.Rank;
+                this.FifoAdd(attempt);
+                return;
             }
 
+            int stripe = this.topology.GetStripe(attempt.Rank.AdmissionSequence);
+            this.occupied![stripe >> 6] |= 1UL << (stripe & 63);
+            if (this.stripeBuckets is null)
+            {
+                if (this.Count < SmallStripeThreshold && this.topology.StripeCount > SmallStripeThreshold)
+                {
+                    var small = this.smallStripes ??= new QueuedAttempt?[SmallStripeThreshold];
+                    attempt.LaneSlot = stripe;
+                    small[this.smallStripeUsed++] = attempt;
+                    ++this.Count;
+                    return;
+                }
+
+                this.SpillSmallStripesToBuckets();
+            }
+
+            this.BucketAdd(stripe, attempt);
             ++this.Count;
         }
 
         internal bool Remove(QueuedAttempt attempt)
         {
-            if (this.exact is { } queue)
-            {
-                if (!queue.Remove(attempt))
-                {
-                    return false;
-                }
-            }
-            else
-            {
-                int stripe = this.topology!.GetStripe(attempt.Rank.AdmissionSequence);
-                var map = this.stripes!;
-                if (!map.TryGetValue(stripe, out var existing))
-                {
-                    return false;
-                }
+            if (this.Count == 0) return false;
 
+            if (this.topology is null)
+            {
+                return this.minHeap is not null ? this.HeapRemove(attempt) : this.FifoRemove(attempt);
+            }
+
+            int stripe = this.topology.GetStripe(attempt.Rank.AdmissionSequence);
+            ulong mask = 1UL << (stripe & 63);
+            if ((this.occupied![stripe >> 6] & mask) == 0) return false;
+
+            if (this.stripeBuckets is { } buckets)
+            {
+                var existing = buckets[stripe];
+                if (existing is null) return false;
                 if (existing is QueuedAttempt single)
                 {
-                    if (!ReferenceEquals(single, attempt))
-                    {
-                        return false;
-                    }
-
-                    map.Remove(stripe);
-                    this.occupied![stripe >> 6] &= ~(1UL << (stripe & 63));
+                    if (!ReferenceEquals(single, attempt)) return false;
+                    buckets[stripe] = null;
+                    this.occupied[stripe >> 6] &= ~mask;
                 }
                 else
                 {
-                    var bucket = (SortedSet<QueuedAttempt>)existing;
-                    if (!bucket.Remove(attempt))
-                    {
-                        return false;
-                    }
-
+                    var bucket = (StripeBucket)existing;
+                    if (!bucket.Remove(attempt)) return false;
                     if (bucket.Count == 1)
                     {
-                        map[stripe] = bucket.Min!;
+                        buckets[stripe] = bucket.Items[0];
                     }
                     else if (bucket.Count == 0)
                     {
-                        map.Remove(stripe);
-                        this.occupied![stripe >> 6] &= ~(1UL << (stripe & 63));
+                        buckets[stripe] = null;
+                        this.occupied[stripe >> 6] &= ~mask;
                     }
                 }
+
+                --this.Count;
+                return true;
+            }
+
+            var small = this.smallStripes!;
+            int foundIndex = -1;
+            bool anotherInStripe = false;
+            for (int i = 0; i < this.smallStripeUsed; i++)
+            {
+                var entry = small[i]!;
+                if (ReferenceEquals(entry, attempt))
+                {
+                    foundIndex = i;
+                }
+                else if (entry.LaneSlot == stripe)
+                {
+                    anotherInStripe = true;
+                }
+            }
+
+            if (foundIndex < 0) return false;
+            small[foundIndex] = small[--this.smallStripeUsed];
+            small[this.smallStripeUsed] = null;
+            if (!anotherInStripe)
+            {
+                this.occupied[stripe >> 6] &= ~mask;
             }
 
             --this.Count;
@@ -1135,12 +1361,27 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         // Pool and tenant authority have already selected an eligible queue.
         internal QueuedAttempt Select()
         {
-            if (this.exact is { } queue)
+            if (this.topology is null)
             {
-                return queue.Min ?? throw new InvalidOperationException("An eligible local queue was empty.");
+                if (this.minHeap is { } heap)
+                {
+                    return this.Count > 0 ? heap[0].Attempt : throw new InvalidOperationException("An eligible local queue was empty.");
+                }
+
+                var ring = this.fifoRing!;
+                int mask = ring.Length - 1;
+                while (this.fifoOccupied > 0 && ring[this.fifoHead] is null)
+                {
+                    this.fifoHead = (this.fifoHead + 1) & mask;
+                    --this.fifoOccupied;
+                }
+
+                return this.fifoOccupied > 0 && ring[this.fifoHead] is { } front
+                    ? front
+                    : throw new InvalidOperationException("An eligible local queue was empty.");
             }
 
-            int stripeCount = this.topology!.StripeCount;
+            int stripeCount = this.topology.StripeCount;
             if (stripeCount == 1)
             {
                 return this.Head(0) ?? throw new InvalidOperationException("An eligible local queue was empty.");
@@ -1167,64 +1408,485 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal int CountEligible()
         {
-            if (this.exact is { } queue)
+            int eligible = 0;
+            if (this.topology is null)
             {
-                return queue.Count(static item => item.Eligible);
+                if (this.minHeap is { } heap)
+                {
+                    for (int i = 0; i < this.Count; i++)
+                    {
+                        if (heap[i].Attempt.Eligible) ++eligible;
+                    }
+
+                    return eligible;
+                }
+
+                var ring = this.fifoRing!;
+                int mask = ring.Length - 1;
+                int pos = this.fifoHead;
+                for (int step = 0; step < this.fifoOccupied; step++, pos = (pos + 1) & mask)
+                {
+                    if (ring[pos] is { Eligible: true }) ++eligible;
+                }
+
+                return eligible;
             }
 
-            int eligible = 0;
-            foreach (var entry in this.stripes!.Values)
+            if (this.stripeBuckets is null)
             {
-                if (entry is QueuedAttempt single)
+                var small = this.smallStripes;
+                for (int i = 0; i < this.smallStripeUsed; i++)
                 {
-                    if (single.Eligible) ++eligible;
+                    if (small![i]!.Eligible) ++eligible;
                 }
-                else
+
+                return eligible;
+            }
+
+            var words = this.occupied!;
+            var buckets = this.stripeBuckets;
+            for (int w = 0; w < words.Length; w++)
+            {
+                ulong word = words[w];
+                while (word != 0)
                 {
-                    eligible += ((SortedSet<QueuedAttempt>)entry).Count(static item => item.Eligible);
+                    int stripe = (w << 6) + BitOperations.TrailingZeroCount(word);
+                    word &= word - 1;
+                    var entry = buckets[stripe];
+                    if (entry is QueuedAttempt single)
+                    {
+                        if (single.Eligible) ++eligible;
+                    }
+                    else if (entry is StripeBucket bucket)
+                    {
+                        for (int i = 0; i < bucket.Count; i++)
+                        {
+                            if (bucket.Items[i]!.Eligible) ++eligible;
+                        }
+                    }
                 }
             }
 
             return eligible;
         }
 
-        internal QueuedAttempt SelectEligible() =>
-            (this.exact is { } queue ? queue.FirstOrDefault(static item => item.Eligible)
-                : this.topology!.SelectEligible(
-                    stripe => !this.stripes!.TryGetValue(stripe, out var entry) ? null :
-                        entry is QueuedAttempt single ? (single.Eligible ? single : null) :
-                        ((SortedSet<QueuedAttempt>)entry).FirstOrDefault(static item => item.Eligible),
-                    static item => item.Rank,
-                    Random.Shared))
-            ?? throw new InvalidOperationException("A ready key had no eligible attempt.");
-
-        internal void CollectRelayAttempts(CallerRelay relay, TenantQueue tenant, KeyQueue key,
-            ref List<(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt)>? matches)
+        internal QueuedAttempt SelectEligible()
         {
-            if (this.exact is { } queue)
+            if (this.topology is null)
             {
-                foreach (var item in queue)
+                if (this.minHeap is { } heap)
                 {
-                    if (item.CallerRelay == relay) (matches ??= []).Add((tenant, key, item));
+                    QueuedAttempt? best = null;
+                    for (int i = 0; i < this.Count; i++)
+                    {
+                        var candidate = heap[i].Attempt;
+                        if (candidate.Eligible && (best is null || candidate.Rank < best.Rank))
+                        {
+                            best = candidate;
+                        }
+                    }
+
+                    return best ?? throw new InvalidOperationException("A ready key had no eligible attempt.");
                 }
 
-                return;
+                var ring = this.fifoRing!;
+                int mask = ring.Length - 1;
+                int pos = this.fifoHead;
+                for (int step = 0; step < this.fifoOccupied; step++, pos = (pos + 1) & mask)
+                {
+                    if (ring[pos] is { Eligible: true } candidate)
+                    {
+                        return candidate;
+                    }
+                }
+
+                throw new InvalidOperationException("A ready key had no eligible attempt.");
             }
 
-            foreach (var entry in this.stripes!.Values)
+            return this.topology.SelectEligible(this.EligibleHead, static item => item.Rank, Random.Shared)
+                ?? throw new InvalidOperationException("A ready key had no eligible attempt.");
+        }
+
+        internal int CancelMatching(CallerRelay? relay, LocalPool pool)
+        {
+            if (this.Count == 0) return 0;
+            int cancelled = 0;
+
+            if (this.topology is null)
             {
-                if (entry is QueuedAttempt single)
+                if (this.minHeap is { } heap)
                 {
-                    if (single.CallerRelay == relay) (matches ??= []).Add((tenant, key, single));
+                    int write = 0;
+                    int total = this.Count;
+                    for (int i = 0; i < total; i++)
+                    {
+                        var entry = heap[i];
+                        if (relay is null || entry.Attempt.CallerRelay == relay)
+                        {
+                            entry.Attempt.LaneSlot = -1;
+                            ++cancelled;
+                            pool.FinalizeCancelledAttempt(entry.Attempt);
+                        }
+                        else
+                        {
+                            entry.Attempt.LaneSlot = write;
+                            heap[write++] = entry;
+                        }
+                    }
+
+                    if (cancelled == 0) return 0;
+                    Array.Clear(heap, write, total - write);
+                    this.Count = write;
+                    for (int i = (write - 2) >> 2; i >= 0; i--)
+                    {
+                        var current = heap[i];
+                        SiftDown(heap, write, i, current.Rank, current.Attempt);
+                    }
+
+                    return cancelled;
+                }
+
+                var ring = this.fifoRing!;
+                int mask = ring.Length - 1;
+                int pos = this.fifoHead;
+                for (int step = 0; step < this.fifoOccupied; step++, pos = (pos + 1) & mask)
+                {
+                    if (ring[pos] is { } item && (relay is null || item.CallerRelay == relay))
+                    {
+                        ring[pos] = null;
+                        item.LaneSlot = -1;
+                        --this.Count;
+                        ++cancelled;
+                        pool.FinalizeCancelledAttempt(item);
+                    }
+                }
+
+                if (this.Count == 0)
+                {
+                    this.fifoHead = 0;
+                    this.fifoTail = 0;
+                    this.fifoOccupied = 0;
+                    this.lastFifoRank = new(long.MinValue, long.MinValue);
                 }
                 else
                 {
-                    foreach (var item in (SortedSet<QueuedAttempt>)entry)
+                    while (this.fifoOccupied > 0 && ring[this.fifoHead] is null)
                     {
-                        if (item.CallerRelay == relay) (matches ??= []).Add((tenant, key, item));
+                        this.fifoHead = (this.fifoHead + 1) & mask;
+                        --this.fifoOccupied;
+                    }
+                }
+
+                return cancelled;
+            }
+
+            if (this.stripeBuckets is null)
+            {
+                var small = this.smallStripes!;
+                Array.Clear(this.occupied!);
+                int iPos = 0;
+                while (iPos < this.smallStripeUsed)
+                {
+                    var item = small[iPos]!;
+                    if (relay is null || item.CallerRelay == relay)
+                    {
+                        small[iPos] = small[--this.smallStripeUsed];
+                        small[this.smallStripeUsed] = null;
+                        --this.Count;
+                        ++cancelled;
+                        pool.FinalizeCancelledAttempt(item);
+                    }
+                    else
+                    {
+                        int s = item.LaneSlot;
+                        this.occupied![s >> 6] |= 1UL << (s & 63);
+                        ++iPos;
+                    }
+                }
+
+                return cancelled;
+            }
+
+            var words = this.occupied!;
+            var buckets = this.stripeBuckets;
+            for (int w = 0; w < words.Length; w++)
+            {
+                ulong word = words[w];
+                while (word != 0)
+                {
+                    int bit = BitOperations.TrailingZeroCount(word);
+                    int stripe = (w << 6) + bit;
+                    word &= word - 1;
+                    var existing = buckets[stripe];
+                    if (existing is QueuedAttempt single)
+                    {
+                        if (relay is null || single.CallerRelay == relay)
+                        {
+                            buckets[stripe] = null;
+                            words[w] &= ~(1UL << bit);
+                            --this.Count;
+                            ++cancelled;
+                            pool.FinalizeCancelledAttempt(single);
+                        }
+                    }
+                    else if (existing is StripeBucket bucket)
+                    {
+                        int bucketCancelled = bucket.CancelMatching(relay, pool);
+                        if (bucketCancelled > 0)
+                        {
+                            this.Count -= bucketCancelled;
+                            cancelled += bucketCancelled;
+                            if (bucket.Count == 1)
+                            {
+                                buckets[stripe] = bucket.Items[0];
+                            }
+                            else if (bucket.Count == 0)
+                            {
+                                buckets[stripe] = null;
+                                words[w] &= ~(1UL << bit);
+                            }
+                        }
                     }
                 }
             }
+
+            return cancelled;
+        }
+
+        private void FifoAdd(QueuedAttempt attempt)
+        {
+            var ring = this.fifoRing!;
+            if (this.fifoOccupied == ring.Length)
+            {
+                int nextCapacity = this.Count <= ring.Length / 2 ? ring.Length : ring.Length * 2;
+                var target = nextCapacity == ring.Length ? new QueuedAttempt?[ring.Length] : new QueuedAttempt?[nextCapacity];
+                int mask = ring.Length - 1;
+                int pos = this.fifoHead;
+                int write = 0;
+                for (int step = 0; step < this.fifoOccupied; step++, pos = (pos + 1) & mask)
+                {
+                    if (ring[pos] is { } live)
+                    {
+                        live.LaneSlot = write;
+                        target[write++] = live;
+                    }
+                }
+
+                this.fifoRing = ring = target;
+                this.fifoHead = 0;
+                this.fifoTail = write;
+                this.fifoOccupied = write;
+            }
+
+            int slot = this.fifoTail;
+            ring[slot] = attempt;
+            attempt.LaneSlot = slot;
+            this.fifoTail = (slot + 1) & (ring.Length - 1);
+            ++this.fifoOccupied;
+            ++this.Count;
+        }
+
+        private bool FifoRemove(QueuedAttempt attempt)
+        {
+            var ring = this.fifoRing!;
+            int slot = attempt.LaneSlot;
+            if ((uint)slot >= (uint)ring.Length || !ReferenceEquals(ring[slot], attempt)) return false;
+            ring[slot] = null;
+            attempt.LaneSlot = -1;
+            --this.Count;
+            if (this.Count == 0)
+            {
+                this.fifoHead = 0;
+                this.fifoTail = 0;
+                this.fifoOccupied = 0;
+                this.lastFifoRank = new(long.MinValue, long.MinValue);
+            }
+            else if (slot == this.fifoHead)
+            {
+                int mask = ring.Length - 1;
+                do
+                {
+                    this.fifoHead = (this.fifoHead + 1) & mask;
+                    --this.fifoOccupied;
+                }
+                while (this.fifoOccupied > 0 && ring[this.fifoHead] is null);
+            }
+
+            return true;
+        }
+
+        private void PromoteFifoToHeap()
+        {
+            int capacity = Math.Max(16, (int)BitOperations.RoundUpToPowerOf2((uint)(this.Count + 1)));
+            var heap = new (DispatchRank Rank, QueuedAttempt Attempt)[capacity];
+            var ring = this.fifoRing!;
+            int mask = ring.Length - 1;
+            int pos = this.fifoHead;
+            int write = 0;
+            for (int step = 0; step < this.fifoOccupied; step++, pos = (pos + 1) & mask)
+            {
+                if (ring[pos] is { } live)
+                {
+                    live.LaneSlot = write;
+                    heap[write++] = (live.Rank, live);
+                }
+            }
+
+            this.fifoRing = null;
+            this.fifoHead = 0;
+            this.fifoTail = 0;
+            this.fifoOccupied = 0;
+            this.minHeap = heap;
+        }
+
+        private void HeapAdd(QueuedAttempt attempt)
+        {
+            var heap = this.minHeap!;
+            if (this.Count == heap.Length)
+            {
+                Array.Resize(ref heap, heap.Length * 2);
+                this.minHeap = heap;
+            }
+
+            int index = this.Count++;
+            SiftUp(heap, index, attempt.Rank, attempt);
+        }
+
+        private bool HeapRemove(QueuedAttempt attempt)
+        {
+            var heap = this.minHeap!;
+            int index = attempt.LaneSlot;
+            if ((uint)index >= (uint)this.Count || !ReferenceEquals(heap[index].Attempt, attempt)) return false;
+            attempt.LaneSlot = -1;
+            int last = --this.Count;
+            if (index == last)
+            {
+                heap[last] = default;
+                return true;
+            }
+
+            var moved = heap[last];
+            heap[last] = default;
+            if (index > 0 && moved.Rank < heap[(index - 1) >> 2].Rank)
+            {
+                SiftUp(heap, index, moved.Rank, moved.Attempt);
+            }
+            else
+            {
+                SiftDown(heap, last, index, moved.Rank, moved.Attempt);
+            }
+
+            return true;
+        }
+
+        private static void SiftUp((DispatchRank Rank, QueuedAttempt Attempt)[] heap, int index, DispatchRank rank, QueuedAttempt attempt)
+        {
+            while (index > 0)
+            {
+                int parentIndex = (index - 1) >> 2;
+                var parent = heap[parentIndex];
+                if (rank >= parent.Rank) break;
+                heap[index] = parent;
+                parent.Attempt.LaneSlot = index;
+                index = parentIndex;
+            }
+
+            heap[index] = (rank, attempt);
+            attempt.LaneSlot = index;
+        }
+
+        private static void SiftDown((DispatchRank Rank, QueuedAttempt Attempt)[] heap, int count, int index, DispatchRank rank, QueuedAttempt attempt)
+        {
+            int firstChild;
+            while ((firstChild = (index << 2) + 1) < count)
+            {
+                int minIndex = firstChild;
+                var minChild = heap[firstChild];
+                int limit = Math.Min(firstChild + 4, count);
+                for (int c = firstChild + 1; c < limit; c++)
+                {
+                    var candidate = heap[c];
+                    if (candidate.Rank < minChild.Rank)
+                    {
+                        minIndex = c;
+                        minChild = candidate;
+                    }
+                }
+
+                if (rank <= minChild.Rank) break;
+                heap[index] = minChild;
+                minChild.Attempt.LaneSlot = index;
+                index = minIndex;
+            }
+
+            heap[index] = (rank, attempt);
+            attempt.LaneSlot = index;
+        }
+
+        private void SpillSmallStripesToBuckets()
+        {
+            this.stripeBuckets = new object?[this.topology!.StripeCount];
+            var small = this.smallStripes;
+            if (small is null) return;
+            for (int i = 0; i < this.smallStripeUsed; i++)
+            {
+                var entry = small[i]!;
+                this.BucketAdd(entry.LaneSlot, entry);
+            }
+
+            this.smallStripes = null;
+            this.smallStripeUsed = 0;
+        }
+
+        private void BucketAdd(int stripe, QueuedAttempt attempt)
+        {
+            var buckets = this.stripeBuckets!;
+            var existing = buckets[stripe];
+            if (existing is null)
+            {
+                buckets[stripe] = attempt;
+            }
+            else if (existing is QueuedAttempt single)
+            {
+                buckets[stripe] = new StripeBucket(single, attempt);
+            }
+            else
+            {
+                ((StripeBucket)existing).Add(attempt);
+            }
+        }
+
+        private QueuedAttempt? EligibleHead(int stripe)
+        {
+            if ((this.occupied![stripe >> 6] & (1UL << (stripe & 63))) == 0) return null;
+            if (this.stripeBuckets is { } buckets)
+            {
+                var entry = buckets[stripe];
+                if (entry is QueuedAttempt single) return single.Eligible ? single : null;
+                if (entry is StripeBucket bucket)
+                {
+                    for (int i = 0; i < bucket.Count; i++)
+                    {
+                        var candidate = bucket.Items[i]!;
+                        if (candidate.Eligible) return candidate;
+                    }
+                }
+
+                return null;
+            }
+
+            var small = this.smallStripes!;
+            QueuedAttempt? best = null;
+            for (int i = 0; i < this.smallStripeUsed; i++)
+            {
+                var candidate = small[i]!;
+                if (candidate.LaneSlot == stripe && candidate.Eligible && (best is null || candidate.Rank < best.Rank))
+                {
+                    best = candidate;
+                }
+            }
+
+            return best;
         }
 
         // Selection and removal share the pool gate. Occupancy is authoritative for the
@@ -1251,9 +1913,115 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return null;
         }
 
-        private QueuedAttempt? Head(int stripe) =>
-            !this.stripes!.TryGetValue(stripe, out var existing) ? null :
-            existing as QueuedAttempt ?? ((SortedSet<QueuedAttempt>)existing).Min;
+        private QueuedAttempt? Head(int stripe)
+        {
+            if ((this.occupied![stripe >> 6] & (1UL << (stripe & 63))) == 0) return null;
+            if (this.stripeBuckets is { } buckets)
+            {
+                var existing = buckets[stripe];
+                return existing as QueuedAttempt ?? ((StripeBucket)existing!).Items[0];
+            }
+
+            var small = this.smallStripes!;
+            QueuedAttempt? best = null;
+            for (int i = 0; i < this.smallStripeUsed; i++)
+            {
+                var candidate = small[i]!;
+                if (candidate.LaneSlot == stripe && (best is null || candidate.Rank < best.Rank))
+                {
+                    best = candidate;
+                }
+            }
+
+            return best;
+        }
+
+        private sealed class StripeBucket
+        {
+            internal QueuedAttempt?[] Items = new QueuedAttempt?[2];
+            internal int Count = 2;
+
+            internal StripeBucket(QueuedAttempt first, QueuedAttempt second)
+            {
+                if (first.Rank <= second.Rank)
+                {
+                    this.Items[0] = first;
+                    this.Items[1] = second;
+                }
+                else
+                {
+                    this.Items[0] = second;
+                    this.Items[1] = first;
+                }
+            }
+
+            internal void Add(QueuedAttempt attempt)
+            {
+                if (this.Count == this.Items.Length)
+                {
+                    Array.Resize(ref this.Items, this.Items.Length * 2);
+                }
+
+                int pos = this.Count;
+                var rank = attempt.Rank;
+                while (pos > 0 && rank < this.Items[pos - 1]!.Rank)
+                {
+                    this.Items[pos] = this.Items[pos - 1];
+                    --pos;
+                }
+
+                this.Items[pos] = attempt;
+                ++this.Count;
+            }
+
+            internal bool Remove(QueuedAttempt attempt)
+            {
+                for (int i = 0; i < this.Count; i++)
+                {
+                    if (ReferenceEquals(this.Items[i], attempt))
+                    {
+                        int tail = --this.Count;
+                        if (i < tail)
+                        {
+                            Array.Copy(this.Items, i + 1, this.Items, i, tail - i);
+                        }
+
+                        this.Items[tail] = null;
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            internal int CancelMatching(CallerRelay? relay, LocalPool pool)
+            {
+                int cancelled = 0;
+                int write = 0;
+                int total = this.Count;
+                for (int i = 0; i < total; i++)
+                {
+                    var item = this.Items[i]!;
+                    if (relay is null || item.CallerRelay == relay)
+                    {
+                        ++cancelled;
+                        pool.FinalizeCancelledAttempt(item);
+                    }
+                    else
+                    {
+                        this.Items[write++] = item;
+                    }
+                }
+
+                if (cancelled > 0)
+                {
+                    Array.Clear(this.Items, write, total - write);
+                    this.Count = write;
+                }
+
+                return cancelled;
+            }
+        }
     }
 
     private sealed class ObservedAttemptState(LocalWorkNotification notice)
@@ -1274,7 +2042,9 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal void CancelIfQueued() => pool.CancelQueued(tenant, key, this);
 
-        internal int LaneSlot { get; set; }
+        internal int LaneSlot { get; set; } = -1;
+
+        internal byte RelayShard { get; set; }
 
         internal CallerRelay? CallerRelay { get; set; }
 
@@ -1416,7 +2186,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 }
 
                 this.completion.TrySetResult(result);
-                this.CallerRelay?.Release();
+                this.CallerRelay?.Release(this.RelayShard);
                 return ValueTask.CompletedTask;
             }
             catch (Exception failure)
@@ -1460,7 +2230,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             finally
             {
                 linkedSignal?.Dispose();
-                this.CallerRelay?.Release();
+                this.CallerRelay?.Release(this.RelayShard);
             }
         }
 
@@ -1472,7 +2242,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             }
             finally
             {
-                this.CallerRelay?.Release();
+                this.CallerRelay?.Release(this.RelayShard);
             }
         }
 
@@ -1493,7 +2263,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             }
             finally
             {
-                this.CallerRelay?.Release();
+                this.CallerRelay?.Release(this.RelayShard);
             }
         }
 
@@ -1577,7 +2347,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             finally
             {
                 timeout?.Dispose();
-                this.CallerRelay?.Release();
+                this.CallerRelay?.Release(this.RelayShard);
             }
         }
 

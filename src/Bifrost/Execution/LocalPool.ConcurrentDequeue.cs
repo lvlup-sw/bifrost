@@ -203,13 +203,28 @@ internal sealed partial class LocalPool
 
         internal QueuedAttempt Any() => this.lanes.First(lane => lane.Count > 0).Any();
 
-        internal void CollectRelayAttempts(CallerRelay relay, TenantQueue tenant, KeyQueue key,
-            ref List<(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt)>? matches)
+        internal int CancelMatching(CallerRelay? relay, LocalPool pool)
         {
-            foreach (var lane in this.lanes)
+            int cancelled = 0;
+            for (int i = this.lanes.Count - 1; i >= 0; i--)
             {
-                lane.CollectRelayAttempts(relay, tenant, key, ref matches);
+                var lane = this.lanes[i];
+                int laneCancelled = lane.CancelMatching(relay, pool);
+                if (laneCancelled == 0) continue;
+                lane.Count -= laneCancelled;
+                this.Count -= laneCancelled;
+                cancelled += laneCancelled;
+                if (lane.Count == 0 && lane.Reserved == 0)
+                {
+                    this.lanes.RemoveAt(i);
+                }
+                else if (lane.Count > 0)
+                {
+                    lane.CompactAfterBatchCancel(laneCancelled);
+                }
             }
+
+            return cancelled;
         }
 
         internal void Claim(DequeueLane lane)
@@ -290,18 +305,22 @@ internal sealed partial class LocalPool
             return this.tickets[this.abortSlot]!;
         }
 
-        internal void CollectRelayAttempts(CallerRelay relay, TenantQueue tenant, KeyQueue key,
-            ref List<(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt)>? matches)
+        internal int CancelMatching(CallerRelay? relay, LocalPool pool)
         {
-            if (this.Count == 0) return;
+            if (this.Count == 0) return 0;
+            int cancelled = 0;
             var items = this.tickets;
             for (int i = 0; i < items.Length; i++)
             {
-                if (Volatile.Read(ref items[i]) is { } attempt && attempt.CallerRelay == relay)
+                if (Volatile.Read(ref items[i]) is { } attempt && (relay is null || attempt.CallerRelay == relay) &&
+                    this.Take(i, attempt.Rank) is not null)
                 {
-                    (matches ??= []).Add((tenant, key, attempt));
+                    ++cancelled;
+                    pool.FinalizeCancelledAttempt(attempt);
                 }
             }
+
+            return cancelled;
         }
 
         internal ConcurrentPriorityQueue<int, DispatchRank> Queue { get; private set; } = Create(stripes);
@@ -318,7 +337,19 @@ internal sealed partial class LocalPool
         // generation must retry against the replacement before committing a claim.
         internal void CompactAfterCancel()
         {
-            if (++this.cancellations < Math.Max(32, this.Count)) return;
+            if (this.Count == 0 || ++this.cancellations < Math.Max(4_096, this.Count * 4)) return;
+            this.RebuildQueue();
+        }
+
+        internal void CompactAfterBatchCancel(int cancelledCount)
+        {
+            this.cancellations += cancelledCount;
+            if (this.Count == 0 || this.cancellations < Math.Max(4_096, this.Count * 4)) return;
+            this.RebuildQueue();
+        }
+
+        private void RebuildQueue()
+        {
             var replacement = Create(stripes);
             foreach (var item in this.tickets)
             {
