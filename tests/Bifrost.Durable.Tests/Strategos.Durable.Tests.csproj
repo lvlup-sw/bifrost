@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Bifrost.Generators/Strategos.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <Compile Include="../../verification/benchmarks/postgres-grant-next/HostedGrantExperiment.cs" Link="HostedGrantExperiment.cs" />
     <Compile Include="../Shared/BifrostOperatorParity.cs" Link="BifrostOperatorParity.cs" />
     <EmbeddedResource Include="../Bifrost.Quartz.Tests/Fixtures/BifrostInboxRetention.sql" LogicalName="Archive.Legacy.sql" />
     <EmbeddedResource Include="../../docs/architecture/examples/pr-assurance-terminal-v2.json" LogicalName="Terminal.Wire.json" />

@@ -1,5 +1,20 @@
 # Durable slot refill and SQL batches
 
+## Production defaults with allocator migration 19
+
+These hosted runs used eight competing keys, four slots, one live job per key, four relaxed-priority stripes, and a 200-job warmup. Each job had its own workflow scope. The executor claimed admitted work through the existing worker API. The timed path includes Marten visit links, validated worker outcomes, Wolverine messages and same-transaction refill. Supervised grant-and-lease and supervisor slot reuse were exercised separately in production integration tests.
+
+| Backlog | Prior hosted completions/s | Indexed and batched hosted completions/s | Whole drain | Outcomes per commit |
+|---:|---:|---:|---:|---:|
+| 64 | 35.09 | 83.12 | 0.770 s | 1.39 |
+| 2,048 | 33.10 | 171.58 | 11.936 s | 1.46 |
+
+Both throughput columns include consumer startup and end at the last durable completion. The prior scores come from the hosted controls below on the same machine. These are single runs. At 2,048 jobs the database recorded 1,403 distinct outcome-writing transactions. Of these, 460 settled multiple jobs and the largest settled four. The first-to-last outcome window measured 176.81 completions/s. At 64 jobs it measured 154.58/s. The 20,000-job figures below predate migration 19.
+
+The database restart test killed PostgreSQL after two outcomes and two replacements had been staged. After restart, both original leases still owned their slots and both replacements were pending. Replaying the completions settled both jobs and admitted both replacements under one PostgreSQL transaction ID. A separate test interrupted a supervised lease handoff and verified that rollback exposed no replacement lease to the polling worker.
+
+## Earlier allocator experiments
+
 At 20,000 jobs, validating the indexed queue fronts and replacing completed work in the same commit delivered **469 completions/s**. Separate SQL batches reached **183/s** before the lookup change. Warp's default dispatcher reached **2,044/s**. The production change fixes how a completed workflow wakes its successor. The full production workflow host completed all 20,000 jobs at **15.22/s**. The SQL and lease experiments are allocator prototypes.
 
 Each test began with a backlog, four execution slots and an immediate handler. The allocator used one tenant, eight rotating keys, one live job per key, four priority stripes, and one shared generation. Warp used its default dispatcher on one native queue with four workers and zero extra prefetch. PostgreSQL 16.16 ran on the same i9-13900K with a two-CPU quota, 4 GiB of memory, fsync, synchronous commit and full-page writes. Each primary table cell used a fresh database and a 200-job warmup. The primary matrix reports single trials on a shared host. Separate repeated pairs below quantify the variance. Timing at depth 64 is particularly sensitive to startup and background load. The hosted control used an independent loopback database with the same settings.
@@ -111,7 +126,7 @@ In the paused-preload 20,000-job pair, PostgreSQL attributed 4,402 bytes of writ
 - The SQL grant plans a bounded prefix under the pool lock, checks the current generation, then writes receipts, lease fences, first attempts, queue removals and rotation markers for the entire prefix in one data-modifying statement. Each call is one client statement. It still runs server-side selection and locking queries per fair turn. A busy winner ends the prefix.
 - SQL completion uses one set-based statement over the input leases. Only a matching tenant, active generation, live lease and unsettled work can write the outcome and attempt journal. It returns accepted IDs. The handoff uses that accepted count as the upper bound on replacement grants, all in one commit. With immediate handlers the measured SQL arms usually have four results ready together.
 - The indexed lookup reads the oldest reservation for each candidate key and the first ranked row in each stripe of the winning key. It groups active capacity by tenant and key once per turn. It validates the selected fronts against their deadlines and current generations. A stale front triggers the full eligibility search. A busy winner retains its place.
-- These prototypes run inside the allocator fixture for homogeneous, preauthorized native work. The SQL specialization checks the keyed four-stripe topology and one active slot per key. The fixture validates every ranking cursor against .NET. Production routes can also require distinct receipt retention, external cutoffs, Marten visit links, Wolverine envelopes and independent recovery permits. The public workflow path uses the release-wake fix and the existing allocator.
+- These prototypes run inside the allocator fixture for homogeneous, preauthorized native work. The SQL specialization checks the keyed four-stripe topology and one active slot per key. The fixture validates every ranking cursor against .NET. Production routes can also require distinct receipt retention, external cutoffs, Marten visit links, Wolverine envelopes and independent recovery permits. At the time of these experiments the public workflow path used the release-wake fix and the v18 allocator.
 
 ## Verification and reproduction
 

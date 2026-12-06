@@ -306,6 +306,16 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.WorkflowTenantCapacity).HasColumnName("workflow_tenant_capacity");
         });
 
+        modelBuilder.Entity<WorkflowKeyTurn>(entity =>
+        {
+            entity.ToTable("workflow_key_turn", "strategos_allocation");
+            entity.HasKey(e => new { e.Pool, e.Tenant, e.Key }).HasName("workflow_key_turn_pkey");
+            entity.Property(e => e.Pool).HasColumnName("pool").UseCollation("C");
+            entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
+            entity.Property(e => e.Key).HasColumnName("key").UseCollation("C");
+            entity.Property(e => e.LastTurn).HasColumnName("last_turn");
+        });
+
         modelBuilder.Entity<WorkflowPending>(entity =>
         {
             entity.HasKey(e => new { e.Tenant, e.InvocationId }).HasName("workflow_pending_pkey");
@@ -323,6 +333,12 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.Pool)
                 .UseCollation("C")
                 .HasColumnName("pool");
+            entity.Property(e => e.DispatchKey).HasColumnName("dispatch_key").UseCollation("C");
+            entity.Property(e => e.DispatchStripe).HasColumnName("dispatch_stripe");
+            entity.Property(e => e.DispatchScope).HasColumnName("dispatch_scope").UseCollation("C");
+            entity.Property(e => e.DispatchGeneration).HasColumnName("dispatch_generation");
+            entity.Property(e => e.DispatchDeadline).HasColumnName("dispatch_deadline");
+            entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.Position }, "dispatch_key_position");
             entity.Property(e => e.KeyTurn).HasColumnName("key_turn");
             entity.Property(e => e.Position)
                 .ValueGeneratedOnAdd()

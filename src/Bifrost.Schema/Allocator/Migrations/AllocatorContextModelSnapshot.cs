@@ -475,6 +475,16 @@ namespace Bifrost.Schema.Allocator.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
+                {
+                    b.Property<string>("Pool").HasColumnType("text").HasColumnName("pool").UseCollation("C");
+                    b.Property<string>("Tenant").HasColumnType("text").HasColumnName("tenant").UseCollation("C");
+                    b.Property<string>("Key").HasColumnType("text").HasColumnName("key").UseCollation("C");
+                    b.Property<long?>("LastTurn").HasColumnType("bigint").HasColumnName("last_turn");
+                    b.HasKey("Pool", "Tenant", "Key").HasName("workflow_key_turn_pkey");
+                    b.ToTable("workflow_key_turn", "strategos_allocation");
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowPending", b =>
                 {
                     b.Property<string>("Tenant")
@@ -491,6 +501,12 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("text")
                         .HasColumnName("pool")
                         .UseCollation("C");
+
+                    b.Property<string>("DispatchKey").HasColumnType("text").HasColumnName("dispatch_key").UseCollation("C");
+                    b.Property<int?>("DispatchStripe").HasColumnType("integer").HasColumnName("dispatch_stripe");
+                    b.Property<string>("DispatchScope").HasColumnType("text").HasColumnName("dispatch_scope").UseCollation("C");
+                    b.Property<long?>("DispatchGeneration").HasColumnType("bigint").HasColumnName("dispatch_generation");
+                    b.Property<DateTime?>("DispatchDeadline").HasColumnType("timestamp with time zone").HasColumnName("dispatch_deadline");
 
                     b.Property<long?>("KeyTurn")
                         .HasColumnType("bigint")
@@ -513,6 +529,8 @@ namespace Bifrost.Schema.Allocator.Migrations
 
                     b.HasKey("Tenant", "InvocationId")
                         .HasName("workflow_pending_pkey");
+
+                    b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "Position" }, "dispatch_key_position");
 
                     b.HasIndex(new[] { "Pool", "Tenant", "Priority", "Position" }, "workflow_pending_pool_order")
                         .IsDescending(false, false, true, false);

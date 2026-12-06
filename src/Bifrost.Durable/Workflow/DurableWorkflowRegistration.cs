@@ -68,6 +68,7 @@ public static class DurableWorkflowRegistration
             connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure);
         options.Discovery.DisableConventionalDiscovery();
         options.Services.TryAddSingleton<DurableCapacityWakes>();
+        options.Services.TryAddSingleton<DurableCompletionBatch>();
         options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(AdmissionQueue).UseDurableOutbox();
         options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
         options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
@@ -154,7 +155,7 @@ public static class DurableWorkflowRegistration
             services.GetRequiredService<ILogger<WorkflowTransactions>>(),
             services.GetRequiredService<TimeProvider>(),
             services.GetService<ITransactionObserver>(),
-            services.GetService<RecoveryRuntimeSession>()));
+            services.GetService<RecoveryRuntimeSession>()) { RefillSlot = services.GetService<SupervisorRefillSlot>() });
 
         options.AutoBuildMessageStorageOnStartup = AutoCreate.None;
         options.UseRuntimeCompilation();

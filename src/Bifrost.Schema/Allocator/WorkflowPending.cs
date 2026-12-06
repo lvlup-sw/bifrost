@@ -17,6 +17,16 @@ internal partial class WorkflowPending
 
     public long? VirtualTime { get; set; }
 
+    public string? DispatchKey { get; set; }
+
+    public int? DispatchStripe { get; set; }
+
+    public string? DispatchScope { get; set; }
+
+    public long? DispatchGeneration { get; set; }
+
+    public DateTime? DispatchDeadline { get; set; }
+
     public long? KeyTurn { get; set; }
 
     public long Position { get; set; }

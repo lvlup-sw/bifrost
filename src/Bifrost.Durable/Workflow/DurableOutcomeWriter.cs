@@ -40,7 +40,7 @@ public sealed class DurableOutcomeWriter(
         CancellationToken cancellationToken = default) =>
         this.WriteAsync(address, workId, outcome, result,
             (context, staged, ct) => allocator.CompleteAsync(context.Transaction, address.Tenant, workId, leaseId, staged, ct),
-            cancellationToken);
+            cancellationToken, batchLeaseCompletion: true);
 
     internal Task<OutcomeResult> CompleteWithEffectAsync(
         DispatchAddress address, Guid workId, Guid leaseId, DurableTypedResult result, WorkflowEffectIntent effect,
@@ -84,15 +84,24 @@ public sealed class DurableOutcomeWriter(
     private Task<OutcomeResult> WriteAsync(
         DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
         Func<WorkflowTransactionContext, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
-        CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null)
+        CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
+        bool batchLeaseCompletion = false)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
 
+        Task<OutcomeResult> Stage(WorkflowTransactionContext context, CancellationToken ct) =>
+            this.WriteInTransactionAsync(context, address, workId, outcome, result, write, ct, effect, inference);
+
+        if (batchLeaseCompletion && transactions.CompletionBatch is { } batch)
+        {
+            return DurableExecutionTelemetry.ObserveOutcomeAsync(() => batch.SubmitAsync(transactions, address, Stage, cancellationToken));
+        }
+
         return DurableExecutionTelemetry.ObserveOutcomeAsync(() => transactions.ExecuteScopedAsync(
             ExecutionTransaction.Outcome, address.InvocationId, null, new RecoveryScope(address.Tenant, address.Scope),
-            (context, ct) => this.WriteInTransactionAsync(context, address, workId, outcome, result, write, ct, effect, inference),
+            Stage,
             cancellationToken));
     }
 
@@ -194,9 +203,9 @@ public sealed class DurableOutcomeWriter(
             await context.ObserveWriteAsync("workflow-result", ct).ConfigureAwait(false);
         }
 
-        if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && transactions.CapacityWakes is { } wakes)
+        if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && observed.ActiveGeneration == address.Generation && transactions.CapacityWakes is { } wakes)
         {
-            await wakes.NotifyAsync(context, address, workId, document.Route.Pool, ct).ConfigureAwait(false);
+            await wakes.NotifyAsync(context, document, workId, new(transactions, allocator), allocator, transactions.RefillSlot, ct).ConfigureAwait(false);
         }
 
         if (document.Origin is not null)

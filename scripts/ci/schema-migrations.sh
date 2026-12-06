@@ -55,7 +55,7 @@ for store in allocator effects scheduler control catalog runner; do
     case "$store" in
         allocator)
             run_tool apply allocator 20261204000002_AllocationAndRetention
-            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==16' >/dev/null
+            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==17' >/dev/null
             run_tool apply allocator "$target"
             reject run_tool apply allocator 20261204000002_AllocationAndRetention
             ;;
@@ -160,6 +160,20 @@ sql "$candidate_db" -c "UPDATE strategos_allocation.workflow_pending SET virtual
 run_tool apply allocator 20261204000016_FirstGrantEligibility
 run_tool apply allocator 20261204000017_WorkHistory
 run_tool apply allocator 20261204000018_KeyedPriority
+sql "$candidate_db" <<'SQL'
+INSERT INTO strategos_allocation.generation VALUES ('turn-tenant','turn-scope',1);
+INSERT INTO strategos_allocation.pool(pool,workflow_capacity,workflow_tenant_capacity,fairness_pending,fairness_concurrency)
+VALUES ('turn-pool',64,16,16,1);
+WITH visits AS (
+    INSERT INTO strategos_allocation.intent(tenant,invocation_id,scope,generation,pool,operation_key,request_fingerprint,payload,deadline,fairness_key)
+    SELECT 'turn-tenant',gen_random_uuid(),'turn-scope',1,'turn-pool',job,decode(repeat('ab',32),'hex'),'input',now()+interval '1 hour',job
+    FROM unnest(ARRAY['hot','cold']) job RETURNING *)
+INSERT INTO strategos_allocation.workflow_pending(tenant,invocation_id,pool,priority,key_turn)
+SELECT tenant,invocation_id,pool,3,CASE WHEN fairness_key='hot' THEN 50 END FROM visits;
+SQL
+run_tool apply allocator 20261204000019_IndexedKeyTurns
+[[ $(sql "$candidate_db" -c "SELECT count(*)=2 AND count(*) FILTER (WHERE key='hot' AND last_turn=50)=1 FROM strategos_allocation.workflow_key_turn WHERE pool='turn-pool'") == t ]]
+[[ $(sql "$candidate_db" -c "SELECT bool_and(dispatch_scope='turn-scope' AND dispatch_generation=1 AND dispatch_stripe=0) FROM strategos_allocation.workflow_pending WHERE pool='turn-pool'") == t ]]
 assert_current allocator
 [[ $(sql "$candidate_db" -c "SELECT count(*) FROM strategos_allocation.work_history") == 0 ]]
 [[ $(sql "$candidate_db" -c "SELECT bool_and(first_grant_after IS NULL) AND count(*)=2 FROM strategos_allocation.intent WHERE tenant='old-tenant'") == t ]]
