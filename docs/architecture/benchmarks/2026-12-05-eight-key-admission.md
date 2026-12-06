@@ -2,6 +2,8 @@
 
 The i9-13900K ran the public dispatcher with 65,536 immediate integer results, eight equally busy keys, a shared cancellable caller, a 256-stripe relaxed queue per key and normal workstation GC. The dispatcher paused while one thread submitted the requests, then released four or sixteen workers. The driver checked every individual result.
 
+A follow-up measured the short-lived keys after the dispatcher began allocating physical stripes on first use. [Dispatch allocation measurements](2026-12-06-dispatch-allocations.md)
+
 | Build | Workers | Policy | Submit | Join setup | Drain | First submission to all results | Handler entry p95 | Submit allocation |
 |---|---:|---|---:|---:|---:|---:|---:|---:|
 | Previous | 4 | Exact | 80.9 ms | 0.9 ms | 125.6 ms | 206.9 ms | 121.1 ms | 41.4 MB |

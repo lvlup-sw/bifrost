@@ -2,6 +2,8 @@
 
 At #351 revision `545e24ff`, one repeat of the published shared-caller test took **38.646 ms** from pool release until the caller received all 65,536 integer results. The runtime reported **26.443 ms of GC pause** and **21,254,152 bytes of allocation** during that interval. This was block 4, round 5, the closest scored repeat to the earlier 38.645 ms result. The original trial did not record pause duration. All times here describe one hot in-memory lane, immediate handlers and normal workstation GC unless an experiment explicitly moved collection outside the drain. [Public benchmark trials](cancellation-drain-profile/public-baseline.csv)
 
+A follow-up measured the handler context and cancellation costs after the dispatcher began skipping unobserved histogram tags. [Dispatch allocation measurements](2026-12-06-dispatch-allocations.md)
+
 ## Worker time
 
 A separate accounting build used per-thread Linux CPU clocks and scheduler counters at every persistent worker's entry and exit. Across five processes, workers spent **33.8% of their lifetimes on CPU**, **0.3% ready and waiting for a CPU**, and **65.8% off CPU for other reasons**. The last category includes runtime pauses and contention. In the accounting trial nearest 38.645 ms, all 16 workers finished by caller receipt at 40.364 ms. Of the 645.82 available worker-ms, 143.76 ran on CPU, 0.09 waited runnable, 409.62 were otherwise off CPU and 92.35 elapsed before worker entry or after return. These sixteen timelines overlap. The 26.443 ms above comes from a different run. [Worker windows summarized by trial](cancellation-drain-profile/profile-worker-time.csv)

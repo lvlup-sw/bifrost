@@ -1,0 +1,192 @@
+diff --git a/scripts/benchmarks/CancellationDrain/CancellationDrain.csproj b/scripts/benchmarks/CancellationDrain/CancellationDrain.csproj
+index 833afbfc..5475be03 100644
+--- a/scripts/benchmarks/CancellationDrain/CancellationDrain.csproj
++++ b/scripts/benchmarks/CancellationDrain/CancellationDrain.csproj
+@@ -1,6 +1,7 @@
+ <Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+     <OutputType>Exe</OutputType>
++    <AssemblyName>Strategos.Testing</AssemblyName>
+     <IsPackable>false</IsPackable>
+     <IsPublishable>false</IsPublishable>
+   </PropertyGroup>
+diff --git a/scripts/benchmarks/CancellationDrain/Program.cs b/scripts/benchmarks/CancellationDrain/Program.cs
+index 4a7a87c3..3e5bbc97 100644
+--- a/scripts/benchmarks/CancellationDrain/Program.cs
++++ b/scripts/benchmarks/CancellationDrain/Program.cs
+@@ -14,7 +14,22 @@ string label = args[2];
+ bool profileGc = args.Length == 4 && args[3] == "--profile-gc";
+ string profileHeader = profileGc ? ",gc_pause_ms,allocated_bytes" : "";
+ Console.WriteLine($"build,block,round,mode,workers,jobs,drain_ms,total_ms,gc0,gc1,gc2{profileHeader}");
+-var cases = from mode in new[] { "bare", "shared", "private", "none" }
++using var phases = new StreamWriter(args[3]);
++phases.WriteLine("build,block,round,mode,workers,watch,unwatch,context,start_histogram,link,execute,finish_histogram,publish,dispose_signal,release_relay");
++using var listener = new System.Diagnostics.Metrics.MeterListener();
++if (args.Contains("--listen"))
++{
++    listener.InstrumentPublished = static (instrument, owner) =>
++    {
++        if (instrument.Meter.Name == "Bifrost.Execution" &&
++            instrument.Name is "bifrost.orchestrator.queue_wait" or "orchestrator.processing.duration")
++            owner.EnableMeasurementEvents(instrument);
++    };
++    listener.SetMeasurementEventCallback<double>(static (_, _, _, _) => { });
++    listener.Start();
++}
++
++var cases = from mode in new[] { "shared", "private", "none" }
+             from workers in new[] { 4, 16 }
+             select (mode, workers);
+ if (GCSettings.IsServerGC || GCSettings.LatencyMode == GCLatencyMode.NoGCRegion)
+@@ -24,7 +39,9 @@ for (int round = 0; round < rounds; ++round)
+     var random = new Random(block * 1987 + round * 113);
+     foreach (var (mode, workers) in cases.OrderBy(_ => random.Next()))
+     {
++        DispatchAllocationSample.Reset(count, block * 11 + round * 7);
+         var row = mode == "bare" ? await Bare(workers, profileGc) : await Dispatch(mode, workers, profileGc);
++        DispatchAllocationSample.Write(phases, $"{label},{block},{round},{mode},{workers}");
+         string profile = profileGc ? $",{row.PauseMs:F6},{row.Bytes}" : "";
+         Console.WriteLine($"{label},{block},{round},{mode},{workers},{count},{row.Drain:F6},{row.Total:F6},{row.Gen0},{row.Gen1},{row.Gen2}{profile}");
+     }
+diff --git a/src/Bifrost/Execution/LocalPool.cs b/src/Bifrost/Execution/LocalPool.cs
+index d516f484..be15bc9f 100644
+--- a/src/Bifrost/Execution/LocalPool.cs
++++ b/src/Bifrost/Execution/LocalPool.cs
+@@ -207,8 +207,11 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+             ExecutionTelemetry.ChangePending(1);
+             this.UpdateTurn(tenant, key);
+             this.queuedStops?.Add(attempt.WorkId, attempt.CancelIfQueued);
++            var sample = DispatchAllocationSample.For(sequence);
++            long before = sample is null ? 0 : DispatchAllocationSample.Bytes();
+             attempt.CallerRelay = this.RentCallerRelay(cancellationToken, sequence);
+             attempt.Watch(cancellationToken);
++            if (sample is not null) sample.Watch = DispatchAllocationSample.Bytes() - before;
+             this.SelectWork();
+             return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
+         }
+@@ -995,9 +998,12 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+
+         internal void LeaveQueue()
+         {
++            var sample = DispatchAllocationSample.For(this.Rank.AdmissionSequence);
++            long before = sample is null ? 0 : DispatchAllocationSample.Bytes();
+             this.queued = false;
+             if (this.CallerRelay is { } relay) relay.Unwatch(this);
+             else this.cancellation.Unregister();
++            if (sample is not null) sample.Unwatch = DispatchAllocationSample.Bytes() - before;
+         }
+
+         internal TimeSpan? Duration { get; private protected set; }
+@@ -1030,6 +1036,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+             {
+                 abort.ThrowIfCancellationRequested();
+                 cancellationToken.ThrowIfCancellationRequested();
++                var sample = DispatchAllocationSample.For(this.Rank.AdmissionSequence);
++                long before = sample is null ? 0 : DispatchAllocationSample.Bytes();
+                 var context = new JobAttemptContext(
+                     request.Tenant, request.InvocationId, Guid.NewGuid(), request.EffectId ?? request.InvocationId, request.Operation)
+                 {
+@@ -1038,22 +1046,34 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+                     Executable = request.Executable,
+                     ResultSnapshot = request.ResultSnapshot,
+                 };
++                if (sample is not null) sample.Context = DispatchAllocationSample.Bytes() - before;
+                 started = clock.GetTimestamp();
++                if (sample is not null) before = DispatchAllocationSample.Bytes();
+                 ExecutionTelemetry.StartHandler(request.Class, clock.GetElapsedTime(queuedAt, started.Value));
++                if (sample is not null) sample.StartHistogram = DispatchAllocationSample.Bytes() - before;
+                 timeout = request.AttemptTimeout is { } duration ? new CancellationTokenSource(duration, clock) : null;
+                 var callerSignal = this.CallerRelay?.Token ?? cancellationToken;
+                 var shutdownSignal = workerShutdown.CanBeCanceled ? workerShutdown : abort;
+-                using var signal = timeout is not null
++                if (sample is not null) before = DispatchAllocationSample.Bytes();
++                var signal = timeout is not null
+                     ? CancellationTokenSource.CreateLinkedTokenSource(callerSignal, shutdownSignal, timeout.Token)
+                     : cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(callerSignal, shutdownSignal) : null;
++                if (sample is not null) sample.Link = DispatchAllocationSample.Bytes() - before;
++                using var cleanup = new DispatchAllocationSample.Cleanup(signal, sample);
++                if (sample is not null) before = DispatchAllocationSample.Bytes();
+                 var result = await this.ExecuteAsync(context, signal?.Token ?? abort, abort, timeout?.Token ?? default).ConfigureAwait(false);
++                if (sample is not null) sample.Execute = DispatchAllocationSample.Bytes() - before;
+                 abort.ThrowIfCancellationRequested();
+                 cancellationToken.ThrowIfCancellationRequested();
+                 timeout?.Token.ThrowIfCancellationRequested();
+                 this.Duration = clock.GetElapsedTime(started.Value);
++                if (sample is not null) before = DispatchAllocationSample.Bytes();
+                 ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, this.Duration);
++                if (sample is not null) sample.FinishHistogram = DispatchAllocationSample.Bytes() - before;
+                 finish?.Invoke(LocalWorkState.Succeeded);
++                if (sample is not null) before = DispatchAllocationSample.Bytes();
+                 this.completion.TrySetResult(result);
++                if (sample is not null) sample.Publish = DispatchAllocationSample.Bytes() - before;
+             }
+             catch (Exception) when (cancellationToken.IsCancellationRequested || abort.IsCancellationRequested)
+             {
+@@ -1075,7 +1095,10 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+             finally
+             {
+                 timeout?.Dispose();
++                var sample = DispatchAllocationSample.For(this.Rank.AdmissionSequence);
++                long before = sample is null ? 0 : DispatchAllocationSample.Bytes();
+                 this.CallerRelay?.Release();
++                if (sample is not null) sample.ReleaseRelay = DispatchAllocationSample.Bytes() - before;
+             }
+         }
+
+diff --git a/src/Bifrost/Execution/DispatchAllocationSample.cs b/src/Bifrost/Execution/DispatchAllocationSample.cs
+new file mode 100644
+index 00000000..ac82547c
+--- /dev/null
++++ b/src/Bifrost/Execution/DispatchAllocationSample.cs
+@@ -0,0 +1,51 @@
++namespace Strategos.Execution;
++
++// Benchmark-only instrumentation for synchronous, successful handlers.
++internal sealed class DispatchAllocationSample
++{
++    internal long Watch;
++    internal long Unwatch;
++    internal long Context;
++    internal long StartHistogram;
++    internal long Link;
++    internal long Execute;
++    internal long FinishHistogram;
++    internal long Publish;
++    internal long DisposeSignal;
++    internal long ReleaseRelay;
++    private static DispatchAllocationSample[] samples = [];
++    private static int offset;
++
++    internal static void Reset(int count, int sampleOffset)
++    {
++        offset = sampleOffset & 63;
++        samples = Enumerable.Range(0, count / 64).Select(static _ => new DispatchAllocationSample()).ToArray();
++    }
++
++    internal static DispatchAllocationSample? For(long sequence)
++    {
++        long index = sequence - 1;
++        return (index & 63) == offset ? samples[index >> 6] : null;
++    }
++
++    internal static long Bytes() => GC.GetAllocatedBytesForCurrentThread();
++
++    internal static void Write(TextWriter writer, string id)
++    {
++        foreach (var s in samples)
++        {
++            if (s.Context == 0) throw new InvalidOperationException("Missing synchronous dispatch sample");
++            writer.WriteLine($"{id},{s.Watch},{s.Unwatch},{s.Context},{s.StartHistogram},{s.Link},{s.Execute},{s.FinishHistogram},{s.Publish},{s.DisposeSignal},{s.ReleaseRelay}");
++        }
++    }
++
++    internal readonly struct Cleanup(CancellationTokenSource? source, DispatchAllocationSample? sample) : IDisposable
++    {
++        public void Dispose()
++        {
++            long before = sample is null ? 0 : Bytes();
++            source?.Dispose();
++            if (sample is not null) sample.DisposeSignal = Bytes() - before;
++        }
++    }
++}
