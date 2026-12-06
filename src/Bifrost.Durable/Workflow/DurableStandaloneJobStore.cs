@@ -77,6 +77,8 @@ public sealed class DurableStandaloneJobStore(
         return this.StartCoreAsync(principal, start, effect, cancellationToken);
     }
 
+    // An immediate submission without a cutoff uses the last finite PostgreSQL microsecond
+    // representable by the .NET carrier.
     private async ValueTask<JobStartResult> StartCoreAsync(RemoteJobPrincipal principal, JobStartV1 start,
         PostgresJobAdmissionEffect? effect, CancellationToken cancellationToken)
     {
@@ -149,8 +151,6 @@ public sealed class DurableStandaloneJobStore(
                     {
                         if (!selected.IsValid(retry))
                             throw new AdmissionRejected(JobStartFailure.InvalidRequest);
-                        // An immediate submission without a cutoff uses the last finite PostgreSQL microsecond
-                        // representable by the .NET carrier.
                         deadline = DateTimeOffset.MaxValue.AddTicks(-9);
                         if (selected.Deadline is { } cutoff)
                         {
