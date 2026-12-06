@@ -27,6 +27,10 @@ console.log(message.job.service, message.job.job, message.job.version);
 
 Each packaged JSON Schema is self-contained. Configure your Draft 2020-12 validator to assert `date-time` formats, including valid calendar dates. Runtime roles use `InputSchema` or `ResultSchema` to select the application schema for opaque payloads.
 
+## Workflow contracts
+
+Import workflow schemas, types, and the design-unit lifecycle from `@lvlup-sw/bifrost-contracts/workflow`. This entry point exposes the exports of Strategos Contracts 0.19.1. Read the design-unit corpus at `@lvlup-sw/bifrost-contracts/design-units/index.json`. Each path in the index is relative to that directory.
+
 ## Wire rules
 
 - Member names use camelCase and are case-sensitive. Unknown fields in envelopes are rejected.
