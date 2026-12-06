@@ -6,7 +6,9 @@ namespace Strategos.Services.Tests;
 public sealed partial class LocalFairnessTests
 {
     [Test]
-    public async Task CancellingOneCallerLeavesOtherTicketsRunnableAcrossEightKeys()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CancellingOneCallerLeavesOtherTicketsRunnableAcrossEightKeys(bool repeatCallerGroup)
     {
         const int jobs = 96;
         const int workers = 4;
@@ -37,7 +39,8 @@ public sealed partial class LocalFairnessTests
         var tickets = new Task<int>[jobs];
         for (int i = 0; i < jobs; ++i)
         {
-            var caller = (i % 3) switch { 0 => cancelledCaller.Token, 1 => otherCaller.Token, _ => default };
+            // Cover both frequently changing callers and a repeated mixed caller group.
+            var caller = CallerKind(i) switch { 0 => cancelledCaller.Token, 1 => otherCaller.Token, _ => default };
             tickets[i] = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"job-{i}"),
                 DateTimeOffset.UtcNow.AddMinutes(1), new Turn($"key-{i % 8}", i, false)), caller).Ticket!.Completion;
         }
@@ -53,7 +56,7 @@ public sealed partial class LocalFairnessTests
             dispatcher.SetPoolConcurrencyTarget("documents", workers);
             for (int i = 0; i < jobs; ++i)
             {
-                if (i % 3 == 0)
+                if (CallerKind(i) == 0)
                 {
                     var error = await Assert.ThrowsAsync<OperationCanceledException>(() => tickets[i].WaitAsync(deadline.Token));
                     await Assert.That(error!.CancellationToken).IsEqualTo(cancelledCaller.Token);
@@ -73,5 +76,7 @@ public sealed partial class LocalFairnessTests
             release.TrySetResult();
             dispatcher.SetPoolConcurrencyTarget("documents", workers);
         }
+
+        int CallerKind(int index) => (repeatCallerGroup ? index % 16 : index) % 3;
     }
 }

@@ -16,6 +16,7 @@ public sealed partial class LocalFairnessTests
         var starts = new int[count];
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var laterClaims = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int startCount = 0;
         // The combined race also exercises persistent workers after they have
         // successfully claimed, executed and settled several earlier turns.
@@ -27,6 +28,12 @@ public sealed partial class LocalFairnessTests
             int turn = Interlocked.Increment(ref startCount);
             if (turn <= successesBeforeRace) return item.Number;
             if (turn == successesBeforeRace + workers) entered.TrySetResult();
+            if (turn > successesBeforeRace + workers)
+            {
+                // Keep later claims cancellable even if both racing tasks start late.
+                await laterClaims.Task.WaitAsync(token);
+            }
+
             await resume.Task.WaitAsync(token);
             return item.Number;
         }).Build();
@@ -61,6 +68,7 @@ public sealed partial class LocalFairnessTests
         finally
         {
             resume.TrySetResult();
+            laterClaims.TrySetResult();
         }
 
         int cancelled = 0;
@@ -89,6 +97,7 @@ public sealed partial class LocalFairnessTests
             await Assert.That(cancelled).IsGreaterThan(0);
             await Assert.That(count - cancelled).IsGreaterThanOrEqualTo(successesBeforeRace);
         }
+
         await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(0);
         await Assert.That(dispatcher.ReadPoolConcurrency("documents").Active).IsEqualTo(0);
     }
@@ -115,9 +124,14 @@ public sealed partial class LocalFairnessTests
         };
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, [fairness]);
         dispatcher.SetPoolConcurrencyTarget("documents", 0);
-        var tickets = Enumerable.Range(0, count).Select(i => dispatcher.TryDispatch(job, new("tenant",
-            Guid.NewGuid(), new($"job-{i}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn("A", i, false)),
-            i < count / 2 ? first.Token : second.Token).Ticket!.Completion).ToArray();
+        var tickets = new Task<int>[count];
+        for (int i = 0; i < count; ++i)
+        {
+            var caller = i < count / 2 ? first.Token : second.Token;
+            tickets[i] = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"job-{i}"),
+                DateTimeOffset.UtcNow.AddMinutes(1), new Turn("A", i, false)), caller).Ticket!.Completion;
+        }
+
         await first.CancelAsync();
         await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(count / 2);
         dispatcher.SetPoolConcurrencyTarget("documents", 4);
