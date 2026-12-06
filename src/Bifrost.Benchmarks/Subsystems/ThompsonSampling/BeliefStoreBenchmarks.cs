@@ -46,6 +46,15 @@ public class BeliefStoreBenchmarks
     [Params(100, 1000, 10000)]
     public int BeliefCount { get; set; }
 
+    // Distribute beliefs across agents and categories
+    // Aim for ~5 categories per agent
+    //
+    // Categories to cycle through
+    //
+    // Apply some history for realistic data
+    //
+    // Pick a test agent and category that exist in the store
+
     /// <summary>
     /// Sets up the benchmark by populating the belief store.
     /// </summary>
@@ -54,12 +63,9 @@ public class BeliefStoreBenchmarks
     {
         _store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
-        // Distribute beliefs across agents and categories
-        // Aim for ~5 categories per agent
         var agentCount = Math.Max(1, BeliefCount / 5);
         var categoriesPerAgent = Math.Max(1, BeliefCount / agentCount);
 
-        // Categories to cycle through
         var categories = new[] { "code", "review", "test", "deploy", "monitor", "debug", "refactor", "analyze", "optimize", "document" };
 
         var beliefIndex = 0;
@@ -71,7 +77,6 @@ public class BeliefStoreBenchmarks
                 var category = categories[c % categories.Length];
                 var belief = AgentBelief.CreatePrior(agentId, category);
 
-                // Apply some history for realistic data
                 for (int i = 0; i < (a % 5) + 1; i++)
                 {
                     belief = belief.WithSuccess();
@@ -82,7 +87,6 @@ public class BeliefStoreBenchmarks
             }
         }
 
-        // Pick a test agent and category that exist in the store
         _testAgentId = "agent-0000";
         _testCategory = "code";
     }

@@ -124,6 +124,10 @@ internal static class SyntaxHelper
         };
     }
 
+    // The first part is the parameter (state), skip it if it starts with lowercase
+    // E.g., state.Type -> ["state", "Type"] -> "Type"
+    // E.g., state.Claim.Type -> ["state", "Claim", "Type"] -> "Claim.Type"
+
     /// <summary>
     /// Extracts the property path from a member access expression, excluding the parameter name.
     /// </summary>
@@ -140,9 +144,6 @@ internal static class SyntaxHelper
             current = current.Expression as MemberAccessExpressionSyntax;
         }
 
-        // The first part is the parameter (state), skip it if it starts with lowercase
-        // E.g., state.Type -> ["state", "Type"] -> "Type"
-        // E.g., state.Claim.Type -> ["state", "Claim", "Type"] -> "Claim.Type"
         if (parts.Count > 0 && parts[0].Length > 0 && char.IsLower(parts[0][0]))
         {
             return string.Join(".", parts.Skip(1));

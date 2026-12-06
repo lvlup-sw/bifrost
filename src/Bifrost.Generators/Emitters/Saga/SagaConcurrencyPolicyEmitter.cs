@@ -48,6 +48,8 @@ internal sealed class SagaConcurrencyPolicyEmitter : ISagaComponentEmitter
     /// </summary>
     private const int ConcurrencyRetryTimes = 3;
 
+    // The properties emitter closes on its last member with no trailing blank line.
+
     /// <inheritdoc />
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="sb"/> or <paramref name="model"/> is null.
@@ -57,7 +59,6 @@ internal sealed class SagaConcurrencyPolicyEmitter : ISagaComponentEmitter
         ThrowHelper.ThrowIfNull(sb, nameof(sb));
         ThrowHelper.ThrowIfNull(model, nameof(model));
 
-        // The properties emitter closes on its last member with no trailing blank line.
         sb.AppendLine();
 
         sb.AppendLine("    /// <summary>");

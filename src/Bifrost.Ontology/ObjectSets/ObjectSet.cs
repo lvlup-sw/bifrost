@@ -329,6 +329,10 @@ public sealed class ObjectSet<T> where T : class
         return results;
     }
 
+    // Callers that instantiate ObjectSet directly have no graph descriptor.
+    // Every
+    // IOntologyQuery-created set is graph-backed and therefore takes the
+    // descriptor/id-accessor path above, including after link traversal.
     internal string ProjectObjectId(T item)
     {
         if (_objectTypeDescriptor is not null)
@@ -336,10 +340,6 @@ public sealed class ObjectSet<T> where T : class
             return _identityProjector.ProjectId(_objectTypeDescriptor, item);
         }
 
-        // Callers that instantiate ObjectSet directly have no graph descriptor.
-        // Every
-        // IOntologyQuery-created set is graph-backed and therefore takes the
-        // descriptor/id-accessor path above, including after link traversal.
         if (_graph is not null)
         {
             throw new InvalidOperationException(
@@ -349,6 +349,8 @@ public sealed class ObjectSet<T> where T : class
         return item?.ToString() ?? string.Empty;
     }
 
+    // Public, manually constructed sets have no ontology graph from which
+    // an authoritative traversal target could be derived.
     internal ObjectTypeDescriptor? ResolveTraversalTarget<TLinked>(
         string linkName,
         string? explicitDescriptorName)
@@ -356,8 +358,6 @@ public sealed class ObjectSet<T> where T : class
     {
         if (_graph is null)
         {
-            // Public, manually constructed sets have no ontology graph from which
-            // an authoritative traversal target could be derived.
             return null;
         }
 
@@ -407,6 +407,14 @@ public sealed class ObjectSet<T> where T : class
         return target;
     }
 
+    // A link that itself names an association is authoritative even when the
+    // association's CLR type has several registrations. The descriptor name,
+    // not typeof(TLinked), selects the partition.
+    //
+    // Preserve the established reified-edge view: requesting the CLR type of
+    // exactly one association selects that association when the source link
+    // declares the far endpoint. More than one matching graph descriptor is
+    // an identity ambiguity and must be named explicitly.
     private ObjectTypeDescriptor ResolveDeclaredOrConcreteTarget<TLinked>(
         ObjectTypeDescriptor source,
         LinkDescriptor link)
@@ -451,18 +459,11 @@ public sealed class ObjectSet<T> where T : class
             }
         }
 
-        // A link that itself names an association is authoritative even when the
-        // association's CLR type has several registrations. The descriptor name,
-        // not typeof(TLinked), selects the partition.
         if (declaredTarget?.Kind == ObjectKind.Association)
         {
             return declaredTarget;
         }
 
-        // Preserve the established reified-edge view: requesting the CLR type of
-        // exactly one association selects that association when the source link
-        // declares the far endpoint. More than one matching graph descriptor is
-        // an identity ambiguity and must be named explicitly.
         var associationMatches = graph.ObjectTypes
             .Where(candidate =>
                 candidate.DomainName == source.DomainName

@@ -62,12 +62,13 @@ public sealed class ApprovalBuilder<TState, TApprover> : IApprovalBuilder<TState
         return this;
     }
 
+    // Capture expression as string for source generator consumption
+
     /// <inheritdoc/>
     public IApprovalBuilder<TState, TApprover> WithContextFrom(Func<TState, string> contextFactory)
     {
         ArgumentNullException.ThrowIfNull(contextFactory, nameof(contextFactory));
 
-        // Capture expression as string for source generator consumption
         _contextFactoryExpression = contextFactory.ToString() ?? "state => [dynamic]";
         return this;
     }
@@ -97,12 +98,13 @@ public sealed class ApprovalBuilder<TState, TApprover> : IApprovalBuilder<TState
         return this;
     }
 
+    // Capture expression as string for source generator consumption
+
     /// <inheritdoc/>
     public IApprovalBuilder<TState, TApprover> WithMetadataFrom(string key, Func<TState, object> valueFactory)
     {
         ArgumentNullException.ThrowIfNull(valueFactory, nameof(valueFactory));
 
-        // Capture expression as string for source generator consumption
         _dynamicMetadataExpressions[key] = valueFactory.ToString() ?? "state => [dynamic]";
         return this;
     }

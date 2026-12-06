@@ -21,6 +21,8 @@ namespace Strategos.Generators.Helpers;
 /// </remarks>
 internal static class ApprovalExtractor
 {
+    // Find all AwaitApproval() method calls
+
     /// <summary>
     /// Extracts approval models from the workflow DSL for saga handler generation.
     /// </summary>
@@ -31,7 +33,6 @@ internal static class ApprovalExtractor
     {
         ThrowHelper.ThrowIfNull(context, nameof(context));
 
-        // Find all AwaitApproval() method calls
         var awaitApprovalInvocations = context.AllInvocations
             .Where(inv => SyntaxHelper.IsMethodCall(inv, "AwaitApproval"))
             .ToList();
@@ -58,6 +59,17 @@ internal static class ApprovalExtractor
         return approvals;
     }
 
+    // Extract the approver type from the generic type argument
+    //
+    // Find the preceding step by walking the invocation chain backwards
+    //
+    // Generate approval point name based on approver type (without "Approver" suffix). The SAME
+    // derivation is used by the JSON-import path (WireToModelBridge.MapApprovals) via the shared
+    // ApprovalPointNaming.Derive, so the two authoring channels cannot drift.
+    //
+    // Parse Phase 2 configuration: OnTimeout and OnRejection
+    //
+    // Get the configuration lambda from AwaitApproval<T>(a => a...)
     private static bool TryParseApproval(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -68,31 +80,24 @@ internal static class ApprovalExtractor
     {
         approvalModel = default!;
 
-        // Extract the approver type from the generic type argument
         if (!TryGetApproverTypeName(invocation, semanticModel, out var approverTypeName))
         {
             return false;
         }
 
-        // Find the preceding step by walking the invocation chain backwards
         if (!TryFindPrecedingStepName(invocation, semanticModel, out var precedingStepName, cancellationToken))
         {
             return false;
         }
 
-        // Generate approval point name based on approver type (without "Approver" suffix). The SAME
-        // derivation is used by the JSON-import path (WireToModelBridge.MapApprovals) via the shared
-        // ApprovalPointNaming.Derive, so the two authoring channels cannot drift.
         var approvalPointName = ApprovalPointNaming.Derive(approverTypeName, approvalIndex);
 
-        // Parse Phase 2 configuration: OnTimeout and OnRejection
         IReadOnlyList<StepModel>? escalationSteps = null;
         IReadOnlyList<StepModel>? rejectionSteps = null;
         IReadOnlyList<ApprovalModel>? nestedApprovals = null;
         var isEscalationTerminal = false;
         var isRejectionTerminal = false;
 
-        // Get the configuration lambda from AwaitApproval<T>(a => a...)
         var configLambda = GetConfigurationLambda(invocation);
         if (configLambda is not null)
         {
@@ -134,6 +139,8 @@ internal static class ApprovalExtractor
         };
     }
 
+    // Find OnRejection invocations within the config lambda
+
     /// <summary>
     /// Parses OnRejection configuration from the approval lambda.
     /// </summary>
@@ -147,7 +154,6 @@ internal static class ApprovalExtractor
         rejectionSteps = null;
         isTerminal = false;
 
-        // Find OnRejection invocations within the config lambda
         var onRejectionInvocations = InvocationChainWalker
             .CollectInvocationsInLambda(configLambda)
             .Where(inv => SyntaxHelper.IsMethodCall(inv, "OnRejection"))
@@ -174,6 +180,8 @@ internal static class ApprovalExtractor
         }
     }
 
+    // Find OnTimeout invocations within the config lambda
+
     /// <summary>
     /// Parses OnTimeout configuration from the approval lambda.
     /// </summary>
@@ -190,7 +198,6 @@ internal static class ApprovalExtractor
         nestedApprovals = null;
         isTerminal = false;
 
-        // Find OnTimeout invocations within the config lambda
         var onTimeoutInvocations = InvocationChainWalker
             .CollectInvocationsInLambda(configLambda)
             .Where(inv => SyntaxHelper.IsMethodCall(inv, "OnTimeout"))
@@ -242,6 +249,8 @@ internal static class ApprovalExtractor
         };
     }
 
+    // Preserve source order while excluding configuration and other nested lambdas.
+
     /// <summary>
     /// Parses a handler body for Then steps and Complete() calls.
     /// </summary>
@@ -252,7 +261,6 @@ internal static class ApprovalExtractor
         ref bool isTerminal,
         CancellationToken cancellationToken)
     {
-        // Preserve source order while excluding configuration and other nested lambdas.
         var allInvocations = InvocationChainWalker
             .CollectInvocationsInLambda(handlerLambda);
 
@@ -274,6 +282,8 @@ internal static class ApprovalExtractor
         }
     }
 
+    // Preserve source order while excluding configuration and other nested lambdas.
+
     /// <summary>
     /// Parses an escalation handler body for Then steps, EscalateTo, and Complete() calls.
     /// </summary>
@@ -286,7 +296,6 @@ internal static class ApprovalExtractor
         ref bool isTerminal,
         CancellationToken cancellationToken)
     {
-        // Preserve source order while excluding configuration and other nested lambdas.
         var allInvocations = InvocationChainWalker
             .CollectInvocationsInLambda(handlerLambda);
 
@@ -315,6 +324,11 @@ internal static class ApprovalExtractor
         }
     }
 
+    // Extract the approver type from EscalateTo<TApprover>
+    //
+    // For nested approvals, the preceding step is the parent approval context
+    // We use "Escalation" as a placeholder since the actual preceding step depends on runtime
+
     /// <summary>
     /// Parses an EscalateTo call to create a nested ApprovalModel.
     /// </summary>
@@ -328,7 +342,6 @@ internal static class ApprovalExtractor
     {
         nestedApproval = default!;
 
-        // Extract the approver type from EscalateTo<TApprover>
         if (!TryGetApproverTypeName(escalateToInvocation, semanticModel, out var approverTypeName))
         {
             return false;
@@ -336,8 +349,6 @@ internal static class ApprovalExtractor
 
         var approvalPointName = ApprovalPointNaming.Derive(approverTypeName, nestedIndex);
 
-        // For nested approvals, the preceding step is the parent approval context
-        // We use "Escalation" as a placeholder since the actual preceding step depends on runtime
         nestedApproval = ApprovalModel.Create(
             approvalPointName: approvalPointName,
             approverTypeName: approverTypeName,
@@ -360,6 +371,13 @@ internal static class ApprovalExtractor
             out stepModel);
     }
 
+    // Check if it's generic (has type argument)
+    //
+    // Get the type argument
+    //
+    // Try to get the symbol for better naming
+    //
+    // Fallback to syntax-based name
     private static bool TryGetApproverTypeName(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -372,20 +390,17 @@ internal static class ApprovalExtractor
             return false;
         }
 
-        // Check if it's generic (has type argument)
         if (memberAccess.Name is not GenericNameSyntax genericName)
         {
             return false;
         }
 
-        // Get the type argument
         var typeArgument = genericName.TypeArgumentList.Arguments.FirstOrDefault();
         if (typeArgument is null)
         {
             return false;
         }
 
-        // Try to get the symbol for better naming
         var symbolInfo = semanticModel.GetSymbolInfo(typeArgument);
         if (symbolInfo.Symbol is INamedTypeSymbol namedType)
         {
@@ -393,11 +408,25 @@ internal static class ApprovalExtractor
             return true;
         }
 
-        // Fallback to syntax-based name
         approverTypeName = SyntaxHelper.GetTypeNameFromSyntax(typeArgument);
         return !string.IsNullOrEmpty(approverTypeName);
     }
 
+    // Walk backwards through the invocation chain to find the preceding step
+    // AwaitApproval is called on the result of a previous method (StartWith, Then, etc.)
+    //
+    // The expression part is the previous invocation in the chain
+    //
+    // Walk back until we find a StartWith or Then call
+    //
+    // Found the preceding step - extract its type name
+    //
+    // Continue walking back
+    //
+    // Handle approvals inside branch lambdas:
+    // When AwaitApproval is called on a lambda parameter (e.g., path.AwaitApproval),
+    // there is no preceding step in the invocation chain.
+    // Use "BranchPath" as a placeholder for the preceding step.
     private static bool TryFindPrecedingStepName(
         InvocationExpressionSyntax awaitApprovalInvocation,
         SemanticModel semanticModel,
@@ -406,17 +435,13 @@ internal static class ApprovalExtractor
     {
         precedingStepName = string.Empty;
 
-        // Walk backwards through the invocation chain to find the preceding step
-        // AwaitApproval is called on the result of a previous method (StartWith, Then, etc.)
         if (awaitApprovalInvocation.Expression is not MemberAccessExpressionSyntax memberAccess)
         {
             return false;
         }
 
-        // The expression part is the previous invocation in the chain
         var previousExpression = SyntaxHelper.StripTransparent(memberAccess.Expression);
 
-        // Walk back until we find a StartWith or Then call
         while (previousExpression is InvocationExpressionSyntax previousInvocation)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -424,7 +449,6 @@ internal static class ApprovalExtractor
             if (SyntaxHelper.IsMethodCall(previousInvocation, "StartWith") ||
                 SyntaxHelper.IsMethodCall(previousInvocation, "Then"))
             {
-                // Found the preceding step - extract its type name
                 if (TryGetStepTypeName(previousInvocation, semanticModel, out var stepName))
                 {
                     precedingStepName = stepName;
@@ -432,7 +456,6 @@ internal static class ApprovalExtractor
                 }
             }
 
-            // Continue walking back
             if (previousInvocation.Expression is MemberAccessExpressionSyntax prevMemberAccess)
             {
                 previousExpression = SyntaxHelper.StripTransparent(prevMemberAccess.Expression);
@@ -443,10 +466,6 @@ internal static class ApprovalExtractor
             }
         }
 
-        // Handle approvals inside branch lambdas:
-        // When AwaitApproval is called on a lambda parameter (e.g., path.AwaitApproval),
-        // there is no preceding step in the invocation chain.
-        // Use "BranchPath" as a placeholder for the preceding step.
         if (previousExpression is IdentifierNameSyntax)
         {
             precedingStepName = "BranchPath";
@@ -456,6 +475,13 @@ internal static class ApprovalExtractor
         return false;
     }
 
+    // Check if it's generic (has type argument)
+    //
+    // Get the type argument
+    //
+    // Try to get the symbol for better naming
+    //
+    // Fallback to syntax-based name
     private static bool TryGetStepTypeName(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -468,20 +494,17 @@ internal static class ApprovalExtractor
             return false;
         }
 
-        // Check if it's generic (has type argument)
         if (memberAccess.Name is not GenericNameSyntax genericName)
         {
             return false;
         }
 
-        // Get the type argument
         var typeArgument = genericName.TypeArgumentList.Arguments.FirstOrDefault();
         if (typeArgument is null)
         {
             return false;
         }
 
-        // Try to get the symbol for better naming
         var symbolInfo = semanticModel.GetSymbolInfo(typeArgument);
         if (symbolInfo.Symbol is INamedTypeSymbol namedType)
         {
@@ -489,7 +512,6 @@ internal static class ApprovalExtractor
             return true;
         }
 
-        // Fallback to syntax-based name
         stepName = SyntaxHelper.GetTypeNameFromSyntax(typeArgument);
         return !string.IsNullOrEmpty(stepName);
     }

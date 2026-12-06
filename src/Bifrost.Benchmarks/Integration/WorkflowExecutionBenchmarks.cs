@@ -36,6 +36,12 @@ public class WorkflowExecutionBenchmarks
     private WorkflowDefinition<BenchmarkWorkflowState> _budgetWorkflow = null!;
     private BenchmarkWorkflowState _initialState = null!;
 
+    // Simple 3-step workflow
+    //
+    // Complex 10-step workflow
+    //
+    // Workflow with budget constraints (same structure, tested with budget checking)
+
     /// <summary>
     /// Sets up test workflows and initial state before benchmarks run.
     /// </summary>
@@ -44,14 +50,12 @@ public class WorkflowExecutionBenchmarks
     {
         _initialState = new BenchmarkWorkflowState { WorkflowId = Guid.NewGuid() };
 
-        // Simple 3-step workflow
         _simpleWorkflow = Workflow<BenchmarkWorkflowState>
             .Create("simple-workflow")
             .StartWith<NoOpStep>()
             .Then<NoOpStep>("step2")
             .Finally<NoOpStep>();
 
-        // Complex 10-step workflow
         _complexWorkflow = Workflow<BenchmarkWorkflowState>
             .Create("complex-workflow")
             .StartWith<IncrementStep>()
@@ -65,7 +69,6 @@ public class WorkflowExecutionBenchmarks
             .Then<IncrementStep>("step9")
             .Finally<IncrementStep>();
 
-        // Workflow with budget constraints (same structure, tested with budget checking)
         _budgetWorkflow = Workflow<BenchmarkWorkflowState>
             .Create("budget-workflow")
             .StartWith<BudgetCheckStep>()
@@ -73,6 +76,8 @@ public class WorkflowExecutionBenchmarks
             .Then<BudgetCheckStep>("step3")
             .Finally<BudgetCheckStep>();
     }
+
+    // Execute each step in sequence
 
     /// <summary>
     /// Benchmarks execution of a minimal 3-step workflow.
@@ -84,7 +89,6 @@ public class WorkflowExecutionBenchmarks
         var state = _initialState with { WorkflowId = Guid.NewGuid(), Counter = 0 };
         var context = StepContext.Create(state.WorkflowId, "benchmark", "execute");
 
-        // Execute each step in sequence
         foreach (var step in _simpleWorkflow.Steps)
         {
             var stepInstance = new NoOpStep();
@@ -94,6 +98,8 @@ public class WorkflowExecutionBenchmarks
 
         return state;
     }
+
+    // Execute each step in sequence
 
     /// <summary>
     /// Benchmarks execution of a 10-step workflow with state accumulation.
@@ -105,7 +111,6 @@ public class WorkflowExecutionBenchmarks
         var state = _initialState with { WorkflowId = Guid.NewGuid(), Counter = 0 };
         var context = StepContext.Create(state.WorkflowId, "benchmark", "execute");
 
-        // Execute each step in sequence
         foreach (var step in _complexWorkflow.Steps)
         {
             var stepInstance = new IncrementStep();
@@ -115,6 +120,8 @@ public class WorkflowExecutionBenchmarks
 
         return state;
     }
+
+    // Execute each step with budget checking
 
     /// <summary>
     /// Benchmarks execution of a workflow with budget constraint checking.
@@ -131,7 +138,6 @@ public class WorkflowExecutionBenchmarks
         };
         var context = StepContext.Create(state.WorkflowId, "benchmark", "execute");
 
-        // Execute each step with budget checking
         foreach (var step in _budgetWorkflow.Steps)
         {
             var stepInstance = new BudgetCheckStep();
@@ -200,13 +206,14 @@ public sealed class BudgetCheckStep : IWorkflowStep<BenchmarkWorkflowState>
 {
     private const double CostPerStep = 10.0;
 
+    // Check budget before proceeding
+
     /// <inheritdoc/>
     public Task<StepResult<BenchmarkWorkflowState>> ExecuteAsync(
         BenchmarkWorkflowState state,
         StepContext context,
         CancellationToken cancellationToken)
     {
-        // Check budget before proceeding
         if (state.RemainingBudget < CostPerStep)
         {
             return Task.FromResult(StepResult<BenchmarkWorkflowState>.FromState(state));

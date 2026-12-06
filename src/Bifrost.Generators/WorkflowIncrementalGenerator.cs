@@ -42,6 +42,34 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     /// <summary>The placeholder surfaced in a version-skew diagnostic when no schemaVersion was declared.</summary>
     private const string MissingSchemaVersionText = "(none)";
 
+    // Find all classes/structs with [Workflow] attribute
+    //
+    // DR-12 (#100), task 017 — the JSON import BRIDGE half. Combine each parsed
+    // workflow-definition AdditionalFile with the compilation (needed to resolve wire
+    // step monikers to CLR step symbols, task 016) and lower the importable subset to a
+    // WorkflowModel via WireToModelBridge. The bridged model flows into the SAME
+    // EmitWorkflowSources call the C#-authoring path uses — one lowering path, zero forked
+    // emitter logic (INV-1). The malformed/schemaVersion failure modes stay owned by the
+    // task-015 diagnostic pipeline above; this pipeline only lowers a well-formed, supported
+    // document and surfaces the moniker-resolution diagnostics the bridge encounters.
+    //
+    // Register source output only after both front ends are available. Generated source hints
+    // are global to the driver, so every C#/JSON model whose PascalCase emission identity
+    // collides must be withheld before AddSource; the aggregate proof output reports the
+    // stable build diagnostic.
+    //
+    // #167 — bind ontology actions to the merged C#/JSON workflow catalog and
+    // prove every reachable action occurrence against the bound contract. The
+    // proof consumes WorkflowModel rather than either authoring syntax so both
+    // front ends share one fail-closed analysis path (INV-1).
+    // #204 — a project declares itself the end of the binding chain with
+    // <StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>.
+    // A library cannot know whether some consumer will supply the workflow its
+    // action binds, so by default an unresolved binding whose contract was
+    // exported is DEFERRED. An application knows it is the last compilation, and
+    // this is how it says so: with the property set, a deferral is an error,
+    // because there is no later build to discharge it.
+
     // DR-12 (#100) — the JSON import front-end (ingestion half). Discover
     // workflow-definition AdditionalFiles by the *.workflow.json convention, parse each
     // through task 026's vendored WireWorkflowReader, and surface malformed input and
@@ -68,7 +96,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             workflowImports,
             static (spc, analysis) => ReportImportDiagnostics(spc, analysis));
 
-        // Find all classes/structs with [Workflow] attribute
         var workflowDeclarations = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 WorkflowAttributeFullName,
@@ -78,14 +105,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             .Where(static result => result.Model is not null)
             .Select(static (result, _) => result.Model!);
 
-        // DR-12 (#100), task 017 — the JSON import BRIDGE half. Combine each parsed
-        // workflow-definition AdditionalFile with the compilation (needed to resolve wire
-        // step monikers to CLR step symbols, task 016) and lower the importable subset to a
-        // WorkflowModel via WireToModelBridge. The bridged model flows into the SAME
-        // EmitWorkflowSources call the C#-authoring path uses — one lowering path, zero forked
-        // emitter logic (INV-1). The malformed/schemaVersion failure modes stay owned by the
-        // task-015 diagnostic pipeline above; this pipeline only lowers a well-formed, supported
-        // document and surfaces the moniker-resolution diagnostics the bridge encounters.
         var bridgedImports = importReads
             .Combine(context.CompilationProvider)
             .Select(static (pair, ct) => BridgeImportFile(pair.Left, pair.Right, ct));
@@ -93,10 +112,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             .Where(static result => result.Model is not null)
             .Select(static (result, _) => result.Model!);
 
-        // Register source output only after both front ends are available. Generated source hints
-        // are global to the driver, so every C#/JSON model whose PascalCase emission identity
-        // collides must be withheld before AddSource; the aggregate proof output reports the
-        // stable build diagnostic.
         var authoredEmissionInput = workflowDeclarations
             .Combine(authoredWorkflowModels.Collect())
             .Combine(importedWorkflowModels.Collect());
@@ -140,17 +155,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             }
         });
 
-        // #167 — bind ontology actions to the merged C#/JSON workflow catalog and
-        // prove every reachable action occurrence against the bound contract. The
-        // proof consumes WorkflowModel rather than either authoring syntax so both
-        // front ends share one fail-closed analysis path (INV-1).
-        // #204 — a project declares itself the end of the binding chain with
-        // <StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>.
-        // A library cannot know whether some consumer will supply the workflow its
-        // action binds, so by default an unresolved binding whose contract was
-        // exported is DEFERRED. An application knows it is the last compilation, and
-        // this is how it says so: with the property set, a deferral is an error,
-        // because there is no later build to discharge it.
         var requireLocalBindings = context.AnalyzerConfigOptionsProvider
             .Select(static (provider, _) =>
                 provider.GlobalOptions.TryGetValue(
@@ -187,6 +191,29 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         return authoredCount + importedCount > 1;
     }
 
+    // Emit Phase enum
+    //
+    // Emit Commands
+    //
+    // Emit Events
+    //
+    // Emit Transitions
+    //
+    // Emit Saga
+    //
+    // Emit Context Assemblers (DR-6). Only steps that declared
+    // .WithContext(...) produce a {Step}ContextAssembler; when no step
+    // has context the emitter returns empty and no file is added, so a
+    // context-free workflow keeps its prior generated-file set
+    // byte-identical. The worker handler below wires each assembler into
+    // its step's execution path.
+    //
+    // Emit Worker Handlers (Brain & Muscle pattern - Muscle component)
+    //
+    // Emit DI Extensions
+    //
+    // Emit Mermaid Diagram (as C# file with diagram in raw string constant)
+
     /// <summary>
     /// The single lowering path (INV-1): emits the full generated-source set for a
     /// <see cref="WorkflowModel"/> — phase enum, commands, events, transitions, saga, context
@@ -200,52 +227,42 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     /// <param name="model">The workflow model to lower.</param>
     internal static void EmitWorkflowSources(SourceProductionContext spc, WorkflowModel model)
     {
-        // Emit Phase enum
         var phaseSource = PhaseEnumEmitter.Emit(model);
         GeneratedCodeStamper.AddStampedSource(spc, $"{model.PhaseEnumName}.g.cs", phaseSource);
 
-        // Emit Commands
         var commandsSource = CommandsEmitter.Emit(model);
         GeneratedCodeStamper.AddStampedSource(spc, $"{model.PascalName}Commands.g.cs", commandsSource);
 
-        // Emit Events
         var eventsSource = EventsEmitter.Emit(model);
         GeneratedCodeStamper.AddStampedSource(spc, $"{model.PascalName}Events.g.cs", eventsSource);
 
-        // Emit Transitions
         var transitionsSource = TransitionsEmitter.Emit(model);
         GeneratedCodeStamper.AddStampedSource(spc, $"{model.PascalName}Transitions.g.cs", transitionsSource);
 
-        // Emit Saga
         var sagaClassName = SagaEmitter.GetSagaClassName(model);
         var sagaSource = SagaEmitter.Emit(model);
         GeneratedCodeStamper.AddStampedSource(spc, $"{sagaClassName}.g.cs", sagaSource);
 
-        // Emit Context Assemblers (DR-6). Only steps that declared
-        // .WithContext(...) produce a {Step}ContextAssembler; when no step
-        // has context the emitter returns empty and no file is added, so a
-        // context-free workflow keeps its prior generated-file set
-        // byte-identical. The worker handler below wires each assembler into
-        // its step's execution path.
         var assemblersSource = ContextAssemblerEmitter.Emit(model);
         if (!string.IsNullOrWhiteSpace(assemblersSource))
         {
             GeneratedCodeStamper.AddStampedSource(spc, $"{model.PascalName}Assemblers.g.cs", assemblersSource);
         }
 
-        // Emit Worker Handlers (Brain & Muscle pattern - Muscle component)
         var handlersSource = WorkerHandlerEmitter.Emit(model);
         GeneratedCodeStamper.AddStampedSource(spc, $"{model.PascalName}Handlers.g.cs", handlersSource);
 
-        // Emit DI Extensions
         var extensionsSource = ExtensionsEmitter.Emit(model);
         GeneratedCodeStamper.AddStampedSource(spc, $"{model.PascalName}Extensions.g.cs", extensionsSource);
 
-        // Emit Mermaid Diagram (as C# file with diagram in raw string constant)
         var diagramContent = MermaidEmitter.Emit(model);
         var diagramSource = WrapMermaidAsCSharp(model, diagramContent);
         GeneratedCodeStamper.AddStampedSource(spc, $"{model.PascalName}Diagram.g.cs", diagramSource);
     }
+
+    // Malformed input is reported by the task-015 diagnostic pipeline; nothing to bridge.
+    //
+    // Only the supported schema version is bridged; version skew is reported by task 015.
 
     /// <summary>
     /// Bridges one parsed workflow-definition import file to the generator IR (task 017). A
@@ -270,11 +287,9 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         }
         catch (JsonParseException)
         {
-            // Malformed input is reported by the task-015 diagnostic pipeline; nothing to bridge.
             return BridgedImport.Empty;
         }
 
-        // Only the supported schema version is bridged; version skew is reported by task 015.
         if (!string.Equals(definition.SchemaVersion, SupportedSchemaVersion, StringComparison.Ordinal))
         {
             return BridgedImport.Empty;
@@ -385,6 +400,203 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         }
     }
 
+    // Get workflow name and version from attribute
+    //
+    // Extract version (defaults to 1 if not provided)
+    //
+    // Extract persistence mode from named argument (defaults to SagaDocument)
+    //
+    // Check for empty/whitespace workflow name
+    //
+    // Safe: IsNullOrWhiteSpace guard above ensures workflowName is non-null
+    //
+    // Get namespace from symbol
+    //
+    // Safe: IsNullOrEmpty guard above ensures ns is non-null
+    //
+    // Parse step names from the DSL definition
+    //
+    // Preserve authored role provenance before recovery/path lowering folds additional
+    // step types into the shared Steps collection. A CLR type may legitimately serve both
+    // a normal forward occurrence and a dedicated OnFailure recovery occurrence.
+    //
+    // Extract state type name from Workflow<TState>
+    //
+    // Whether the state type exposes a public Phase property. Gates the
+    // failure-handler Phase = State.Phase sync so a realistic state type
+    // (no Phase member) never produces an uncompilable State.Phase reference.
+    //
+    // Validate event-sourced mode requires a state type
+    //
+    // Extract step models with type information
+    //
+    // Extract per-step context models (.WithContext(...)) so they can be folded
+    // onto the matching step models (DR-6 T015). The parse already builds a
+    // ContextModel per WithContext call; the merge (below) is what makes the
+    // ContextAssemblerEmitter (previously dead) emit a {Step}ContextAssembler
+    // and lets the worker handler assemble ontology-backed context before the
+    // step runs.
+    //
+    // F5: the extraction stays here, but the MERGE is deferred to after ALL
+    // step-model lowering completes (failure-handler steps, low-confidence
+    // handler steps, compensation steps are appended to stepModels later). If
+    // we merged now, .WithContext(...) declared on one of those off-main-flow
+    // handler steps would never attach, because the handler step model is not
+    // in stepModels yet. See the deferred merge just before the WorkflowModel
+    // construction.
+    //
+    // Extract loop models for loop handler generation
+    // Use original validName (not pascalName) to match runtime condition ID format
+    //
+    // Extract branch models for branch handler generation
+    //
+    // Extract fork models for parallel execution handler generation
+    //
+    // Extract diagnostic-fork edges into generator IR (DR-9, #151). The saga lowering
+    // that consumes these is deferred; here they are only parsed and attached to the model.
+    //
+    // Extract failure handler models for saga handler generation
+    //
+    // A repeated recovery phase within one handler would generate duplicate dedicated
+    // commands, events, handlers, and saga Handle signatures. Reject it with the existing
+    // EffectiveName diagnostic, then collapse the invalid IR so the diagnostic itself does
+    // not cascade into CS0101/CS0111 noise in generated output.
+    //
+    // Extract approval models for approval handler generation
+    //
+    // A workflow-bound action may only be proved against a topology the generator captured
+    // in full. Keep this as inert IR metadata: runtime emission retains its established
+    // best-effort behavior, while WorkflowBindingProofAnalyzer consumes the signal and fails
+    // closed for dynamic callbacks/case collections that an extractor would otherwise drop.
+    //
+    // Include failure handler step names and step models in the overall lists
+    // This ensures commands and worker handlers are generated for failure handler steps
+    //
+    // Estimate additional capacity needed from failure handlers
+    //
+    // Pre-allocate with estimated capacity to avoid reallocations
+    //
+    // Use HashSet for O(1) Contains lookups instead of O(n) List.Contains
+    //
+    // Add step models from failure handler (for worker handler generation)
+    //
+    // Include fork path step names and join step names in the overall step list
+    //
+    // Estimate additional capacity needed from fork paths and join steps
+    //
+    // Add fork path steps
+    //
+    // Add join step name for command generation
+    //
+    // Include loop exit branch step names in the overall step list
+    // These are steps from Branch constructs that follow RepeatUntil loops
+    //
+    // Estimate additional capacity needed from loop exit branches
+    //
+    // Include approval rejection/escalation step names in the overall step list
+    // These are steps from OnRejection and OnTimeout handlers in AwaitApproval constructs
+    //
+    // Estimate additional capacity needed from approval rejection/escalation steps
+    //
+    // Pre-allocate with estimated capacity to avoid reallocations
+    //
+    // Use HashSet for O(1) Contains lookups instead of O(n) List.Contains
+    //
+    // Include low-confidence handler step names and step models in the overall
+    // lists (DR-5). A step's .RequireConfidence(t).OnLowConfidence(alt => alt.Then<H>())
+    // captures the handler step H only as a ConfidenceModel descriptor; lowering it here
+    // (mirroring failure-handler / approval step lowering) gives H its own phase, worker
+    // handler, start/completed commands and events, and a terminal saga completed handler.
+    // The saga's confidence-gated completed handler then routes to Start{H}Command via a
+    // Wolverine cascade when the result confidence is below the threshold (INV-1).
+    // Lower EVERY step in each OnLowConfidence handler chain (G-4 / #139), in order. Before
+    // #139 only the first Then<T> was lowered; a multi-step chain now contributes all of its
+    // steps so the chain runs end to end. The chain's ordered Steps are the source of truth;
+    // OnLowConfidenceHandlerStep (the first step) is retained only for the saga routing surface.
+    //
+    // DR-4 (#145 gap A): a fork-path step's confidence gate lowers into the fork
+    // PATH-COMPLETED handler (the LAST step of each path — "the fork handler"). Lower
+    // that step's OnLowConfidence handler chain exactly like a top-level gated step's,
+    // so Start{H}Command, the worker handler, the phase, the events and a terminal
+    // completed handler all exist and the path handler can cascade to the chain
+    // (INV-1). Only the last step of each path is gated here; an intermediate
+    // (non-last) fork-path step's confidence stays inert and is structurally guarded.
+    //
+    // Track the lowered handler step names so the saga emitter can keep them off the
+    // main linear flow (they must not displace the workflow's terminal step nor be
+    // chained to as a normal "next" step).
+    //
+    // Check for missing steps
+    //
+    // Context-aware duplicate step detection.
+    // Use raw steps (no deduplication) with execution context:
+    // - Duplicates in Linear context: ERROR
+    // - Duplicates in ForkPath context: ERROR (parallel paths share one saga)
+    // - Duplicates in BranchPath context only: allowed — exclusive cases route
+    //   the shared completed handler by the live case (Option B).
+    //
+    // Use EffectiveName (= InstanceName ?? StepName). Same type with different instance
+    // names is not a duplicate-name error. A BranchPath-only group is not either —
+    // but ONLY under the two conditions the shared live-case handler actually relies on:
+    //  1. Every occurrence resolves to the SAME step TYPE. ExtractStepModels groups by
+    //     phase name and keeps the first StepModel, so `.Then<ManualReview>("Review")`
+    //     and `.Then<AutoReview>("Review")` collapse to one Review artifact and the
+    //     second case routes into the first case's handler.
+    //  2. Every occurrence lives in the SAME branch. Exclusivity is a property of one
+    //     branch's cases, not of branches: two branch points execute in sequence, so a
+    //     name shared across them is not exclusive. The shared handler resolves the live
+    //     case by re-reading that branch's discriminator, and the saga records no
+    //     branch-path identity that could say which branch it is currently in.
+    // Either condition failing is a genuine duplicate name that routing cannot
+    // disambiguate, so it is reported as WorkflowDiagnostics.DuplicateStepName at the
+    // analyzer tier (INV-5: the earliest tier that can catch it).
+    //
+    // Validate workflow starts with StartWith<T>()
+    //
+    // Validate that all Fork constructs are followed by Join
+    //
+    // Validate workflow ends with Finally<T>() (Warning only - does not block generation)
+    //
+    // Validate all loops have non-empty bodies
+    //
+    // Validate per-step resilience configuration (DR-8 / INV-5; the resilience AGWF
+    // diagnostics). These are advisory signals over the parsed IR (StepModel.Retry/
+    // Timeout/Compensation/Confidence): some mirror builder-runtime throws (retry < 1,
+    // confidence ∉ [0,1]) so consumers get the same signal at compile time and can
+    // suppress it by id; others (non-positive timeout, RequireConfidence without
+    // OnLowConfidence, Compensate<T> non-step) are net-new. They do not gate code
+    // generation — the builder runtime / C# generic constraint already enforce them.
+    //
+    // Return null model (no code generation) when there are errors
+    //
+    // Fold compensation (rollback) step TYPES into the step-model list so the
+    // emitters that key off model.Steps (worker handler, worker command,
+    // completed event, DI registration) produce the artifacts that let the
+    // rollback step RUN via the proven main-flow worker dispatch (DR-3 T008).
+    //
+    // Crucially the compensation step is folded into the step MODELS only, NOT
+    // into stepNames: stepNames is the saga's linear chain, so adding it there
+    // would run the rollback on the happy path. The compensation step is reached
+    // exclusively via the saga compensation handler chain
+    // (SagaCompensationComponentEmitter), which dispatches its worker command
+    // only when the trigger failure-handler command arrives.
+    //
+    // Deferred context merge (F5): fold each .WithContext(...) ContextModel onto
+    // its declaring step model AFTER all step-model lowering has completed —
+    // failure-handler steps, low-confidence handler steps, and compensation
+    // steps are all in stepModels by now. Merging earlier left context declared
+    // on those off-main-flow handler steps unattached, so the assembler was
+    // never emitted (F5) and never registered (F3, ExtensionsEmitter). The
+    // ContextModel is keyed by the declaring step's name, so it binds to the
+    // matching step regardless of where in the flow the step lives.
+    //
+    // In local function AddApprovalSteps:
+    // Add rejection steps
+    //
+    // Add escalation steps
+    //
+    // Recursively process nested approvals
+
     // Pre-allocate with estimated capacity to avoid reallocations
     // Use HashSet for O(1) Contains lookups instead of O(n) List.Contains
     // Pre-allocate with estimated capacity to avoid reallocations
@@ -407,7 +619,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         var diagnostics = new List<Diagnostic>();
 
-        // Get workflow name and version from attribute
         var attribute = context.Attributes.FirstOrDefault();
         if (attribute is null || attribute.ConstructorArguments.Length < 1)
         {
@@ -416,7 +627,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         var workflowName = attribute.ConstructorArguments[0].Value as string;
 
-        // Extract version (defaults to 1 if not provided)
         var version = 1;
         if (attribute.ConstructorArguments.Length >= 2
             && attribute.ConstructorArguments[1].Value is int v)
@@ -424,7 +634,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             version = v;
         }
 
-        // Extract persistence mode from named argument (defaults to SagaDocument)
         var persistenceMode = Models.PersistenceMode.SagaDocument;
         foreach (var namedArg in attribute.NamedArguments)
         {
@@ -445,7 +654,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             }
         }
 
-        // Check for empty/whitespace workflow name
         if (string.IsNullOrWhiteSpace(workflowName))
         {
             var location = GetAttributeLocation(context);
@@ -455,10 +663,8 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             return new WorkflowGeneratorResult(null, diagnostics);
         }
 
-        // Safe: IsNullOrWhiteSpace guard above ensures workflowName is non-null
         var validName = workflowName!;
 
-        // Get namespace from symbol
         var symbol = context.TargetSymbol as INamedTypeSymbol;
         var ns = symbol?.ContainingNamespace?.ToDisplayString();
         if (string.IsNullOrEmpty(ns) || ns == "<global namespace>")
@@ -471,7 +677,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             return new WorkflowGeneratorResult(null, diagnostics);
         }
 
-        // Safe: IsNullOrEmpty guard above ensures ns is non-null
         var validNs = ns!;
 
         var identifierDiagnostics = FluentDslParser.FindInvalidStepIdentifiers(
@@ -487,15 +692,11 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         var pascalName = ToPascalCase(validName);
 
-        // Parse step names from the DSL definition
         var stepNames = FluentDslParser.ExtractStepNames(
             context.TargetNode,
             context.SemanticModel,
             ct);
 
-        // Preserve authored role provenance before recovery/path lowering folds additional
-        // step types into the shared Steps collection. A CLR type may legitimately serve both
-        // a normal forward occurrence and a dedicated OnFailure recovery occurrence.
         var mainFlowStepPhaseNames = FluentDslParser.ExtractMainFlowStepPhaseNames(
             context.TargetNode,
             context.SemanticModel,
@@ -509,21 +710,16 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             context.SemanticModel,
             ct);
 
-        // Extract state type name from Workflow<TState>
         var stateTypeName = FluentDslParser.ExtractStateTypeName(
             context.TargetNode,
             context.SemanticModel,
             ct);
 
-        // Whether the state type exposes a public Phase property. Gates the
-        // failure-handler Phase = State.Phase sync so a realistic state type
-        // (no Phase member) never produces an uncompilable State.Phase reference.
         var stateHasPhaseProperty = FluentDslParser.StateTypeHasPhaseProperty(
             context.TargetNode,
             context.SemanticModel,
             ct);
 
-        // Validate event-sourced mode requires a state type
         if (persistenceMode == Models.PersistenceMode.EventSourced
             && string.IsNullOrEmpty(stateTypeName))
         {
@@ -535,55 +731,34 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             return new WorkflowGeneratorResult(null, diagnostics);
         }
 
-        // Extract step models with type information
         var stepModels = FluentDslParser.ExtractStepModels(
             context.TargetNode,
             context.SemanticModel,
             ct);
 
-        // Extract per-step context models (.WithContext(...)) so they can be folded
-        // onto the matching step models (DR-6 T015). The parse already builds a
-        // ContextModel per WithContext call; the merge (below) is what makes the
-        // ContextAssemblerEmitter (previously dead) emit a {Step}ContextAssembler
-        // and lets the worker handler assemble ontology-backed context before the
-        // step runs.
-        //
-        // F5: the extraction stays here, but the MERGE is deferred to after ALL
-        // step-model lowering completes (failure-handler steps, low-confidence
-        // handler steps, compensation steps are appended to stepModels later). If
-        // we merged now, .WithContext(...) declared on one of those off-main-flow
-        // handler steps would never attach, because the handler step model is not
-        // in stepModels yet. See the deferred merge just before the WorkflowModel
-        // construction.
         var contextModels = FluentDslParser.ExtractContextModels(
             context.TargetNode,
             context.SemanticModel,
             ct);
 
-        // Extract loop models for loop handler generation
-        // Use original validName (not pascalName) to match runtime condition ID format
         var loopModels = FluentDslParser.ExtractLoopModels(
             context.TargetNode,
             context.SemanticModel,
             validName,
             ct);
 
-        // Extract branch models for branch handler generation
         var branchModels = FluentDslParser.ExtractBranchModels(
             context.TargetNode,
             context.SemanticModel,
             pascalName,
             ct);
 
-        // Extract fork models for parallel execution handler generation
         var forkModels = FluentDslParser.ExtractForkModels(
             context.TargetNode,
             context.SemanticModel,
             pascalName,
             ct);
 
-        // Extract diagnostic-fork edges into generator IR (DR-9, #151). The saga lowering
-        // that consumes these is deferred; here they are only parsed and attached to the model.
         var diagnosticForkModels = FluentDslParser.ExtractDiagnosticForkModels(
             context.TargetNode,
             context.SemanticModel,
@@ -591,17 +766,12 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             diagnostics,
             validName);
 
-        // Extract failure handler models for saga handler generation
         var failureHandlerModels = FluentDslParser.ExtractFailureHandlerModels(
             context.TargetNode,
             context.SemanticModel,
             pascalName,
             ct);
 
-        // A repeated recovery phase within one handler would generate duplicate dedicated
-        // commands, events, handlers, and saga Handle signatures. Reject it with the existing
-        // EffectiveName diagnostic, then collapse the invalid IR so the diagnostic itself does
-        // not cascade into CS0101/CS0111 noise in generated output.
         var duplicateFailureStepNames = failureHandlerModels
             .SelectMany(handler => handler.StepPhaseNames
                 .GroupBy(static name => name, StringComparer.Ordinal)
@@ -616,38 +786,28 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 .ToList();
         }
 
-        // Extract approval models for approval handler generation
         var approvalModels = FluentDslParser.ExtractApprovalModels(
             context.TargetNode,
             context.SemanticModel,
             validName,
             ct);
 
-        // A workflow-bound action may only be proved against a topology the generator captured
-        // in full. Keep this as inert IR metadata: runtime emission retains its established
-        // best-effort behavior, while WorkflowBindingProofAnalyzer consumes the signal and fails
-        // closed for dynamic callbacks/case collections that an extractor would otherwise drop.
         var topologyClosureFailures = FluentDslParser.ExtractTopologyClosureFailures(
             context.TargetNode,
             context.SemanticModel,
             validName,
             ct);
 
-        // Include failure handler step names and step models in the overall lists
-        // This ensures commands and worker handlers are generated for failure handler steps
         if (failureHandlerModels.Count > 0)
         {
-            // Estimate additional capacity needed from failure handlers
             var estimatedAdditionalSteps = failureHandlerModels.Sum(h => h.StepPhaseNames.Count);
             var estimatedAdditionalModels = failureHandlerModels.Sum(h => h.Steps?.Count ?? 0);
 
-            // Pre-allocate with estimated capacity to avoid reallocations
             var allStepNames = new List<string>(stepNames.Count + estimatedAdditionalSteps);
             allStepNames.AddRange(stepNames);
             var allStepModels = new List<StepModel>(stepModels.Count + estimatedAdditionalModels);
             allStepModels.AddRange(stepModels);
 
-            // Use HashSet for O(1) Contains lookups instead of O(n) List.Contains
             var existingStepNames = new HashSet<string>(stepNames, StringComparer.Ordinal);
             var existingStepModelNames = new HashSet<string>(stepModels.Select(s => s.PhaseName), StringComparer.Ordinal);
 
@@ -662,7 +822,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                     }
                 }
 
-                // Add step models from failure handler (for worker handler generation)
                 if (handler.Steps is not null)
                 {
                     foreach (var handlerStepModel in handler.Steps)
@@ -680,10 +839,8 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             stepModels = allStepModels;
         }
 
-        // Include fork path step names and join step names in the overall step list
         if (forkModels.Count > 0)
         {
-            // Estimate additional capacity needed from fork paths and join steps
             var estimatedAdditionalSteps = forkModels.Sum(f =>
                 f.Paths.Sum(p => p.StepNames.Count) + (string.IsNullOrEmpty(f.JoinStepName) ? 0 : 1));
 
@@ -694,7 +851,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
             foreach (var fork in forkModels)
             {
-                // Add fork path steps
                 foreach (var path in fork.Paths)
                 {
                     foreach (var pathStep in path.StepNames)
@@ -707,7 +863,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                     }
                 }
 
-                // Add join step name for command generation
                 if (!string.IsNullOrEmpty(fork.JoinStepName) && !existingStepNames.Contains(fork.JoinStepName))
                 {
                     allStepNames.Add(fork.JoinStepName);
@@ -718,11 +873,8 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             stepNames = allStepNames;
         }
 
-        // Include loop exit branch step names in the overall step list
-        // These are steps from Branch constructs that follow RepeatUntil loops
         if (loopModels.Count > 0)
         {
-            // Estimate additional capacity needed from loop exit branches
             var estimatedAdditionalSteps = loopModels
                 .Where(l => l.BranchOnExit is not null)
                 .Sum(l => l.BranchOnExit!.Cases.Sum(c => c.StepNames.Count));
@@ -753,11 +905,8 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             stepNames = allStepNames;
         }
 
-        // Include approval rejection/escalation step names in the overall step list
-        // These are steps from OnRejection and OnTimeout handlers in AwaitApproval constructs
         if (approvalModels.Count > 0)
         {
-            // Estimate additional capacity needed from approval rejection/escalation steps
             static int CountApprovalSteps(IReadOnlyList<ApprovalModel>? approvals)
             {
                 if (approvals is null)
@@ -778,13 +927,11 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
             var estimatedAdditionalSteps = CountApprovalSteps(approvalModels);
 
-            // Pre-allocate with estimated capacity to avoid reallocations
             var allStepNames = new List<string>(stepNames.Count + estimatedAdditionalSteps);
             allStepNames.AddRange(stepNames);
             var allStepModels = new List<StepModel>(stepModels.Count + estimatedAdditionalSteps);
             allStepModels.AddRange(stepModels);
 
-            // Use HashSet for O(1) Contains lookups instead of O(n) List.Contains
             var existingStepNamesSet = new HashSet<string>(stepNames, StringComparer.Ordinal);
             var existingStepModelNames = new HashSet<string>(stepModels.Select(s => s.StepName), StringComparer.Ordinal);
 
@@ -797,7 +944,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
                 foreach (var approval in approvals)
                 {
-                    // Add rejection steps
                     if (approval.RejectionSteps is not null)
                     {
                         foreach (var step in approval.RejectionSteps)
@@ -816,7 +962,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                         }
                     }
 
-                    // Add escalation steps
                     if (approval.EscalationSteps is not null)
                     {
                         foreach (var step in approval.EscalationSteps)
@@ -835,7 +980,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                         }
                     }
 
-                    // Recursively process nested approvals
                     AddApprovalSteps(approval.NestedEscalationApprovals);
                 }
             }
@@ -845,29 +989,11 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             stepModels = allStepModels;
         }
 
-        // Include low-confidence handler step names and step models in the overall
-        // lists (DR-5). A step's .RequireConfidence(t).OnLowConfidence(alt => alt.Then<H>())
-        // captures the handler step H only as a ConfidenceModel descriptor; lowering it here
-        // (mirroring failure-handler / approval step lowering) gives H its own phase, worker
-        // handler, start/completed commands and events, and a terminal saga completed handler.
-        // The saga's confidence-gated completed handler then routes to Start{H}Command via a
-        // Wolverine cascade when the result confidence is below the threshold (INV-1).
-        // Lower EVERY step in each OnLowConfidence handler chain (G-4 / #139), in order. Before
-        // #139 only the first Then<T> was lowered; a multi-step chain now contributes all of its
-        // steps so the chain runs end to end. The chain's ordered Steps are the source of truth;
-        // OnLowConfidenceHandlerStep (the first step) is retained only for the saga routing surface.
         var confidenceHandlerSteps = stepModels
             .Where(s => s.Confidence?.OnLowConfidenceHandlerChain is not null)
             .SelectMany(s => s.Confidence!.OnLowConfidenceHandlerChain!.Steps)
             .ToList();
 
-        // DR-4 (#145 gap A): a fork-path step's confidence gate lowers into the fork
-        // PATH-COMPLETED handler (the LAST step of each path — "the fork handler"). Lower
-        // that step's OnLowConfidence handler chain exactly like a top-level gated step's,
-        // so Start{H}Command, the worker handler, the phase, the events and a terminal
-        // completed handler all exist and the path handler can cascade to the chain
-        // (INV-1). Only the last step of each path is gated here; an intermediate
-        // (non-last) fork-path step's confidence stays inert and is structurally guarded.
         foreach (var fork in forkModels)
         {
             foreach (var path in fork.Paths)
@@ -885,9 +1011,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             }
         }
 
-        // Track the lowered handler step names so the saga emitter can keep them off the
-        // main linear flow (they must not displace the workflow's terminal step nor be
-        // chained to as a normal "next" step).
         List<string>? confidenceHandlerStepNames = null;
 
         if (confidenceHandlerSteps.Count > 0)
@@ -922,7 +1045,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             stepModels = allStepModels;
         }
 
-        // Check for missing steps
         if (stepNames.Count == 0)
         {
             var location = GetAttributeLocation(context);
@@ -932,32 +1054,11 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 validName));
         }
 
-        // Context-aware duplicate step detection.
-        // Use raw steps (no deduplication) with execution context:
-        // - Duplicates in Linear context: ERROR
-        // - Duplicates in ForkPath context: ERROR (parallel paths share one saga)
-        // - Duplicates in BranchPath context only: allowed — exclusive cases route
-        //   the shared completed handler by the live case (Option B).
         var rawSteps = FluentDslParser.ExtractRawStepInfos(
             context.TargetNode,
             context.SemanticModel,
             ct);
 
-        // Use EffectiveName (= InstanceName ?? StepName). Same type with different instance
-        // names is not a duplicate-name error. A BranchPath-only group is not either —
-        // but ONLY under the two conditions the shared live-case handler actually relies on:
-        //  1. Every occurrence resolves to the SAME step TYPE. ExtractStepModels groups by
-        //     phase name and keeps the first StepModel, so `.Then<ManualReview>("Review")`
-        //     and `.Then<AutoReview>("Review")` collapse to one Review artifact and the
-        //     second case routes into the first case's handler.
-        //  2. Every occurrence lives in the SAME branch. Exclusivity is a property of one
-        //     branch's cases, not of branches: two branch points execute in sequence, so a
-        //     name shared across them is not exclusive. The shared handler resolves the live
-        //     case by re-reading that branch's discriminator, and the saga records no
-        //     branch-path identity that could say which branch it is currently in.
-        // Either condition failing is a genuine duplicate name that routing cannot
-        // disambiguate, so it is reported as WorkflowDiagnostics.DuplicateStepName at the
-        // analyzer tier (INV-5: the earliest tier that can catch it).
         var branchIdsByStepName = BuildBranchIdsByStepName(branchModels, loopModels);
         var duplicateSteps = rawSteps
             .GroupBy(s => s.EffectiveName)
@@ -980,7 +1081,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 validName));
         }
 
-        // Validate workflow starts with StartWith<T>()
         var (hasStartWith, firstMethodName) = FluentDslParser.ValidateStartsWith(
             context.TargetNode,
             context.SemanticModel,
@@ -996,7 +1096,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 firstMethodName));
         }
 
-        // Validate that all Fork constructs are followed by Join
         var hasForkWithoutJoin = forkModels.Any(f => string.IsNullOrEmpty(f.JoinStepName));
         if (hasForkWithoutJoin)
         {
@@ -1007,7 +1106,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 validName));
         }
 
-        // Validate workflow ends with Finally<T>() (Warning only - does not block generation)
         var (hasFinally, hasSteps) = FluentDslParser.ValidateEndsWith(
             context.TargetNode,
             context.SemanticModel,
@@ -1022,7 +1120,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 validName));
         }
 
-        // Validate all loops have non-empty bodies
         var emptyLoops = FluentDslParser.FindEmptyLoops(
             context.TargetNode,
             context.SemanticModel,
@@ -1038,16 +1135,8 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 validName));
         }
 
-        // Validate per-step resilience configuration (DR-8 / INV-5; the resilience AGWF
-        // diagnostics). These are advisory signals over the parsed IR (StepModel.Retry/
-        // Timeout/Compensation/Confidence): some mirror builder-runtime throws (retry < 1,
-        // confidence ∉ [0,1]) so consumers get the same signal at compile time and can
-        // suppress it by id; others (non-positive timeout, RequireConfidence without
-        // OnLowConfidence, Compensate<T> non-step) are net-new. They do not gate code
-        // generation — the builder runtime / C# generic constraint already enforce them.
         ReportResilienceDiagnostics(stepModels, approvalModels, validName, GetAttributeLocation(context), diagnostics);
 
-        // Return null model (no code generation) when there are errors
         var hasDuplicatePermittedForkTrigger = diagnostics.Exists(
             static d => d.Id == WorkflowDiagnostics.DuplicatePermittedForkTrigger.Id);
         var hasDuplicateCompensationSeed = diagnostics.Exists(
@@ -1067,17 +1156,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             return new WorkflowGeneratorResult(null, diagnostics);
         }
 
-        // Fold compensation (rollback) step TYPES into the step-model list so the
-        // emitters that key off model.Steps (worker handler, worker command,
-        // completed event, DI registration) produce the artifacts that let the
-        // rollback step RUN via the proven main-flow worker dispatch (DR-3 T008).
-        //
-        // Crucially the compensation step is folded into the step MODELS only, NOT
-        // into stepNames: stepNames is the saga's linear chain, so adding it there
-        // would run the rollback on the happy path. The compensation step is reached
-        // exclusively via the saga compensation handler chain
-        // (SagaCompensationComponentEmitter), which dispatches its worker command
-        // only when the trigger failure-handler command arrives.
         if (stepModels.Any(s => s.Compensation is not null))
         {
             var allStepModels = new List<StepModel>(stepModels);
@@ -1104,14 +1182,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             stepModels = allStepModels;
         }
 
-        // Deferred context merge (F5): fold each .WithContext(...) ContextModel onto
-        // its declaring step model AFTER all step-model lowering has completed —
-        // failure-handler steps, low-confidence handler steps, and compensation
-        // steps are all in stepModels by now. Merging earlier left context declared
-        // on those off-main-flow handler steps unattached, so the assembler was
-        // never emitted (F5) and never registered (F3, ExtensionsEmitter). The
-        // ContextModel is keyed by the declaring step's name, so it binds to the
-        // matching step regardless of where in the flow the step lives.
         if (contextModels.Count > 0)
         {
             var contextByStep = new Dictionary<string, ContextModel>(StringComparer.Ordinal);
@@ -1175,6 +1245,43 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         return new WorkflowGeneratorResult(model, diagnostics);
     }
 
+    // CompensateNotAStep — Compensate<T> where T is not a registered IWorkflowStep<TState>.
+    //
+    // ConfidenceThresholdOutOfRange — RequireConfidence(x) with x outside [0.0, 1.0].
+    //
+    // RequireConfidenceWithoutHandler — RequireConfidence with no OnLowConfidence handler.
+    //
+    // RetryMaxAttemptsBelowOne — retry maxAttempts < 1.
+    //
+    // NonPositiveTimeout — non-positive WithTimeout.
+    //
+    // A compensation deadline is an independent execution bound. Letting a zero or
+    // negative value reach the rollback emitter would create a structurally invalid
+    // journal entry and defer an authoring error until runtime.
+    //
+    // DeclaredButInert (#145) — confidence gating declared on the step an approval
+    // checkpoint follows. The configure lambda reaches the IR (so an out-of-range threshold
+    // still surfaces the ConfidenceThresholdOutOfRange code) and the OnLowConfidence chain is
+    // even lowered into its own phase, start command and worker handler — but that step's
+    // completed handler becomes the approval-request handler, which asks for the decision and
+    // returns. The threshold comparison is never emitted, so the declared handler chain is
+    // unreachable and the score is silently ignored.
+    // Scoped deliberately: every other position where confidence can be declared now lowers.
+    // Intermediate path and loop-body steps reach the generic completed handler, whose gate
+    // applies no position test; a fork path's last step is gated by the fork path-completed
+    // handler, a loop body's last step by the loop completed handler, and a branch case's
+    // last step — either kind — by the branch path-end handler.
+    // Top-level only, by construction — do NOT recurse into NestedEscalationApprovals here,
+    // even though the neighbouring approval walks (CountApprovalSteps, AddApprovalSteps,
+    // MainFlowClassification.ClassifyApprovalSteps) all do. Two independent reasons:
+    //   1. A nested approval's PrecedingStepName is the literal placeholder "Escalation"
+    //      (ApprovalExtractor.cs:352), not a step name, so the lookup below would search for
+    //      a phase no construct ever creates and report nothing.
+    //   2. The displacement this diagnostic reports only happens to a step whose completed
+    //      handler is replaced by an approval-request handler, which is true only for
+    //      approvals in model.ApprovalPoints. A nested approval is entered from the parent's
+    //      timeout cascade instead.
+
     //
     //
     /// <summary>
@@ -1195,7 +1302,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     {
         foreach (var step in stepModels)
         {
-            // CompensateNotAStep — Compensate<T> where T is not a registered IWorkflowStep<TState>.
             if (step.Compensation is { IsRegisteredStep: false } compensation)
             {
                 diagnostics.Add(Diagnostic.Create(
@@ -1208,7 +1314,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
             if (step.Confidence is { } confidence)
             {
-                // ConfidenceThresholdOutOfRange — RequireConfidence(x) with x outside [0.0, 1.0].
                 if (confidence.Threshold < 0.0 || confidence.Threshold > 1.0)
                 {
                     diagnostics.Add(Diagnostic.Create(
@@ -1219,7 +1324,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                         confidence.Threshold));
                 }
 
-                // RequireConfidenceWithoutHandler — RequireConfidence with no OnLowConfidence handler.
                 if (confidence.OnLowConfidenceHandlerStep is null)
                 {
                     diagnostics.Add(Diagnostic.Create(
@@ -1230,7 +1334,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 }
             }
 
-            // RetryMaxAttemptsBelowOne — retry maxAttempts < 1.
             if (step.Retry is { } retry && retry.MaxAttempts < 1)
             {
                 diagnostics.Add(Diagnostic.Create(
@@ -1241,7 +1344,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                     retry.MaxAttempts));
             }
 
-            // NonPositiveTimeout — non-positive WithTimeout.
             if (step.Timeout is { } timeout && timeout.Timeout <= TimeSpan.Zero)
             {
                 diagnostics.Add(Diagnostic.Create(
@@ -1251,9 +1353,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                     workflowName));
             }
 
-            // A compensation deadline is an independent execution bound. Letting a zero or
-            // negative value reach the rollback emitter would create a structurally invalid
-            // journal entry and defer an authoring error until runtime.
             if (step.Compensation?.Timeout is { } compensationTimeout
                 && compensationTimeout <= TimeSpan.Zero)
             {
@@ -1265,28 +1364,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             }
         }
 
-        // DeclaredButInert (#145) — confidence gating declared on the step an approval
-        // checkpoint follows. The configure lambda reaches the IR (so an out-of-range threshold
-        // still surfaces the ConfidenceThresholdOutOfRange code) and the OnLowConfidence chain is
-        // even lowered into its own phase, start command and worker handler — but that step's
-        // completed handler becomes the approval-request handler, which asks for the decision and
-        // returns. The threshold comparison is never emitted, so the declared handler chain is
-        // unreachable and the score is silently ignored.
-        // Scoped deliberately: every other position where confidence can be declared now lowers.
-        // Intermediate path and loop-body steps reach the generic completed handler, whose gate
-        // applies no position test; a fork path's last step is gated by the fork path-completed
-        // handler, a loop body's last step by the loop completed handler, and a branch case's
-        // last step — either kind — by the branch path-end handler.
-        // Top-level only, by construction — do NOT recurse into NestedEscalationApprovals here,
-        // even though the neighbouring approval walks (CountApprovalSteps, AddApprovalSteps,
-        // MainFlowClassification.ClassifyApprovalSteps) all do. Two independent reasons:
-        //   1. A nested approval's PrecedingStepName is the literal placeholder "Escalation"
-        //      (ApprovalExtractor.cs:352), not a step name, so the lookup below would search for
-        //      a phase no construct ever creates and report nothing.
-        //   2. The displacement this diagnostic reports only happens to a step whose completed
-        //      handler is replaced by an approval-request handler, which is true only for
-        //      approvals in model.ApprovalPoints. A nested approval is entered from the parent's
-        //      timeout cascade instead.
         foreach (var approval in approvalModels)
         {
             var precedingStep = FindStepByPhaseName(stepModels, approval.PrecedingStepName);
@@ -1394,9 +1471,9 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         string stepName)
         => branchIdsByStepName.TryGetValue(stepName, out var ids) && ids.Count > 1;
 
+    // Try to get the attribute syntax location
     private static Location GetAttributeLocation(GeneratorAttributeSyntaxContext context)
     {
-        // Try to get the attribute syntax location
         var attributeList = context.TargetNode
             .DescendantNodes()
             .OfType<AttributeListSyntax>()

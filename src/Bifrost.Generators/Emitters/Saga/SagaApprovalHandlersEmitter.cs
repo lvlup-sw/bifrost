@@ -38,6 +38,16 @@ internal sealed class SagaApprovalHandlersEmitter
     /// </summary>
     internal const string NewApprovalRequestIdExpression = "$\"approval-{WorkflowId:N}-{Guid.NewGuid():N}\"";
 
+    // XML documentation
+    //
+    // AwaitApproval is not a step. ForkExtractor / BranchExtractor walk through it, so
+    // the gated step is also ForkAtStep / BranchAtStep. Resume must dispatch that
+    // construct — Start{Join} or Start{Rejoin} hangs the saga (#182).
+    //
+    // Last on the main flow with no rejection chain: void handler, complete or fail.
+    // Last on the main flow WITH a rejection chain cannot stay void — nothing else
+    // publishes Start{FirstRejection}Command, so the chain never starts (#186).
+
     /// <summary>
     /// Emits a handler method for an approval resume command.
     /// </summary>
@@ -62,15 +72,11 @@ internal sealed class SagaApprovalHandlersEmitter
         var commandName = $"Resume{approval.ApprovalPointName}ApprovalCommand";
         var compensationOccurrence = ResolveCompensationOccurrence(model, approval);
 
-        // XML documentation
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Handles the approval resume command for {approval.ApprovalPointName}.");
         sb.AppendLine("    /// </summary>");
         sb.AppendLine($"    /// <param name=\"cmd\">The approval resume command.</param>");
 
-        // AwaitApproval is not a step. ForkExtractor / BranchExtractor walk through it, so
-        // the gated step is also ForkAtStep / BranchAtStep. Resume must dispatch that
-        // construct — Start{Join} or Start{Rejoin} hangs the saga (#182).
         if (context.ForkAtCheckpoint is not null)
         {
             EmitForkDispatchResumeHandler(
@@ -108,9 +114,6 @@ internal sealed class SagaApprovalHandlersEmitter
             return;
         }
 
-        // Last on the main flow with no rejection chain: void handler, complete or fail.
-        // Last on the main flow WITH a rejection chain cannot stay void — nothing else
-        // publishes Start{FirstRejection}Command, so the chain never starts (#186).
         if (context.IsLastStep && !approval.HasRejection)
         {
             EmitFinalStepResumeHandler(
@@ -132,6 +135,7 @@ internal sealed class SagaApprovalHandlersEmitter
         }
     }
 
+    // Final step - void return, sets Completed on approval or Failed on rejection
     private static void EmitFinalStepResumeHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -150,7 +154,6 @@ internal sealed class SagaApprovalHandlersEmitter
             return;
         }
 
-        // Final step - void return, sets Completed on approval or Failed on rejection
         sb.AppendLine("    public void Handle(");
         sb.AppendLine($"        {commandName} cmd)");
         sb.AppendLine("    {");
@@ -232,6 +235,8 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("    }");
     }
 
+    // Returns nullable object to allow a next-step command, a rejection-chain
+    // start command, or null when the last main-flow step is approved (or deferred).
     private static void EmitNonFinalStepResumeHandler(
         StringBuilder sb,
         WorkflowModel model,
@@ -240,8 +245,6 @@ internal sealed class SagaApprovalHandlersEmitter
         string? nextStepName,
         CompensationOccurrence? compensationOccurrence)
     {
-        // Returns nullable object to allow a next-step command, a rejection-chain
-        // start command, or null when the last main-flow step is approved (or deferred).
         sb.AppendLine($"    /// <returns>The command to start the next step, or null if deferred or completed.</returns>");
         sb.AppendLine($"    public object? Handle(");
         sb.AppendLine($"        {commandName} cmd)");
@@ -442,6 +445,18 @@ internal sealed class SagaApprovalHandlersEmitter
         return null;
     }
 
+    // XML documentation
+    //
+    // Handle escalation path
+    //
+    // Escalation steps configured - transition to first step
+    //
+    // Nested approval configured - transition to escalated approval phase
+    //
+    // Terminal escalation - fail workflow
+    //
+    // No escalation configured - fail workflow
+
     /// <summary>
     /// Emits a handler method for an approval timeout command.
     /// </summary>
@@ -463,7 +478,6 @@ internal sealed class SagaApprovalHandlersEmitter
         var commandName = $"{approval.ApprovalPointName}ApprovalTimeoutCommand";
         var compensationOccurrence = ResolveCompensationOccurrence(model, approval);
 
-        // XML documentation
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Handles the timeout command for {approval.ApprovalPointName} approval.");
         sb.AppendLine("    /// </summary>");
@@ -484,17 +498,14 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("        PendingApprovalRequestId = null;");
         sb.AppendLine();
 
-        // Handle escalation path
         if (approval.EscalationSteps is not null && approval.EscalationSteps.Count > 0)
         {
-            // Escalation steps configured - transition to first step
             var firstStep = approval.EscalationSteps[0].StepName;
             sb.AppendLine($"        Phase = {model.PhaseEnumName}.{firstStep};");
             sb.AppendLine($"        return {StepDispatchBinding.Dispatch($"Start{firstStep}Command")};");
         }
         else if (approval.NestedEscalationApprovals is not null && approval.NestedEscalationApprovals.Count > 0)
         {
-            // Nested approval configured - transition to escalated approval phase
             var nestedApproval = approval.NestedEscalationApprovals[0];
             sb.AppendLine($"        Phase = {model.PhaseEnumName}.{nestedApproval.PhaseName};");
             sb.AppendLine($"        PendingApprovalRequestId = {NewApprovalRequestIdExpression};");
@@ -508,7 +519,6 @@ internal sealed class SagaApprovalHandlersEmitter
         }
         else if (approval.IsEscalationTerminal)
         {
-            // Terminal escalation - fail workflow
             EmitTerminalApprovalFailure(
                 sb,
                 model,
@@ -520,7 +530,6 @@ internal sealed class SagaApprovalHandlersEmitter
         }
         else
         {
-            // No escalation configured - fail workflow
             EmitTerminalApprovalFailure(
                 sb,
                 model,
@@ -533,6 +542,8 @@ internal sealed class SagaApprovalHandlersEmitter
 
         sb.AppendLine("    }");
     }
+
+    // XML documentation
 
     /// <summary>
     /// Emits a handler method for setting the pending approval request ID.
@@ -554,7 +565,6 @@ internal sealed class SagaApprovalHandlersEmitter
 
         var commandName = $"Set{approval.ApprovalPointName}PendingApprovalCommand";
 
-        // XML documentation
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Accepts the legacy set pending approval message for {approval.ApprovalPointName} without changing the request.");
         sb.AppendLine("    /// </summary>");
@@ -588,6 +598,10 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine();
     }
 
+    // Check if approval has rejection steps
+    //
+    // No rejection steps - fail directly for legacy programs, or enter the
+    // mechanically derived rollback for typed programs.
     private static void EmitRejectionHandling(
         StringBuilder sb,
         WorkflowModel model,
@@ -596,7 +610,6 @@ internal sealed class SagaApprovalHandlersEmitter
         bool isVoidHandler,
         bool returnAsEnumerable = false)
     {
-        // Check if approval has rejection steps
         if (approval.HasRejection)
         {
             var firstRejectionStep = approval.RejectionSteps![0].StepName;
@@ -612,8 +625,6 @@ internal sealed class SagaApprovalHandlersEmitter
         }
         else
         {
-            // No rejection steps - fail directly for legacy programs, or enter the
-            // mechanically derived rollback for typed programs.
             EmitTerminalApprovalFailure(
                 sb,
                 model,
@@ -627,6 +638,9 @@ internal sealed class SagaApprovalHandlersEmitter
         }
     }
 
+    // Approval fails after its preceding forward occurrence completed. The
+    // trigger therefore names that compiled occurrence (not the synthetic
+    // approval phase) and opts into inclusive completed-prefix semantics.
     private static void EmitTerminalApprovalFailure(
         StringBuilder sb,
         WorkflowModel model,
@@ -677,9 +691,6 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine();
         sb.AppendLine($"{indent}var approvalFailure = new Trigger{model.PascalName}FailureHandlerCommand(");
         sb.AppendLine($"{indent}    WorkflowId,");
-        // Approval fails after its preceding forward occurrence completed. The
-        // trigger therefore names that compiled occurrence (not the synthetic
-        // approval phase) and opts into inclusive completed-prefix semantics.
         sb.AppendLine($"{indent}    {failedStepName},");
         sb.AppendLine($"{indent}    {Literal(failureMessage)},");
         sb.AppendLine($"{indent}    {Literal(failureKind)},");

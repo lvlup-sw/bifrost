@@ -106,6 +106,10 @@ internal sealed class SagaTimeoutComponentEmitter : ISagaComponentEmitter
         }
     }
 
+    // Reconstruct the configured TimeSpan deterministically from ticks so the
+    // emitted literal is exact regardless of how the duration was expressed in
+    // the DSL (seconds, minutes, milliseconds, ...).
+
     /// <summary>
     /// Emits the timeout message record that derives from Wolverine's
     /// <c>TimeoutMessage</c> base. Wolverine auto-schedules its delivery from the
@@ -118,9 +122,6 @@ internal sealed class SagaTimeoutComponentEmitter : ISagaComponentEmitter
         TimeoutModel timeout,
         bool tracksForkExecution)
     {
-        // Reconstruct the configured TimeSpan deterministically from ticks so the
-        // emitted literal is exact regardless of how the duration was expressed in
-        // the DSL (seconds, minutes, milliseconds, ...).
         var ticks = timeout.Timeout.Ticks.ToString(CultureInfo.InvariantCulture);
 
         sb.AppendLine("    /// <summary>");
@@ -163,6 +164,12 @@ internal sealed class SagaTimeoutComponentEmitter : ISagaComponentEmitter
         sb.AppendLine("        public Guid? ForwardExecutionId { get; init; }");
         sb.AppendLine("    }");
     }
+
+    // The final worker's completion and timeout compete for the same
+    // active path slot. A sibling may have changed the global phase.
+    //
+    // An ordinary occurrence of this phase still emits the original,
+    // untagged deadline. Its phase guard remains independent of path slots.
 
     /// <summary>
     /// Emits the saga handler for a step's timeout message. Legacy handlers retain
@@ -211,12 +218,8 @@ internal sealed class SagaTimeoutComponentEmitter : ISagaComponentEmitter
         sb.AppendLine();
         if (forkPaths.Count > 0)
         {
-            // The final worker's completion and timeout compete for the same
-            // active path slot. A sibling may have changed the global phase.
             var activePaths = string.Join(" || ", forkPaths.Select(path =>
                 $"({path}Status == Strategos.Definitions.ForkPathStatus.InProgress && {path}ExecutionId == t.ForwardExecutionId)"));
-            // An ordinary occurrence of this phase still emits the original,
-            // untagged deadline. Its phase guard remains independent of path slots.
             var untaggedGuard = $"Phase != {model.PhaseEnumName}.{phaseName}";
             if (!hasUntaggedOccurrence)
             {

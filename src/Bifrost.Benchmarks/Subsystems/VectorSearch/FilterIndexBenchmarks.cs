@@ -67,6 +67,10 @@ public class FilterIndexBenchmarks
         return results.Items.Count;
     }
 
+    // TODO: Replace with filtered search when filter indexing is implemented
+    // Example future usage:
+    // var filters = new Dictionary<string, object> { ["category"] = "workflow" };
+
     // var results = await this.search.SearchAsync(this.query, topK: 10, filters: filters);
     /// <summary>
     /// Placeholder benchmark for filtered search operations.
@@ -88,9 +92,6 @@ public class FilterIndexBenchmarks
     [Benchmark]
     public async Task<int> SearchAsync_WithFilter_NotImplemented()
     {
-        // TODO: Replace with filtered search when filter indexing is implemented
-        // Example future usage:
-        // var filters = new Dictionary<string, object> { ["category"] = "workflow" };
         var results = await this.search.SearchAsync(this.query, topK: 10, minRelevance: 0.0);
         return results.Items.Count;
     }

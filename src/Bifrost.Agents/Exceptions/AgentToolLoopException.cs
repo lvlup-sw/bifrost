@@ -33,6 +33,9 @@ public sealed class AgentToolLoopException : AgentException
     /// </remarks>
     public IReadOnlyList<ChatMessage> PartialTrace { get; }
 
+    // Defensive copy: callers must observe a stable trace even if the source
+    // collection is later mutated (INV-7 immutable state).
+
     /// <summary>
     /// Initializes a new instance of the <see cref="AgentToolLoopException"/> class.
     /// </summary>
@@ -48,8 +51,6 @@ public sealed class AgentToolLoopException : AgentException
 
         MaxIterations = maxIterations;
 
-        // Defensive copy: callers must observe a stable trace even if the source
-        // collection is later mutated (INV-7 immutable state).
         PartialTrace = partialTrace.ToArray();
     }
 }

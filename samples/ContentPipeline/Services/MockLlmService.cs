@@ -15,12 +15,13 @@ namespace ContentPipeline.Services;
 /// </remarks>
 public sealed class MockLlmService : ILlmService
 {
+    // Extract key topic from prompt for mock response
+
     /// <inheritdoc/>
     public Task<string> GenerateDraftAsync(string prompt, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(prompt);
 
-        // Extract key topic from prompt for mock response
         var topic = ExtractTopic(prompt);
 
         var draft = $"""
@@ -54,6 +55,8 @@ public sealed class MockLlmService : ILlmService
         return Task.FromResult(draft);
     }
 
+    // Simple heuristic: longer, well-structured content gets higher scores
+
     /// <inheritdoc/>
     public Task<(string Feedback, decimal QualityScore)> ReviewContentAsync(
         string content,
@@ -61,7 +64,6 @@ public sealed class MockLlmService : ILlmService
     {
         ArgumentNullException.ThrowIfNull(content);
 
-        // Simple heuristic: longer, well-structured content gets higher scores
         var length = content.Length;
         var score = CalculateQualityScore(length);
 
@@ -70,21 +72,25 @@ public sealed class MockLlmService : ILlmService
         return Task.FromResult((feedback, score));
     }
 
+    // Case-insensitive search for "about" followed by optional colon and/or whitespace
+    //
+    // Skip optional colon after "about"
+    //
+    // Skip optional whitespace after "about" or "about:"
+    //
+    // Fallback: use first meaningful words
     private static string ExtractTopic(string prompt)
     {
-        // Case-insensitive search for "about" followed by optional colon and/or whitespace
         var aboutIndex = prompt.IndexOf("about", StringComparison.OrdinalIgnoreCase);
         if (aboutIndex >= 0)
         {
             var startIndex = aboutIndex + "about".Length;
 
-            // Skip optional colon after "about"
             if (startIndex < prompt.Length && prompt[startIndex] == ':')
             {
                 startIndex++;
             }
 
-            // Skip optional whitespace after "about" or "about:"
             if (startIndex < prompt.Length && prompt[startIndex] == ' ')
             {
                 startIndex++;
@@ -99,13 +105,12 @@ public sealed class MockLlmService : ILlmService
             return prompt[startIndex..endIndex].Trim();
         }
 
-        // Fallback: use first meaningful words
         return prompt.Length > 50 ? prompt[..50] + "..." : prompt;
     }
 
+    // Score based on content length with diminishing returns
     private static decimal CalculateQualityScore(int contentLength)
     {
-        // Score based on content length with diminishing returns
         return contentLength switch
         {
             < 50 => 0.3m,

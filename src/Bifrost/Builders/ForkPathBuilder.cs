@@ -46,33 +46,37 @@ internal sealed class ForkPathBuilder<TState> : IForkPathBuilder<TState>
         return this;
     }
 
+    // Build the step configuration
+    //
+    // Create step with configuration
+
     /// <inheritdoc/>
     public IForkPathBuilder<TState> Then<TStep>(Action<IStepConfiguration<TState>> configure)
         where TStep : class, IWorkflowStep<TState>
     {
         ArgumentNullException.ThrowIfNull(configure, nameof(configure));
 
-        // Build the step configuration
         var configBuilder = new StepConfigurationBuilder<TState>();
         configure(configBuilder);
 
-        // Create step with configuration
         var step = configBuilder.ApplyTo(StepDefinition.Create(typeof(TStep)));
 
         _steps.Add(step);
         return this;
     }
 
+    // Build the failure handler path
+    //
+    // Create the failure handler definition
+
     /// <inheritdoc/>
     public IForkPathBuilder<TState> OnFailure(Action<IFailureBuilder<TState>> handler)
     {
         ArgumentNullException.ThrowIfNull(handler, nameof(handler));
 
-        // Build the failure handler path
         var failureBuilder = new FailureBuilder<TState>();
         handler(failureBuilder);
 
-        // Create the failure handler definition
         _failureHandler = FailureHandlerDefinition.Create(
             FailureHandlerScope.ForkPath,
             failureBuilder.Steps,

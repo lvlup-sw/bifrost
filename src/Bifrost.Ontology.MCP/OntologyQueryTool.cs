@@ -43,6 +43,9 @@ public sealed class OntologyQueryTool
     private readonly ILogger<OntologyQueryTool> _logger;
     private readonly HybridQueryCoordinator _hybridCoordinator;
 
+    // The coordinator owns the hybrid (dense + sparse) path; it is constructed
+    // even when no keyword provider is registered so the missing-provider
+    // degradation (with its process-wide warn-once) routes through one place.
     public OntologyQueryTool(
         OntologyGraph graph,
         IObjectSetProvider objectSetProvider,
@@ -56,9 +59,6 @@ public sealed class OntologyQueryTool
         _eventStreamProvider = eventStreamProvider;
         _logger = logger;
 
-        // The coordinator owns the hybrid (dense + sparse) path; it is constructed
-        // even when no keyword provider is registered so the missing-provider
-        // degradation (with its process-wide warn-once) routes through one place.
         _hybridCoordinator = new HybridQueryCoordinator(objectSetProvider, keywordProvider, graph, logger);
     }
 
@@ -115,6 +115,12 @@ public sealed class OntologyQueryTool
             objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery,
             topK: 5, minRelevance: 0.7, distanceMetric: null, hybridOptions: null, cursor, ct);
 
+    // Validate at call entry so the caller observes argument faults synchronously
+    // before any retrieval work is initiated (design §6.6).
+    //
+    // One row past the page tells whether another page follows. The provider pushes
+    // the page into its store; the result is still trimmed here so a provider that
+    // returns more than it was asked for cannot widen the response.
     private async Task<QueryResultUnion> QueryCoreAsync(
         string objectType,
         string? domain,
@@ -130,8 +136,6 @@ public sealed class OntologyQueryTool
         string? cursor,
         CancellationToken ct)
     {
-        // Validate at call entry so the caller observes argument faults synchronously
-        // before any retrieval work is initiated (design §6.6).
         hybridOptions?.Validate();
 
         if (semanticQuery is not null)
@@ -151,9 +155,6 @@ public sealed class OntologyQueryTool
             return await ExecuteSemanticQueryAsync(expression, request, hybridOptions, ct);
         }
 
-        // One row past the page tells whether another page follows. The provider pushes
-        // the page into its store; the result is still trimmed here so a provider that
-        // returns more than it was asked for cannot widen the response.
         var offset = DecodeCursorOffset(cursor);
         var paged = new PageExpression(expression, offset, MaxPageSize + 1);
         var result = await _objectSetProvider.ExecuteAsync<object>(paged, ct);
@@ -232,6 +233,10 @@ public sealed class OntologyQueryTool
         return events;
     }
 
+    // Hybrid dispatch lives entirely on the semantic branch; structural
+    // queries return 2.5.0 QueryResult untouched. See design §6.4 decision tree.
+    // When no hybridOptions are supplied this is the byte-for-byte 2.5.0
+    // dense-only path; otherwise the coordinator owns the hybrid decision tree.
     private async Task<SemanticQueryResult> ExecuteSemanticQueryAsync(
         ObjectSetExpression baseExpression,
         SemanticQueryRequest request,
@@ -243,10 +248,6 @@ public sealed class OntologyQueryTool
         var similarityExpression = new SimilarityExpression(
             baseExpression, request.SemanticQuery, request.TopK, request.MinRelevance, metric);
 
-        // Hybrid dispatch lives entirely on the semantic branch; structural
-        // queries return 2.5.0 QueryResult untouched. See design §6.4 decision tree.
-        // When no hybridOptions are supplied this is the byte-for-byte 2.5.0
-        // dense-only path; otherwise the coordinator owns the hybrid decision tree.
         if (hybridOptions is null)
         {
             var dense = await _objectSetProvider
@@ -286,6 +287,9 @@ public sealed class OntologyQueryTool
         return descriptor;
     }
 
+    // The descriptor name is exactly what RootExpression needs to dispatch against the
+    // correct descriptor partition when the same CLR type is registered under multiple
+    // names. See D2 tests in OntologyQueryToolTests.QueryAsync_WithExplicitDescriptorName_*.
     private static ObjectSetExpression BuildExpression(
         string? domain,
         ObjectTypeDescriptor descriptor,
@@ -298,9 +302,6 @@ public sealed class OntologyQueryTool
             ? descriptor.ClrType ?? typeof(object)
             : typeof(object);
 
-        // The descriptor name is exactly what RootExpression needs to dispatch against the
-        // correct descriptor partition when the same CLR type is registered under multiple
-        // names. See D2 tests in OntologyQueryToolTests.QueryAsync_WithExplicitDescriptorName_*.
         ObjectSetExpression expression = new RootExpression(clrType, descriptor.Name);
 
         if (filter is not null)

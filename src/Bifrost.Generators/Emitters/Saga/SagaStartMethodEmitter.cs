@@ -32,6 +32,18 @@ namespace Strategos.Generators.Emitters.Saga;
 /// </remarks>
 internal sealed class SagaStartMethodEmitter : ISagaComponentEmitter
 {
+    // XML documentation
+    //
+    // Method signature
+    //
+    // Guard clause
+    //
+    // Saga instantiation
+    //
+    // Initialize State from command if state type is specified
+    //
+    // Create and return first step command
+
     /// <inheritdoc />
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="sb"/> or <paramref name="model"/> is null.
@@ -45,29 +57,24 @@ internal sealed class SagaStartMethodEmitter : ISagaComponentEmitter
         var firstStepName = model.StepNames.Count > 0 ? model.StepNames[0] : "Unknown";
         var phaseEnumName = model.PhaseEnumName;
 
-        // XML documentation
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Starts a new {model.WorkflowName} workflow.");
         sb.AppendLine("    /// </summary>");
         sb.AppendLine("    /// <param name=\"command\">The start workflow command.</param>");
         sb.AppendLine("    /// <returns>A tuple containing the saga instance and the first step command.</returns>");
 
-        // Method signature
         sb.AppendLine($"    public static ({sagaClassName} Saga, Start{firstStepName}Command Command) Start(");
         sb.AppendLine($"        Start{model.PascalName}Command command)");
         sb.AppendLine("    {");
 
-        // Guard clause
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(command, nameof(command));");
         sb.AppendLine();
 
-        // Saga instantiation
         sb.AppendLine($"        var saga = new {sagaClassName}");
         sb.AppendLine("        {");
         sb.AppendLine("            WorkflowId = command.WorkflowId,");
         sb.AppendLine($"            Phase = {phaseEnumName}.NotStarted,");
 
-        // Initialize State from command if state type is specified
         if (!string.IsNullOrEmpty(model.StateTypeName))
         {
             sb.AppendLine("            State = command.InitialState,");
@@ -82,7 +89,6 @@ internal sealed class SagaStartMethodEmitter : ISagaComponentEmitter
         sb.AppendLine("        };");
         sb.AppendLine();
 
-        // Create and return first step command
         sb.AppendLine($"        var stepCommand = saga.{StepDispatchBinding.Dispatch($"Start{firstStepName}Command", "command.WorkflowId")};");
         sb.AppendLine();
         sb.AppendLine("        return (saga, stepCommand);");

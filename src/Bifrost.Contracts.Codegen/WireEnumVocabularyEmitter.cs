@@ -35,6 +35,11 @@ internal static class WireEnumVocabularyEmitter
     /// <summary>The file this emitter owns, under the <c>Generated/</c> directory.</summary>
     public const string FileName = "WireEnumVocabularies.g.cs";
 
+    // Serialize rather than interpolate: a schema value is any JSON string, and
+    // one carrying a quote, a backslash or a newline would emit C# that does not
+    // compile or that silently means something else. Same idiom as
+    // RecordEmitter.AppendExactEnumConverter.
+
     /// <summary>
     /// Writes the vocabulary projection for <paramref name="enumDocs"/> into
     /// <paramref name="outputDir"/>.
@@ -79,10 +84,6 @@ internal static class WireEnumVocabularyEmitter
             sb.AppendLine("        {");
             foreach (var value in vocabulary.Values)
             {
-                // Serialize rather than interpolate: a schema value is any JSON string, and
-                // one carrying a quote, a backslash or a newline would emit C# that does not
-                // compile or that silently means something else. Same idiom as
-                // RecordEmitter.AppendExactEnumConverter.
                 sb.Append("            ").Append(JsonSerializer.Serialize(value)).AppendLine(",");
             }
 

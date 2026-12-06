@@ -61,6 +61,8 @@ public sealed class ApprovalEscalationBuilder<TState> : IApprovalEscalationBuild
         return this;
     }
 
+    // Use a placeholder step ID for nested approvals
+
     /// <inheritdoc/>
     public IApprovalEscalationBuilder<TState> EscalateTo<TNextApprover>(
         Action<IApprovalBuilder<TState, TNextApprover>> configure)
@@ -68,7 +70,6 @@ public sealed class ApprovalEscalationBuilder<TState> : IApprovalEscalationBuild
     {
         ArgumentNullException.ThrowIfNull(configure, nameof(configure));
 
-        // Use a placeholder step ID for nested approvals
         var nestedBuilder = new ApprovalBuilder<TState, TNextApprover>("escalation-nested");
         configure(nestedBuilder);
         _nestedApprovals.Add(nestedBuilder.Build());

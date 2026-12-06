@@ -39,6 +39,17 @@ namespace Strategos.Generators.Helpers;
 /// </remarks>
 internal static class DiagnosticForkExtractor
 {
+    // AllInvocations is pre-order (outermost fluent call first), so chained
+    // AllowDiagnosticFork edges appear in reverse source order; reverse to recover the
+    // authored order so the model list mirrors how the edges were declared.
+    //
+    // Two edges that sanitize to the same DiagnosticForkCount_{seed} key (#156.3).
+    // Reject rather than share a counter: the later edge's seed is reported, and
+    // none of the colliding models are returned so the generator cannot lower a
+    // shared tally (and WorkflowIncrementalGenerator gates the whole saga).
+    //
+    // Report on the later colliding edge (first-seen key is the original).
+
     /// <summary>
     /// Extracts diagnostic-fork models from the workflow DSL.
     /// </summary>
@@ -62,9 +73,6 @@ internal static class DiagnosticForkExtractor
     {
         ThrowHelper.ThrowIfNull(context, nameof(context));
 
-        // AllInvocations is pre-order (outermost fluent call first), so chained
-        // AllowDiagnosticFork edges appear in reverse source order; reverse to recover the
-        // authored order so the model list mirrors how the edges were declared.
         var forkInvocations = context.AllInvocations
             .Where(inv => SyntaxHelper.IsMethodCall(inv, "AllowDiagnosticFork"))
             .Reverse()
@@ -89,10 +97,6 @@ internal static class DiagnosticForkExtractor
             }
         }
 
-        // Two edges that sanitize to the same DiagnosticForkCount_{seed} key (#156.3).
-        // Reject rather than share a counter: the later edge's seed is reported, and
-        // none of the colliding models are returned so the generator cannot lower a
-        // shared tally (and WorkflowIncrementalGenerator gates the whole saga).
         var collidingSeeds = DiagnosticForkModel.FindDuplicateCompensationSeeds(
             forks.Select(static f => f.CompensationSeedMoniker));
         if (collidingSeeds.Count > 0)
@@ -109,7 +113,6 @@ internal static class DiagnosticForkExtractor
                             StringComparison.Ordinal))
                     && reported.Add(key))
                 {
-                    // Report on the later colliding edge (first-seen key is the original).
                     var laterIndex = -1;
                     for (var j = 0; j < forks.Count; j++)
                     {
@@ -137,6 +140,17 @@ internal static class DiagnosticForkExtractor
         return forks;
     }
 
+    // Walk the staged chain in logical (source) order. DescendantNodes yields the fluent
+    // chain outermost-first (MaxForks, then WithCompensationSeed, ... , Anchor innermost);
+    // reversing recovers the authored order so anchors and triggers are captured as written.
+    //
+    // Reject the whole edge when a trigger is permitted twice — do not first-wins-dedup
+    // and do not call Create (which would throw). Two same-trigger declarations can
+    // carry different evidence schemas (#156.2).
+    //
+    // The staged builder guarantees these floors at authoring time; a chain missing any of
+    // them is malformed and is skipped rather than surfaced as a partial model.
+
     // A value that is present but below a model floor (a bound below 1, a whitespace anchor
     // or seed) is an error, not a throw: a throw here discards every source the generator
     // produces for the compilation (CS8785).
@@ -157,9 +171,6 @@ internal static class DiagnosticForkExtractor
         var semanticModel = context.SemanticModel;
         var cancellationToken = context.CancellationToken;
 
-        // Walk the staged chain in logical (source) order. DescendantNodes yields the fluent
-        // chain outermost-first (MaxForks, then WithCompensationSeed, ... , Anchor innermost);
-        // reversing recovers the authored order so anchors and triggers are captured as written.
         var chainInvocations = configureLambda
             .DescendantNodes()
             .OfType<InvocationExpressionSyntax>()
@@ -229,16 +240,11 @@ internal static class DiagnosticForkExtractor
             }
         }
 
-        // Reject the whole edge when a trigger is permitted twice — do not first-wins-dedup
-        // and do not call Create (which would throw). Two same-trigger declarations can
-        // carry different evidence schemas (#156.2).
         if (hasDuplicateTrigger || hasMalformedTrigger)
         {
             return false;
         }
 
-        // The staged builder guarantees these floors at authoring time; a chain missing any of
-        // them is malformed and is skipped rather than surfaced as a partial model.
         if (anchors.Count == 0 || triggers.Count == 0 || compensationSeed is null || maxForks is null)
         {
             return false;
@@ -333,6 +339,8 @@ internal static class DiagnosticForkExtractor
         return !string.IsNullOrEmpty(triggerName);
     }
 
+    // Fall back to a resolved compile-time constant (e.g. a referenced const string),
+    // mirroring how LoopExtractor resolves non-literal numeric bounds.
     private static bool TryGetStringValue(
         ExpressionSyntax expression,
         SemanticModel semanticModel,
@@ -347,8 +355,6 @@ internal static class DiagnosticForkExtractor
             return !string.IsNullOrEmpty(value);
         }
 
-        // Fall back to a resolved compile-time constant (e.g. a referenced const string),
-        // mirroring how LoopExtractor resolves non-literal numeric bounds.
         var constantValue = semanticModel.GetConstantValue(expression);
         if (constantValue.HasValue && constantValue.Value is string constString && constString.Length > 0)
         {

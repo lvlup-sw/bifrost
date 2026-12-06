@@ -49,6 +49,9 @@ public sealed record AgentStepConfiguration<TState, TResult>
     /// </summary>
     public IStreamingHandler? StreamingHandler { get; }
 
+    // MaxToolIterations is optional (null = use the default), but when specified it
+    // must be a positive bound. The builder's WithMaxToolIterations guards this too;
+    // enforcing it here keeps the configuration self-validating on any construction path.
     internal AgentStepConfiguration(
         Func<TState, string> SystemPrompt,
         Func<TState, string> UserPrompt,
@@ -74,9 +77,6 @@ public sealed record AgentStepConfiguration<TState, TResult>
             throw new ArgumentException("ToolSources cannot contain null entries.", nameof(ToolSources));
         }
 
-        // MaxToolIterations is optional (null = use the default), but when specified it
-        // must be a positive bound. The builder's WithMaxToolIterations guards this too;
-        // enforcing it here keeps the configuration self-validating on any construction path.
         if (MaxToolIterations is <= 0)
         {
             throw new ArgumentOutOfRangeException(

@@ -20,6 +20,7 @@ internal static class ContractJsonValidation
         }
     }
 
+    // ECMAScript \s differs from .NET's whitespace set at NEL and BOM.
     internal static void RequireNonWhitespace(
         string? value,
         string propertyName,
@@ -38,7 +39,6 @@ internal static class ContractJsonValidation
 
         foreach (var character in value)
         {
-            // ECMAScript \s differs from .NET's whitespace set at NEL and BOM.
             if (character != '\uFEFF' && (character == '\u0085' || !char.IsWhiteSpace(character)))
             {
                 return;

@@ -40,6 +40,9 @@ internal sealed class AssociationBuilder<TRel>
         _name = name;
     }
 
+    // Compile the key selector once and box it to the erased accessor shape,
+    // so the descriptor projects an instance's id with zero per-call
+    // reflection on the instance type (INV-8) — identical to ObjectTypeBuilder.
     public void Key(Expression<Func<TRel, object>> keySelector)
     {
         ArgumentNullException.ThrowIfNull(keySelector);
@@ -47,9 +50,6 @@ internal sealed class AssociationBuilder<TRel>
         var memberType = ExpressionHelper.ExtractMemberType(keySelector);
         _keyProperty = new PropertyDescriptor(memberName, memberType);
 
-        // Compile the key selector once and box it to the erased accessor shape,
-        // so the descriptor projects an instance's id with zero per-call
-        // reflection on the instance type (INV-8) — identical to ObjectTypeBuilder.
         var compiled = keySelector.Compile();
         _idAccessor = o => compiled((TRel)o);
         _idPredicateFactory = expectedId => ExpressionHelper.CreateIdentifierPredicate(keySelector, expectedId);

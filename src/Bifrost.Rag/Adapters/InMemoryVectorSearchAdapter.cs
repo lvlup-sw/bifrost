@@ -18,6 +18,8 @@ public class InMemoryVectorSearchAdapter : IVectorSearchAdapter
 {
     private readonly ConcurrentBag<VectorSearchResult> _documents = new();
 
+    // Default score, will be recalculated on search
+
     /// <summary>
     /// Adds a document to the in-memory store.
     /// </summary>
@@ -30,10 +32,13 @@ public class InMemoryVectorSearchAdapter : IVectorSearchAdapter
         {
             Content = content,
             Id = id ?? Guid.NewGuid().ToString(),
-            Score = 1.0, // Default score, will be recalculated on search
+            Score = 1.0,
             Metadata = metadata ?? new Dictionary<string, object?>()
         });
     }
+
+    // Simple keyword-based scoring for mock purposes
+    // In a real adapter, this would use cosine similarity of embeddings
 
     /// <inheritdoc />
     public Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
@@ -42,8 +47,6 @@ public class InMemoryVectorSearchAdapter : IVectorSearchAdapter
         double minRelevance = 0.7,
         CancellationToken cancellationToken = default)
     {
-        // Simple keyword-based scoring for mock purposes
-        // In a real adapter, this would use cosine similarity of embeddings
         var results = _documents
             .Select(d =>
             {

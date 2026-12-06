@@ -316,6 +316,10 @@ internal sealed class MainFlowClassification
         }
     }
 
+    // A recovery occurrence is off-main unless that exact phase identity is also an
+    // authored main-flow occurrence. CLR type reuse alone cannot move an independently
+    // instance-named recovery phase onto the main flow.
+
     /// <summary>
     /// Classifies every failure-handler step.
     /// </summary>
@@ -341,9 +345,6 @@ internal sealed class MainFlowClassification
         {
             foreach (var stepName in handler.StepPhaseNames)
             {
-                // A recovery occurrence is off-main unless that exact phase identity is also an
-                // authored main-flow occurrence. CLR type reuse alone cannot move an independently
-                // instance-named recovery phase onto the main flow.
                 if (mainFlowStepPhases?.Contains(stepName) != true)
                 {
                     offMainFlow.Add(stepName);

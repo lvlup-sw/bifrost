@@ -257,6 +257,12 @@ internal sealed record WorkflowModel(
         ConfidenceHandlerStepNames is not null
         && ConfidenceHandlerStepNames.Contains(stepName);
 
+    // Find the gated step whose OnLowConfidence chain contains this handler step. The
+    // gated step may be a top-level/loop step (in Steps) OR a fork path's last step
+    // (DR-4 / #145 gap A), which lives on Forks and is never added to Steps — so both
+    // sources must be searched or a lowered fork-path handler step would fail to resolve
+    // its chain routing (emitting a Start{null}Command).
+
     /// <summary>
     /// Resolves the routing of a lowered <c>OnLowConfidence</c> handler step within its chain
     /// (G-4 / #139): the next handler step to chain to, whether it is the chain's terminal step,
@@ -277,11 +283,6 @@ internal sealed record WorkflowModel(
             return (null, false, null);
         }
 
-        // Find the gated step whose OnLowConfidence chain contains this handler step. The
-        // gated step may be a top-level/loop step (in Steps) OR a fork path's last step
-        // (DR-4 / #145 gap A), which lives on Forks and is never added to Steps — so both
-        // sources must be searched or a lowered fork-path handler step would fail to resolve
-        // its chain routing (emitting a Start{null}Command).
         foreach (var gatedStep in EnumerateConfidenceGatedSteps())
         {
             var chain = gatedStep.Confidence?.OnLowConfidenceHandlerChain;
@@ -376,6 +377,14 @@ internal sealed record WorkflowModel(
     /// </remarks>
     public bool HasAnyValidation => Steps?.Any(s => s.HasValidation) ?? false;
 
+    // Validate required parameters
+    //
+    // Validate stepNames has at least one step
+    //
+    // Validate each step name is a valid identifier
+    //
+    // Validate no duplicate step names
+
     /// <summary>
     /// Creates a new <see cref="WorkflowModel"/> with validation of all parameters.
     /// </summary>
@@ -418,7 +427,6 @@ internal sealed record WorkflowModel(
         IReadOnlyList<string>? confidenceHandlerStepNames = null,
         IReadOnlyList<DiagnosticForkModel>? diagnosticForks = null)
     {
-        // Validate required parameters
         ThrowHelper.ThrowIfNullOrWhiteSpace(workflowName, nameof(workflowName));
         ThrowHelper.ThrowIfNull(pascalName, nameof(pascalName));
         IdentifierValidator.ValidateIdentifier(pascalName, nameof(pascalName));
@@ -426,13 +434,11 @@ internal sealed record WorkflowModel(
         ThrowHelper.ThrowIfNull(stepNames, nameof(stepNames));
         ThrowHelper.ThrowIfLessThan(version, 1, nameof(version));
 
-        // Validate stepNames has at least one step
         if (stepNames.Count == 0)
         {
             throw new ArgumentException("Workflow must have at least one step.", nameof(stepNames));
         }
 
-        // Validate each step name is a valid identifier
         foreach (var stepName in stepNames)
         {
             if (!IdentifierValidator.IsValidIdentifier(stepName))
@@ -443,7 +449,6 @@ internal sealed record WorkflowModel(
             }
         }
 
-        // Validate no duplicate step names
         var duplicates = stepNames
             .GroupBy(s => s)
             .Where(g => g.Count() > 1)

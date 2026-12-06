@@ -35,18 +35,20 @@ public class ArrayPoolVsSpanOwnerBenchmarks
     private StringPool _stringPool = null!;
     private int _stringIndex;
 
+    // Generate test strings for string pooling benchmarks
+    //
+    // Create strings with some duplicates to test pooling
+
     /// <summary>
     /// Sets up test data before benchmarks.
     /// </summary>
     [GlobalSetup]
     public void Setup()
     {
-        // Generate test strings for string pooling benchmarks
         var random = new Random(42);
         _testStrings = new string[StringCount];
         for (int i = 0; i < StringCount; i++)
         {
-            // Create strings with some duplicates to test pooling
             var index = random.Next(StringCount / 2);
             _testStrings[i] = $"pooled-string-{index:D4}";
         }
@@ -64,6 +66,8 @@ public class ArrayPoolVsSpanOwnerBenchmarks
         _stringPool.Reset();
     }
 
+    // Simulate some work to prevent dead code elimination
+
     /// <summary>
     /// Baseline: allocate a new array (causes GC pressure).
     /// </summary>
@@ -72,11 +76,12 @@ public class ArrayPoolVsSpanOwnerBenchmarks
     public int NewArray_Allocate()
     {
         var buffer = new byte[BufferSize];
-        // Simulate some work to prevent dead code elimination
         buffer[0] = 1;
         buffer[BufferSize - 1] = 2;
         return buffer[0] + buffer[BufferSize - 1];
     }
+
+    // Simulate some work
 
     /// <summary>
     /// ArrayPool: rent and return from shared pool.
@@ -88,7 +93,6 @@ public class ArrayPoolVsSpanOwnerBenchmarks
         var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
         try
         {
-            // Simulate some work
             buffer[0] = 1;
             buffer[BufferSize - 1] = 2;
             return buffer[0] + buffer[BufferSize - 1];
@@ -99,6 +103,8 @@ public class ArrayPoolVsSpanOwnerBenchmarks
         }
     }
 
+    // Simulate some work
+
     /// <summary>
     /// SpanOwner: convenient wrapper with automatic disposal.
     /// </summary>
@@ -108,11 +114,12 @@ public class ArrayPoolVsSpanOwnerBenchmarks
     {
         using var owner = SpanOwner<byte>.Allocate(BufferSize);
         var span = owner.Span;
-        // Simulate some work
         span[0] = 1;
         span[BufferSize - 1] = 2;
         return span[0] + span[BufferSize - 1];
     }
+
+    // Create a span from the string to simulate building a string
 
     /// <summary>
     /// StringPool: deduplicate strings to reduce allocations.
@@ -124,7 +131,6 @@ public class ArrayPoolVsSpanOwnerBenchmarks
         var index = Interlocked.Increment(ref _stringIndex) % _testStrings.Length;
         var original = _testStrings[index];
 
-        // Create a span from the string to simulate building a string
         var span = original.AsSpan();
         return _stringPool.GetOrAdd(span);
     }

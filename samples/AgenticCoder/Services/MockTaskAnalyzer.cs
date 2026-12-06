@@ -11,6 +11,10 @@ namespace AgenticCoder.Services;
 /// </summary>
 public sealed class MockTaskAnalyzer : ITaskAnalyzer
 {
+    // Normalize input to avoid NRE on null taskDescription
+    //
+    // Simple mock analysis based on task description content
+
     /// <inheritdoc/>
     public Task<TaskAnalysisResult> AnalyzeTaskAsync(
         string? taskDescription,
@@ -18,10 +22,8 @@ public sealed class MockTaskAnalyzer : ITaskAnalyzer
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Normalize input to avoid NRE on null taskDescription
         var normalizedDescription = taskDescription ?? string.Empty;
 
-        // Simple mock analysis based on task description content
         var isValid = !string.IsNullOrWhiteSpace(normalizedDescription);
         var complexity = normalizedDescription.Length > 100 ? "High" : "Low";
 

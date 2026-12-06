@@ -49,6 +49,15 @@ internal sealed class HybridQueryCoordinator
     /// </summary>
     internal static void ResetWarnOnceLatch() => Interlocked.Exchange(ref s_noProviderWarnedOnce, 0);
 
+    // EnableKeyword=false: explicit-ablation path takes precedence over
+    // provider-missing degradation so callers who explicitly opted out of
+    // sparse never see Degraded="no-keyword-provider" even when no
+    // IKeywordSearchProvider is registered (CodeRabbit PR #77 finding).
+    //
+    // Hybrid requested but no provider registered → degraded dense-only
+    // with warn-once. The warning carries enough context for operators
+    // to discover the missing DI registration.
+
     /// <summary>
     /// Executes the hybrid path for a semantic query with non-null
     /// <paramref name="hybridOptions"/>. Returns a dense-only
@@ -61,19 +70,12 @@ internal sealed class HybridQueryCoordinator
         HybridQueryOptions hybridOptions,
         CancellationToken ct)
     {
-        // EnableKeyword=false: explicit-ablation path takes precedence over
-        // provider-missing degradation so callers who explicitly opted out of
-        // sparse never see Degraded="no-keyword-provider" even when no
-        // IKeywordSearchProvider is registered (CodeRabbit PR #77 finding).
         if (!hybridOptions.EnableKeyword)
         {
             return await DenseOnlyAsync(
                 similarityExpression, request, new HybridMeta(Hybrid: false), ct);
         }
 
-        // Hybrid requested but no provider registered → degraded dense-only
-        // with warn-once. The warning carries enough context for operators
-        // to discover the missing DI registration.
         if (_keywordProvider is null)
         {
             if (Interlocked.CompareExchange(ref s_noProviderWarnedOnce, 1, 0) == 0)
@@ -102,21 +104,38 @@ internal sealed class HybridQueryCoordinator
             request, dense.Items, dense.Scores, hybridMeta, ResponseMeta.ForGraph(_graph));
     }
 
+    // Fan out dense + sparse legs in parallel. Both Tasks start before either
+    // is awaited so we get true overlap (design §6.6 parallelism contract).
+    // The sparse leg uses HybridQueryOptions.SparseTopK and the descriptor
+    // name (objectType) as the collection key.
+    //
+    // The dense leg uses a candidate pool of max(outer topK, DenseTopK) so
+    // fusion sees the full DenseTopK pool the caller requested while still
+    // returning at least the outer topK results the caller asked for. The
+    // final projection in FuseHybrid trims back to outer topK.
+    //
+    // Await both. Dense throws propagate (baseline — design §6.6, Task 38).
+    // Sparse-fault is caught inside InvokeSparseLegAsync and surfaced as null
+    // so that Task.WhenAll cannot raise just-the-sparse failure here. We
+    // still await Task.WhenAll for cancellation-token propagation symmetry.
+    //
+    // Re-throw the dense exception below by awaiting the task directly.
+    //
+    // Sparse-failed degraded path: return dense-only items with
+    // HybridMeta { Hybrid = false, Degraded = "sparse-failed" }.
+    //
+    // Sparse-empty path (issue #78 item 1): the sparse leg ran and
+    // succeeded but contributed no candidates, so fusion is a no-op over
+    // the dense order. HybridMeta.Hybrid is true only when sparse actually
+    // contributed (design §6.6, DIM-7), so this surfaces as dense-only with
+    // a distinct Degraded="sparse-empty" reason rather than a misleading
+    // Hybrid=true envelope carrying a null sparseTopScore.
     private async Task<SemanticQueryResult> ExecuteHybridAsync(
         SimilarityExpression similarityExpression,
         SemanticQueryRequest request,
         HybridQueryOptions hybridOptions,
         CancellationToken ct)
     {
-        // Fan out dense + sparse legs in parallel. Both Tasks start before either
-        // is awaited so we get true overlap (design §6.6 parallelism contract).
-        // The sparse leg uses HybridQueryOptions.SparseTopK and the descriptor
-        // name (objectType) as the collection key.
-        //
-        // The dense leg uses a candidate pool of max(outer topK, DenseTopK) so
-        // fusion sees the full DenseTopK pool the caller requested while still
-        // returning at least the outer topK results the caller asked for. The
-        // final projection in FuseHybrid trims back to outer topK.
         var denseSimilarityExpression = hybridOptions.DenseTopK > similarityExpression.TopK
             ? new SimilarityExpression(
                 similarityExpression.Source,
@@ -131,17 +150,12 @@ internal sealed class HybridQueryCoordinator
         var denseTask = _objectSetProvider.ExecuteSimilarityAsync<object>(denseSimilarityExpression, ct);
         var sparseTask = InvokeSparseLegAsync(request.SemanticQuery, request.ObjectType, hybridOptions.SparseTopK, ct);
 
-        // Await both. Dense throws propagate (baseline — design §6.6, Task 38).
-        // Sparse-fault is caught inside InvokeSparseLegAsync and surfaced as null
-        // so that Task.WhenAll cannot raise just-the-sparse failure here. We
-        // still await Task.WhenAll for cancellation-token propagation symmetry.
         try
         {
             await Task.WhenAll(denseTask, sparseTask);
         }
         catch when (denseTask.IsFaulted)
         {
-            // Re-throw the dense exception below by awaiting the task directly.
         }
 
         var dense = await denseTask;
@@ -149,8 +163,6 @@ internal sealed class HybridQueryCoordinator
 
         if (sparseOrNull is null)
         {
-            // Sparse-failed degraded path: return dense-only items with
-            // HybridMeta { Hybrid = false, Degraded = "sparse-failed" }.
             return SemanticQueryResult.FromRequest(
                 request, dense.Items, dense.Scores,
                 new HybridMeta(Hybrid: false, Degraded: "sparse-failed"),
@@ -159,12 +171,6 @@ internal sealed class HybridQueryCoordinator
 
         if (sparseOrNull.Count == 0)
         {
-            // Sparse-empty path (issue #78 item 1): the sparse leg ran and
-            // succeeded but contributed no candidates, so fusion is a no-op over
-            // the dense order. HybridMeta.Hybrid is true only when sparse actually
-            // contributed (design §6.6, DIM-7), so this surfaces as dense-only with
-            // a distinct Degraded="sparse-empty" reason rather than a misleading
-            // Hybrid=true envelope carrying a null sparseTopScore.
             return SemanticQueryResult.FromRequest(
                 request, dense.Items, dense.Scores,
                 new HybridMeta(Hybrid: false, Degraded: "sparse-empty"),
@@ -173,6 +179,9 @@ internal sealed class HybridQueryCoordinator
 
         return FuseHybrid(dense, sparseOrNull, hybridOptions, request);
     }
+
+    // Caller-driven cancellation: surface naturally so QueryAsync
+    // rethrows OperationCanceledException (design §6.6 cancellation).
 
     /// <summary>
     /// Invokes the sparse keyword leg, returning <c>null</c> on caught fault
@@ -190,8 +199,6 @@ internal sealed class HybridQueryCoordinator
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // Caller-driven cancellation: surface naturally so QueryAsync
-            // rethrows OperationCanceledException (design §6.6 cancellation).
             throw;
         }
         catch (Exception ex)
@@ -204,15 +211,29 @@ internal sealed class HybridQueryCoordinator
         }
     }
 
+    // Build (id → item, score) lookup for the dense leg, preserving original
+    // item order so that DBSF's tie-break (input-order stability inside
+    // RankFusion) matches an oracle that iterates dense.Items in order.
+    //
+    // Tie behavior: first occurrence wins for the dense projection map.
+    //
+    // Run fusion. Dispatch on FusionMethod.
+    //
+    // DistributionBased uses raw scores rather than ranks. denseScored
+    // was built above in dense.Items order so DBSF's stability matches
+    // an oracle that iterates dense.Items left-to-right.
+    //
+    // Project the fused order back to dense items. Documents that exist only
+    // on the sparse leg (no matching dense item with extractable Id) are
+    // dropped — the 2.5.0 SemanticQueryResult shape is items+scores, and
+    // we cannot synthesize an object for a sparse-only DocumentId. See
+    // design §6.4 for the documented sparse-only drop policy.
     private SemanticQueryResult FuseHybrid(
         ScoredObjectSetResult<object> dense,
         IReadOnlyList<KeywordSearchResult> sparse,
         HybridQueryOptions hybridOptions,
         SemanticQueryRequest request)
     {
-        // Build (id → item, score) lookup for the dense leg, preserving original
-        // item order so that DBSF's tie-break (input-order stability inside
-        // RankFusion) matches an oracle that iterates dense.Items in order.
         var denseByDocId = new Dictionary<string, (object Item, double Score, int Rank)>(StringComparer.Ordinal);
         var denseRanked = new List<RankedCandidate>(dense.Items.Count);
         var denseScored = new List<ScoredCandidate>(dense.Items.Count);
@@ -224,7 +245,6 @@ internal sealed class HybridQueryCoordinator
                 continue;
             }
 
-            // Tie behavior: first occurrence wins for the dense projection map.
             if (!denseByDocId.ContainsKey(id))
             {
                 denseByDocId[id] = (dense.Items[i], dense.Scores[i], i + 1);
@@ -235,7 +255,6 @@ internal sealed class HybridQueryCoordinator
 
         var sparseRanked = sparse.Select(r => new RankedCandidate(r.DocumentId, r.Rank)).ToList();
 
-        // Run fusion. Dispatch on FusionMethod.
         IReadOnlyList<FusedResult> fused;
         if (hybridOptions.FusionMethod == FusionMethod.Reciprocal)
         {
@@ -247,9 +266,6 @@ internal sealed class HybridQueryCoordinator
         }
         else
         {
-            // DistributionBased uses raw scores rather than ranks. denseScored
-            // was built above in dense.Items order so DBSF's stability matches
-            // an oracle that iterates dense.Items left-to-right.
             var sparseScored = sparse.Select(r => new ScoredCandidate(r.DocumentId, r.Score)).ToList();
 
             fused = RankFusion.DistributionBased(
@@ -258,11 +274,6 @@ internal sealed class HybridQueryCoordinator
                 topK: request.TopK);
         }
 
-        // Project the fused order back to dense items. Documents that exist only
-        // on the sparse leg (no matching dense item with extractable Id) are
-        // dropped — the 2.5.0 SemanticQueryResult shape is items+scores, and
-        // we cannot synthesize an object for a sparse-only DocumentId. See
-        // design §6.4 for the documented sparse-only drop policy.
         var projectedItems = new List<object>(fused.Count);
         var projectedScores = new List<double>(fused.Count);
         foreach (var f in fused)

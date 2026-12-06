@@ -34,13 +34,14 @@ public class ConcurrentWorkflowBenchmarks
 {
     private WorkflowDefinition<ConcurrentWorkflowState> _workflow = null!;
 
+    // Create a simple 3-step workflow for throughput testing
+
     /// <summary>
     /// Sets up test workflow before benchmarks run.
     /// </summary>
     [GlobalSetup]
     public void Setup()
     {
-        // Create a simple 3-step workflow for throughput testing
         _workflow = Workflow<ConcurrentWorkflowState>
             .Create("concurrent-workflow")
             .StartWith<FastStep>()
@@ -91,6 +92,8 @@ public class ConcurrentWorkflowBenchmarks
         return results.Length;
     }
 
+    // Execute each step in sequence
+
     /// <summary>
     /// Executes a single workflow through all steps.
     /// </summary>
@@ -106,7 +109,6 @@ public class ConcurrentWorkflowBenchmarks
         var context = StepContext.Create(state.WorkflowId, "concurrent-benchmark", "execute");
         var stepInstance = new FastStep();
 
-        // Execute each step in sequence
         foreach (var step in _workflow.Steps)
         {
             var result = await stepInstance.ExecuteAsync(state, context, CancellationToken.None);

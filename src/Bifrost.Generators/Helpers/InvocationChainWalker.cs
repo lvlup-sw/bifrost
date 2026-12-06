@@ -40,6 +40,8 @@ internal static class InvocationChainWalker
         bool IsStepMethod,
         bool IsValidateStateMethod);
 
+    // Collect nodes by walking backwards, then return in source order
+
     /// <summary>
     /// Walks the invocation chain from the Finally call backwards,
     /// yielding all invocation nodes with their loop context.
@@ -58,12 +60,17 @@ internal static class InvocationChainWalker
             return [];
         }
 
-        // Collect nodes by walking backwards, then return in source order
         var nodes = new List<InvocationNode>();
         WalkChainRecursive(context.FinallyInvocation, nodes, currentLoopPrefix: null, context.CancellationToken);
 
         return nodes;
     }
+
+    // Extract loop name from argument index 1 (second argument is the loop name string)
+    //
+    // Compute effective prefix: {ParentPrefix}_{LoopName} or just {LoopName}
+    //
+    // Extract body lambda from argument index 2
 
     /// <summary>
     /// Tries to parse a RepeatUntil invocation and extract its loop name and body lambda.
@@ -93,7 +100,6 @@ internal static class InvocationChainWalker
             return false;
         }
 
-        // Extract loop name from argument index 1 (second argument is the loop name string)
         var loopNameArg = arguments[1];
         if (loopNameArg.Expression is not LiteralExpressionSyntax literal
             || literal.Kind() != SyntaxKind.StringLiteralExpression)
@@ -103,12 +109,10 @@ internal static class InvocationChainWalker
 
         var loopName = literal.Token.ValueText;
 
-        // Compute effective prefix: {ParentPrefix}_{LoopName} or just {LoopName}
         effectivePrefix = parentLoopPrefix is null
             ? loopName
             : $"{parentLoopPrefix}_{loopName}";
 
-        // Extract body lambda from argument index 2
         var bodyArg = arguments[2];
         bodyLambda = bodyArg.Expression switch
         {
@@ -120,6 +124,13 @@ internal static class InvocationChainWalker
         return bodyLambda is not null;
     }
 
+    // Get all invocations and nested lambdas
+    //
+    // Filter to invocations owned by this lambda and order by completion position. Fluent
+    // receiver calls share the same start token, but the inner (earlier) call ends first;
+    // separate expression statements also end in authored order. Reversing the syntax walk
+    // fixes the first shape while inverting the second.
+
     /// <summary>
     /// Collects invocations from a lambda body, excluding those in nested lambdas.
     /// </summary>
@@ -128,7 +139,6 @@ internal static class InvocationChainWalker
     internal static IReadOnlyList<InvocationExpressionSyntax> CollectInvocationsInLambda(
         LambdaExpressionSyntax lambda)
     {
-        // Get all invocations and nested lambdas
         var allInvocations = lambda
             .DescendantNodes()
             .OfType<InvocationExpressionSyntax>()
@@ -140,10 +150,6 @@ internal static class InvocationChainWalker
             .Where(l => l != lambda)
             .ToList();
 
-        // Filter to invocations owned by this lambda and order by completion position. Fluent
-        // receiver calls share the same start token, but the inner (earlier) call ends first;
-        // separate expression statements also end in authored order. Reversing the syntax walk
-        // fixes the first shape while inverting the second.
         return allInvocations
             .Where(inv => !nestedLambdas.Any(nested => nested.Span.Contains(inv.Span)))
             .OrderBy(inv => inv.Span.End)
@@ -151,6 +157,19 @@ internal static class InvocationChainWalker
             .ToList();
     }
 
+    // Check if this is a RepeatUntil call - need to process its body
+    //
+    // Process the loop body - collect direct invocations
+    //
+    // Check for nested RepeatUntil
+    //
+    // Recursively process nested loop
+    //
+    // Regular invocation in loop body
+    //
+    // Regular invocation - add to front (we're walking backwards)
+    //
+    // Walk to the receiver (previous call in the chain)
     private static void WalkChainRecursive(
         InvocationExpressionSyntax invocation,
         List<InvocationNode> nodes,
@@ -159,20 +178,16 @@ internal static class InvocationChainWalker
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Check if this is a RepeatUntil call - need to process its body
         if (TryParseRepeatUntil(invocation, currentLoopPrefix, out var effectivePrefix, out var bodyLambda))
         {
-            // Process the loop body - collect direct invocations
             var bodyInvocations = CollectInvocationsInLambda(bodyLambda!);
 
             foreach (var bodyInv in bodyInvocations)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                // Check for nested RepeatUntil
                 if (TryParseRepeatUntil(bodyInv, effectivePrefix, out var nestedPrefix, out var nestedLambda))
                 {
-                    // Recursively process nested loop
                     var nestedInvocations = CollectInvocationsInLambda(nestedLambda!);
                     foreach (var nestedInv in nestedInvocations)
                     {
@@ -182,7 +197,6 @@ internal static class InvocationChainWalker
                 }
                 else
                 {
-                    // Regular invocation in loop body
                     var node = CreateNode(bodyInv, effectivePrefix);
                     nodes.Insert(0, node);
                 }
@@ -190,12 +204,10 @@ internal static class InvocationChainWalker
         }
         else
         {
-            // Regular invocation - add to front (we're walking backwards)
             var node = CreateNode(invocation, currentLoopPrefix);
             nodes.Insert(0, node);
         }
 
-        // Walk to the receiver (previous call in the chain)
         if (invocation.Expression is MemberAccessExpressionSyntax memberAccess
             && SyntaxHelper.StripTransparent(memberAccess.Expression) is InvocationExpressionSyntax previousInvocation)
         {

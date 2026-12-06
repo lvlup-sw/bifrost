@@ -34,6 +34,32 @@ namespace Strategos.Generators.Emitters.Saga;
 /// </remarks>
 internal sealed class LoopCompletedHandlerEmitter
 {
+    // XML documentation
+    //
+    // Failure-aware programs use an iterator so the completed occurrence can
+    // emit its exact rollback trigger instead of a loop successor.
+    // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
+    //
+    // Apply state change
+    //
+    // A reducer-driven failure is an inclusive completed boundary. Persist the
+    // occurrence, then route it before confidence or loop control can overwrite
+    // Phase, advance a counter, or dispatch any successor.
+    //
+    // Log loop iteration evaluation
+    //
+    // Confidence gate (DR-5 / #145 gap B): the loop body's LAST step may declare
+    // .RequireConfidence(t).OnLowConfidence(alt => alt.Then<H>()). Its completed event is
+    // handled here (this loop completed handler), so — mirroring the fork path-completed
+    // handler's EmitForkPathConfidenceGate — compare the completed event's confidence to the
+    // threshold BEFORE the loop-condition checks: when below, route to the OnLowConfidence
+    // handler chain's start command (a Wolverine cascade, INV-1) and do NOT continue or exit
+    // the loop. Confidence on a NON-last (intermediate) loop-body step is deferred and is
+    // diagnosed separately.
+    //
+    // For nested loops, we need to check innermost first, then outer loops
+    // Each loop has: max iteration guard, condition check, then continue/exit logic
+
     /// <summary>
     /// Emits a handler method for a loop completion event.
     /// </summary>
@@ -71,7 +97,6 @@ internal sealed class LoopCompletedHandlerEmitter
             _ = topology.TryResolve(stepName, context.ForkPathKey, out compensationOccurrence!);
         }
 
-        // XML documentation
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Handles the {eventName} event - evaluates loop condition(s).");
         sb.AppendLine("    /// </summary>");
@@ -80,9 +105,6 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine("    /// <param name=\"logger\">The logger for diagnostic output.</param>");
         sb.AppendLine("    /// <returns>The command for the next step based on loop conditions.</returns>");
 
-        // Failure-aware programs use an iterator so the completed occurrence can
-        // emit its exact rollback trigger instead of a loop successor.
-        // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         sb.AppendLine(needsReducedFailureRouting
             ? "    public IEnumerable<object> Handle("
             : "    public object Handle(");
@@ -108,7 +130,6 @@ internal sealed class LoopCompletedHandlerEmitter
             context.ForkPathKey is not null || context.IsForkPathStep ? null : stepName,
             needsReducedFailureRouting ? "yield break;" : "return null!;");
 
-        // Apply state change
         if (!string.IsNullOrEmpty(model.StateTypeName))
         {
             StateApplicationHelper.EmitStateApplication(sb, model);
@@ -121,9 +142,6 @@ internal sealed class LoopCompletedHandlerEmitter
             stepName,
             context.ForkPathKey);
 
-        // A reducer-driven failure is an inclusive completed boundary. Persist the
-        // occurrence, then route it before confidence or loop control can overwrite
-        // Phase, advance a counter, or dispatch any successor.
         if (needsReducedFailureRouting)
         {
             if (model.StateHasPhaseProperty && !string.IsNullOrEmpty(model.StateTypeName))
@@ -143,7 +161,6 @@ internal sealed class LoopCompletedHandlerEmitter
             sb.AppendLine();
         }
 
-        // Log loop iteration evaluation
         sb.AppendLine($"        logger.LogDebug(");
         sb.AppendLine($"            \"Loop {{LoopName}} evaluating iteration {{Iteration}} for workflow {{WorkflowId}}\",");
         sb.AppendLine($"            \"{innermostLoop.LoopName}\",");
@@ -151,14 +168,6 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine("            WorkflowId);");
         sb.AppendLine();
 
-        // Confidence gate (DR-5 / #145 gap B): the loop body's LAST step may declare
-        // .RequireConfidence(t).OnLowConfidence(alt => alt.Then<H>()). Its completed event is
-        // handled here (this loop completed handler), so — mirroring the fork path-completed
-        // handler's EmitForkPathConfidenceGate — compare the completed event's confidence to the
-        // threshold BEFORE the loop-condition checks: when below, route to the OnLowConfidence
-        // handler chain's start command (a Wolverine cascade, INV-1) and do NOT continue or exit
-        // the loop. Confidence on a NON-last (intermediate) loop-body step is deferred and is
-        // diagnosed separately.
         EmitLoopBodyConfidenceGate(
             sb,
             model,
@@ -166,12 +175,15 @@ internal sealed class LoopCompletedHandlerEmitter
             baseStepName,
             needsReducedFailureRouting);
 
-        // For nested loops, we need to check innermost first, then outer loops
-        // Each loop has: max iteration guard, condition check, then continue/exit logic
         EmitNestedLoopChecks(sb, model, loops, 0, needsReducedFailureRouting);
 
         sb.AppendLine("    }");
     }
+
+    // Append the LowConfidenceRouted audit STREAM event when event-sourced. This is the
+    // single site where a confidence-gated loop-body step actually routes below-threshold,
+    // so it is where the named event belongs. The handler already receives IDocumentSession
+    // session in EventSourced mode.
 
     /// <summary>
     /// Emits the confidence gate for a loop body's LAST step (DR-5 / #145 gap B), when that step
@@ -215,10 +227,6 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine("                WorkflowId,");
         sb.AppendLine($"                nameof({lowConfidenceCommand}));");
 
-        // Append the LowConfidenceRouted audit STREAM event when event-sourced. This is the
-        // single site where a confidence-gated loop-body step actually routes below-threshold,
-        // so it is where the named event belongs. The handler already receives IDocumentSession
-        // session in EventSourced mode.
         if (model.IsEventSourced)
         {
             sb.AppendLine();
@@ -247,6 +255,17 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine();
     }
 
+    // Determine what happens when this loop exits
+    //
+    // Check max iterations guard
+    //
+    // Exit to outer loop check
+    //
+    // Check loop exit condition
+    //
+    // Exit to outer loop check
+    //
+    // Continue loop - increment and return first loop step
     private static void EmitNestedLoopChecks(
         StringBuilder sb,
         WorkflowModel model,
@@ -259,18 +278,15 @@ internal sealed class LoopCompletedHandlerEmitter
         var iterationCountProp = loop.IterationPropertyName;
         var firstLoopStepCommand = $"Start{loop.FirstBodyStepName}Command";
 
-        // Determine what happens when this loop exits
         var isOutermostLoop = loopIndex == loops.Count - 1;
         var hasOuterLoop = loopIndex < loops.Count - 1;
 
-        // Check max iterations guard
         sb.AppendLine($"        // {loop.LoopName} loop - max iteration guard");
         sb.AppendLine($"        if ({iterationCountProp} >= {loop.MaxIterations})");
         sb.AppendLine("        {");
 
         if (hasOuterLoop)
         {
-            // Exit to outer loop check
             var outerLoop = loops[loopIndex + 1];
             sb.AppendLine($"            // Exit {loop.LoopName} loop, check {outerLoop.LoopName} loop");
             EmitOuterLoopCheckInline(sb, model, loops, loopIndex + 1, usesIterator);
@@ -283,14 +299,12 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine("        }");
         sb.AppendLine();
 
-        // Check loop exit condition
         sb.AppendLine($"        // {loop.LoopName} loop - exit condition check");
         sb.AppendLine($"        if ({conditionMethod}())");
         sb.AppendLine("        {");
 
         if (hasOuterLoop)
         {
-            // Exit to outer loop check
             var outerLoop = loops[loopIndex + 1];
             sb.AppendLine($"            // Exit {loop.LoopName} loop, check {outerLoop.LoopName} loop");
             EmitOuterLoopCheckInline(sb, model, loops, loopIndex + 1, usesIterator);
@@ -303,7 +317,6 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine("        }");
         sb.AppendLine();
 
-        // Continue loop - increment and return first loop step
         sb.AppendLine($"        // Continue {loop.LoopName} loop");
         sb.AppendLine($"        {iterationCountProp}++;");
         if (usesIterator)
@@ -317,6 +330,10 @@ internal sealed class LoopCompletedHandlerEmitter
         }
     }
 
+    // Use the branch model stored directly on the loop
+    //
+    // Default: route to continuation step or complete
+
     /// <summary>
     /// Emits the loop exit logic, which may route through a branch or directly to a continuation step.
     /// </summary>
@@ -329,12 +346,10 @@ internal sealed class LoopCompletedHandlerEmitter
     {
         if (loop.HasBranchOnExit && loop.BranchOnExit is not null)
         {
-            // Use the branch model stored directly on the loop
             EmitBranchRouting(sb, model, loop.BranchOnExit, indent, usesIterator);
             return;
         }
 
-        // Default: route to continuation step or complete
         if (loop.ContinuationStepName is not null)
         {
             if (usesIterator)
@@ -357,6 +372,16 @@ internal sealed class LoopCompletedHandlerEmitter
         }
     }
 
+    // Method discriminators need qualified class name since they're defined in the workflow definition class
+    // Property discriminators are accessed on the State property
+    //
+    // Emit case for each branch path
+    //
+    // Otherwise case (default)
+    //
+    // Add default if no otherwise case. A bool discriminator with both true and
+    // false is already exhaustive — a leftover `_ =>` is CS8510 (#179).
+
     /// <summary>
     /// Emits branch routing logic as a switch expression.
     /// </summary>
@@ -367,8 +392,6 @@ internal sealed class LoopCompletedHandlerEmitter
         string indent,
         bool usesIterator)
     {
-        // Method discriminators need qualified class name since they're defined in the workflow definition class
-        // Property discriminators are accessed on the State property
         var discriminatorAccess = branch.IsMethodDiscriminator
             ? $"{model.PascalName}WorkflowDefinition.{branch.DiscriminatorPropertyPath}(State)"
             : $"State.{branch.DiscriminatorPropertyPath}";
@@ -379,14 +402,12 @@ internal sealed class LoopCompletedHandlerEmitter
             : $"{indent}return {discriminatorAccess} switch");
         sb.AppendLine($"{indent}{{");
 
-        // Emit case for each branch path
         foreach (var branchCase in branch.Cases)
         {
             var firstStepCommand = $"Start{branchCase.FirstStepName}Command";
 
             if (branchCase.CaseValueLiteral == "_" || branchCase.CaseValueLiteral == "default")
             {
-                // Otherwise case (default)
                 sb.AppendLine($"{indent}    _ => {StepDispatchBinding.Dispatch(firstStepCommand)},");
             }
             else
@@ -395,8 +416,6 @@ internal sealed class LoopCompletedHandlerEmitter
             }
         }
 
-        // Add default if no otherwise case. A bool discriminator with both true and
-        // false is already exhaustive — a leftover `_ =>` is CS8510 (#179).
         var hasOtherwise = branch.Cases.Any(c => c.CaseValueLiteral == "_" || c.CaseValueLiteral == "default");
         if (!hasOtherwise && !BoolDiscriminator.IsExhaustive(branch))
         {
@@ -410,6 +429,11 @@ internal sealed class LoopCompletedHandlerEmitter
         }
     }
 
+    // Check max iterations
+    //
+    // Check condition
+    //
+    // Continue loop
     private static void EmitOuterLoopCheckInline(
         StringBuilder sb,
         WorkflowModel model,
@@ -423,7 +447,6 @@ internal sealed class LoopCompletedHandlerEmitter
         var firstLoopStepCommand = $"Start{loop.FirstBodyStepName}Command";
         var hasOuterLoop = loopIndex < loops.Count - 1;
 
-        // Check max iterations
         sb.AppendLine($"            if ({iterationCountProp} >= {loop.MaxIterations})");
         sb.AppendLine("            {");
 
@@ -441,7 +464,6 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine("            }");
         sb.AppendLine();
 
-        // Check condition
         sb.AppendLine($"            if ({conditionMethod}())");
         sb.AppendLine("            {");
 
@@ -459,7 +481,6 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine("            }");
         sb.AppendLine();
 
-        // Continue loop
         sb.AppendLine($"            {iterationCountProp}++;");
         if (usesIterator)
         {
@@ -472,6 +493,8 @@ internal sealed class LoopCompletedHandlerEmitter
         }
     }
 
+    // For deeply nested loops, we simplify and just check this loop
+    // In practice, 3+ levels of nesting is rare
     private static void EmitOuterLoopCheckDoubleInline(
         StringBuilder sb,
         WorkflowModel model,
@@ -483,9 +506,6 @@ internal sealed class LoopCompletedHandlerEmitter
         var conditionMethod = loop.ConditionMethodName;
         var iterationCountProp = loop.IterationPropertyName;
         var firstLoopStepCommand = $"Start{loop.FirstBodyStepName}Command";
-
-        // For deeply nested loops, we simplify and just check this loop
-        // In practice, 3+ levels of nesting is rare
 
         sb.AppendLine($"                if ({iterationCountProp} >= {loop.MaxIterations} || {conditionMethod}())");
         sb.AppendLine("                {");

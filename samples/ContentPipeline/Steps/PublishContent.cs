@@ -35,6 +35,8 @@ public sealed class PublishContent : IWorkflowStep<ContentState>
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
 
+    // Skip publishing if not approved
+
     /// <inheritdoc/>
     public async Task<StepResult<ContentState>> ExecuteAsync(
         ContentState state,
@@ -44,7 +46,6 @@ public sealed class PublishContent : IWorkflowStep<ContentState>
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(context);
 
-        // Skip publishing if not approved
         if (state.HumanDecision?.Approved != true)
         {
             return StepResult<ContentState>.FromState(state);

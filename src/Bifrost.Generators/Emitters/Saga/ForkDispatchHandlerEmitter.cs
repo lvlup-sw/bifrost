@@ -30,6 +30,29 @@ namespace Strategos.Generators.Emitters.Saga;
 /// </remarks>
 internal sealed class ForkDispatchHandlerEmitter
 {
+    // The step preceding a fork is on the main flow; keep {StepType}Completed.
+    //
+    // XML documentation
+    //
+    // Handler returns IEnumerable<object> to dispatch multiple commands for parallel paths
+    // This ensures saga state is persisted before path commands are processed
+    // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
+    //
+    // Apply state change
+    //
+    // A reducer-driven failure is an inclusive completed boundary: persist the
+    // occurrence, mint its exact post-completion authority, and stop before any
+    // fork phase/status mutation or lane dispatch.
+    //
+    // Set phase to forking
+    //
+    // Log fork dispatch with path count
+    //
+    // Set all path statuses to InProgress
+    //
+    // Yield start commands for all paths. Shared-type unnamed collisions use
+    // Start{PathId}_{PhaseName}Command from ForkPathCompletedNaming.StartCommandStem.
+
     /// <summary>
     /// Emits a dispatch handler that initiates all fork paths in parallel.
     /// </summary>
@@ -49,7 +72,6 @@ internal sealed class ForkDispatchHandlerEmitter
         ThrowHelper.ThrowIfNull(stepName, nameof(stepName));
         ThrowHelper.ThrowIfNull(fork, nameof(fork));
 
-        // The step preceding a fork is on the main flow; keep {StepType}Completed.
         var baseStepName = ExtractBaseStepName(stepName);
         var eventName = PathEndTypeCollisionFinder.CompletedEventName(
             model, stepName, baseStepName, isForkPathStep: false);
@@ -65,7 +87,6 @@ internal sealed class ForkDispatchHandlerEmitter
 
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
 
-        // XML documentation
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Handles the {eventName} event - dispatches parallel fork paths.");
         sb.AppendLine("    /// </summary>");
@@ -74,9 +95,6 @@ internal sealed class ForkDispatchHandlerEmitter
         sb.AppendLine("    /// <param name=\"logger\">The logger for diagnostic output.</param>");
         sb.AppendLine("    /// <returns>The start commands for all fork paths.</returns>");
 
-        // Handler returns IEnumerable<object> to dispatch multiple commands for parallel paths
-        // This ensures saga state is persisted before path commands are processed
-        // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         sb.AppendLine("    public IEnumerable<object> Handle(");
         sb.AppendLine($"        {eventName} evt,");
         StateApplicationHelper.EmitSessionParameter(sb, model);
@@ -100,7 +118,6 @@ internal sealed class ForkDispatchHandlerEmitter
             stepName,
             "yield break;");
 
-        // Apply state change
         if (!string.IsNullOrEmpty(model.StateTypeName))
         {
             StateApplicationHelper.EmitStateApplication(sb, model);
@@ -109,9 +126,6 @@ internal sealed class ForkDispatchHandlerEmitter
 
         CompensationJournalEmitter.EmitRecordCompletion(sb, model, stepName);
 
-        // A reducer-driven failure is an inclusive completed boundary: persist the
-        // occurrence, mint its exact post-completion authority, and stop before any
-        // fork phase/status mutation or lane dispatch.
         if (needsReducedFailureRouting)
         {
             if (model.StateHasPhaseProperty && !string.IsNullOrEmpty(model.StateTypeName))
@@ -131,12 +145,10 @@ internal sealed class ForkDispatchHandlerEmitter
             sb.AppendLine();
         }
 
-        // Set phase to forking
         sb.AppendLine($"        // Set phase to forking");
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.Forking_{sanitizedId};");
         sb.AppendLine();
 
-        // Log fork dispatch with path count
         sb.AppendLine($"        logger.LogDebug(");
         sb.AppendLine($"            \"Dispatching {{PathCount}} fork paths for workflow {{WorkflowId}}\",");
         sb.AppendLine($"            {fork.Paths.Count},");
@@ -148,7 +160,6 @@ internal sealed class ForkDispatchHandlerEmitter
             sb.AppendLine($"        Fork_{sanitizedId}_LowConfidencePath = null;");
         }
 
-        // Set all path statuses to InProgress
         sb.AppendLine("        // Initialize all path statuses to InProgress");
         foreach (var path in fork.Paths)
         {
@@ -166,8 +177,6 @@ internal sealed class ForkDispatchHandlerEmitter
 
         sb.AppendLine();
 
-        // Yield start commands for all paths. Shared-type unnamed collisions use
-        // Start{PathId}_{PhaseName}Command from ForkPathCompletedNaming.StartCommandStem.
         var naming = ForkPathCompletedNaming.For(model);
         sb.AppendLine("        // Dispatch parallel path start commands");
         foreach (var path in fork.Paths)

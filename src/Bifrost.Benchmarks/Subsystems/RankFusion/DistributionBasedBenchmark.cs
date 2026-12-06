@@ -23,6 +23,8 @@ public sealed class DistributionBasedBenchmark
     private IReadOnlyList<IReadOnlyList<ScoredCandidate>> disjointLists = null!;
     private IReadOnlyList<IReadOnlyList<ScoredCandidate>> overlappingLists = null!;
 
+    // Deterministic scores via a seeded RNG.
+
     /// <summary>
     /// Builds the two seeded input list configurations consumed by every benchmark
     /// method on this type. Invoked once by BenchmarkDotNet before the benchmark
@@ -31,7 +33,6 @@ public sealed class DistributionBasedBenchmark
     [GlobalSetup]
     public void GlobalSetup()
     {
-        // Deterministic scores via a seeded RNG.
         this.disjointLists = new IReadOnlyList<ScoredCandidate>[]
         {
             BuildList(offset: 0, seed: 1),

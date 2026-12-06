@@ -42,6 +42,10 @@ public static class OntologyMcpServerBuilderExtensions
         return builder.WithTools(OntologyServerToolFactory.CreateServerTools(graph));
     }
 
+    // Resolve the graph from the same service collection the host registered it in (e.g. via
+    // AddOntology). The graph is immutable, so capturing it once at registration is sound; the
+    // mutable backing providers are resolved per-call from the request's IServiceProvider.
+
     /// <summary>
     /// Discovers the four ontology tools from the <see cref="OntologyGraph"/> registered in
     /// <paramref name="builder"/>'s service collection and registers them as provider-bound MCP
@@ -64,9 +68,6 @@ public static class OntologyMcpServerBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
 
-        // Resolve the graph from the same service collection the host registered it in (e.g. via
-        // AddOntology). The graph is immutable, so capturing it once at registration is sound; the
-        // mutable backing providers are resolved per-call from the request's IServiceProvider.
         var graphDescriptor = builder.Services.FirstOrDefault(d => d.ServiceType == typeof(OntologyGraph))
             ?? throw new InvalidOperationException(
                 "AddOntologyTools() requires an OntologyGraph to be registered in the service "

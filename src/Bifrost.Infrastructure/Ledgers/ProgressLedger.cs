@@ -65,12 +65,13 @@ public sealed record ProgressLedger : IProgressLedger
         };
     }
 
+    // Pre-allocate capacity to avoid internal reallocations
+
     /// <inheritdoc />
     public IProgressLedger WithEntry(ProgressEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry, nameof(entry));
 
-        // Pre-allocate capacity to avoid internal reallocations
         var newEntries = new List<ProgressEntry>(Entries.Count + 1);
         newEntries.AddRange(Entries);
         newEntries.Add(entry);
@@ -82,15 +83,17 @@ public sealed record ProgressLedger : IProgressLedger
         };
     }
 
+    // Materialize to count for pre-allocation if not already a collection
+    //
+    // Pre-allocate capacity to avoid internal reallocations
+
     /// <inheritdoc />
     public IProgressLedger WithEntries(IEnumerable<ProgressEntry> entries)
     {
         ArgumentNullException.ThrowIfNull(entries, nameof(entries));
 
-        // Materialize to count for pre-allocation if not already a collection
         var entriesToAdd = entries as IReadOnlyCollection<ProgressEntry> ?? entries.ToList();
 
-        // Pre-allocate capacity to avoid internal reallocations
         var newEntries = new List<ProgressEntry>(Entries.Count + entriesToAdd.Count);
         newEntries.AddRange(Entries);
         newEntries.AddRange(entriesToAdd);
@@ -102,18 +105,20 @@ public sealed record ProgressLedger : IProgressLedger
         };
     }
 
+    // Optimization: Return the same reference when window covers all entries (no allocation)
+    //
+    // Optimized: Avoid TakeLast().ToList() intermediate allocation
+
     /// <inheritdoc />
     public IReadOnlyList<ProgressEntry> GetRecentEntries(int windowSize = 5)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(windowSize, nameof(windowSize));
 
-        // Optimization: Return the same reference when window covers all entries (no allocation)
         if (Entries.Count <= windowSize)
         {
             return Entries;
         }
 
-        // Optimized: Avoid TakeLast().ToList() intermediate allocation
         var start = Entries.Count - windowSize;
         if (Entries is List<ProgressEntry> list)
         {

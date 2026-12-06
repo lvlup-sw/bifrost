@@ -222,6 +222,7 @@ public sealed class OntologyTraverseTool
     private static TraversalResult Error(ResponseMeta meta, string message) =>
         new(meta) { IsError = true, Error = message };
 
+    // Domain-agnostic resolution: first descriptor whose name matches.
     private ObjectTypeDescriptor? ResolveDescriptor(string? domain, string name)
     {
         if (domain is not null)
@@ -229,9 +230,19 @@ public sealed class OntologyTraverseTool
             return _graph.GetObjectType(domain, name);
         }
 
-        // Domain-agnostic resolution: first descriptor whose name matches.
         return _graph.ObjectTypes.FirstOrDefault(t => t.Name == name);
     }
+
+    // Candidate associations: those whose endpoints include the link's declared
+    // target descriptor as a role. (Descriptor-name match only — INV-8.)
+    //
+    // More than one association reifies this endpoint descriptor. First try to
+    // disambiguate by the link NAME matching an endpoint ROLE (the named role
+    // being traversed) on the target descriptor.
+    //
+    // Still ambiguous (zero role matches, or several associations share the same
+    // link-name role on the same endpoint descriptor) — fail fast naming the
+    // ambiguity instead of binding the first candidate.
 
     // A link targets a reified association when its declared target descriptor is
     // itself an ObjectKind.Association. Resolved from the GRAPH by descriptor name
@@ -255,8 +266,6 @@ public sealed class OntologyTraverseTool
             return target;
         }
 
-        // Candidate associations: those whose endpoints include the link's declared
-        // target descriptor as a role. (Descriptor-name match only — INV-8.)
         var candidates = _graph.ObjectTypes
             .Where(t => t.Kind == ObjectKind.Association)
             .Where(a => a.AssociationEndpoints.Any(e => e.DescriptorName == link.TargetTypeName))
@@ -267,9 +276,6 @@ public sealed class OntologyTraverseTool
             return candidates.FirstOrDefault();
         }
 
-        // More than one association reifies this endpoint descriptor. First try to
-        // disambiguate by the link NAME matching an endpoint ROLE (the named role
-        // being traversed) on the target descriptor.
         var byRole = candidates
             .Where(a => a.AssociationEndpoints.Any(e =>
                 e.DescriptorName == link.TargetTypeName
@@ -281,9 +287,6 @@ public sealed class OntologyTraverseTool
             return byRole[0];
         }
 
-        // Still ambiguous (zero role matches, or several associations share the same
-        // link-name role on the same endpoint descriptor) — fail fast naming the
-        // ambiguity instead of binding the first candidate.
         var names = string.Join(", ", (byRole.Count > 1 ? byRole : candidates).Select(a => a.Name));
         ambiguityError =
             $"link '{link.Name}' (target '{link.TargetTypeName}') is ambiguous: it matches multiple "
@@ -292,9 +295,9 @@ public sealed class OntologyTraverseTool
         return null;
     }
 
+    // Authoring order: index 0 = source (left), index 1 = destination (right).
     private static AssociationEndpoint? ResolveFarRole(ObjectTypeDescriptor association, TraversalDirection direction)
     {
-        // Authoring order: index 0 = source (left), index 1 = destination (right).
         if (association.AssociationEndpoints.Count < 2)
         {
             return null;
@@ -341,6 +344,21 @@ public sealed class OntologyTraverseTool
         return expression;
     }
 
+    // Root → anchor filter (id == objectId), via the reflection-free IdAccessor.
+    //
+    // Hop to the association objects (the edge view) so edge attributes are
+    // filterable BEFORE the far hop — mirrors the in-process
+    // .TraverseLink<TEdge>(link) step. Each subsequent level re-roots this
+    // association hop at the prior far node's descriptor: the in-memory
+    // evaluator resolves the immediate source from the prior hop, and a
+    // repeated link keeps the source descriptor stable across levels.
+    //
+    // Optional edge-attribute equality filter on the association objects.
+    //
+    // The F1 edge view stops at the surviving association objects of the
+    // final level (no far-role hop); the far chain always hops to the far
+    // endpoint by role — mirrors the in-process .TraverseLink<TFar>(role).
+
     // Shared builder for the anchored traversal chain. Emits the Root → anchor
     // filter, then <paramref name="levels"/> association/edge-filter/far-role
     // levels. When <paramref name="stopBeforeFinalFarHop"/> is true the LAST level
@@ -360,7 +378,6 @@ public sealed class OntologyTraverseTool
         var sourceClrType = sourceDescriptor.ClrType ?? typeof(object);
         var edgeClrType = association.ClrType ?? typeof(object);
 
-        // Root → anchor filter (id == objectId), via the reflection-free IdAccessor.
         ObjectSetExpression expression = new RootExpression(sourceClrType, sourceDescriptor.Name);
         expression = new FilterExpression(expression, BuildIdAnchorPredicate(sourceDescriptor.IdAccessor!, request.ObjectId));
 
@@ -368,23 +385,13 @@ public sealed class OntologyTraverseTool
         {
             var isFinalLevel = level == levels - 1;
 
-            // Hop to the association objects (the edge view) so edge attributes are
-            // filterable BEFORE the far hop — mirrors the in-process
-            // .TraverseLink<TEdge>(link) step. Each subsequent level re-roots this
-            // association hop at the prior far node's descriptor: the in-memory
-            // evaluator resolves the immediate source from the prior hop, and a
-            // repeated link keeps the source descriptor stable across levels.
             expression = new TraverseLinkExpression(expression, request.LinkName, edgeClrType, association.Name);
 
-            // Optional edge-attribute equality filter on the association objects.
             if (request.EdgeFilter is { Count: > 0 })
             {
                 expression = new FilterExpression(expression, BuildEdgeFilterPredicate(edgeClrType, request.EdgeFilter));
             }
 
-            // The F1 edge view stops at the surviving association objects of the
-            // final level (no far-role hop); the far chain always hops to the far
-            // endpoint by role — mirrors the in-process .TraverseLink<TFar>(role).
             if (isFinalLevel && stopBeforeFinalFarHop)
             {
                 break;
@@ -526,6 +533,8 @@ public sealed class OntologyTraverseTool
         return Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(raw));
     }
 
+    // Not valid base64 — treat as a missing cursor (first page).
+
     // F3: decode the offset carried by an incoming cursor (the trailing field of
     // the EncodeCursor payload). A null/blank/malformed cursor yields offset 0 —
     // the first page — so a tampered token degrades to the start rather than
@@ -551,7 +560,6 @@ public sealed class OntologyTraverseTool
         }
         catch (FormatException)
         {
-            // Not valid base64 — treat as a missing cursor (first page).
         }
 
         return 0;

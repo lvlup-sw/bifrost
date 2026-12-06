@@ -20,13 +20,18 @@ namespace MultiModelRouter.Tests.Steps;
 [Property("Category", "Unit")]
 public class RecordFeedbackTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that positive feedback records success outcome.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_PositiveFeedback_RecordsSuccessOutcome()
     {
-        // Arrange
         var agentSelector = Substitute.For<IAgentSelector>();
         agentSelector.RecordOutcomeAsync(
             Arg.Any<string>(),
@@ -48,10 +53,8 @@ public class RecordFeedbackTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await agentSelector.Received(1).RecordOutcomeAsync(
             "gpt-4",
             Arg.Any<string>(),
@@ -59,13 +62,18 @@ public class RecordFeedbackTests
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that negative feedback records failure outcome.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_NegativeFeedback_RecordsFailureOutcome()
     {
-        // Arrange
         var agentSelector = Substitute.For<IAgentSelector>();
         agentSelector.RecordOutcomeAsync(
             Arg.Any<string>(),
@@ -87,10 +95,8 @@ public class RecordFeedbackTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await agentSelector.Received(1).RecordOutcomeAsync(
             "local-model",
             Arg.Any<string>(),
@@ -98,13 +104,18 @@ public class RecordFeedbackTests
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - rating 3 or above is considered success
+
     /// <summary>
     /// Verifies that neutral feedback (rating 3) records success outcome.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_NeutralFeedback_RecordsSuccessOutcome()
     {
-        // Arrange
         var agentSelector = Substitute.For<IAgentSelector>();
         agentSelector.RecordOutcomeAsync(
             Arg.Any<string>(),
@@ -126,10 +137,8 @@ public class RecordFeedbackTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert - rating 3 or above is considered success
         await agentSelector.Received(1).RecordOutcomeAsync(
             "claude-3",
             Arg.Any<string>(),
@@ -137,13 +146,20 @@ public class RecordFeedbackTests
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange
+    //
+    // No feedback
+    //
+    // Act
+    //
+    // Assert - no recording should happen
+
     /// <summary>
     /// Verifies that no feedback still returns state.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_NoFeedback_ReturnsStateUnchanged()
     {
-        // Arrange
         var agentSelector = Substitute.For<IAgentSelector>();
 
         var step = new RecordFeedback(agentSelector);
@@ -153,14 +169,12 @@ public class RecordFeedbackTests
             UserQuery = "Test",
             SelectedModel = "gpt-4",
             Response = "Response",
-            Feedback = null, // No feedback
+            Feedback = null,
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert - no recording should happen
         await agentSelector.DidNotReceive().RecordOutcomeAsync(
             Arg.Any<string>(),
             Arg.Any<string>(),
@@ -169,13 +183,18 @@ public class RecordFeedbackTests
         await Assert.That(result.UpdatedState).IsEqualTo(state);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the step preserves all state properties.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_PreservesOriginalState()
     {
-        // Arrange
         var agentSelector = Substitute.For<IAgentSelector>();
         agentSelector.RecordOutcomeAsync(
             Arg.Any<string>(),
@@ -199,10 +218,8 @@ public class RecordFeedbackTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.UpdatedState.WorkflowId).IsEqualTo(workflowId);
         await Assert.That(result.UpdatedState.UserQuery).IsEqualTo("Test query");
         await Assert.That(result.UpdatedState.Category).IsEqualTo(QueryCategory.Factual);
@@ -212,13 +229,18 @@ public class RecordFeedbackTests
         await Assert.That(result.UpdatedState.Feedback).IsEqualTo(feedback);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Technical should map to CodeGeneration (TaskCategory)
+
     /// <summary>
     /// Verifies that Technical query category maps to CodeGeneration task category.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_TechnicalCategory_UsesCodeGenerationTaskCategory()
     {
-        // Arrange
         var agentSelector = Substitute.For<IAgentSelector>();
         agentSelector.RecordOutcomeAsync(
             Arg.Any<string>(),
@@ -240,10 +262,8 @@ public class RecordFeedbackTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert - Technical should map to CodeGeneration (TaskCategory)
         await agentSelector.Received(1).RecordOutcomeAsync(
             "gpt-4",
             TaskCategory.CodeGeneration.ToString(),
@@ -251,13 +271,18 @@ public class RecordFeedbackTests
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Creative should map to TextGeneration (TaskCategory)
+
     /// <summary>
     /// Verifies that Creative query category maps to TextGeneration task category.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_CreativeCategory_UsesTextGenerationTaskCategory()
     {
-        // Arrange
         var agentSelector = Substitute.For<IAgentSelector>();
         agentSelector.RecordOutcomeAsync(
             Arg.Any<string>(),
@@ -279,10 +304,8 @@ public class RecordFeedbackTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert - Creative should map to TextGeneration (TaskCategory)
         await agentSelector.Received(1).RecordOutcomeAsync(
             "claude-3",
             TaskCategory.TextGeneration.ToString(),
@@ -290,13 +313,18 @@ public class RecordFeedbackTests
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Factual should map to General (TaskCategory)
+
     /// <summary>
     /// Verifies that Factual query category maps to General task category.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_FactualCategory_UsesGeneralTaskCategory()
     {
-        // Arrange
         var agentSelector = Substitute.For<IAgentSelector>();
         agentSelector.RecordOutcomeAsync(
             Arg.Any<string>(),
@@ -318,10 +346,8 @@ public class RecordFeedbackTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert - Factual should map to General (TaskCategory)
         await agentSelector.Received(1).RecordOutcomeAsync(
             "gpt-4",
             TaskCategory.General.ToString(),
@@ -329,13 +355,18 @@ public class RecordFeedbackTests
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Conversational should map to General (TaskCategory)
+
     /// <summary>
     /// Verifies that Conversational query category maps to General task category.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_ConversationalCategory_UsesGeneralTaskCategory()
     {
-        // Arrange
         var agentSelector = Substitute.For<IAgentSelector>();
         agentSelector.RecordOutcomeAsync(
             Arg.Any<string>(),
@@ -357,10 +388,8 @@ public class RecordFeedbackTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(RecordFeedback), "Record");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert - Conversational should map to General (TaskCategory)
         await agentSelector.Received(1).RecordOutcomeAsync(
             "local-model",
             TaskCategory.General.ToString(),

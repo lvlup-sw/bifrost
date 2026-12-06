@@ -23,6 +23,8 @@ namespace Strategos.Generators.Helpers;
 /// </remarks>
 internal static class ContextModelExtractor
 {
+    // Find all WithContext() method calls
+
     /// <summary>
     /// Extracts context models from the workflow DSL for context assembler generation.
     /// </summary>
@@ -36,7 +38,6 @@ internal static class ContextModelExtractor
     {
         ThrowHelper.ThrowIfNull(context, nameof(context));
 
-        // Find all WithContext() method calls
         var withContextInvocations = context.AllInvocations
             .Where(inv => SyntaxHelper.IsMethodCall(inv, "WithContext"))
             .ToList();
@@ -61,6 +62,11 @@ internal static class ContextModelExtractor
         return results;
     }
 
+    // Find the preceding step by walking the invocation chain backwards
+    //
+    // Get the configuration lambda from WithContext(c => c.Literal(...))
+    //
+    // Parse context sources from the lambda
     private static bool TryParseWithContext(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -71,20 +77,17 @@ internal static class ContextModelExtractor
         stepName = string.Empty;
         contextModel = default!;
 
-        // Find the preceding step by walking the invocation chain backwards
         if (!TryFindPrecedingStepName(invocation, semanticModel, out stepName, cancellationToken))
         {
             return false;
         }
 
-        // Get the configuration lambda from WithContext(c => c.Literal(...))
         var configLambda = GetConfigurationLambda(invocation);
         if (configLambda is null)
         {
             return false;
         }
 
-        // Parse context sources from the lambda
         var sources = ParseContextSources(configLambda, semanticModel, cancellationToken);
         if (sources.Count == 0)
         {
@@ -111,6 +114,12 @@ internal static class ContextModelExtractor
         };
     }
 
+    // Collect the top-level FromState/FromRetrieval/FromLiteral invocations in
+    // SOURCE (declaration) order. CollectInvocationsInLambda excludes calls
+    // nested inside lambdas — so a FromRetrieval's inner Query/TopK/... do not
+    // leak in — and reverses the outer-to-inner DescendantNodes order back to
+    // left-to-right, preserving the order the author declared sources in
+    // (assembled segments are order-sensitive for prompt construction).
     private static List<ContextSourceModel> ParseContextSources(
         LambdaExpressionSyntax configLambda,
         SemanticModel semanticModel,
@@ -118,12 +127,6 @@ internal static class ContextModelExtractor
     {
         var sources = new List<ContextSourceModel>();
 
-        // Collect the top-level FromState/FromRetrieval/FromLiteral invocations in
-        // SOURCE (declaration) order. CollectInvocationsInLambda excludes calls
-        // nested inside lambdas — so a FromRetrieval's inner Query/TopK/... do not
-        // leak in — and reverses the outer-to-inner DescendantNodes order back to
-        // left-to-right, preserving the order the author declared sources in
-        // (assembled segments are order-sensitive for prompt construction).
         var allInvocations = InvocationChainWalker.CollectInvocationsInLambda(configLambda);
 
         foreach (var inv in allInvocations)
@@ -156,6 +159,7 @@ internal static class ContextModelExtractor
         return sources;
     }
 
+    // Extract the string literal value
     private static bool TryParseLiteralSource(
         InvocationExpressionSyntax invocation,
         out LiteralContextSourceModel literalSource)
@@ -168,7 +172,6 @@ internal static class ContextModelExtractor
             return false;
         }
 
-        // Extract the string literal value
         if (arguments[0].Expression is LiteralExpressionSyntax literal
             && literal.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.StringLiteralExpression))
         {
@@ -179,6 +182,16 @@ internal static class ContextModelExtractor
         return false;
     }
 
+    // Extract the property selector lambda: s => s.PropertyName
+    //
+    // Extract property path from the lambda body
+    //
+    // Determine the property type from the expression
+    //
+    // Build the access expression against the assembler's "state" parameter
+    // (e.g., "state.CustomerName"). The lambda parameter name (s/x/...) is
+    // discarded so the emitted expression always binds to the generated
+    // AssembleAsync(TState state, ...) parameter, not the author's lambda var.
     private static bool TryParseStateSource(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -192,7 +205,6 @@ internal static class ContextModelExtractor
             return false;
         }
 
-        // Extract the property selector lambda: s => s.PropertyName
         LambdaExpressionSyntax? selectorLambda = arguments[0].Expression switch
         {
             SimpleLambdaExpressionSyntax simple => simple,
@@ -205,7 +217,6 @@ internal static class ContextModelExtractor
             return false;
         }
 
-        // Extract property path from the lambda body
         var body = selectorLambda.Body;
         var propertyPath = ExtractPropertyPath(body);
         if (string.IsNullOrEmpty(propertyPath))
@@ -213,20 +224,26 @@ internal static class ContextModelExtractor
             return false;
         }
 
-        // Determine the property type from the expression
         var typeInfo = semanticModel.GetTypeInfo(body);
         var propertyType = typeInfo.Type?.ToDisplayString() ?? "object";
 
-        // Build the access expression against the assembler's "state" parameter
-        // (e.g., "state.CustomerName"). The lambda parameter name (s/x/...) is
-        // discarded so the emitted expression always binds to the generated
-        // AssembleAsync(TState state, ...) parameter, not the author's lambda var.
         var accessExpression = $"state.{propertyPath}";
 
         stateSource = new StateContextSourceModel(propertyPath, propertyType, accessExpression);
         return true;
     }
 
+    // Extract the collection type from FromRetrieval<TCollection>
+    //
+    // Get the configuration lambda from FromRetrieval<T>(r => r.Query(...).TopK(...))
+    //
+    // Parse retrieval configuration
+    //
+    // Default
+    //
+    // Default
+    //
+    // Find all invocations in the config lambda
     private static bool TryParseRetrievalSource(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -235,27 +252,23 @@ internal static class ContextModelExtractor
     {
         retrievalSource = default!;
 
-        // Extract the collection type from FromRetrieval<TCollection>
         if (!TryGetGenericTypeArgument(invocation, semanticModel, out var collectionTypeName))
         {
             return false;
         }
 
-        // Get the configuration lambda from FromRetrieval<T>(r => r.Query(...).TopK(...))
         var configLambda = GetRetrievalConfigLambda(invocation);
         if (configLambda is null)
         {
             return false;
         }
 
-        // Parse retrieval configuration
         string? queryExpression = null;
         string? literalQuery = null;
-        var topK = 5; // Default
-        var minRelevance = 0.7m; // Default
+        var topK = 5;
+        var minRelevance = 0.7m;
         var filters = new List<RetrievalFilterModel>();
 
-        // Find all invocations in the config lambda
         var configInvocations = configLambda
             .DescendantNodes()
             .OfType<InvocationExpressionSyntax>()
@@ -312,6 +325,9 @@ internal static class ContextModelExtractor
         };
     }
 
+    // Check if it's a string literal
+    //
+    // It's a dynamic query expression
     private static void ParseQueryConfig(
         InvocationExpressionSyntax queryInvocation,
         SemanticModel semanticModel,
@@ -329,7 +345,6 @@ internal static class ContextModelExtractor
 
         var arg = arguments[0].Expression;
 
-        // Check if it's a string literal
         if (arg is LiteralExpressionSyntax literal
             && literal.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.StringLiteralExpression))
         {
@@ -337,7 +352,6 @@ internal static class ContextModelExtractor
         }
         else if (arg is SimpleLambdaExpressionSyntax or ParenthesizedLambdaExpressionSyntax)
         {
-            // It's a dynamic query expression
             queryExpression = arg.ToString();
         }
     }
@@ -392,6 +406,9 @@ internal static class ContextModelExtractor
         return defaultValue;
     }
 
+    // First argument is the key
+    //
+    // Second argument is the value (static string or lambda)
     private static bool TryParseFilter(
         InvocationExpressionSyntax filterInvocation,
         out RetrievalFilterModel filter)
@@ -404,7 +421,6 @@ internal static class ContextModelExtractor
             return false;
         }
 
-        // First argument is the key
         if (arguments[0].Expression is not LiteralExpressionSyntax keyLiteral
             || !keyLiteral.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.StringLiteralExpression))
         {
@@ -413,7 +429,6 @@ internal static class ContextModelExtractor
 
         var key = keyLiteral.Token.ValueText;
 
-        // Second argument is the value (static string or lambda)
         var valueArg = arguments[1].Expression;
 
         if (valueArg is LiteralExpressionSyntax valueLiteral
@@ -465,6 +480,19 @@ internal static class ContextModelExtractor
         return !string.IsNullOrEmpty(typeName);
     }
 
+    // Form 1 — chained on the workflow builder:
+    //   .StartWith<Step>().WithContext(c => ...)
+    // WithContext is invoked on the RESULT of the preceding StartWith/Then,
+    // so we walk back through the member-access chain to find it.
+    //
+    // Continue walking back
+    //
+    // Form 2 — inside a step-configuration lambda:
+    //   .StartWith<Step>(step => step.WithContext(ctx => ...))
+    // Here WithContext is invoked on the lambda parameter, not on a chain,
+    // so the backward walk above finds nothing. Instead walk UP the syntax
+    // ancestors to the nearest enclosing StartWith/Then invocation whose
+    // generic type argument names the configured step.
     private static bool TryFindPrecedingStepName(
         InvocationExpressionSyntax withContextInvocation,
         SemanticModel semanticModel,
@@ -473,10 +501,6 @@ internal static class ContextModelExtractor
     {
         stepName = string.Empty;
 
-        // Form 1 — chained on the workflow builder:
-        //   .StartWith<Step>().WithContext(c => ...)
-        // WithContext is invoked on the RESULT of the preceding StartWith/Then,
-        // so we walk back through the member-access chain to find it.
         if (withContextInvocation.Expression is MemberAccessExpressionSyntax memberAccess)
         {
             var previousExpression = SyntaxHelper.StripTransparent(memberAccess.Expression);
@@ -494,7 +518,6 @@ internal static class ContextModelExtractor
                     }
                 }
 
-                // Continue walking back
                 if (previousInvocation.Expression is MemberAccessExpressionSyntax prevMemberAccess)
                 {
                     previousExpression = SyntaxHelper.StripTransparent(prevMemberAccess.Expression);
@@ -506,12 +529,6 @@ internal static class ContextModelExtractor
             }
         }
 
-        // Form 2 — inside a step-configuration lambda:
-        //   .StartWith<Step>(step => step.WithContext(ctx => ...))
-        // Here WithContext is invoked on the lambda parameter, not on a chain,
-        // so the backward walk above finds nothing. Instead walk UP the syntax
-        // ancestors to the nearest enclosing StartWith/Then invocation whose
-        // generic type argument names the configured step.
         return TryFindEnclosingStepName(withContextInvocation, semanticModel, out stepName, cancellationToken);
     }
 
@@ -580,9 +597,11 @@ internal static class ContextModelExtractor
         return !string.IsNullOrEmpty(stepName);
     }
 
+    // Handle s.Property, s.A.B.C etc.
+    //
+    // We've reached the parameter (e.g., 's')
     private static string ExtractPropertyPath(SyntaxNode body)
     {
-        // Handle s.Property, s.A.B.C etc.
         if (body is MemberAccessExpressionSyntax memberAccess)
         {
             var parts = new List<string>();
@@ -598,7 +617,6 @@ internal static class ContextModelExtractor
                 }
                 else
                 {
-                    // We've reached the parameter (e.g., 's')
                     break;
                 }
             }

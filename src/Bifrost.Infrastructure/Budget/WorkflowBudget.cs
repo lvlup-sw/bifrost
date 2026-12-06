@@ -85,6 +85,7 @@ public sealed record WorkflowBudget : IWorkflowBudget
         get { return _cachedScarcity.Value; }
     }
 
+    // Return the most severe (highest ordinal) scarcity level
     private ScarcityLevel ComputeOverallScarcity()
     {
         if (Resources is null || Resources.Count == 0)
@@ -92,7 +93,6 @@ public sealed record WorkflowBudget : IWorkflowBudget
             return ScarcityLevel.Abundant;
         }
 
-        // Return the most severe (highest ordinal) scarcity level
         return Resources.Values
             .Select(r => r.Scarcity)
             .Max();

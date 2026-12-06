@@ -53,6 +53,14 @@ public sealed class MockAgentSelector : IAgentSelector
         _random = seed.HasValue ? new Random(seed.Value) : new Random();
     }
 
+    // Classify task
+    //
+    // Sample from each agent's Beta distribution
+    //
+    // Check if all agents were excluded
+    //
+    // Compute confidence based on observation count
+
     /// <inheritdoc/>
     public Task<Result<AgentSelection>> SelectAgentAsync(
         AgentSelectionContext context,
@@ -65,10 +73,8 @@ public sealed class MockAgentSelector : IAgentSelector
             return Task.FromResult(Result<AgentSelection>.Failure(new Error("NO_AGENTS", "No available agents")));
         }
 
-        // Classify task
         var taskCategory = ClassifyTask(context.TaskDescription);
 
-        // Sample from each agent's Beta distribution
         var bestAgentId = context.AvailableAgents[0];
         var bestTheta = double.MinValue;
         var bestObservations = 0;
@@ -94,14 +100,12 @@ public sealed class MockAgentSelector : IAgentSelector
             }
         }
 
-        // Check if all agents were excluded
         if (bestTheta == double.MinValue)
         {
             return Task.FromResult(Result<AgentSelection>.Failure(
                 new Error("NO_ELIGIBLE_AGENTS", "All available agents are excluded")));
         }
 
-        // Compute confidence based on observation count
         var confidence = Math.Min(1.0, bestObservations / 20.0);
 
         var selection = new AgentSelection
@@ -195,9 +199,9 @@ public sealed class MockAgentSelector : IAgentSelector
         return TaskCategory.General;
     }
 
+    // Use gamma sampling method for Beta distribution
     private double SampleBeta(int alpha, int beta)
     {
-        // Use gamma sampling method for Beta distribution
         var x = SampleGamma(alpha);
         var y = SampleGamma(beta);
 

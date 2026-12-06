@@ -58,6 +58,11 @@ public sealed class OntologyExploreTool
         return new ExploreResult("domains", items, CurrentMeta());
     }
 
+    // In the lambda passed to Select:
+    // DR-15: surface ObjectKind so an association object is distinguishable
+    // from a plain entity IN THE RESULT SHAPE. An association additionally
+    // carries its endpoints (named by descriptor — INV-8); a plain entity
+    // carries an empty endpoint list.
     private ExploreResult ExploreObjectTypes(string? domain)
     {
         var types = domain is null
@@ -68,10 +73,6 @@ public sealed class OntologyExploreTool
         {
             ["name"] = t.Name,
             ["domain"] = t.DomainName,
-            // DR-15: surface ObjectKind so an association object is distinguishable
-            // from a plain entity IN THE RESULT SHAPE. An association additionally
-            // carries its endpoints (named by descriptor — INV-8); a plain entity
-            // carries an empty endpoint list.
             ["objectKind"] = t.Kind.ToString(),
             ["propertyCount"] = t.Properties.Count,
             ["linkCount"] = t.Links.Count,
@@ -117,6 +118,10 @@ public sealed class OntologyExploreTool
         return new ExploreResult("actions", items, CurrentMeta());
     }
 
+    // In the lambda passed to Select:
+    // DR-15 (INV-8): surface the polyglot SymbolKey of the target so a
+    // SymbolKey-only (ingested, ClrType == null) target is fully addressable
+    // without any CLR type name. Null for hand-authored CLR targets.
     private ExploreResult ExploreLinks(string? domain, string? objectType)
     {
         var type = ResolveObjectType(domain, objectType);
@@ -129,9 +134,6 @@ public sealed class OntologyExploreTool
         {
             ["name"] = l.Name,
             ["targetTypeName"] = l.TargetTypeName,
-            // DR-15 (INV-8): surface the polyglot SymbolKey of the target so a
-            // SymbolKey-only (ingested, ClrType == null) target is fully addressable
-            // without any CLR type name. Null for hand-authored CLR targets.
             ["targetSymbolKey"] = l.TargetSymbolKey,
             ["cardinality"] = l.Cardinality.ToString(),
             ["description"] = l.Description,

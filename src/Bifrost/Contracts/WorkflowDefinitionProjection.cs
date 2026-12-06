@@ -49,6 +49,10 @@ public static class WorkflowDefinitionProjection
     /// <summary>The wire-IR schema version this projection targets.</summary>
     public const string SchemaVersion = "1.0";
 
+    // DR-7 (#151): the diagnostic-fork edges are OPTIONAL and additive on the
+    // wire (the diagnosticForks? slot). A workflow that declares none omits the
+    // slot entirely, so the projection maps an empty list to null.
+
     /// <summary>
     /// Projects a builder <see cref="WorkflowDefinition{TState}"/> to its
     /// serializable wire contract (<see cref="Wire.WorkflowDefinitionV1"/>).
@@ -74,9 +78,6 @@ public static class WorkflowDefinitionProjection
             FailureHandlers = [.. workflow.FailureHandlers.Select(ProjectFailureHandler)],
             ApprovalPoints = [.. workflow.ApprovalPoints.Select(ProjectApproval)],
 
-            // DR-7 (#151): the diagnostic-fork edges are OPTIONAL and additive on the
-            // wire (the diagnosticForks? slot). A workflow that declares none omits the
-            // slot entirely, so the projection maps an empty list to null.
             DiagnosticForks = workflow.DiagnosticForks.Count == 0
                 ? null
                 : [.. workflow.DiagnosticForks.Select(ProjectDiagnosticFork)],
@@ -129,6 +130,15 @@ public static class WorkflowDefinitionProjection
     private static Wire.StepDefinition ProjectStep(StepDefinition step) =>
         ProjectMappedKind(ClassifyStep(step), step);
 
+    // LB-1: the Delegate body is intentionally not carried — only the
+    // structure and a lambda marker survive to the wire.
+    //
+    // LB-2: simple type name, not assembly- or namespace-qualified.
+    //
+    // Non-silent guard: any BuilderStepKind not explicitly mapped above
+    // is a projection gap, not a skill step. Throw naming the unmapped
+    // kind rather than silently emitting the wrong wire arm.
+
     /// <summary>
     /// Maps an explicitly classified <see cref="BuilderStepKind"/> to its wire
     /// arm. This is the single, non-silent dispatch point: every recognized kind
@@ -146,8 +156,6 @@ public static class WorkflowDefinitionProjection
     private static Wire.StepDefinition ProjectMappedKind(BuilderStepKind kind, StepDefinition step) =>
         kind switch
         {
-            // LB-1: the Delegate body is intentionally not carried — only the
-            // structure and a lambda marker survive to the wire.
             BuilderStepKind.Delegate => new Wire.DelegateStep
             {
                 StepId = step.StepId,
@@ -168,13 +176,9 @@ public static class WorkflowDefinitionProjection
                 Configuration = ProjectConfiguration(step.Configuration),
                 Action = ProjectAction(step.Action),
 
-                // LB-2: simple type name, not assembly- or namespace-qualified.
                 StepType = step.StepType.Name,
             },
 
-            // Non-silent guard: any BuilderStepKind not explicitly mapped above
-            // is a projection gap, not a skill step. Throw naming the unmapped
-            // kind rather than silently emitting the wrong wire arm.
             _ => throw new NotSupportedException(
                 $"No wire-step mapping for builder step kind '{(int)kind}'. " +
                 "Add an explicit arm to WorkflowDefinitionProjection.ProjectMappedKind; " +
@@ -204,10 +208,10 @@ public static class WorkflowDefinitionProjection
         CompensationSeed = f.CompensationSeed,
     };
 
+    // The closed ForkTrigger enum is shared across the contract boundary (DR-8);
+    // it round-trips by value, so the builder-IR enum maps directly to the wire enum.
     private static Wire.PermittedForkTrigger ProjectPermittedForkTrigger(PermittedForkTriggerDefinition p) => new()
     {
-        // The closed ForkTrigger enum is shared across the contract boundary (DR-8);
-        // it round-trips by value, so the builder-IR enum maps directly to the wire enum.
         Trigger = p.Trigger,
         RequiredEvidenceFields = [.. p.RequiredEvidenceFields],
     };
@@ -278,21 +282,22 @@ public static class WorkflowDefinitionProjection
         IsTerminal = h.IsTerminal,
     };
 
+    // LB-2: simple type name moniker for the approver.
+    //
+    // DR-14 (marking half): the approval's context body (a static message or
+    // a runtime context factory) is not carried on the wire (LB-1); its loss
+    // is made visible by hasContext:true rather than dropped silently. The
+    // marker is emitted only when context was configured and is omitted for a
+    // context-free approval point, so the addition stays additive/non-breaking.
     private static Wire.ApprovalDefinition ProjectApproval(ApprovalDefinition a) => new()
     {
         ApprovalPointId = a.ApprovalPointId,
 
-        // LB-2: simple type name moniker for the approver.
         ApproverType = a.ApproverType.Name,
         PrecedingStepId = a.PrecedingStepId,
         EscalationHandler = a.EscalationHandler is null ? null : ProjectEscalation(a.EscalationHandler),
         RejectionHandler = a.RejectionHandler is null ? null : ProjectRejection(a.RejectionHandler),
 
-        // DR-14 (marking half): the approval's context body (a static message or
-        // a runtime context factory) is not carried on the wire (LB-1); its loss
-        // is made visible by hasContext:true rather than dropped silently. The
-        // marker is emitted only when context was configured and is omitted for a
-        // context-free approval point, so the addition stays additive/non-breaking.
         HasContext = HasApprovalContext(a.Configuration) ? true : null,
     };
 
@@ -351,9 +356,9 @@ public static class WorkflowDefinitionProjection
         RejoinStepId = h.RejoinStepId,
     };
 
+    // LB-2: simple type name moniker for the compensation step.
     private static Wire.CompensationConfiguration ProjectCompensation(CompensationConfiguration c) => new()
     {
-        // LB-2: simple type name moniker for the compensation step.
         CompensationStepType = c.CompensationStepType.Name,
         InverseAction = ProjectAction(c.InverseAction),
         RequiredOnFailure = c.RequiredOnFailure,

@@ -57,31 +57,34 @@ internal sealed class BranchBuilder<TState> : IBranchBuilder<TState>
         return this;
     }
 
+    // Build the step configuration
+    //
+    // Create step with configuration
+
     /// <inheritdoc/>
     public IBranchBuilder<TState> Then<TStep>(Action<IStepConfiguration<TState>> configure)
         where TStep : class, IWorkflowStep<TState>
     {
         ArgumentNullException.ThrowIfNull(configure, nameof(configure));
 
-        // Build the step configuration
         var configBuilder = new StepConfigurationBuilder<TState>();
         configure(configBuilder);
 
-        // Create step with configuration
         var step = configBuilder.ApplyTo(StepDefinition.Create(typeof(TStep)));
 
         _steps.Add(step);
         return this;
     }
 
+    // Complete() and RejoinMainFlow() are mutually exclusive exit semantics
+    // (see IBranchBuilder remarks): a path either terminates or rejoins, never
+    // both. Enforce the documented contract mechanically so a conflicting
+    // declaration fails fast at build time rather than producing ambiguous
+    // lowering/runtime behavior.
+
     /// <inheritdoc/>
     public void Complete()
     {
-        // Complete() and RejoinMainFlow() are mutually exclusive exit semantics
-        // (see IBranchBuilder remarks): a path either terminates or rejoins, never
-        // both. Enforce the documented contract mechanically so a conflicting
-        // declaration fails fast at build time rather than producing ambiguous
-        // lowering/runtime behavior.
         if (RejoinsMainFlow)
         {
             throw new InvalidOperationException(
@@ -106,6 +109,8 @@ internal sealed class BranchBuilder<TState> : IBranchBuilder<TState>
         return this;
     }
 
+    // Determine the preceding step - either the last step in this branch, or generate a placeholder ID
+
     /// <inheritdoc/>
     public IBranchBuilder<TState> AwaitApproval<TApprover>(
         Action<IApprovalBuilder<TState, TApprover>> configure)
@@ -113,7 +118,6 @@ internal sealed class BranchBuilder<TState> : IBranchBuilder<TState>
     {
         ArgumentNullException.ThrowIfNull(configure, nameof(configure));
 
-        // Determine the preceding step - either the last step in this branch, or generate a placeholder ID
         var precedingStepId = _steps.Count > 0
             ? _steps[^1].StepId
             : $"branch-entry-{Guid.NewGuid():N}";

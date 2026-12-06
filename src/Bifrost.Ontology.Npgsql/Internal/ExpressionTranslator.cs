@@ -93,14 +93,16 @@ internal static class ExpressionTranslator
         return string.Join(" AND ", filters.Select(filter => $"({TranslateLambda(filter, parameters, string.Empty)})"));
     }
 
+    // Translate the source first so we know the parameter offset.
+    //
+    // Start with source parameters so the current filter's parameter numbering continues from there.
+
     // If the source had a WHERE clause, chain them with AND.
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private static TranslationResult TranslateFilter(FilterExpression filter)
     {
-        // Translate the source first so we know the parameter offset.
         var sourceResult = Translate(filter.Source);
 
-        // Start with source parameters so the current filter's parameter numbering continues from there.
         var parameters = new List<SqlParameter>(sourceResult.Parameters);
         var whereClause = TranslateLambda(filter.Predicate, parameters, string.Empty);
 
@@ -223,6 +225,7 @@ internal static class ExpressionTranslator
         throw new NotSupportedException($"Method {methodCall.Method.Name} is not supported for SQL translation.");
     }
 
+    // Handle conversion expressions (e.g., (object)x.Property)
     private static string ExtractPropertyName(Expression expression, ParameterExpression param)
     {
         if (expression is MemberExpression memberExpr && memberExpr.Expression == param)
@@ -230,7 +233,6 @@ internal static class ExpressionTranslator
             return memberExpr.Member.Name;
         }
 
-        // Handle conversion expressions (e.g., (object)x.Property)
         if (expression is UnaryExpression { NodeType: ExpressionType.Convert } unary)
         {
             return ExtractPropertyName(unary.Operand, param);
@@ -239,6 +241,11 @@ internal static class ExpressionTranslator
         throw new NotSupportedException($"Cannot extract property name from expression: {expression}");
     }
 
+    // Handle captured variables (member access on a closure)
+    //
+    // Handle conversion expressions
+    //
+    // Try to compile and evaluate
     [RequiresDynamicCode("Compiling expressions requires dynamic code generation.")]
     private static object ExtractConstantValue(Expression expression)
     {
@@ -247,7 +254,6 @@ internal static class ExpressionTranslator
             return constant.Value!;
         }
 
-        // Handle captured variables (member access on a closure)
         if (expression is MemberExpression memberExpr && memberExpr.Expression is ConstantExpression closureConstant)
         {
             var field = memberExpr.Member as System.Reflection.FieldInfo;
@@ -263,13 +269,11 @@ internal static class ExpressionTranslator
             }
         }
 
-        // Handle conversion expressions
         if (expression is UnaryExpression { NodeType: ExpressionType.Convert } unary)
         {
             return ExtractConstantValue(unary.Operand);
         }
 
-        // Try to compile and evaluate
         var lambda = Expression.Lambda(expression);
         var compiled = lambda.Compile();
         return compiled.DynamicInvoke()!;

@@ -28,6 +28,8 @@ public sealed class AnalyzeTask : IWorkflowStep<CoderState>
         _analyzer = analyzer;
     }
 
+    // State remains unchanged - analysis is used in the next step
+
     /// <inheritdoc/>
     public async Task<StepResult<CoderState>> ExecuteAsync(
         CoderState state,
@@ -43,7 +45,6 @@ public sealed class AnalyzeTask : IWorkflowStep<CoderState>
             throw new InvalidOperationException($"Task is not valid: {state.TaskDescription}");
         }
 
-        // State remains unchanged - analysis is used in the next step
         return StepResult<CoderState>.FromState(state);
     }
 }

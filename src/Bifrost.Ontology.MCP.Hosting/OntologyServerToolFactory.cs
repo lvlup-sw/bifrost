@@ -472,6 +472,27 @@ public static class OntologyServerToolFactory
         return JsonSerializer.SerializeToElement(node);
     }
 
+    // In lambda 1:
+    // Optional edge-attribute equality filter applied to the association
+    // objects BEFORE the far hop, keyed by edge-attribute property name. The
+    // default keeps it optional in the input schema (DR-14: an unset optional
+    // param must carry a default or AIFunctionFactory marks it required), so
+    // existing callers that omit it are unaffected. Forwarded verbatim into
+    // TraversalRequest.EdgeFilter, whose keys the tool validates against the
+    // association's own edge attributes (closed vocabulary).
+    //
+    // A malformed direction is a closed-vocabulary violation -> isError (NOT a
+    // thrown protocol error), consistent with the other validation failures.
+    // Reject NUMERIC tokens explicitly: Enum.TryParse accepts "0"/"1" (and an
+    // out-of-range "5" yields an undefined value), which would bypass the closed
+    // ToDestination|ToSource NAME vocabulary. Names-only => anything that parses
+    // as an integer is invalid.
+    //
+    // Forward the edge-attribute filter so the new TraversalRequest.EdgeFilter
+    // contract is reachable from MCP callers (#4/#5, INV-3).
+    //
+    // F3: forward an incoming continuation cursor so a paged re-call
+    // advances past the prior page rather than restarting at offset 0.
     [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type.")]
     [RequiresDynamicCode("Scoped association reads use runtime descriptor types.")]
     private static Delegate TraverseHandler(OntologyGraph graph) =>
@@ -483,23 +504,10 @@ public static class OntologyServerToolFactory
             string direction = "ToDestination",
             int depth = 1,
             string? domain = null,
-            // Optional edge-attribute equality filter applied to the association
-            // objects BEFORE the far hop, keyed by edge-attribute property name. The
-            // default keeps it optional in the input schema (DR-14: an unset optional
-            // param must carry a default or AIFunctionFactory marks it required), so
-            // existing callers that omit it are unaffected. Forwarded verbatim into
-            // TraversalRequest.EdgeFilter, whose keys the tool validates against the
-            // association's own edge attributes (closed vocabulary).
             IReadOnlyDictionary<string, string>? edgeFilter = null,
             string? cursor = null,
             CancellationToken ct = default) =>
         {
-            // A malformed direction is a closed-vocabulary violation -> isError (NOT a
-            // thrown protocol error), consistent with the other validation failures.
-            // Reject NUMERIC tokens explicitly: Enum.TryParse accepts "0"/"1" (and an
-            // out-of-range "5" yields an undefined value), which would bypass the closed
-            // ToDestination|ToSource NAME vocabulary. Names-only => anything that parses
-            // as an integer is invalid.
             if (int.TryParse(direction, out _)
                 || !Enum.TryParse<TraversalDirection>(direction, ignoreCase: true, out var parsedDirection))
             {
@@ -517,11 +525,7 @@ public static class OntologyServerToolFactory
                 Direction: parsedDirection,
                 Depth: depth,
                 Domain: domain,
-                // Forward the edge-attribute filter so the new TraversalRequest.EdgeFilter
-                // contract is reachable from MCP callers (#4/#5, INV-3).
                 EdgeFilter: edgeFilter,
-                // F3: forward an incoming continuation cursor so a paged re-call
-                // advances past the prior page rather than restarting at offset 0.
                 Cursor: cursor);
 
             OntologyTraverseTool.ScopedTraversal? scopedTraversal = null;
@@ -537,6 +541,8 @@ public static class OntologyServerToolFactory
             return MapTraversalResult(result);
         };
 
+    // Budget-truncated subgraph: surface a resource_link to the full subgraph plus
+    // the opaque continuation cursor (already carried in the structured content).
     private static CallToolResult MapTraversalResult(TraversalResult result)
     {
         if (result.IsError)
@@ -552,8 +558,6 @@ public static class OntologyServerToolFactory
             Meta = TraversalProvenanceMeta(result),
         };
 
-        // Budget-truncated subgraph: surface a resource_link to the full subgraph plus
-        // the opaque continuation cursor (already carried in the structured content).
         if (result.Truncated)
         {
             callResult.Content.Add(new ResourceLinkBlock

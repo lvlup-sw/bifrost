@@ -35,6 +35,8 @@ public sealed class UnpublishContent : IWorkflowStep<ContentState>
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
 
+    // Skip if content is not published
+
     /// <inheritdoc/>
     public async Task<StepResult<ContentState>> ExecuteAsync(
         ContentState state,
@@ -44,7 +46,6 @@ public sealed class UnpublishContent : IWorkflowStep<ContentState>
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(context);
 
-        // Skip if content is not published
         if (string.IsNullOrEmpty(state.PublishedUrl))
         {
             return StepResult<ContentState>.FromState(state);

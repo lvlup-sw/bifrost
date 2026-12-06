@@ -86,6 +86,20 @@ public sealed class TaskCategoryClassifier : ITaskCategoryClassifier
         "paraphrase", "rewrite", "generate text",
     ];
 
+    // Check CodeGeneration keywords first
+    //
+    // Check DataAnalysis keywords
+    //
+    // Check WebSearch keywords
+    //
+    // Check FileOperation keywords
+    //
+    // Check Reasoning keywords
+    //
+    // Check TextGeneration keywords
+    //
+    // Default to General
+
     /// <summary>
     /// Classifies a task description into a <see cref="TaskCategory"/>.
     /// </summary>
@@ -111,43 +125,36 @@ public sealed class TaskCategoryClassifier : ITaskCategoryClassifier
 
         var lowerDescription = description.ToLowerInvariant();
 
-        // Check CodeGeneration keywords first
         if (ContainsAny(lowerDescription, CodeKeywords))
         {
             return TaskCategory.CodeGeneration;
         }
 
-        // Check DataAnalysis keywords
         if (ContainsAny(lowerDescription, AnalysisKeywords))
         {
             return TaskCategory.DataAnalysis;
         }
 
-        // Check WebSearch keywords
         if (ContainsAny(lowerDescription, WebKeywords))
         {
             return TaskCategory.WebSearch;
         }
 
-        // Check FileOperation keywords
         if (ContainsAny(lowerDescription, FileKeywords))
         {
             return TaskCategory.FileOperation;
         }
 
-        // Check Reasoning keywords
         if (ContainsAny(lowerDescription, ReasoningKeywords))
         {
             return TaskCategory.Reasoning;
         }
 
-        // Check TextGeneration keywords
         if (ContainsAny(lowerDescription, TextKeywords))
         {
             return TaskCategory.TextGeneration;
         }
 
-        // Default to General
         return TaskCategory.General;
     }
 

@@ -144,6 +144,11 @@ internal sealed class PhaseGraph
         Dictionary<string, List<string>> successors,
         HashSet<string> routed)
     {
+        // The fork's predecessor dispatches every path in parallel. Chaining it to
+        // one path's first step publishes a sequence the workflow never runs.
+        //
+        // A path's last step reaches the join, not the next sibling path.
+
         /// <summary>
         /// Adds the fork dispatch, in-path and join edges of every fork.
         /// </summary>
@@ -156,8 +161,6 @@ internal sealed class PhaseGraph
 
             foreach (var fork in model.Forks)
             {
-                // The fork's predecessor dispatches every path in parallel. Chaining it to
-                // one path's first step publishes a sequence the workflow never runs.
                 foreach (var path in fork.Paths)
                 {
                     if (path.Steps.Count == 0)
@@ -168,7 +171,6 @@ internal sealed class PhaseGraph
                     AddRouted(fork.PreviousStepName, path.FirstStepName);
                     AddPathInterior(path.StepNames);
 
-                    // A path's last step reaches the join, not the next sibling path.
                     AddRouted(path.LastStepName, fork.JoinStepName);
                 }
             }
@@ -190,6 +192,10 @@ internal sealed class PhaseGraph
                 AddBranch(branch, branch.PreviousStepName);
             }
         }
+
+        // Continue: the body's last step re-enters the body's first step.
+        //
+        // Exit: either straight to the continuation step, or through the exit branch.
 
         /// <summary>
         /// Adds the continue and exit edges of every loop's last body step, and the cases of a
@@ -213,10 +219,8 @@ internal sealed class PhaseGraph
                     continue;
                 }
 
-                // Continue: the body's last step re-enters the body's first step.
                 AddRouted(loop.LastBodyStepName, loop.FirstBodyStepName);
 
-                // Exit: either straight to the continuation step, or through the exit branch.
                 if (loop.BranchOnExit is null)
                 {
                     AddRouted(loop.LastBodyStepName, loop.ContinuationStepName ?? CompletedPhase);
@@ -227,6 +231,9 @@ internal sealed class PhaseGraph
                 }
             }
         }
+
+        // A terminal handler ends the workflow in Failed, which every step already
+        // reaches; no forward edge is claimed for the chain's last step.
 
         /// <summary>
         /// Adds the chain edges of every failure handler, and the resume edge of a handler that
@@ -252,8 +259,6 @@ internal sealed class PhaseGraph
 
                 if (handler.IsTerminal)
                 {
-                    // A terminal handler ends the workflow in Failed, which every step already
-                    // reaches; no forward edge is claimed for the chain's last step.
                     MarkRouted(handler.LastStepPhaseName);
                     continue;
                 }
@@ -351,6 +356,12 @@ internal sealed class PhaseGraph
             }
         }
 
+        // A rejection or escalation path that declared its own completion ends the
+        // workflow in Completed, not Failed. That is what separates it from a terminal
+        // failure handler, which ends in Failed — an edge every step already carries, so
+        // that one claims no forward edge. Omitting the edge here published a last step
+        // whose only successor was Failed while the saga set the completed phase, so the
+        // table forbade the transition the generated saga performs.
         private void AddApprovalPath(
             IReadOnlyList<StepModel>? pathSteps,
             bool isTerminal,
@@ -369,12 +380,6 @@ internal sealed class PhaseGraph
 
             if (isTerminal)
             {
-                // A rejection or escalation path that declared its own completion ends the
-                // workflow in Completed, not Failed. That is what separates it from a terminal
-                // failure handler, which ends in Failed — an edge every step already carries, so
-                // that one claims no forward edge. Omitting the edge here published a last step
-                // whose only successor was Failed while the saga set the completed phase, so the
-                // table forbade the transition the generated saga performs.
                 AddRouted(lastStepName, CompletedPhase);
                 return;
             }
@@ -434,10 +439,18 @@ internal sealed class PhaseGraph
             }
         }
 
+        // A branch reached from a preceding branch's fall-through carries no predecessor of
+        // its own, so it contributes cases without a dispatch edge.
+        //
+        // A case that ends the workflow completes; otherwise it converges on the
+        // rejoin step. Either way it never chains to the next sibling case.
+        //
+        // The generated switch evaluates a consecutive branch only when this branch has no
+        // matching case. Every case entry in that nested switch is therefore also a possible
+        // successor of the original dispatching step. At the end of a non-exhaustive chain,
+        // the same switch falls through to the rejoin when one exists.
         private void AddBranch(BranchModel branch, string dispatchingStepName)
         {
-            // A branch reached from a preceding branch's fall-through carries no predecessor of
-            // its own, so it contributes cases without a dispatch edge.
             var hasDispatcher = !string.IsNullOrEmpty(dispatchingStepName);
 
             foreach (var branchCase in branch.Cases)
@@ -454,8 +467,6 @@ internal sealed class PhaseGraph
 
                 AddPathInterior(branchCase.StepNames);
 
-                // A case that ends the workflow completes; otherwise it converges on the
-                // rejoin step. Either way it never chains to the next sibling case.
                 var target = branchCase.IsTerminal || branch.RejoinStepName is null
                     ? CompletedPhase
                     : branch.RejoinStepName;
@@ -468,10 +479,6 @@ internal sealed class PhaseGraph
                 return;
             }
 
-            // The generated switch evaluates a consecutive branch only when this branch has no
-            // matching case. Every case entry in that nested switch is therefore also a possible
-            // successor of the original dispatching step. At the end of a non-exhaustive chain,
-            // the same switch falls through to the rejoin when one exists.
             if (branch.NextConsecutiveBranch is not null)
             {
                 AddBranch(branch.NextConsecutiveBranch, dispatchingStepName);

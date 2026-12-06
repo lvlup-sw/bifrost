@@ -109,6 +109,12 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
         }
     }
 
+    // Clone so we never mutate caller state — MEAI 10.5 exposes Clone() on ChatOptions.
+    //
+    // Source 2: Strategos-registered tools (wins over tool-sources, loses to host).
+    //
+    // Source 3: tool-source-discovered tools (lowest precedence, registration order).
+
     /// <summary>
     /// Produces a per-request <see cref="ChatOptions"/> that merges three tool
     /// sources into the caller-supplied <paramref name="options"/> without
@@ -121,7 +127,6 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
     /// </summary>
     private async Task<ChatOptions> MergeToolsAsync(ChatOptions? options, CancellationToken cancellationToken)
     {
-        // Clone so we never mutate caller state — MEAI 10.5 exposes Clone() on ChatOptions.
         var clone = options?.Clone() ?? new ChatOptions();
 
         var sourceTools = await ResolveToolsAsync(cancellationToken);
@@ -134,10 +139,8 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
         clone.Tools ??= new List<AITool>();
         var (existingRefs, existingNames) = BuildExistingToolSet(clone.Tools);
 
-        // Source 2: Strategos-registered tools (wins over tool-sources, loses to host).
         AppendIfAbsent(clone.Tools, Tools, existingRefs, existingNames);
 
-        // Source 3: tool-source-discovered tools (lowest precedence, registration order).
         AppendIfAbsent(clone.Tools, sourceTools, existingRefs, existingNames);
 
         return clone;
@@ -185,6 +188,12 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
             }
         }
     }
+
+    // Cancellation is not a domain failure — propagate unwrapped.
+    //
+    // Conforming adapter: already self-redacted; propagate unchanged.
+    //
+    // Foreign adapter: redact, and never retain the raw ex as inner — it re-leaks the credential via ToString(). (PR #94)
 
     /// <summary>
     /// Resolves every registered tool source lazily on first call, each at most once,
@@ -242,17 +251,14 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
                 }
                 catch (OperationCanceledException)
                 {
-                    // Cancellation is not a domain failure — propagate unwrapped.
                     throw;
                 }
                 catch (AgentException)
                 {
-                    // Conforming adapter: already self-redacted; propagate unchanged.
                     throw;
                 }
                 catch (Exception ex)
                 {
-                    // Foreign adapter: redact, and never retain the raw ex as inner — it re-leaks the credential via ToString(). (PR #94)
                     var redacted = UriRedaction.RedactUserInfo(ex.Message);
                     var safeInner = redacted == ex.Message ? ex : new Exception($"{ex.GetType().Name}: {redacted}");
                     throw new AgentToolSourceException(redacted, source.GetType().FullName, safeInner);

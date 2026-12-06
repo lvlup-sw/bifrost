@@ -43,6 +43,8 @@ internal static class WorkflowBindingProofAnalyzer
     /// </summary>
     private const string BindingMethodName = "BoundToWorkflow";
 
+    // An internal failure is an Error only for a compilation that has something to
+    // prove. A compilation with nothing to prove keeps building.
     internal static void AnalyzeFailClosed(
         SourceProductionContext context,
         Compilation compilation,
@@ -60,8 +62,6 @@ internal static class WorkflowBindingProofAnalyzer
         }
         catch (Exception exception)
         {
-            // An internal failure is an Error only for a compilation that has something to
-            // prove. A compilation with nothing to prove keeps building.
             if (!HasSomethingToProve(compilation, workflows, context.CancellationToken))
             {
                 return;
@@ -75,6 +75,8 @@ internal static class WorkflowBindingProofAnalyzer
                 $"the workflow binding proof failed internally with {exception.GetType().Name}: {exception.Message}"));
         }
     }
+
+    // If the model walk fails too, assume the obligation exists: silence is the wrong default.
 
     /// <summary>
     /// Decides whether a compilation whose proof failed internally has an obligation the proof
@@ -114,7 +116,6 @@ internal static class WorkflowBindingProofAnalyzer
         }
         catch (Exception)
         {
-            // If the model walk fails too, assume the obligation exists: silence is the wrong default.
             return true;
         }
     }
@@ -132,6 +133,7 @@ internal static class WorkflowBindingProofAnalyzer
                 is WorkflowActionReferenceResolution.Resolved
                 or WorkflowActionReferenceResolution.DynamicOrInvalid);
 
+    // If even the text scan fails, assume the compilation binds: silence is the wrong default.
     private static bool MentionsWorkflowBinding(Compilation compilation, CancellationToken cancellationToken)
     {
         try
@@ -145,11 +147,27 @@ internal static class WorkflowBindingProofAnalyzer
         }
         catch (Exception)
         {
-            // If even the text scan fails, assume the compilation binds: silence is the wrong default.
             return true;
         }
     }
 
+    // #204 — the cross-assembly seam, in the order the two halves depend on each
+    // other. Export first, because whether this assembly exports decides what an
+    // unresolved LOCAL binding means: with a catalog it is deferred to whoever
+    // lowers the workflow, without one it is unprovable anywhere.
+    //
+    // An IMPORTED binding whose workflow is not here is not this
+    // compilation's obligation. A referenced assembly's contracts travel to
+    // every compilation that references it, and only the one that lowers
+    // the workflow can discharge the binding — reporting it in all the
+    // others would make a package reference fail builds that own nothing.
+    //
+    // A LOCAL binding whose workflow is not here is deferred exactly when
+    // THIS action's contract was exported, because then a referencing
+    // compilation can read it and prove the binding. An action the export
+    // refused is one nobody downstream can read, so its binding is still
+    // unresolved here and is reported — alongside the export-incomplete
+    // diagnostic that says why it could not be exported.
     internal static void Analyze(
         SourceProductionContext context,
         Compilation compilation,
@@ -158,10 +176,6 @@ internal static class WorkflowBindingProofAnalyzer
     {
         var localCatalog = OntologyActionCatalog.Build(compilation, context.CancellationToken);
 
-        // #204 — the cross-assembly seam, in the order the two halves depend on each
-        // other. Export first, because whether this assembly exports decides what an
-        // unresolved LOCAL binding means: with a catalog it is deferred to whoever
-        // lowers the workflow, without one it is unprovable anywhere.
         var localWorkflowNames = workflows
             .Select(model => model.WorkflowName)
             .ToImmutableHashSet(StringComparer.Ordinal);
@@ -232,22 +246,11 @@ internal static class WorkflowBindingProofAnalyzer
                 : ImmutableArray<WorkflowModel>.Empty;
             if (matches.Length != 1)
             {
-                // An IMPORTED binding whose workflow is not here is not this
-                // compilation's obligation. A referenced assembly's contracts travel to
-                // every compilation that references it, and only the one that lowers
-                // the workflow can discharge the binding — reporting it in all the
-                // others would make a package reference fail builds that own nothing.
                 if (imported.Identities.Contains(boundAction.Identity))
                 {
                     continue;
                 }
 
-                // A LOCAL binding whose workflow is not here is deferred exactly when
-                // THIS action's contract was exported, because then a referencing
-                // compilation can read it and prove the binding. An action the export
-                // refused is one nobody downstream can read, so its binding is still
-                // unresolved here and is reported — alongside the export-incomplete
-                // diagnostic that says why it could not be exported.
                 if (matches.Length == 0
                     && !requireLocalBindings
                     && exportedIdentities.Contains(boundAction.Identity))
@@ -488,6 +491,7 @@ internal static class WorkflowBindingProofAnalyzer
         return failures.ToImmutable();
     }
 
+    // The binding lookup below reports the more specific ambiguity diagnostic.
     private static void ReportEmissionIdentityCollisions(
         SourceProductionContext context,
         OntologyActionCatalog catalog,
@@ -511,7 +515,6 @@ internal static class WorkflowBindingProofAnalyzer
                         StringComparison.Ordinal));
             if (exactBoundDuplicate)
             {
-                // The binding lookup below reports the more specific ambiguity diagnostic.
                 continue;
             }
 
@@ -993,6 +996,9 @@ internal static class WorkflowBindingProofAnalyzer
         return true;
     }
 
+    // Validate every compensation an author explicitly supplied before checking scope
+    // completeness. This keeps the authored-inverse disagreement witness stable even when an
+    // earlier sibling in the same scope is wholly uncompensated.
     private static bool ProveCompensationContracts(
         SourceProductionContext context,
         OntologyActionCatalog catalog,
@@ -1006,9 +1012,6 @@ internal static class WorkflowBindingProofAnalyzer
             .OrderBy(item => item.Key, StringComparer.Ordinal)
             .ToImmutableArray();
 
-        // Validate every compensation an author explicitly supplied before checking scope
-        // completeness. This keeps the authored-inverse disagreement witness stable even when an
-        // earlier sibling in the same scope is wholly uncompensated.
         foreach (var pair in orderedOccurrences.Where(item => item.Value.Step.Compensation is not null))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1651,6 +1654,8 @@ internal static class WorkflowBindingProofAnalyzer
         return true;
     }
 
+    // The emitted timeout handler chooses authored escalation steps before a
+    // nested approval. A nested chain is reachable only when that path is empty.
     private static bool ProveApprovalIngress(
         SourceProductionContext context,
         WorkflowModel workflow,
@@ -1682,8 +1687,6 @@ internal static class WorkflowBindingProofAnalyzer
             return false;
         }
 
-        // The emitted timeout handler chooses authored escalation steps before a
-        // nested approval. A nested chain is reachable only when that path is empty.
         if (approval.EscalationSteps is not null && approval.EscalationSteps.Count != 0)
         {
             return true;
@@ -1911,6 +1914,11 @@ internal static class WorkflowBindingProofAnalyzer
             .SelectMany(resources => resources)
             .Where(IsStateResource);
 
+    // A workflow-level OnFailure chain is a reachable diversion of every fork path:
+    // each path worker publishes the root failure trigger on terminal failure while its
+    // sibling workers may still be running. Include that chain in every path footprint so
+    // recovery work cannot race a sibling path (or a second concurrently failing path)
+    // behind an otherwise-disjoint fork proof.
     private static bool ProveForkNoninterference(
         SourceProductionContext context,
         WorkflowModel workflow,
@@ -1922,11 +1930,6 @@ internal static class WorkflowBindingProofAnalyzer
             return true;
         }
 
-        // A workflow-level OnFailure chain is a reachable diversion of every fork path:
-        // each path worker publishes the root failure trigger on terminal failure while its
-        // sibling workers may still be running. Include that chain in every path footprint so
-        // recovery work cannot race a sibling path (or a second concurrently failing path)
-        // behind an otherwise-disjoint fork proof.
         var rootFailureDiversions = BuildRootFailureDiversions(workflow, resolved);
         foreach (var fork in workflow.Forks.OrderBy(item => item.ForkId, StringComparer.Ordinal))
         {

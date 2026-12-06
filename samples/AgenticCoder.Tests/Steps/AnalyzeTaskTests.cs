@@ -18,13 +18,18 @@ namespace AgenticCoder.Tests.Steps;
 [Property("Category", "Unit")]
 public class AnalyzeTaskTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AnalyzeTask validates a valid task.
     /// </summary>
     [Test]
     public async Task ExecuteAsync_ValidTask_ReturnsSuccessfulResult()
     {
-        // Arrange
         var analyzer = Substitute.For<ITaskAnalyzer>();
         analyzer.AnalyzeTaskAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(new TaskAnalysisResult(true, "Low", ["Requirement 1"]));
@@ -37,13 +42,17 @@ public class AnalyzeTaskTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(AnalyzeTask), "Analyzing");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result.UpdatedState).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AnalyzeTask calls the analyzer with correct task description.
@@ -51,7 +60,6 @@ public class AnalyzeTaskTests
     [Test]
     public async Task ExecuteAsync_CallsAnalyzer_WithTaskDescription()
     {
-        // Arrange
         var analyzer = Substitute.For<ITaskAnalyzer>();
         analyzer.AnalyzeTaskAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(new TaskAnalysisResult(true, "Medium", []));
@@ -64,10 +72,8 @@ public class AnalyzeTaskTests
         };
         var context = StepContext.Create(state.WorkflowId, nameof(AnalyzeTask), "Analyzing");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await analyzer.Received(1).AnalyzeTaskAsync("Implement a calculator", Arg.Any<CancellationToken>());
     }
 }

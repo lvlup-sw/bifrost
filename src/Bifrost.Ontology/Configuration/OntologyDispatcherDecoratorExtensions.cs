@@ -17,6 +17,11 @@ public static class OntologyDispatcherDecoratorExtensions
     private const int ConstraintReportingOrder = 25;
     private const int DispatchObservationOrder = 75;
 
+    // In lambda 2:
+    // Defer query resolution: IOntologyQuery transitively depends on
+    // IActionDispatcher (via OntologyQueryService construction), which
+    // would cycle if resolved during decorator-chain construction.
+
     /// <summary>
     /// Wraps the registered dispatcher with <see cref="ConstraintReportingActionDispatcher"/>.
     /// Sits closer to the inner dispatcher (Order = 25) so that observers, when
@@ -37,9 +42,6 @@ public static class OntologyDispatcherDecoratorExtensions
             ConstraintReportingOrder,
             (sp, inner) =>
             {
-                // Defer query resolution: IOntologyQuery transitively depends on
-                // IActionDispatcher (via OntologyQueryService construction), which
-                // would cycle if resolved during decorator-chain construction.
                 var lazyQuery = new Lazy<IOntologyQuery>(sp.GetRequiredService<IOntologyQuery>);
                 return ConstraintReportingActionDispatcher.CreateDeferred(
                     inner,

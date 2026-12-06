@@ -34,16 +34,18 @@ public sealed class BudgetGuard : IBudgetGuard
     /// </remarks>
     private const int MaxResourceTypes = 5;
 
+    // No budget tracking - always allow
+    //
+    // Empty resources - always allow (no constraints)
+
     /// <inheritdoc />
     public BudgetGuardResult CanProceed(IWorkflowBudget? budget)
     {
-        // No budget tracking - always allow
         if (budget is null)
         {
             return BudgetGuardResult.Success();
         }
 
-        // Empty resources - always allow (no constraints)
         if (budget.Resources.Count == 0)
         {
             return BudgetGuardResult.Success();
@@ -60,18 +62,22 @@ public sealed class BudgetGuard : IBudgetGuard
         };
     }
 
+    // No budget tracking - always allow
+    //
+    // Use stackalloc to avoid heap allocation for the common case (all sufficient)
+    //
+    // Only allocate when we need to build the error message
+
     /// <inheritdoc />
     public BudgetGuardResult CanAffordReservation(IWorkflowBudget? budget, IBudgetReservation reservation)
     {
         ArgumentNullException.ThrowIfNull(reservation, nameof(reservation));
 
-        // No budget tracking - always allow
         if (budget is null)
         {
             return BudgetGuardResult.Success();
         }
 
-        // Use stackalloc to avoid heap allocation for the common case (all sufficient)
         Span<ResourceType> insufficientBuffer = stackalloc ResourceType[MaxResourceTypes];
         var insufficientCount = GetInsufficientResources(budget, reservation, insufficientBuffer);
 
@@ -80,11 +86,20 @@ public sealed class BudgetGuard : IBudgetGuard
             return BudgetGuardResult.Success();
         }
 
-        // Only allocate when we need to build the error message
         var insufficientResources = insufficientBuffer[..insufficientCount];
         var resourceNames = BuildResourceNamesList(insufficientResources);
         return BudgetGuardResult.Blocked($"Insufficient resources: {resourceNames}");
     }
+
+    // Check Steps
+    //
+    // Check Tokens
+    //
+    // Check Executions
+    //
+    // Check ToolCalls
+    //
+    // Check WallTime
 
     /// <summary>
     /// Gets the count of resources that cannot afford the reservation, writing them to the buffer.
@@ -100,31 +115,26 @@ public sealed class BudgetGuard : IBudgetGuard
     {
         var count = 0;
 
-        // Check Steps
         if (reservation.Steps > 0 && !budget.HasSufficientBudget(ResourceType.Steps, reservation.Steps))
         {
             buffer[count++] = ResourceType.Steps;
         }
 
-        // Check Tokens
         if (reservation.Tokens > 0 && !budget.HasSufficientBudget(ResourceType.Tokens, reservation.Tokens))
         {
             buffer[count++] = ResourceType.Tokens;
         }
 
-        // Check Executions
         if (reservation.Executions > 0 && !budget.HasSufficientBudget(ResourceType.Executions, reservation.Executions))
         {
             buffer[count++] = ResourceType.Executions;
         }
 
-        // Check ToolCalls
         if (reservation.ToolCalls > 0 && !budget.HasSufficientBudget(ResourceType.ToolCalls, reservation.ToolCalls))
         {
             buffer[count++] = ResourceType.ToolCalls;
         }
 
-        // Check WallTime
         if (reservation.WallTime > TimeSpan.Zero &&
             !budget.HasSufficientBudget(ResourceType.WallTime, reservation.WallTime.TotalSeconds))
         {
@@ -133,6 +143,8 @@ public sealed class BudgetGuard : IBudgetGuard
 
         return count;
     }
+
+    // For multiple resources, use a StringBuilder to avoid multiple string allocations
 
     /// <summary>
     /// Builds a comma-separated list of resource type names from a span.
@@ -151,7 +163,6 @@ public sealed class BudgetGuard : IBudgetGuard
             return resources[0].ToString();
         }
 
-        // For multiple resources, use a StringBuilder to avoid multiple string allocations
         var builder = new System.Text.StringBuilder();
         builder.Append(resources[0].ToString());
 

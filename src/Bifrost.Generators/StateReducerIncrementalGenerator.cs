@@ -22,26 +22,31 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
     private const string AppendAttributeFullName = "Strategos.Attributes.AppendAttribute";
     private const string MergeAttributeFullName = "Strategos.Attributes.MergeAttribute";
 
+    // Find all classes/records/structs with [WorkflowState] attribute
+    //
+    // Register source output for each state type
+    //
+    // In the lambda passed to RegisterSourceOutput:
+    // Report diagnostics
+    //
+    // Generate source if model is valid
+
     /// <inheritdoc />
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        // Find all classes/records/structs with [WorkflowState] attribute
         var stateDeclarations = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 WorkflowStateAttributeFullName,
                 predicate: static (node, _) => IsValidTargetNode(node),
                 transform: static (ctx, ct) => TransformToResult(ctx, ct));
 
-        // Register source output for each state type
         context.RegisterSourceOutput(stateDeclarations, static (spc, result) =>
         {
-            // Report diagnostics
             foreach (var diagnostic in result.Diagnostics)
             {
                 spc.ReportDiagnostic(diagnostic);
             }
 
-            // Generate source if model is valid
             if (result.Model is not null)
             {
                 var source = StateReducerEmitter.Emit(result.Model);
@@ -56,6 +61,13 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
         return node is RecordDeclarationSyntax or ClassDeclarationSyntax or StructDeclarationSyntax;
     }
 
+    // Get type symbol
+    //
+    // Get namespace
+    //
+    // Get type name
+    //
+    // Extract properties with their kinds (and validate attribute usage)
     private static StateReducerGeneratorResult TransformToResult(
         GeneratorAttributeSyntaxContext context,
         CancellationToken ct)
@@ -64,24 +76,20 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
 
         var diagnostics = new List<Diagnostic>();
 
-        // Get type symbol
         var symbol = context.TargetSymbol as INamedTypeSymbol;
         if (symbol is null)
         {
             return new StateReducerGeneratorResult(null, diagnostics);
         }
 
-        // Get namespace
         var ns = symbol.ContainingNamespace?.ToDisplayString();
         if (string.IsNullOrEmpty(ns) || ns == "<global namespace>")
         {
             return new StateReducerGeneratorResult(null, diagnostics);
         }
 
-        // Get type name
         var typeName = symbol.Name;
 
-        // Extract properties with their kinds (and validate attribute usage)
         var properties = ExtractProperties(symbol, context.SemanticModel.Compilation, diagnostics);
 
         var model = new StateModel(
@@ -92,6 +100,13 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
         return new StateReducerGeneratorResult(model, diagnostics);
     }
 
+    // Cache well-known types once per compilation context for all properties
+    //
+    // Skip non-public properties
+    //
+    // Skip write-only properties
+    //
+    // Determine property kind based on attributes (with validation)
     private static IReadOnlyList<StatePropertyModel> ExtractProperties(
         INamedTypeSymbol symbol,
         Compilation compilation,
@@ -99,7 +114,6 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
     {
         var properties = new List<StatePropertyModel>();
 
-        // Cache well-known types once per compilation context for all properties
         var wellKnownTypes = WellKnownTypes.FromCompilation(compilation);
 
         foreach (var member in symbol.GetMembers())
@@ -109,19 +123,16 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
                 continue;
             }
 
-            // Skip non-public properties
             if (property.DeclaredAccessibility != Accessibility.Public)
             {
                 continue;
             }
 
-            // Skip write-only properties
             if (property.GetMethod is null)
             {
                 continue;
             }
 
-            // Determine property kind based on attributes (with validation)
             var kind = GetPropertyKind(property, wellKnownTypes, diagnostics);
 
             properties.Add(new StatePropertyModel(
@@ -133,6 +144,9 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
         return properties;
     }
 
+    // Validate that the property type implements IEnumerable<T>
+    //
+    // Validate that the property type is a dictionary type
     private static StatePropertyKind GetPropertyKind(
         IPropertySymbol property,
         WellKnownTypes wellKnownTypes,
@@ -144,7 +158,6 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
 
             if (fullName == AppendAttributeFullName)
             {
-                // Validate that the property type implements IEnumerable<T>
                 if (!IsCollectionType(property.Type, wellKnownTypes))
                 {
                     var location = GetPropertyLocation(property);
@@ -160,7 +173,6 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
 
             if (fullName == MergeAttributeFullName)
             {
-                // Validate that the property type is a dictionary type
                 if (!IsDictionaryType(property.Type, wellKnownTypes))
                 {
                     var location = GetPropertyLocation(property);
@@ -178,9 +190,13 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
         return StatePropertyKind.Standard;
     }
 
+    // Check if type implements IEnumerable<T> (but not string)
+    //
+    // Check if type itself is IEnumerable<T> (for interface types)
+    //
+    // Check if the type implements IEnumerable<T>
     private static bool IsCollectionType(ITypeSymbol type, WellKnownTypes wellKnownTypes)
     {
-        // Check if type implements IEnumerable<T> (but not string)
         if (type.SpecialType == SpecialType.System_String)
         {
             return false;
@@ -191,7 +207,6 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
             return false;
         }
 
-        // Check if type itself is IEnumerable<T> (for interface types)
         if (type is INamedTypeSymbol namedType && namedType.IsGenericType)
         {
             var originalDef = namedType.OriginalDefinition;
@@ -201,20 +216,22 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
             }
         }
 
-        // Check if the type implements IEnumerable<T>
         return type.AllInterfaces.Any(i =>
             i.OriginalDefinition.Equals(wellKnownTypes.EnumerableT, SymbolEqualityComparer.Default));
     }
 
+    // Check if type implements IReadOnlyDictionary<TKey, TValue> or IDictionary<TKey, TValue>
+    //
+    // Check if type itself is the dictionary type (for interface types)
+    //
+    // Check if type implements the dictionary interface
     private static bool IsDictionaryType(ITypeSymbol type, WellKnownTypes wellKnownTypes)
     {
-        // Check if type implements IReadOnlyDictionary<TKey, TValue> or IDictionary<TKey, TValue>
         if (wellKnownTypes.ReadOnlyDictT is null && wellKnownTypes.DictT is null)
         {
             return false;
         }
 
-        // Check if type itself is the dictionary type (for interface types)
         if (type is INamedTypeSymbol namedType && namedType.IsGenericType)
         {
             var originalDef = namedType.OriginalDefinition;
@@ -225,7 +242,6 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
             }
         }
 
-        // Check if type implements the dictionary interface
         return type.AllInterfaces.Any(i =>
             (wellKnownTypes.ReadOnlyDictT is not null && i.OriginalDefinition.Equals(wellKnownTypes.ReadOnlyDictT, SymbolEqualityComparer.Default))
             || (wellKnownTypes.DictT is not null && i.OriginalDefinition.Equals(wellKnownTypes.DictT, SymbolEqualityComparer.Default)));

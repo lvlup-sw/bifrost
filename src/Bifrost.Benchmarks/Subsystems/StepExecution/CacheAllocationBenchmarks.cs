@@ -36,6 +36,10 @@ public class CacheAllocationBenchmarks
     private string _stepName = null!;
     private string _inputHash = null!;
 
+    // Pre-populate the cache
+    //
+    // Warmup - perform several reads to ensure JIT optimization
+
     /// <summary>
     /// Sets up the benchmark with a pre-populated cache for steady-state testing.
     /// </summary>
@@ -52,7 +56,6 @@ public class CacheAllocationBenchmarks
         _stepName = "SteadyStateStep";
         _inputHash = "steadystate123";
 
-        // Pre-populate the cache
         var cachedResult = new AllocationTestResult
         {
             Id = 42,
@@ -63,7 +66,6 @@ public class CacheAllocationBenchmarks
         _ledger.CacheResultAsync(_stepName, _inputHash, cachedResult, null, CancellationToken.None)
             .GetAwaiter().GetResult();
 
-        // Warmup - perform several reads to ensure JIT optimization
         for (var i = 0; i < 100; i++)
         {
             _ = _ledger.TryGetCachedResultAsync<AllocationTestResult>(_stepName, _inputHash, CancellationToken.None)

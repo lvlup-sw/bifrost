@@ -84,6 +84,9 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         _embeddingProvider = embeddingProvider;
     }
 
+    // DR-3: wire the evaluator to this provider's relate-store + id projector
+    // so TraverseLink resolves by source instance, not target type.
+
     /// <summary>
     /// Initializes a new graph-aware instance of the <see cref="InMemoryObjectSetProvider"/> class.
     /// Delegates expression evaluation to <see cref="InMemoryExpressionEvaluator"/>, gaining
@@ -95,11 +98,12 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     public InMemoryObjectSetProvider(OntologyGraph graph)
     {
         ArgumentNullException.ThrowIfNull(graph);
-        // DR-3: wire the evaluator to this provider's relate-store + id projector
-        // so TraverseLink resolves by source instance, not target type.
         _evaluator = new InMemoryExpressionEvaluator(graph, GetRelations, _idProjector);
         _descriptorIndex = BuildDescriptorIndex(graph);
     }
+
+    // DR-3: wire the evaluator to this provider's relate-store + id projector
+    // so TraverseLink resolves by source instance, not target type.
 
     /// <summary>
     /// Initializes a new graph-aware instance with an optional embedding provider.
@@ -114,8 +118,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     public InMemoryObjectSetProvider(OntologyGraph graph, IEmbeddingProvider? embeddingProvider)
     {
         ArgumentNullException.ThrowIfNull(graph);
-        // DR-3: wire the evaluator to this provider's relate-store + id projector
-        // so TraverseLink resolves by source instance, not target type.
         _evaluator = new InMemoryExpressionEvaluator(graph, GetRelations, _idProjector);
         _descriptorIndex = BuildDescriptorIndex(graph);
         _embeddingProvider = embeddingProvider;
@@ -135,6 +137,8 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
         return index;
     }
+
+    // Store embedding (or empty placeholder) to maintain index alignment with _items
 
     /// <summary>
     /// Seeds an item into the in-memory store with its associated searchable text content.
@@ -158,7 +162,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         _items.GetOrAdd(key, _ => new List<object>()).Add(item);
         _searchableContent.GetOrAdd(key, _ => new List<string>()).Add(searchableContent);
 
-        // Store embedding (or empty placeholder) to maintain index alignment with _items
         var embedding = item is ISearchable searchable ? searchable.Embedding : [];
         _embeddings.GetOrAdd(key, _ => new List<float[]>()).Add(embedding);
     }
@@ -178,6 +181,8 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     public Task StoreBatchAsync<T>(IReadOnlyList<T> items, CancellationToken ct = default) where T : class
         => StoreBatchAsync(typeof(T).Name, items, ct);
 
+    // Store embedding (or empty placeholder) to maintain index alignment with _items
+
     /// <inheritdoc />
     public Task StoreAsync<T>(string descriptorName, T item, CancellationToken ct = default) where T : class
     {
@@ -189,7 +194,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         _items.GetOrAdd(descriptorName, _ => new List<object>()).Add(item);
         _searchableContent.GetOrAdd(descriptorName, _ => new List<string>()).Add(searchableText);
 
-        // Store embedding (or empty placeholder) to maintain index alignment with _items
         var embedding = item is ISearchable searchable ? searchable.Embedding : [];
         _embeddings.GetOrAdd(descriptorName, _ => new List<float[]>()).Add(embedding);
 
@@ -209,6 +213,8 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         }
     }
 
+    // Plain (unattributed) DR-2 relate: no association object backs the row.
+
     /// <inheritdoc />
     public Task RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default)
     {
@@ -219,10 +225,22 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         ArgumentNullException.ThrowIfNull(tgtId);
         ct.ThrowIfCancellationRequested();
 
-        // Plain (unattributed) DR-2 relate: no association object backs the row.
         WriteRelationRow(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId, associationObjectId: null, associationDescriptor: null);
         return Task.CompletedTask;
     }
+
+    // Guard a null batch item BEFORE the try: dereferencing request.* in the
+    // RelateAsync call would NRE, and the catch below also reads request.* for
+    // batch-context enrichment — a null here would re-throw inside the catch
+    // and mask the position. Fail eagerly with a clear, indexed argument error
+    // (matches the method's ArgumentNullException.ThrowIfNull validation style).
+    //
+    // KEEP the typed eager-validation contract (DR-8 parity:
+    // RelationEndpointNotFoundException / SelfLoopNotAllowedException) — do
+    // NOT swap to Result<T>. But a bare rethrow gives the caller no clue
+    // WHICH request in the batch failed. Attach the failing position and the
+    // offending endpoint identifiers to the exception's Data bag, then
+    // rethrow preserving the original typed exception and its stack.
 
     /// <inheritdoc />
     /// <remarks>
@@ -241,11 +259,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             ct.ThrowIfCancellationRequested();
             var request = requests[i];
 
-            // Guard a null batch item BEFORE the try: dereferencing request.* in the
-            // RelateAsync call would NRE, and the catch below also reads request.* for
-            // batch-context enrichment — a null here would re-throw inside the catch
-            // and mask the position. Fail eagerly with a clear, indexed argument error
-            // (matches the method's ArgumentNullException.ThrowIfNull validation style).
             if (request is null)
             {
                 throw new ArgumentException(
@@ -264,12 +277,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             }
             catch (Exception ex)
             {
-                // KEEP the typed eager-validation contract (DR-8 parity:
-                // RelationEndpointNotFoundException / SelfLoopNotAllowedException) — do
-                // NOT swap to Result<T>. But a bare rethrow gives the caller no clue
-                // WHICH request in the batch failed. Attach the failing position and the
-                // offending endpoint identifiers to the exception's Data bag, then
-                // rethrow preserving the original typed exception and its stack.
                 ex.Data["BatchItemIndex"] = i;
                 ex.Data["BatchItemSourceDescriptor"] = request.SourceDescriptor;
                 ex.Data["BatchItemSourceId"] = request.SourceId;
@@ -280,6 +287,15 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             }
         }
     }
+
+    // EAGER endpoint validation runs BEFORE the association object is stored,
+    // so a failed attributed relate leaves neither a dangling association nor
+    // a dangling row (mirrors the plain RelateAsync posture / DR-8).
+    //
+    // Project the association's id via the DR-1 projector. When the provider
+    // is graph-aware and the association descriptor is known, project through
+    // its IdAccessor; this is the same single id-resolution path DR-1 defines
+    // (no per-call reflection on the instance type, INV-8).
 
     /// <inheritdoc />
     /// <remarks>
@@ -307,16 +323,9 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         ArgumentNullException.ThrowIfNull(association);
         ct.ThrowIfCancellationRequested();
 
-        // EAGER endpoint validation runs BEFORE the association object is stored,
-        // so a failed attributed relate leaves neither a dangling association nor
-        // a dangling row (mirrors the plain RelateAsync posture / DR-8).
         ValidateEndpointExists(srcDescriptor, srcId);
         ValidateEndpointExists(tgtDescriptor, tgtId);
 
-        // Project the association's id via the DR-1 projector. When the provider
-        // is graph-aware and the association descriptor is known, project through
-        // its IdAccessor; this is the same single id-resolution path DR-1 defines
-        // (no per-call reflection on the instance type, INV-8).
         var associationObjectId = ProjectAssociationId(associationDescriptor, association);
 
         Task store = Task.CompletedTask;
@@ -383,6 +392,10 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         }
     }
 
+    // Graph-less legacy mode: no descriptors, so fall back to the
+    // instance's own ToString() as the stable id (mirrors the seed-time
+    // posture for graph-less providers). DR-1 projection is unavailable.
+
     /// <summary>
     /// Projects an association instance to its id through the DR-1
     /// <see cref="ObjectIdentityProjector"/> using the named descriptor's
@@ -395,9 +408,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     {
         if (_descriptorIndex is null)
         {
-            // Graph-less legacy mode: no descriptors, so fall back to the
-            // instance's own ToString() as the stable id (mirrors the seed-time
-            // posture for graph-less providers). DR-1 projection is unavailable.
             return association.ToString() ?? string.Empty;
         }
 
@@ -408,6 +418,12 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
         return _idProjector.ProjectId(descriptor, association);
     }
+
+    // Symmetric with the plain RelateAsync write key
+    // (TargetDescriptor, TargetId, AssociationObjectId == null): remove
+    // ONLY the plain row. An attributed row (non-null AssociationObjectId)
+    // for the same endpoint pair survives — it is removed via the
+    // attributed UnrelateAsync overload, which also cleans up the object.
 
     /// <inheritdoc />
     public Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default)
@@ -423,11 +439,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         {
             if (_relations.TryGetValue((srcDescriptor, srcId, linkName), out var rows))
             {
-                // Symmetric with the plain RelateAsync write key
-                // (TargetDescriptor, TargetId, AssociationObjectId == null): remove
-                // ONLY the plain row. An attributed row (non-null AssociationObjectId)
-                // for the same endpoint pair survives — it is removed via the
-                // attributed UnrelateAsync overload, which also cleans up the object.
                 rows.RemoveAll(r =>
                     r.Row.TargetDescriptor == tgtDescriptor
                     && r.Row.TargetId == tgtId
@@ -437,6 +448,20 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
         return Task.CompletedTask;
     }
+
+    // Symmetric with the attributed RelateAsync<TRel> write key: remove the
+    // single row whose AssociationObjectId equals associationId. The plain
+    // row and any sibling attributed rows (different association ids) for
+    // the same endpoint pair are left intact.
+    //
+    // Conditional cleanup (FIX-D): only delete the stored association object
+    // when this call ACTUALLY removed its row AND no remaining row anywhere
+    // still references that association id. The removal + cross-partition
+    // reference scan + delete run under one gate so a concurrent relate/unrelate
+    // cannot slip a referencing row in between the scan and the delete. An
+    // unrelate naming a wrong (src, link, tgt) tuple removes nothing, so
+    // deleting the object would dangle the surviving correct row; likewise, if
+    // another row still points at the same association object, it must survive.
 
     /// <inheritdoc />
     public Task UnrelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, string associationDescriptor, string associationId, CancellationToken ct = default)
@@ -455,10 +480,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             var removed = 0;
             if (_relations.TryGetValue((srcDescriptor, srcId, linkName), out var rows))
             {
-                // Symmetric with the attributed RelateAsync<TRel> write key: remove the
-                // single row whose AssociationObjectId equals associationId. The plain
-                // row and any sibling attributed rows (different association ids) for
-                // the same endpoint pair are left intact.
                 removed = rows.RemoveAll(r =>
                     r.Row.TargetDescriptor == tgtDescriptor
                     && r.Row.TargetId == tgtId
@@ -466,14 +487,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                     && r.AssociationDescriptor == associationDescriptor);
             }
 
-            // Conditional cleanup (FIX-D): only delete the stored association object
-            // when this call ACTUALLY removed its row AND no remaining row anywhere
-            // still references that association id. The removal + cross-partition
-            // reference scan + delete run under one gate so a concurrent relate/unrelate
-            // cannot slip a referencing row in between the scan and the delete. An
-            // unrelate naming a wrong (src, link, tgt) tuple removes nothing, so
-            // deleting the object would dangle the surviving correct row; likewise, if
-            // another row still points at the same association object, it must survive.
             if (removed > 0 && !AnyRowReferencesAssociation(associationDescriptor, associationId))
             {
                 RemoveStoredInstance(associationDescriptor, associationId);
@@ -507,6 +520,9 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         }
     }
 
+    // Keep the parallel lists aligned with _items (same partition key,
+    // same index → searchable content / embedding for that instance).
+
     /// <summary>
     /// Removes the stored instance under <paramref name="descriptorName"/> whose
     /// projected id (DR-1, reflection-free) equals <paramref name="id"/>, keeping
@@ -532,8 +548,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
             items.RemoveAt(i);
 
-            // Keep the parallel lists aligned with _items (same partition key,
-            // same index → searchable content / embedding for that instance).
             if (_searchableContent.TryGetValue(descriptorName, out var content) && i < content.Count)
             {
                 content.RemoveAt(i);
@@ -547,6 +561,9 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             return;
         }
     }
+
+    // Sort to a fresh list under the gate so the snapshot is taken without a
+    // concurrent relate/unrelate mutating the backing list mid-enumeration.
 
     /// <summary>
     /// Reads the materialized relation rows for a given relation triple in a
@@ -572,8 +589,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                 return [];
             }
 
-            // Sort to a fresh list under the gate so the snapshot is taken without a
-            // concurrent relate/unrelate mutating the backing list mid-enumeration.
             return rows
                 .Select(r => r.Row)
                 .Distinct()
@@ -581,6 +596,10 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                 .ToList();
         }
     }
+
+    // A graph-less provider carries no descriptors (and thus no IdAccessor),
+    // so there is nothing to project against; eager validation is a no-op
+    // for that legacy seeding mode.
 
     /// <summary>
     /// Eager endpoint check (DR-8): throws <see cref="RelationEndpointNotFoundException"/>
@@ -590,9 +609,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     /// </summary>
     private void ValidateEndpointExists(string descriptorName, string id)
     {
-        // A graph-less provider carries no descriptors (and thus no IdAccessor),
-        // so there is nothing to project against; eager validation is a no-op
-        // for that legacy seeding mode.
         if (_descriptorIndex is null)
         {
             return;
@@ -819,12 +835,12 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             resultItems, totalCount, ObjectSetInclusion.Properties, resultScores);
     }
 
+    // Build identity-based index map to avoid O(n^2) IndexOf lookups and duplicate-item misalignment
     private ScoredObjectSetResult<T> ExecuteKeywordSimilarity<T>(
         List<T> items,
         string partitionKey,
         SimilarityExpression expression) where T : class
     {
-        // Build identity-based index map to avoid O(n^2) IndexOf lookups and duplicate-item misalignment
         var allItems = GetSeededItems<T>(partitionKey);
         var allContent = GetSearchableContent(partitionKey);
         var indexMap = BuildIdentityIndexMap(allItems);
@@ -898,11 +914,13 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         return content;
     }
 
+    // Recursively apply the source expression first
+    //
+    // RootExpression or other — return all items (base case)
     private static List<T> ApplyExpressionLegacy<T>(List<T> items, ObjectSetExpression expression) where T : class
     {
         if (expression is FilterExpression filter)
         {
-            // Recursively apply the source expression first
             var filtered = ApplyExpressionLegacy(items, filter.Source);
 
             var compiled = filter.Predicate.Compile();
@@ -932,7 +950,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                 "Use ObjectSet<T>.Where() with typed predicates instead of raw filter strings.");
         }
 
-        // RootExpression or other — return all items (base case)
         return items;
     }
 

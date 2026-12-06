@@ -38,6 +38,8 @@ public static class WorkflowConditionRegistry
 {
     private static readonly ConcurrentDictionary<string, object> Conditions = new();
 
+    // Use indexer to allow re-registration (e.g., hot reload)
+
     /// <summary>
     /// Registers a condition delegate with a deterministic ID.
     /// </summary>
@@ -65,7 +67,6 @@ public static class WorkflowConditionRegistry
         PortablePlatform.ThrowIfNull(conditionId, nameof(conditionId));
         PortablePlatform.ThrowIfNull(condition, nameof(condition));
 
-        // Use indexer to allow re-registration (e.g., hot reload)
         Conditions[conditionId] = condition;
     }
 

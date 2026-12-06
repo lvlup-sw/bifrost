@@ -45,17 +45,19 @@ internal sealed class FailureBuilder<TState> : IFailureBuilder<TState>
         return this;
     }
 
+    // Build the step configuration
+    //
+    // Create step with configuration
+
     /// <inheritdoc/>
     public IFailureBuilder<TState> Then<TStep>(Action<IStepConfiguration<TState>> configure)
         where TStep : class, IWorkflowStep<TState>
     {
         ArgumentNullException.ThrowIfNull(configure, nameof(configure));
 
-        // Build the step configuration
         var configBuilder = new StepConfigurationBuilder<TState>();
         configure(configBuilder);
 
-        // Create step with configuration
         var step = configBuilder.ApplyTo(StepDefinition.Create(typeof(TStep)));
 
         _steps.Add(step);

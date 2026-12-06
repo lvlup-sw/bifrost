@@ -17,6 +17,8 @@ namespace Strategos.Generators.Helpers;
 /// </summary>
 internal static class FailureHandlerExtractor
 {
+    // Find all OnFailure() method calls
+
     /// <summary>
     /// Extracts failure handler models from the workflow DSL for saga handler generation.
     /// </summary>
@@ -27,7 +29,6 @@ internal static class FailureHandlerExtractor
     {
         ThrowHelper.ThrowIfNull(context, nameof(context));
 
-        // Find all OnFailure() method calls
         var onFailureInvocations = context.AllInvocations
             .Where(inv => SyntaxHelper.IsMethodCall(inv, "OnFailure"))
             .ToList();
@@ -61,6 +62,12 @@ internal static class FailureHandlerExtractor
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces);
 
+    // First argument: failure handler lambda (f => f.Then<LogFailure>().Complete())
+    //
+    // Parse handler body - extract both step names and step models
+    //
+    // Determine scope - for now, all OnFailure() calls are workflow-scoped
+    // Step-scoped handlers will use a different syntax (e.g., Then<Step>(config => config.OnFailure(...)))
     private static bool TryParseFailureHandler(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -77,7 +84,6 @@ internal static class FailureHandlerExtractor
             return false;
         }
 
-        // First argument: failure handler lambda (f => f.Then<LogFailure>().Complete())
         var handlerArg = arguments[0];
         var handlerLambda = handlerArg.Expression switch
         {
@@ -91,7 +97,6 @@ internal static class FailureHandlerExtractor
             return false;
         }
 
-        // Parse handler body - extract both step names and step models
         var stepNames = new List<string>();
         var stepModels = new List<StepModel>();
         var isTerminal = false;
@@ -102,8 +107,6 @@ internal static class FailureHandlerExtractor
             return false;
         }
 
-        // Determine scope - for now, all OnFailure() calls are workflow-scoped
-        // Step-scoped handlers will use a different syntax (e.g., Then<Step>(config => config.OnFailure(...)))
         var scope = FailureHandlerScope.Workflow;
         var handlerId = $"{workflowName}-FailureHandler{handlerIndex}";
 
@@ -118,6 +121,10 @@ internal static class FailureHandlerExtractor
         return true;
     }
 
+    // F1: walk only the handler lambda's OWN invocations, in source order. A raw
+    // DescendantNodes() walk captures Then<>/Complete calls from NESTED lambdas — e.g. a
+    // handler step's OnLowConfidence(alt => alt.Then<Recovery>()) configure lambda — which
+    // would surface as phantom/misordered failure-handler steps.
     private static void ParseFailureHandlerBody(
         LambdaExpressionSyntax handlerLambda,
         SemanticModel semanticModel,
@@ -126,10 +133,6 @@ internal static class FailureHandlerExtractor
         ref bool isTerminal,
         CancellationToken cancellationToken)
     {
-        // F1: walk only the handler lambda's OWN invocations, in source order. A raw
-        // DescendantNodes() walk captures Then<>/Complete calls from NESTED lambdas — e.g. a
-        // handler step's OnLowConfidence(alt => alt.Then<Recovery>()) configure lambda — which
-        // would surface as phantom/misordered failure-handler steps.
         var allInvocations = InvocationChainWalker.CollectInvocationsInLambda(handlerLambda);
 
         foreach (var inv in allInvocations)
@@ -154,6 +157,20 @@ internal static class FailureHandlerExtractor
         }
     }
 
+    // Check if it's generic (has type argument)
+    //
+    // Get the type argument
+    //
+    // Prefer the shared configured-step builder so any per-step resilience
+    // (WithRetry/WithTimeout/Compensate/confidence) and ValidateState guard declared via the
+    // Then<TStep>(step => step...) configure-lambda overload (DR-7) threads into the StepModel,
+    // bringing failure-handler steps to parity with the top-level/loop/fork parse paths.
+    //
+    // Try to get the symbol for better naming and full type information
+    //
+    // Fallback to syntax-based name
+    //
+    // Create StepModel with syntax-based type name as fallback
     private static bool TryGetStepNameAndModel(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -168,23 +185,17 @@ internal static class FailureHandlerExtractor
             return false;
         }
 
-        // Check if it's generic (has type argument)
         if (memberAccess.Name is not GenericNameSyntax genericName)
         {
             return false;
         }
 
-        // Get the type argument
         var typeArgument = genericName.TypeArgumentList.Arguments.FirstOrDefault();
         if (typeArgument is null)
         {
             return false;
         }
 
-        // Prefer the shared configured-step builder so any per-step resilience
-        // (WithRetry/WithTimeout/Compensate/confidence) and ValidateState guard declared via the
-        // Then<TStep>(step => step...) configure-lambda overload (DR-7) threads into the StepModel,
-        // bringing failure-handler steps to parity with the top-level/loop/fork parse paths.
         if (StepExtractor.TryBuildConfiguredStepModel(invocation, semanticModel, out var configuredStepModel))
         {
             stepName = configuredStepModel.PhaseName;
@@ -192,7 +203,6 @@ internal static class FailureHandlerExtractor
             return true;
         }
 
-        // Try to get the symbol for better naming and full type information
         var symbolInfo = semanticModel.GetSymbolInfo(typeArgument);
         if (symbolInfo.Symbol is INamedTypeSymbol namedType)
         {
@@ -202,11 +212,9 @@ internal static class FailureHandlerExtractor
             return true;
         }
 
-        // Fallback to syntax-based name
         stepName = SyntaxHelper.GetTypeNameFromSyntax(typeArgument);
         if (!string.IsNullOrEmpty(stepName))
         {
-            // Create StepModel with syntax-based type name as fallback
             var stepTypeName = typeArgument.ToString();
             stepModel = StepModel.Create(stepName, stepTypeName);
             return true;

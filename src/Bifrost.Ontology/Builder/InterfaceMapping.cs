@@ -31,11 +31,11 @@ internal sealed class InterfaceMapping<TObject, TInterface> : IInterfaceMapping<
         return this;
     }
 
+    // Create a default action with a generated name
     public IInterfaceMapping<TObject, TInterface> ActionDefault(
         string interfaceActionName,
         Action<IActionBuilder> configure)
     {
-        // Create a default action with a generated name
         var concreteActionName = $"__{typeof(TInterface).Name}_{interfaceActionName}";
         var actionBuilder = new ActionBuilder(concreteActionName);
         configure(actionBuilder);

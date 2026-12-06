@@ -33,6 +33,33 @@ namespace Strategos.Generators.Emitters.Saga;
 /// </remarks>
 internal sealed class ForkJoinHandlerEmitter
 {
+    // Unique-type path ends stay {StepType}Completed. Shared-type fork instances
+    // bind ForkPathCompletedNaming.StemFor, path-qualified when PhaseName collides.
+    //
+    // XML documentation
+    //
+    // IEnumerable<object> return allows conditional yield return for join command
+    // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
+    //
+    // Apply state change and store path state if state type is specified
+    //
+    // A sibling failure owns routing from this completion boundary. Journal the
+    // in-flight result, then quiesce before confidence or join logic can dispatch
+    // any forward successor.
+    //
+    // The path completion is an inclusive rollback boundary when its reducer
+    // enters Failed. Route it before confidence, Success status, or Join can
+    // overwrite the failure and start a forward successor.
+    //
+    // The completed worker has stopped writing. Record its decision now,
+    // then consume it at the same quiescence boundary as the normal join.
+    //
+    // Update path status to Success
+    //
+    // Log fork path completion
+    //
+    // Check join readiness and yield join command if ready
+
     /// <summary>
     /// Emits a handler for when a fork path's last step completes.
     /// </summary>
@@ -64,8 +91,6 @@ internal sealed class ForkJoinHandlerEmitter
         ThrowHelper.ThrowIfNull(fork, nameof(fork));
         ThrowHelper.ThrowIfNull(path, nameof(path));
 
-        // Unique-type path ends stay {StepType}Completed. Shared-type fork instances
-        // bind ForkPathCompletedNaming.StemFor, path-qualified when PhaseName collides.
         var lastStep = path.Steps.Count > 0 ? path.Steps[path.Steps.Count - 1] : null;
         var baseStepName = lastStep?.StepName ?? ExtractBaseStepName(stepName);
         var phaseName = lastStep?.PhaseName ?? stepName;
@@ -82,7 +107,6 @@ internal sealed class ForkJoinHandlerEmitter
         var sanitizedId = fork.ForkId.Replace("-", "_");
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
 
-        // XML documentation
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Handles the {eventName} event - updates path status and checks join readiness.");
         sb.AppendLine("    /// </summary>");
@@ -96,8 +120,6 @@ internal sealed class ForkJoinHandlerEmitter
         sb.AppendLine("    /// </remarks>");
         sb.AppendLine("    /// <returns>The join command if all paths complete, empty otherwise.</returns>");
 
-        // IEnumerable<object> return allows conditional yield return for join command
-        // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         sb.AppendLine($"    public IEnumerable<object> Handle(");
         sb.AppendLine($"        {eventName} evt,");
         StateApplicationHelper.EmitSessionParameter(sb, model);
@@ -136,7 +158,6 @@ internal sealed class ForkJoinHandlerEmitter
             sb.AppendLine();
         }
 
-        // Apply state change and store path state if state type is specified
         if (!string.IsNullOrEmpty(model.StateTypeName))
         {
             StateApplicationHelper.EmitStateApplication(sb, model);
@@ -149,17 +170,11 @@ internal sealed class ForkJoinHandlerEmitter
             CompensationJournalEmitter.EmitRecordCompletion(sb, compensationOccurrence);
         }
 
-        // A sibling failure owns routing from this completion boundary. Journal the
-        // in-flight result, then quiesce before confidence or join logic can dispatch
-        // any forward successor.
         CompensationJournalEmitter.EmitPendingForkQuiescenceGuard(
             sb,
             model,
             compensationOccurrence);
 
-        // The path completion is an inclusive rollback boundary when its reducer
-        // enters Failed. Route it before confidence, Success status, or Join can
-        // overwrite the failure and start a forward successor.
         if (model.HasFailureHandlers || CompensationTopology.UsesDerivedRuntime(model))
         {
             if (model.StateHasPhaseProperty && !string.IsNullOrEmpty(model.StateTypeName))
@@ -179,8 +194,6 @@ internal sealed class ForkJoinHandlerEmitter
             sb.AppendLine();
         }
 
-        // The completed worker has stopped writing. Record its decision now,
-        // then consume it at the same quiescence boundary as the normal join.
         if (path.ConfidenceGateStep?.Confidence is { } confidence)
         {
             var threshold = confidence.Threshold.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
@@ -192,19 +205,16 @@ internal sealed class ForkJoinHandlerEmitter
             sb.AppendLine();
         }
 
-        // Update path status to Success
         sb.AppendLine($"        // Mark path {path.PathIndex} as completed");
         sb.AppendLine($"        Fork_{sanitizedId}_Path{path.PathIndex}Status = Strategos.Definitions.ForkPathStatus.Success;");
         sb.AppendLine();
 
-        // Log fork path completion
         sb.AppendLine($"        logger.LogDebug(");
         sb.AppendLine($"            \"Fork path {{PathIndex}} completed for workflow {{WorkflowId}}\",");
         sb.AppendLine($"            {path.PathIndex},");
         sb.AppendLine("            WorkflowId);");
         sb.AppendLine();
 
-        // Check join readiness and yield join command if ready
         sb.AppendLine("        // Check if all paths are complete - yield join command if ready");
         sb.AppendLine($"        if (CheckJoinReady_{sanitizedId}())");
         sb.AppendLine("        {");
@@ -281,6 +291,8 @@ internal sealed class ForkJoinHandlerEmitter
         sb.AppendLine("    }");
     }
 
+    // Check each path's status is terminal (Success, Failed, or FailedWithRecovery)
+
     /// <summary>
     /// Emits the join readiness check method for a fork.
     /// </summary>
@@ -304,7 +316,6 @@ internal sealed class ForkJoinHandlerEmitter
         sb.AppendLine($"    private bool CheckJoinReady_{sanitizedId}()");
         sb.AppendLine("    {");
 
-        // Check each path's status is terminal (Success, Failed, or FailedWithRecovery)
         sb.Append("        return ");
         for (var i = 0; i < fork.Paths.Count; i++)
         {
@@ -322,6 +333,8 @@ internal sealed class ForkJoinHandlerEmitter
         sb.AppendLine(";");
         sb.AppendLine("    }");
     }
+
+    // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
 
     /// <summary>
     /// Emits the join handler that executes the join step.
@@ -352,7 +365,6 @@ internal sealed class ForkJoinHandlerEmitter
         sb.AppendLine($"    /// <param name=\"cmd\">The join command.</param>");
         sb.AppendLine("    /// <param name=\"logger\">The logger for diagnostic output.</param>");
         sb.AppendLine($"    /// <returns>The start command for {fork.JoinStepName}.</returns>");
-        // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         var usesDerivedRuntime = CompensationTopology.UsesDerivedRuntime(model);
         sb.AppendLine($"    public {joinStepCommand}? Handle(");
         sb.AppendLine($"        JoinFork_{sanitizedId}_Command cmd,");

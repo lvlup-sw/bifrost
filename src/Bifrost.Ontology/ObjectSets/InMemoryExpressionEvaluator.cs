@@ -61,6 +61,17 @@ public sealed class InMemoryExpressionEvaluator
     {
     }
 
+    // DR-10: reverse index from a descriptor's polyglot SymbolKey to its
+    // canonical name, used to resolve a link's TargetSymbolKey fallback to a
+    // partition name without any CLR Type participation (INV-8).
+    //
+    // A SymbolKey is a first-class polyglot identity (INV-8); a shared
+    // key across two descriptors is a graph-authoring error. Refuse it
+    // loudly — symmetric with the descriptor-name uniqueness check
+    // above — rather than letting "last writer wins" silently remap the
+    // key and misroute a TargetSymbolKey traversal to the wrong
+    // partition.
+
     /// <summary>
     /// Initializes a new instance wired to the relate-store for instance-anchored
     /// traversal (DR-3). The owning <see cref="InMemoryObjectSetProvider"/> supplies its
@@ -86,9 +97,6 @@ public sealed class InMemoryExpressionEvaluator
         ArgumentNullException.ThrowIfNull(graph);
 
         _descriptorIndex = new Dictionary<string, ObjectTypeDescriptor>();
-        // DR-10: reverse index from a descriptor's polyglot SymbolKey to its
-        // canonical name, used to resolve a link's TargetSymbolKey fallback to a
-        // partition name without any CLR Type participation (INV-8).
         _descriptorNameBySymbolKey = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var ot in graph.ObjectTypes)
         {
@@ -105,12 +113,6 @@ public sealed class InMemoryExpressionEvaluator
             if (ot.SymbolKey is not null
                 && !_descriptorNameBySymbolKey.TryAdd(ot.SymbolKey, ot.Name))
             {
-                // A SymbolKey is a first-class polyglot identity (INV-8); a shared
-                // key across two descriptors is a graph-authoring error. Refuse it
-                // loudly — symmetric with the descriptor-name uniqueness check
-                // above — rather than letting "last writer wins" silently remap the
-                // key and misroute a TargetSymbolKey traversal to the wrong
-                // partition.
                 var existingName = _descriptorNameBySymbolKey[ot.SymbolKey];
                 throw new ArgumentException(
                     $"SymbolKey '{ot.SymbolKey}' is registered for both descriptor '{existingName}' " +
@@ -191,6 +193,10 @@ public sealed class InMemoryExpressionEvaluator
             .ToList();
     }
 
+    // A chained traversal: resolve the prior hop's results in object
+    // space via the same core, so the association-vs-target decision
+    // is driven by the expression's own ObjectType.
+
     // Untyped (object-space) evaluation of a source expression, used by DR-3
     // traversal to resolve the upstream instances regardless of their static
     // element type. Filter predicates run by their own declared element type via
@@ -223,9 +229,6 @@ public sealed class InMemoryExpressionEvaluator
                     .ToList();
 
             case TraverseLinkExpression traverse:
-                // A chained traversal: resolve the prior hop's results in object
-                // space via the same core, so the association-vs-target decision
-                // is driven by the expression's own ObjectType.
                 return EvaluateTraverseLinkCore(traverse, itemResolver);
 
             default:
@@ -238,6 +241,34 @@ public sealed class InMemoryExpressionEvaluator
         TraverseLinkExpression traverse,
         Func<string, IReadOnlyList<object>> itemResolver) where T : class
         => EvaluateTraverseLinkCore(traverse, itemResolver).Cast<T>().ToList();
+
+    // The source descriptor of a traversal is the descriptor of the IMMEDIATE
+    // upstream element type — not the chain root. A chained hop
+    // (.TraverseLink<TRel>("link").TraverseLink<TNode>("To")) must resolve its
+    // source as the association descriptor, so it routes through the
+    // far-endpoint hop rather than treating TNode as the source.
+    //
+    // DR-4 far-endpoint hop: when the upstream set is association objects
+    // (e.g. the result of a prior TraverseLink<TRel>), this traversal hops
+    // FROM each surviving association TO its endpoint, named by the
+    // association descriptor's endpoint role. The far endpoint is resolved
+    // from the SAME relation row that produced the association object — never
+    // by reflecting over the association instance's endpoint property.
+    //
+    // Resolve the upstream set to concrete source instances. Filters, narrows
+    // and prior traversals on the source all run first, so traversal is
+    // anchored to exactly the instances the upstream query selected. The
+    // untyped walk applies filter predicates by their declared element type
+    // (the source's typed Func&lt;TSource, bool&gt;), so it works whatever the
+    // upstream element type is.
+    //
+    // DR-4 association hop: when the rows carry an association object id and
+    // the traversal targets an ASSOCIATION descriptor, yield the association
+    // objects so edge attributes are filterable BEFORE the far hop. Otherwise
+    // yield the far-endpoint target instances.
+    //
+    // DR-10 (#128): the association descriptor's PARTITION is resolved from
+    // the ONTOLOGY GRAPH, never re-derived from typeof(traverse.ObjectType).
 
     // DR-3: instance-anchored traversal core. Resolve the upstream source set to
     // concrete instances, project each source id (DR-1, reflection-free), follow
@@ -252,11 +283,6 @@ public sealed class InMemoryExpressionEvaluator
         TraverseLinkExpression traverse,
         Func<string, IReadOnlyList<object>> itemResolver)
     {
-        // The source descriptor of a traversal is the descriptor of the IMMEDIATE
-        // upstream element type — not the chain root. A chained hop
-        // (.TraverseLink<TRel>("link").TraverseLink<TNode>("To")) must resolve its
-        // source as the association descriptor, so it routes through the
-        // far-endpoint hop rather than treating TNode as the source.
         var sourceDescriptorName = ResolveImmediateSourceDescriptorName(traverse.Source);
 
         if (!_descriptorIndex.TryGetValue(sourceDescriptorName, out var sourceDescriptor))
@@ -266,12 +292,6 @@ public sealed class InMemoryExpressionEvaluator
                 $"Object type '{sourceDescriptorName}' not found in ontology graph. Available types: {available}");
         }
 
-        // DR-4 far-endpoint hop: when the upstream set is association objects
-        // (e.g. the result of a prior TraverseLink<TRel>), this traversal hops
-        // FROM each surviving association TO its endpoint, named by the
-        // association descriptor's endpoint role. The far endpoint is resolved
-        // from the SAME relation row that produced the association object — never
-        // by reflecting over the association instance's endpoint property.
         if (sourceDescriptor.Kind == ObjectKind.Association)
         {
             return EvaluateAssociationEndpointHop(traverse, sourceDescriptor, itemResolver);
@@ -285,23 +305,10 @@ public sealed class InMemoryExpressionEvaluator
                 $"Link '{traverse.LinkName}' not found on object type '{sourceDescriptorName}'. Available links: {available}");
         }
 
-        // Resolve the upstream set to concrete source instances. Filters, narrows
-        // and prior traversals on the source all run first, so traversal is
-        // anchored to exactly the instances the upstream query selected. The
-        // untyped walk applies filter predicates by their declared element type
-        // (the source's typed Func&lt;TSource, bool&gt;), so it works whatever the
-        // upstream element type is.
         var sourceInstances = EvaluateUntyped(traverse.Source, itemResolver);
 
         var rows = GatherRows(sourceDescriptor, sourceDescriptorName, traverse.LinkName, sourceInstances);
 
-        // DR-4 association hop: when the rows carry an association object id and
-        // the traversal targets an ASSOCIATION descriptor, yield the association
-        // objects so edge attributes are filterable BEFORE the far hop. Otherwise
-        // yield the far-endpoint target instances.
-        //
-        // DR-10 (#128): the association descriptor's PARTITION is resolved from
-        // the ONTOLOGY GRAPH, never re-derived from typeof(traverse.ObjectType).
         if (TryResolveAssociationHopDescriptor(traverse, link, out var associationDescriptorName))
         {
             return ResolveAssociationObjects(rows, associationDescriptorName, itemResolver);
@@ -316,6 +323,10 @@ public sealed class InMemoryExpressionEvaluator
 
         return ResolveTargetEndpoints(rows, itemResolver);
     }
+
+    // No graph-resolvable target. Surface the link's own polyglot key (or its
+    // empty TargetTypeName) so the downstream partition lookup misses
+    // deterministically rather than silently consulting typeof(TLinked).
 
     // DR-10 (#128) keystone: resolve a hop's TARGET descriptor name from the
     // ontology GRAPH, never from typeof(traverse.ObjectType). Precedence:
@@ -352,11 +363,15 @@ public sealed class InMemoryExpressionEvaluator
             return nameFromSymbol;
         }
 
-        // No graph-resolvable target. Surface the link's own polyglot key (or its
-        // empty TargetTypeName) so the downstream partition lookup misses
-        // deterministically rather than silently consulting typeof(TLinked).
         return link.TargetSymbolKey ?? link.TargetTypeName;
     }
+
+    // Seam 1 + 2: the graph-resolved hop target descriptor name. An explicit
+    // override wins; otherwise the link's declared target.
+    //
+    // The graph-resolved target is a plain endpoint. Only when the caller gave
+    // NO descriptor override do we fall back to the legacy single-registration
+    // CLR-type edge-view match (see method remarks).
 
     // DR-10 (#128): decide whether this hop yields the DR-4 edge view (the
     // association objects) and, if so, resolve the association descriptor's
@@ -387,8 +402,6 @@ public sealed class InMemoryExpressionEvaluator
         LinkDescriptor link,
         out string associationDescriptorName)
     {
-        // Seam 1 + 2: the graph-resolved hop target descriptor name. An explicit
-        // override wins; otherwise the link's declared target.
         var hopTargetName = ResolveHopTargetDescriptor(traverse, link);
         if (_descriptorIndex.TryGetValue(hopTargetName, out var hopTarget)
             && hopTarget.Kind == ObjectKind.Association)
@@ -397,9 +410,6 @@ public sealed class InMemoryExpressionEvaluator
             return true;
         }
 
-        // The graph-resolved target is a plain endpoint. Only when the caller gave
-        // NO descriptor override do we fall back to the legacy single-registration
-        // CLR-type edge-view match (see method remarks).
         if (traverse.TargetDescriptorName is null)
         {
             return TryResolveSingleAssociationByClrType(traverse.ObjectType, out associationDescriptorName);
@@ -408,6 +418,9 @@ public sealed class InMemoryExpressionEvaluator
         associationDescriptorName = string.Empty;
         return false;
     }
+
+    // Ambiguous (multi-registration) — refuse to guess a partition from the
+    // CLR type. The caller must pass an explicit descriptor name (#128).
 
     // Legacy single-registration edge-view resolution: the lone association
     // descriptor whose ClrType is the requested type. Returns false when the type
@@ -427,8 +440,6 @@ public sealed class InMemoryExpressionEvaluator
             }
         }
 
-        // Ambiguous (multi-registration) — refuse to guess a partition from the
-        // CLR type. The caller must pass an explicit descriptor name (#128).
         if (matches != 1)
         {
             associationDescriptorName = string.Empty;
@@ -470,6 +481,15 @@ public sealed class InMemoryExpressionEvaluator
         return rows;
     }
 
+    // Re-derive the ORIGINAL rows from the association traversal in the source
+    // chain — these carry both the AssociationObjectId and the far endpoint.
+    //
+    // The surviving (post-filter) association objects, by their projected id.
+    //
+    // The destination-role endpoint (index 1) resolves via the row's
+    // (TargetDescriptor, TargetId); the source-role endpoint (index 0) resolves
+    // via the originating traversal's source side.
+
     // DR-4 far-endpoint hop. The traversal source is a set of association objects
     // produced by a prior TraverseLink&lt;TRel&gt;; this hop resolves each
     // surviving association's far endpoint. The link name must match one of the
@@ -494,8 +514,6 @@ public sealed class InMemoryExpressionEvaluator
                 $"Endpoint role '{role}' not found on association '{associationDescriptor.Name}'. Available roles: {roles}");
         }
 
-        // Re-derive the ORIGINAL rows from the association traversal in the source
-        // chain — these carry both the AssociationObjectId and the far endpoint.
         var originatingTraversal = FindAssociationTraversal(traverse.Source)
             ?? throw new InvalidOperationException(
                 $"Endpoint hop '{role}' has no originating association traversal in its source chain.");
@@ -515,14 +533,10 @@ public sealed class InMemoryExpressionEvaluator
             originatingTraversal.LinkName,
             originInstances);
 
-        // The surviving (post-filter) association objects, by their projected id.
         var survivingAssociationIds = EvaluateUntyped(traverse.Source, itemResolver)
             .Select(a => _idProjector.ProjectId(associationDescriptor, a))
             .ToHashSet(StringComparer.Ordinal);
 
-        // The destination-role endpoint (index 1) resolves via the row's
-        // (TargetDescriptor, TargetId); the source-role endpoint (index 0) resolves
-        // via the originating traversal's source side.
         var results = new List<object>();
         foreach (var row in originRows)
         {

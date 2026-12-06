@@ -31,6 +31,8 @@ public class WorkflowBudgetBenchmarks
     private WorkflowBudget _budgetForCachedAccess = null!;
     private ScarcityLevel _cachedScarcity;
 
+    // Pre-warm the cached access budget by reading scarcity once
+
     /// <summary>
     /// Sets up the benchmark with a fresh workflow budget for each iteration.
     /// </summary>
@@ -53,9 +55,10 @@ public class WorkflowBudgetBenchmarks
             toolCalls: 40,
             wallTimeSeconds: 300);
 
-        // Pre-warm the cached access budget by reading scarcity once
         _cachedScarcity = _budgetForCachedAccess.OverallScarcity;
     }
+
+    // Create fresh budget each time to ensure first access
 
     /// <summary>
     /// Benchmarks the first access to OverallScarcity which computes the max across all resources.
@@ -68,7 +71,6 @@ public class WorkflowBudgetBenchmarks
     [Benchmark(Description = "OverallScarcity - First Access (compute)")]
     public ScarcityLevel OverallScarcity_FirstAccess()
     {
-        // Create fresh budget each time to ensure first access
         var freshBudget = WorkflowBudget.Create(
             workflowId: "fresh-workflow",
             steps: 25,
