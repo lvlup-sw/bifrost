@@ -14,19 +14,24 @@ bool smoke = args.Contains("smoke");
 if (GCSettings.IsServerGC || GCSettings.LatencyMode == GCLatencyMode.NoGCRegion)
     throw new InvalidOperationException("Use normal workstation GC");
 bool shallow = args.Contains("shallow");
+bool warmProducer = args.Length == 5 && args[2] == "warm-producer";
+bool producer = warmProducer || (args.Length == 5 && args[2] == "producer");
 int count = smoke || shallow ? 512 : 65_536;
 using var output = new StreamWriter(args[1]);
-output.WriteLine("block,round,workers,keys,policy,count,drain_ms,total_ms,entry_p95_ms,interactive_entry_p95_ms,submit_ms,join_setup_ms,submit_bytes");
+output.WriteLine("block,round,workers,keys,policy,count,drain_ms,total_ms,entry_p95_ms,interactive_entry_p95_ms,submit_ms,join_setup_ms,submit_bytes,submit_gc_pause_ms,gen0,gen1,gen2,submit_thread_cpu_ms");
 Console.WriteLine($"{RuntimeInformation.FrameworkDescription}, cpu={Environment.ProcessorCount}, serverGC={GCSettings.IsServerGC}, process={block}");
 int keys = shallow ? 128 : 8;
-var cells = from workers in new[] { 4, 16 } from policy in Enum.GetValues<Policy>() select (workers, policy);
-for (int round = 0; round < (smoke ? 1 : 7); ++round)
+IEnumerable<(int workers, Policy policy)> cells = producer
+    ? [(int.Parse(args[3]), Enum.Parse<Policy>(args[4]))]
+    : from workers in new[] { 4, 16 } from policy in Enum.GetValues<Policy>() select (workers, policy);
+int rounds = smoke ? 1 : warmProducer ? 17 : 7;
+for (int round = 0; round < rounds; ++round)
 {
     var random = new Random(block * 1009 + round * 997);
     foreach (var (w, p) in cells.OrderBy(_ => random.Next()))
     {
-        var result = await Trial.Run(count, w, keys, p, (11 * block + round * 7) & 63);
-        output.WriteLine($"{block},{round},{w},{keys},{p},{count},{result.Drain:F6},{result.Total:F6},{result.Entry:F6},{result.InteractiveEntry:F6},{result.Submit:F6},{result.JoinSetup:F6},{result.SubmitBytes}");
+        var result = await Trial.Run(count, w, keys, p, (11 * block + round * 7) & 63, producer);
+        output.WriteLine($"{block},{round},{w},{keys},{p},{count},{result.Drain:F6},{result.Total:F6},{result.Entry:F6},{result.InteractiveEntry:F6},{result.Submit:F6},{result.JoinSetup:F6},{result.SubmitBytes},{result.Pause:F6},{result.Gen0},{result.Gen1},{result.Gen2},{result.Cpu:F6}");
     }
 
     output.Flush();
@@ -39,10 +44,18 @@ enum Policy
 }
 
 sealed record Work(int Id, string Key);
-sealed record Timing(double Drain, double Total, double Entry, double InteractiveEntry, double Submit, double JoinSetup, long SubmitBytes);
+sealed record Timing(double Drain, double Total, double Entry, double InteractiveEntry, double Submit, double JoinSetup, long SubmitBytes, double Pause, int Gen0, int Gen1, int Gen2, double? Cpu);
 static class Trial
 {
-    public static async Task<Timing> Run(int count, int workers, int keys, Policy policy, int offset)
+    // Linux schedstat reports the current OS thread's accumulated scheduled nanoseconds.
+    private static long? ReadThreadCpu()
+    {
+        if (!OperatingSystem.IsLinux() || !File.Exists("/proc/thread-self/schedstat")) return null;
+        string stat = File.ReadAllText("/proc/thread-self/schedstat");
+        return long.Parse(stat.AsSpan(0, stat.IndexOf(' ')), CultureInfo.InvariantCulture);
+    }
+
+    public static async Task<Timing> Run(int count, int workers, int keys, Policy policy, int offset, bool producer)
     {
         var keyNames = Enumerable.Range(0, keys).Select(i => $"key-{i}").ToArray();
         var input = new LocalDispatchRequest<Work>[count];
@@ -85,6 +98,18 @@ static class Trial
         using var caller = new CancellationTokenSource();
         dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
         var receipts = new Task<int>[count];
+        if (producer)
+        {
+            // Standardize leftover garbage from earlier drains before timing a single
+            // policy in a fresh process. Normal workstation collections run during admission.
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        }
+
+        long? beforeCpu = producer ? ReadThreadCpu() : null;
+        var pauses = GC.GetTotalPauseDuration();
+        int gen0 = GC.CollectionCount(0), gen1 = GC.CollectionCount(1), gen2 = GC.CollectionCount(2);
         long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
         long start = Stopwatch.GetTimestamp();
         for (int i = 0; i < count; i++)
@@ -96,6 +121,12 @@ static class Trial
 
         long submitted = Stopwatch.GetTimestamp();
         long submitBytes = GC.GetAllocatedBytesForCurrentThread() - beforeBytes;
+        var pause = GC.GetTotalPauseDuration() - pauses;
+        gen0 = GC.CollectionCount(0) - gen0;
+        gen1 = GC.CollectionCount(1) - gen1;
+        gen2 = GC.CollectionCount(2) - gen2;
+        double? cpu = beforeCpu.HasValue ? (ReadThreadCpu() - beforeCpu) / 1_000_000d : null;
+        long joinStart = Stopwatch.GetTimestamp();
         var all = Task.WhenAll(receipts);
         release = Stopwatch.GetTimestamp();
         dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
@@ -121,6 +152,6 @@ static class Trial
 
         return new(Stopwatch.GetElapsedTime(release, end).TotalMilliseconds, Stopwatch.GetElapsedTime(start, end).TotalMilliseconds,
             P95(latencies), P95(interactive), Stopwatch.GetElapsedTime(start, submitted).TotalMilliseconds,
-            Stopwatch.GetElapsedTime(submitted, release).TotalMilliseconds, submitBytes);
+            Stopwatch.GetElapsedTime(joinStart, release).TotalMilliseconds, submitBytes, pause.TotalMilliseconds, gen0, gen1, gen2, cpu);
     }
 }
