@@ -123,6 +123,46 @@ public sealed partial class LocalFairnessTests
     }
 
     [Test]
+    public async Task ACancelledHeapEntryCannotClaimTheNextOccupantOfItsSlot()
+    {
+        var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority, 16, 1);
+        List<int> starts = [];
+        var bindings = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "keyed.worker", (_, item, _) =>
+        {
+            starts.Add(item.Number);
+            return ValueTask.FromResult(item.Number);
+        }).Build();
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest,
+            Limits(1, true), null, null, null, [fairness]);
+        dispatcher.SetPoolConcurrencyTarget("documents", 0);
+        using var cancelled = new CancellationTokenSource();
+        var survivor = Submit(0, PoolWorkClass.Default);
+        var stale = Submit(1, PoolWorkClass.Interactive, cancelled.Token);
+        await cancelled.CancelAsync();
+        await Assert.That(stale.IsCanceled).IsTrue();
+
+        // Keep the lane alive and wrap its slot cursor without reaching heap compaction.
+        for (int i = 2; i <= 6; i++)
+        {
+            using var churn = new CancellationTokenSource();
+            var ticket = Submit(i, PoolWorkClass.Batch, churn.Token);
+            await churn.CancelAsync();
+            await Assert.That(ticket.IsCanceled).IsTrue();
+        }
+
+        var later = Submit(8, PoolWorkClass.Default);
+        var replacement = Submit(9, PoolWorkClass.Batch);
+        dispatcher.SetPoolConcurrencyTarget("documents", 1);
+        await Task.WhenAll(survivor, later, replacement).WaitAsync(Timeout);
+        await Assert.That(starts.ToArray().SequenceEqual([0, 8, 9])).IsTrue();
+        await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(0);
+
+        Task<int> Submit(int id, PoolWorkClass kind, CancellationToken token = default) =>
+            dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"op-{id}"),
+                DateTimeOffset.UtcNow.AddMinutes(1), new Turn("key", id, false), kind), token).Ticket!.Completion;
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ConcurrentCancellationAndShutdownSettleEveryTicketOnce(bool abort)

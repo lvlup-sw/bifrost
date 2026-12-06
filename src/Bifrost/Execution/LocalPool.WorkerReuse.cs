@@ -33,8 +33,9 @@ internal sealed partial class LocalPool
     private PoolScope EnterPool()
     {
         this.gate.Enter();
-        if (this.workerReuse is { } reuse && reuse.Depth++ == 0 && Interlocked.Exchange(ref reuse.Lane, null) is not null)
+        if (this.workerReuse is { } reuse && reuse.Depth++ == 0 && reuse.Lane is not null)
         {
+            Interlocked.Exchange(ref reuse.Lane, null);
             int unused = 0;
             foreach (var worker in reuse.Workers)
             {
@@ -185,9 +186,9 @@ internal sealed partial class LocalPool
 
     private static QueuedAttempt? PopLive(DequeueLane lane)
     {
-        while (lane.Queue.TryDequeue(out var id, out _))
+        while (lane.Queue.TryDequeue(out int slot, out var rank))
         {
-            if (lane.Live.TryRemove(id, out var attempt)) return attempt;
+            if (lane.Take(slot, rank) is { } attempt) return attempt;
         }
 
         return null;

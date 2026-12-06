@@ -44,6 +44,10 @@ internal sealed partial class LocalPool
     {
         private readonly CancellationTokenSource signal = new();
         private readonly CancellationTokenRegistration upstream;
+        // This relay owns one pending list. Active handler callbacks use signal.
+        private readonly Lock pendingGate = new();
+        private QueuedAttempt? head;
+        private bool cancelling;
         private int references = 1; // Owned by the shard until eviction or drain.
 
         internal CallerRelay(CancellationToken caller) =>
@@ -52,6 +56,55 @@ internal sealed partial class LocalPool
         internal CancellationToken Token => this.signal.Token;
 
         internal void Retain() => Interlocked.Increment(ref this.references);
+
+        internal void Watch(QueuedAttempt attempt)
+        {
+            using (this.pendingGate.EnterScope())
+            {
+                if (!this.cancelling)
+                {
+                    attempt.NextCallerTicket = this.head;
+                    if (this.head is not null) this.head.PreviousCallerTicket = attempt;
+                    this.head = attempt;
+                    return;
+                }
+            }
+
+            attempt.CancelIfQueued();
+        }
+
+        internal void Unwatch(QueuedAttempt attempt)
+        {
+            using var scope = this.pendingGate.EnterScope();
+            this.Unlink(attempt);
+        }
+
+        private void Unlink(QueuedAttempt attempt)
+        {
+            if (attempt.PreviousCallerTicket is { } previous) previous.NextCallerTicket = attempt.NextCallerTicket;
+            else if (this.head == attempt) this.head = attempt.NextCallerTicket;
+            if (attempt.NextCallerTicket is { } next) next.PreviousCallerTicket = attempt.PreviousCallerTicket;
+            attempt.PreviousCallerTicket = null;
+            attempt.NextCallerTicket = null;
+        }
+
+        private void CancelQueued()
+        {
+            while (true)
+            {
+                QueuedAttempt attempt;
+                using (this.pendingGate.EnterScope())
+                {
+                    if (this.head is null) return;
+                    attempt = this.head;
+                    this.Unlink(attempt);
+                }
+
+                // Cancellation takes the pool gate. Admission may already hold that
+                // gate while it joins this shard, so never take both in reversed order.
+                attempt.CancelIfQueued();
+            }
+        }
 
         internal void Release()
         {
@@ -74,7 +127,15 @@ internal sealed partial class LocalPool
                 {
                     try
                     {
-                        this.signal.Cancel();
+                        using (this.pendingGate.EnterScope()) this.cancelling = true;
+                        try
+                        {
+                            this.CancelQueued();
+                        }
+                        finally
+                        {
+                            this.signal.Cancel();
+                        }
                     }
                     finally
                     {

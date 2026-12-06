@@ -13,11 +13,12 @@ int block = int.Parse(args[0]);
 bool smoke = args.Contains("smoke");
 if (GCSettings.IsServerGC || GCSettings.LatencyMode == GCLatencyMode.NoGCRegion)
     throw new InvalidOperationException("Use normal workstation GC");
-int count = smoke ? 512 : 65_536;
+bool shallow = args.Contains("shallow");
+int count = smoke || shallow ? 512 : 65_536;
 using var output = new StreamWriter(args[1]);
-output.WriteLine("block,round,workers,keys,policy,count,drain_ms,total_ms,entry_p95_ms,interactive_entry_p95_ms");
+output.WriteLine("block,round,workers,keys,policy,count,drain_ms,total_ms,entry_p95_ms,interactive_entry_p95_ms,submit_ms,join_setup_ms,submit_bytes");
 Console.WriteLine($"{RuntimeInformation.FrameworkDescription}, cpu={Environment.ProcessorCount}, serverGC={GCSettings.IsServerGC}, process={block}");
-const int keys = 8;
+int keys = shallow ? 128 : 8;
 var cells = from workers in new[] { 4, 16 } from policy in Enum.GetValues<Policy>() select (workers, policy);
 for (int round = 0; round < (smoke ? 1 : 7); ++round)
 {
@@ -25,7 +26,7 @@ for (int round = 0; round < (smoke ? 1 : 7); ++round)
     foreach (var (w, p) in cells.OrderBy(_ => random.Next()))
     {
         var result = await Trial.Run(count, w, keys, p, (11 * block + round * 7) & 63);
-        output.WriteLine($"{block},{round},{w},{keys},{p},{count},{result.Drain:F6},{result.Total:F6},{result.Entry:F6},{result.InteractiveEntry:F6}");
+        output.WriteLine($"{block},{round},{w},{keys},{p},{count},{result.Drain:F6},{result.Total:F6},{result.Entry:F6},{result.InteractiveEntry:F6},{result.Submit:F6},{result.JoinSetup:F6},{result.SubmitBytes}");
     }
 
     output.Flush();
@@ -38,7 +39,7 @@ enum Policy
 }
 
 sealed record Work(int Id, string Key);
-sealed record Timing(double Drain, double Total, double Entry, double InteractiveEntry);
+sealed record Timing(double Drain, double Total, double Entry, double InteractiveEntry, double Submit, double JoinSetup, long SubmitBytes);
 static class Trial
 {
     public static async Task<Timing> Run(int count, int workers, int keys, Policy policy, int offset)
@@ -84,6 +85,7 @@ static class Trial
         using var caller = new CancellationTokenSource();
         dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
         var receipts = new Task<int>[count];
+        long beforeBytes = GC.GetAllocatedBytesForCurrentThread();
         long start = Stopwatch.GetTimestamp();
         for (int i = 0; i < count; i++)
         {
@@ -92,6 +94,8 @@ static class Trial
             receipts[i] = a.Ticket!.Completion;
         }
 
+        long submitted = Stopwatch.GetTimestamp();
+        long submitBytes = GC.GetAllocatedBytesForCurrentThread() - beforeBytes;
         var all = Task.WhenAll(receipts);
         release = Stopwatch.GetTimestamp();
         dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
@@ -116,6 +120,7 @@ static class Trial
         }
 
         return new(Stopwatch.GetElapsedTime(release, end).TotalMilliseconds, Stopwatch.GetElapsedTime(start, end).TotalMilliseconds,
-            P95(latencies), P95(interactive));
+            P95(latencies), P95(interactive), Stopwatch.GetElapsedTime(start, submitted).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(submitted, release).TotalMilliseconds, submitBytes);
     }
 }

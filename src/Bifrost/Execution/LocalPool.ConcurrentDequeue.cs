@@ -1,14 +1,12 @@
-using System.Collections.Concurrent;
-
 using Bifrost.Concurrency;
 
 namespace Strategos.Execution;
 
 internal sealed partial class LocalPool
 {
-    private readonly record struct DequeueTurn(TenantQueue Tenant, KeyQueue Key, DequeueLane Lane, ConcurrentPriorityQueue<long, DispatchRank> Queue);
+    private readonly record struct DequeueTurn(TenantQueue Tenant, KeyQueue Key, DequeueLane Lane, ConcurrentPriorityQueue<int, DispatchRank> Queue);
 
-    private async Task DequeueAndRunAsync(TenantQueue tenant, KeyQueue key, DequeueLane lane, ConcurrentPriorityQueue<long, DispatchRank> queue)
+    private async Task DequeueAndRunAsync(TenantQueue tenant, KeyQueue key, DequeueLane lane, ConcurrentPriorityQueue<int, DispatchRank> queue)
     {
         var abort = this.abortSignal.Token;
         using var shutdown = this.workerReuse is null ? null : CancellationTokenSource.CreateLinkedTokenSource(abort);
@@ -66,16 +64,15 @@ internal sealed partial class LocalPool
     }
 
     private (QueuedAttempt? Attempt, WorkerGrant? Worker) ClaimReservedTurn(TenantQueue tenant, KeyQueue key,
-        DequeueLane lane, ConcurrentPriorityQueue<long, DispatchRank> queue)
+        DequeueLane lane, ConcurrentPriorityQueue<int, DispatchRank> queue)
     {
         while (true)
         {
-            // CPQ holds only sequence numbers. A worker must win removal of the
-            // live entry before the attempt can leave queued cancellation behind.
-            bool found = queue.TryDequeue(out long id, out _);
+            // A stale queue generation or a cancelled slot cannot authorize a claim.
+            bool found = queue.TryDequeue(out int slot, out var rank);
             using (this.EnterPool())
             {
-                if (found && queue == lane.Queue && lane.Live.TryRemove(id, out var attempt))
+                if (found && queue == lane.Queue && lane.Take(slot, rank) is { } attempt)
                 {
                     key.Concurrent!.Claim(lane);
                     this.CommitStart(tenant, key, attempt);
@@ -135,9 +132,8 @@ internal sealed partial class LocalPool
                 this.lanes.Add(lane);
             }
 
-            lane.Live[attempt.Rank.AdmissionSequence] = attempt;
+            lane.Add(attempt);
             ++lane.Count;
-            lane.Queue.Enqueue(attempt.Rank.AdmissionSequence, attempt.Rank);
             ++this.Count;
         }
 
@@ -158,7 +154,7 @@ internal sealed partial class LocalPool
         internal bool Cancel(QueuedAttempt attempt)
         {
             var lane = this.Find(attempt.Dependency);
-            if (lane is null || !lane.Live.TryRemove(attempt.Rank.AdmissionSequence, out _)) return false;
+            if (lane is null || lane.Take(attempt.LaneSlot, attempt.Rank) is null) return false;
             --this.Count;
             --lane.Count;
             if (lane.Count == 0 && lane.Reserved == 0)
@@ -173,7 +169,7 @@ internal sealed partial class LocalPool
             return true;
         }
 
-        internal QueuedAttempt Any() => this.lanes.First(lane => lane.Count > 0).Live.First().Value;
+        internal QueuedAttempt Any() => this.lanes.First(lane => lane.Count > 0).Any();
 
         internal void Claim(DequeueLane lane)
         {
@@ -205,9 +201,51 @@ internal sealed partial class LocalPool
 
         internal LocalDependency? Dependency { get; } = dependency;
 
-        internal ConcurrentDictionary<long, QueuedAttempt> Live { get; } = [];
+        // Admission and resizing hold the pool gate. A grant closes before either can
+        // run. Among concurrent workers only the winner may clear a particular slot.
+        private QueuedAttempt?[] tickets = new QueuedAttempt?[4];
+        private int nextSlot;
+        private int abortSlot;
 
-        internal ConcurrentPriorityQueue<long, DispatchRank> Queue { get; private set; } = Create(stripes);
+        internal void Add(QueuedAttempt attempt)
+        {
+            // Keep spare slots so wrapping around sparse survivors costs O(1) amortized.
+            if (this.Count >= this.tickets.Length / 2 && this.tickets.Length < Array.MaxLength)
+            {
+                Array.Resize(ref this.tickets, (int)Math.Min(Array.MaxLength, (long)this.tickets.Length * 2));
+            }
+
+            if (this.Count == this.tickets.Length) throw new InvalidOperationException("The lane reached the maximum array length.");
+            while (this.tickets[this.nextSlot] is not null) this.AdvanceSlot();
+            int slot = this.nextSlot;
+            this.AdvanceSlot();
+            attempt.LaneSlot = slot;
+            this.tickets[slot] = attempt;
+            this.Queue.Enqueue(slot, attempt.Rank);
+        }
+
+        private void AdvanceSlot()
+        {
+            if (++this.nextSlot == this.tickets.Length) this.nextSlot = 0;
+        }
+
+        internal QueuedAttempt? Take(int slot, DispatchRank rank)
+        {
+            var attempt = Volatile.Read(ref this.tickets[slot]);
+            // Cancellation frees a slot before its old heap entry is popped. Match
+            // its unique admission sequence before claiming a newer occupant.
+            if (attempt is null || attempt.Rank.AdmissionSequence != rank.AdmissionSequence) return null;
+            return Interlocked.CompareExchange(ref this.tickets[slot], null, attempt) == attempt ? attempt : null;
+        }
+
+        internal QueuedAttempt Any()
+        {
+            // Only abort enumerates individual tickets. New admissions have stopped.
+            while (this.tickets[this.abortSlot] is null) ++this.abortSlot;
+            return this.tickets[this.abortSlot]!;
+        }
+
+        internal ConcurrentPriorityQueue<int, DispatchRank> Queue { get; private set; } = Create(stripes);
 
         internal int Count { get; set; }
 
@@ -215,7 +253,7 @@ internal sealed partial class LocalPool
 
         internal int Available => this.Dependency?.IsAvailable == false ? 0 : Math.Max(0, this.Count - this.Reserved);
 
-        internal DispatchRank BestRank => this.Live.Min(entry => entry.Value.Rank);
+        internal DispatchRank BestRank => this.tickets.OfType<QueuedAttempt>().Min(attempt => attempt.Rank);
 
         // Bound cancelled IDs even while dispatch is paused. In-flight readers of the old
         // generation must retry against the replacement before committing a claim.
@@ -223,12 +261,16 @@ internal sealed partial class LocalPool
         {
             if (++this.cancellations < Math.Max(32, this.Count)) return;
             var replacement = Create(stripes);
-            foreach (var (id, item) in this.Live) replacement.Enqueue(id, item.Rank);
+            foreach (var item in this.tickets)
+            {
+                if (item is not null) replacement.Enqueue(item.LaneSlot, item.Rank);
+            }
+
             this.Queue = replacement;
             this.cancellations = 0;
         }
 
-        private static ConcurrentPriorityQueue<long, DispatchRank> Create(int stripes) =>
-            ConcurrentPriorityQueue<long, DispatchRank>.Create(new() { SubQueueCount = stripes });
+        private static ConcurrentPriorityQueue<int, DispatchRank> Create(int stripes) =>
+            ConcurrentPriorityQueue<int, DispatchRank>.Create(new() { SubQueueCount = stripes });
     }
 }

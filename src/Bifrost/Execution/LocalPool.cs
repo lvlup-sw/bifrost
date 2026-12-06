@@ -181,7 +181,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             long admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
             long sequence = checked(++this.admissionSequence);
             var rank = ordering == PoolOrdering.FirstInFirstOut ? new DispatchRank(0, sequence) : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost, limits.BatchPenalty);
-            var attempt = new TypedAttempt<TRequest, TResult>(rank, request, handler, clock, timestamp, cancellationToken)
+            var attempt = new TypedAttempt<TRequest, TResult>(this, tenant, key, rank, request, handler, clock, timestamp, cancellationToken)
             {
                 Dependency = dependencies.GetValueOrDefault(job),
             };
@@ -214,10 +214,9 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             ++this.pending;
             ExecutionTelemetry.ChangePending(1);
             this.UpdateTurn(tenant, key);
-            Action cancel = () => this.CancelQueued(tenant, key, attempt);
-            this.queuedStops?.Add(attempt.WorkId, cancel);
+            this.queuedStops?.Add(attempt.WorkId, attempt.CancelIfQueued);
             attempt.CallerRelay = this.RentCallerRelay(cancellationToken, sequence);
-            attempt.Watch(cancel, attempt.CallerRelay?.Token ?? cancellationToken);
+            attempt.Watch(cancellationToken);
             this.SelectWork();
             return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
         }
@@ -946,10 +945,18 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         private QueuedAttempt? Head(int stripe) => this.stripes!.GetValueOrDefault(stripe)?.Min;
     }
 
-    private abstract class QueuedAttempt(DispatchRank rank)
+    private abstract class QueuedAttempt(LocalPool pool, TenantQueue tenant, KeyQueue key, DispatchRank rank)
     {
         private CancellationTokenRegistration cancellation;
         private bool queued = true;
+
+        internal QueuedAttempt? PreviousCallerTicket { get; set; }
+
+        internal QueuedAttempt? NextCallerTicket { get; set; }
+
+        internal void CancelIfQueued() => pool.CancelQueued(tenant, key, this);
+
+        internal int LaneSlot { get; set; }
 
         internal CallerRelay? CallerRelay { get; set; }
 
@@ -963,11 +970,15 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal DispatchRank Rank { get; } = rank;
 
-        internal void Watch(Action cancel, CancellationToken cancellationToken)
+        internal void Watch(CancellationToken cancellationToken)
         {
-            if (cancellationToken.CanBeCanceled)
+            if (this.CallerRelay is { } relay)
             {
-                this.cancellation = cancellationToken.UnsafeRegister(static state => ((Action)state!)(), cancel);
+                relay.Watch(this);
+            }
+            else if (cancellationToken.CanBeCanceled)
+            {
+                this.cancellation = cancellationToken.UnsafeRegister(static state => ((QueuedAttempt)state!).CancelIfQueued(), this);
                 if (!this.queued)
                 {
                     this.cancellation.Unregister();
@@ -978,7 +989,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         internal void LeaveQueue()
         {
             this.queued = false;
-            this.cancellation.Unregister();
+            if (this.CallerRelay is { } relay) relay.Unwatch(this);
+            else this.cancellation.Unregister();
         }
 
         internal TimeSpan? Duration { get; private protected set; }
@@ -992,10 +1004,10 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         internal abstract ValueTask RunAsync(CancellationToken abort, Action<LocalWorkState>? finish, CancellationToken workerShutdown = default);
     }
 
-    private sealed class TypedAttempt<TRequest, TResult>(DispatchRank rank, LocalDispatchRequest<TRequest> request,
+    private sealed class TypedAttempt<TRequest, TResult>(LocalPool pool, TenantQueue tenant, KeyQueue key, DispatchRank rank, LocalDispatchRequest<TRequest> request,
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, TimeProvider clock, long queuedAt,
         CancellationToken cancellationToken)
-        : QueuedAttempt(rank)
+        : QueuedAttempt(pool, tenant, key, rank)
     {
         private readonly TaskCompletionSource<TResult> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
