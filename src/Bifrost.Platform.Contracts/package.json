@@ -1,5 +1,5 @@
 {
-  "name": "@lvlup-sw/strategos-contracts",
+  "name": "bifrost-platform-contract-codegen",
   "version": "0.19.1",
   "description": "Zod schemas and TypeScript types for the Strategos workflow/ontology wire contract. Emitted from the TypeSpec sources that also produce the JSON Schema and the LevelUp.Strategos.Contracts C# records, so all three arms agree by construction.",
   "type": "module",
@@ -51,5 +51,6 @@
     "typescript": "^5.9.3",
     "yaml": "2.9.1",
     "zod": "^4.4.3"
-  }
+  },
+  "private": true
 }

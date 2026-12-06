@@ -85,11 +85,13 @@ public class ReleaseShapeTests
     /// produced nupkg files match the release plan.
     /// </summary>
     [Test]
-    public async Task Release_AbstractionsCsproj_DeclaresExpectedPackageId()
+    public async Task Release_AbstractionsShipInBifrost()
     {
         var csprojPath = Path.Combine(RepoRoot, "src", "Bifrost.Identity.Abstractions", "Strategos.Identity.Abstractions.csproj");
         var content = await File.ReadAllTextAsync(csprojPath);
 
-        await Assert.That(content).Contains("<PackageId>LevelUp.Strategos.Identity.Abstractions</PackageId>");
+        await Assert.That(content).Contains("<IsPackable>false</IsPackable>");
+        var core = await File.ReadAllTextAsync(Path.Combine(RepoRoot, "src", "Bifrost", "Strategos.csproj"));
+        await Assert.That(core).Contains("BundleProject Include=\"../Bifrost.Identity.Abstractions/Strategos.Identity.Abstractions.csproj\"");
     }
 }
