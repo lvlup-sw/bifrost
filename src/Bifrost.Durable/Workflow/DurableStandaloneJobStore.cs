@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
 using Marten;
@@ -22,6 +23,16 @@ public sealed record StandaloneOrigin(JobStartKeyV1 Key, string Actor, string Ac
 /// <summary>Immutable source authority for a journaled delivery.</summary>
 public sealed record ScheduledOrigin(string Key, long Generation, bool RejectOnFull);
 
+/// <summary>Stages application database writes for newly admitted work.</summary>
+/// <param name="transaction">The active PostgreSQL transaction owned by Bifrost.</param>
+/// <param name="receipt">The staged receipt, including the new work ID.</param>
+/// <param name="cancellationToken">Cancels the operation before commit.</param>
+/// <returns>Null to accept, or a rejection to roll back all admission and application writes.</returns>
+/// <remarks>Use this transaction for all SQL. Do not commit, roll back, dispose, retain, or use it concurrently.
+/// Keep network calls and other external effects outside the callback.</remarks>
+public delegate ValueTask<JobStartResult.Rejected?> PostgresJobAdmissionEffect(
+    NpgsqlTransaction transaction, ReceiptV1 receipt, CancellationToken cancellationToken);
+
 /// <summary>Issues standalone work through the same PostgreSQL admission and lease authority as workflow visits.</summary>
 public sealed class DurableStandaloneJobStore(
     WorkflowTransactions transactions, PostgresAllocator allocator, WorkflowActivationCatalog activations,
@@ -33,11 +44,41 @@ public sealed class DurableStandaloneJobStore(
     internal static Guid DeliveryId(string tenant, string kind, JobKeyV1 job, string deliveryKey) =>
         new(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { tenant, kind, job.Service, job.Job, job.Version, deliveryKey })).AsSpan(0, 16));
 
-    // A bound immediate submission may have no cutoff. The allocator uses the last finite
-    // PostgreSQL microsecond representable by the .NET carrier for that open interval.
-    // Re-drive the original persisted admission through the durable dispatcher after commit.
     /// <inheritdoc />
-    public async ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal principal, JobStartV1 start, CancellationToken cancellationToken)
+    public ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal principal, JobStartV1 start, CancellationToken cancellationToken) =>
+        this.StartCoreAsync(principal, start, null, cancellationToken);
+
+    /// <summary>Starts a typed job and commits its admission with application writes in the same PostgreSQL transaction.</summary>
+    /// <remarks>
+    /// Bifrost opens and completes the transaction. The effect runs once per fresh admission attempt after Bifrost
+    /// stages the allocation and receipt. A rejection, exception, or cancellation before commit rolls back both sets
+    /// of writes. A retry after rollback can run the effect again. Replay of a retained receipt skips the effect.
+    /// After an uncertain commit or lost response, retry with the same tenant, job, delivery key, and input.
+    /// </remarks>
+    public ValueTask<JobStartResult> StartJobWithEffectAsync<TRequest, TResult>(
+        RemoteJobPrincipal principal, JobHandle<TRequest, TResult> job, TRequest request, string deliveryKey,
+        JsonTypeInfo<TRequest> metadata, PostgresJobAdmissionEffect effect, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(metadata);
+        ArgumentNullException.ThrowIfNull(effect);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        JobStartV1 start;
+        try
+        {
+            start = new(1, job.Key, deliveryKey, job.InputSchema, JsonSerializer.SerializeToElement(request, metadata));
+        }
+        catch (JsonException)
+        {
+            return ValueTask.FromResult<JobStartResult>(new JobStartResult.Rejected(JobStartFailure.InvalidRequest));
+        }
+
+        return this.StartCoreAsync(principal, start, effect, cancellationToken);
+    }
+
+    private async ValueTask<JobStartResult> StartCoreAsync(RemoteJobPrincipal principal, JobStartV1 start,
+        PostgresJobAdmissionEffect? effect, CancellationToken cancellationToken)
     {
         if (await this.DenialAsync(principal, start.Job, JobStartOperation.Start, cancellationToken).ConfigureAwait(false) is { } denied)
         {
@@ -108,6 +149,8 @@ public sealed class DurableStandaloneJobStore(
                     {
                         if (!selected.IsValid(retry))
                             throw new AdmissionRejected(JobStartFailure.InvalidRequest);
+                        // An immediate submission without a cutoff uses the last finite PostgreSQL microsecond
+                        // representable by the .NET carrier.
                         deadline = DateTimeOffset.MaxValue.AddTicks(-9);
                         if (selected.Deadline is { } cutoff)
                         {
@@ -140,7 +183,7 @@ public sealed class DurableStandaloneJobStore(
 
                     var wake = new DurableAdmissionMessage(intent.Address);
                     var admitted = await dispatcher.AdmitCoreAsync(context, wake, null, ct, visit with { PendingReserved = true }).ConfigureAwait(false);
-                    if (admitted.Receipt is not { } receipt)
+                    if (admitted is not { Status: AdmissionStatus.Accepted, Receipt: { } receipt })
                     {
                         throw new AdmissionRejected(admitted.Status switch
                         {
@@ -151,9 +194,15 @@ public sealed class DurableStandaloneJobStore(
                         });
                     }
 
+                    var producerReceipt = ProducerReceipt(visit, receipt);
+                    if (effect is not null && await effect(context.Transaction, producerReceipt, ct).ConfigureAwait(false) is { } rejected)
+                    {
+                        throw new AdmissionRejected(rejected);
+                    }
+
                     await context.Outbox.SendAsync(wake).ConfigureAwait(false);
                     await context.ObserveWriteAsync("standalone-admission", ct).ConfigureAwait(false);
-                    return new JobStartResult.Accepted(ProducerReceipt(visit, receipt), false);
+                    return new JobStartResult.Accepted(producerReceipt, false);
                 }, cancellationToken).ConfigureAwait(false);
         }
         catch (UnregisteredDependencyException)
@@ -162,7 +211,7 @@ public sealed class DurableStandaloneJobStore(
         }
         catch (AdmissionRejected reject)
         {
-            return new JobStartResult.Rejected(reject.Reason);
+            return reject.Result;
         }
     }
 
@@ -277,8 +326,10 @@ public sealed class DurableStandaloneJobStore(
         };
     }
 
-    private sealed class AdmissionRejected(JobStartFailure reason) : Exception
+    private sealed class AdmissionRejected(JobStartResult.Rejected result) : Exception
     {
-        public JobStartFailure Reason { get; } = reason;
+        public AdmissionRejected(JobStartFailure reason) : this(new JobStartResult.Rejected(reason)) { }
+
+        public JobStartResult.Rejected Result { get; } = result;
     }
 }

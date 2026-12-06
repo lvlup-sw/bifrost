@@ -55,3 +55,11 @@ A durable admission wake gives the physical pool a chance to grant its next elig
 A synchronous admission request returns the receipt for the requested invocation. A paused dispatcher can recover an existing receipt or schedule a retry. A scheduled occurrence keeps its own admission and settlement transaction.
 
 [Dispatch policy benchmarks](../../../../architecture/benchmarks/dispatch-policies.md)
+
+### Commit application records with a PostgreSQL job
+
+In a trusted producer host configured with `UseDurableExecution` or `AddDurableJobStarts`, resolve `DurableStandaloneJobStore` from the service scope. Call `StartJobWithEffectAsync` with the authorized principal, typed job handle, input, delivery key, and its JSON metadata.
+
+On a fresh acceptance, the callback receives Bifrost's active PostgreSQL transaction and the staged receipt. Use the receipt's work ID to link your records to the job. Use the supplied transaction to check the reservation fence, convert the reservation, and pin the input. Return `null` to accept or a `JobStartResult.Rejected` to roll back every write. An exception before commit also rolls back the writes. Bifrost owns commit, rollback, and disposal of the read-committed transaction. Keep network calls outside the callback and use the transaction only during the callback.
+
+After a lost response or uncertain commit, retry with the same tenant, versioned job, delivery key, and input. A retained receipt returns the original work ID with `Replayed` set and skips the callback, even when the pool is full. If the first transaction rolled back, the retry can admit the job and run the callback again. The configured receipt retention bounds replay.
