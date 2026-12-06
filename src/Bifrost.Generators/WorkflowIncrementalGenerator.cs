@@ -619,6 +619,9 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     // where the author said it does is decidable right here — the earliest tier that can
     // answer it, and the only one most contributors can run. The classification is passed in
     // rather than read inside the guard so the counterfactual is testable.
+    // The retired builder syntax remains accessible to internal regression fixtures.
+    // Public workflow declarations must supply a plan before the extractor interprets
+    // any expression as topology, even when user code defines its own builder types.
     private static WorkflowGeneratorResult TransformToResult(
         GeneratorAttributeSyntaxContext context,
         CancellationToken ct)
@@ -691,9 +694,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         var semanticModel = context.SemanticModel;
         StepPlanSource? planSource = null;
         var plans = symbol!.GetMembers().OfType<IPropertySymbol>().Where(StepPlanLowerer.IsPlan).ToArray();
-        // The retired builder syntax remains accessible to internal regression fixtures.
-        // Public workflow declarations must supply a plan before the extractor interprets
-        // any expression as topology, even when user code defines its own builder types.
         if (plans.Length == 0
             && semanticModel.Compilation.GetTypeByMetadataName("Strategos.Abstractions.IWorkflowState")
                 ?.ContainingAssembly.GivesAccessTo(symbol.ContainingAssembly) != true)
