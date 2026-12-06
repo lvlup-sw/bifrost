@@ -2,6 +2,8 @@
 
 The combined prototype completed the shared-token, non-keyed drain in 45.0 ms with four workers and 38.6 ms with sixteen. With eight competing keys, relaxed ranking drained the backlog faster than exact in all five processes at both worker counts. The opt-in switch remains `LocalPoolLimits.UseConcurrentKeyedDequeue`. The public options, handler signature and individual ticket result types retain their existing contracts.
 
+Follow-up runs isolated the cost of the shared-caller drain and measured submission separately from handler execution. [16-worker drain profile](2026-12-05-cancellation-drain-profile.md) · [Eight-key admission results](2026-12-05-eight-key-admission.md)
+
 ## Non-keyed relaxed priority
 
 Each trial started with 65,536 immediate jobs and one caller waiting on all the individual tickets. The throughput columns report millions of jobs or bare queue removals per second. The relative column gives the median of the five ratios calculated inside each benchmark process. Dividing the separately aggregated throughput columns can give a different percentage.

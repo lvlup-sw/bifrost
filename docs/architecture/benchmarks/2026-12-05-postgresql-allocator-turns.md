@@ -2,6 +2,8 @@
 
 **The first prototype should give each fairness key one durable turn marker. The next should wake the winning reservation directly.** Both changes can preserve the public request-addressed admission API, strict tenant/key rotation and per-job receipts. PostgreSQL already runs handlers under separate fenced leases. Sharing an in-process cancellation source across workers would leave its expensive admission transaction intact.
 
+The per-key marker has since been tested against the allocator described below. The comparison includes committed grants at 4 and 16 clients, writer races, and a full database restart. [Turn marker measurements and recovery tests](2026-12-06-postgresql-turn-marker.md)
+
 ## Current cost
 
 On #351 at `568692d2bec0b97bd7d18c571e348fe839fe1051`, admission takes the generation row and then the physical pool row. It counts admitted, unfinished intents against the pool, tenant and key caps. It selects an eligible tenant and key, checks whether the caller owns the winning reservation, then records the receipt, deletes the pending reservation and advances the cursors. The pool lock lasts until the caller commits. Exact fetches one row. Relaxed fetches the winning turn’s rows, computes the best rank in each stripe, and draws from those heads using the last admitted position as its seed. Each losing poll can acquire the same locks again. [Admission and capacity](https://github.com/lvlup-sw/bifrost/blob/568692d2bec0b97bd7d18c571e348fe839fe1051/src/Bifrost.Durable/Allocation/PostgresAllocator.cs#L193-L310) · [Selection and sampling](https://github.com/lvlup-sw/bifrost/blob/568692d2bec0b97bd7d18c571e348fe839fe1051/src/Bifrost.Durable/Allocation/PostgresAllocator.WorkflowPending.cs#L137-L212)

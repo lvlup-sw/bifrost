@@ -45,4 +45,4 @@ The scheduler reserves a slot and any dependency permit before a worker takes a 
 
 Repeated caller tokens share internal registrations across several cancellation sources. Each ticket still has its own result, and a running handler still receives cancellation when its caller cancels or the pool aborts.
 
-[Dispatch and bare queue measurements](../../../../architecture/benchmarks/2026-12-05-allocator-handoff.md)
+[In-memory dispatch and bare queue measurements](../../../../architecture/benchmarks/2026-12-05-allocator-handoff.md) · [Eight-key admission measurements](../../../../architecture/benchmarks/2026-12-05-eight-key-admission.md) · [PostgreSQL grants and recovery](../../../../architecture/benchmarks/2026-12-06-postgresql-turn-marker.md)
