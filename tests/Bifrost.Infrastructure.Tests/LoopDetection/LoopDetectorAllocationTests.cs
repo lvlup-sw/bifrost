@@ -76,6 +76,12 @@ public sealed class LoopDetectorAllocationTests
         return ledger.WithEntries(entries);
     }
 
+    // Arrange - Create oscillating pattern A-B-A-B-A-B-A-B-A-B (10 entries)
+    //
+    // Act - Detect loops (this exercises CalculateOscillationScore internally)
+    //
+    // Assert - Should detect oscillation pattern
+
     /// <summary>
     /// Verifies that CalculateOscillationScore works correctly with large window sizes.
     /// This exercises the SpanOwner-based implementation path.
@@ -83,7 +89,6 @@ public sealed class LoopDetectorAllocationTests
     [Test]
     public async Task CalculateOscillationScore_LargeWindow_DetectsPattern()
     {
-        // Arrange - Create oscillating pattern A-B-A-B-A-B-A-B-A-B (10 entries)
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 10;
         var detector = CreateLoopDetector(options);
@@ -96,13 +101,17 @@ public sealed class LoopDetectorAllocationTests
 
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
-        // Act - Detect loops (this exercises CalculateOscillationScore internally)
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - Should detect oscillation pattern
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.Oscillation);
     }
+
+    // Arrange - Create repeating A-B-C-A-B-C-A-B-C pattern (9 entries)
+    //
+    // Act
+    //
+    // Assert - Should detect oscillation pattern
 
     /// <summary>
     /// Verifies that oscillation detection with large windows correctly identifies period-3 patterns.
@@ -111,7 +120,6 @@ public sealed class LoopDetectorAllocationTests
     [Test]
     public async Task CalculateOscillationScore_LargeWindowPeriod3_DetectsPattern()
     {
-        // Arrange - Create repeating A-B-C-A-B-C-A-B-C pattern (9 entries)
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 9;
         var detector = CreateLoopDetector(options);
@@ -125,13 +133,17 @@ public sealed class LoopDetectorAllocationTests
 
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - Should detect oscillation pattern
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.Oscillation);
     }
+
+    // Arrange - Create non-repeating pattern
+    //
+    // Act
+    //
+    // Assert - Should not detect oscillation
 
     /// <summary>
     /// Verifies that non-oscillating patterns are not falsely detected as oscillation.
@@ -140,7 +152,6 @@ public sealed class LoopDetectorAllocationTests
     [Test]
     public async Task CalculateOscillationScore_NoPattern_DoesNotDetectOscillation()
     {
-        // Arrange - Create non-repeating pattern
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 6;
         var detector = CreateLoopDetector(options);
@@ -157,12 +168,16 @@ public sealed class LoopDetectorAllocationTests
 
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - Should not detect oscillation
         await Assert.That(result.DetectedType).IsNotEqualTo(LoopType.Oscillation);
     }
+
+    // Arrange - Create large oscillating pattern (20 entries, A-B repeating)
+    //
+    // Act
+    //
+    // Assert - Should detect oscillation pattern
 
     /// <summary>
     /// Verifies that oscillation detection with maximum realistic window size works correctly.
@@ -171,7 +186,6 @@ public sealed class LoopDetectorAllocationTests
     [Test]
     public async Task CalculateOscillationScore_MaxWindow_HandlesCorrectly()
     {
-        // Arrange - Create large oscillating pattern (20 entries, A-B repeating)
         var options = LoopDetectionOptions.CreateProductionDefaults();
         options.WindowSize = 20;
         var detector = CreateLoopDetector(options);
@@ -184,10 +198,8 @@ public sealed class LoopDetectorAllocationTests
 
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
-        // Act
         var result = await detector.DetectAsync(ledger);
 
-        // Assert - Should detect oscillation pattern
         await Assert.That(result.LoopDetected).IsTrue();
         await Assert.That(result.DetectedType).IsEqualTo(LoopType.Oscillation);
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.7);

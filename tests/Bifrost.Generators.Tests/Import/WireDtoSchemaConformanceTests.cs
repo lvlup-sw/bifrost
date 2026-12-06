@@ -60,6 +60,9 @@ public sealed class WireDtoSchemaConformanceTests
             .Because("every wire-DTO twin must map to an emitted schema document (twin name == schema file name).");
     }
 
+    // Union / enum schemas carry no `properties` object — the union is
+    // covered by StepUnion_ArmsMatchTwinSubclasses; skip here.
+
     /// <summary>
     /// Each object-schema twin must declare EXACTLY the schema's property set — no
     /// missing field, no extra field — and each shared field's JSON type category
@@ -75,8 +78,6 @@ public sealed class WireDtoSchemaConformanceTests
         {
             var schema = LoadSchemaRoot(twin.Name);
 
-            // Union / enum schemas carry no `properties` object — the union is
-            // covered by StepUnion_ArmsMatchTwinSubclasses; skip here.
             if (!schema.TryGetProperty("properties", out var props)
                 || props.ValueKind != JsonValueKind.Object)
             {
@@ -261,6 +262,8 @@ public sealed class WireDtoSchemaConformanceTests
         await Assert.That(references).Contains("System.Text.Json");
     }
 
+    // Coverage floor: an empty or near-empty comparison would pass vacuously.
+
     /// <summary>
     /// The wire contract has TWO schema representations: the per-model documents in
     /// <c>schemas/json-schema/</c> and the self-contained
@@ -341,7 +344,6 @@ public sealed class WireDtoSchemaConformanceTests
             .Because("the two schema representations of the wire contract must not drift:\n"
                 + string.Join("\n", discrepancies));
 
-        // Coverage floor: an empty or near-empty comparison would pass vacuously.
         await Assert.That(comparedModels).IsGreaterThan(20)
             .Because("the bundle must actually carry the workflow IR definitions.");
         await Assert.That(comparedProperties).IsGreaterThan(50)
@@ -375,6 +377,16 @@ public sealed class WireDtoSchemaConformanceTests
                 .IsEqualTo(JsonValueKind.True);
         }
     }
+
+    // A union arm's discriminator (`kind` / `mode` / `verb` / ...) is not a CLR
+    // property at all: System.Text.Json reads and writes it through the base
+    // type's [JsonPolymorphic] converter, which rejects a document that omits
+    // it. That is a STRONGER guarantee than [JsonRequired], so the discriminator
+    // is required on the wire and enforced — just not by the attribute.
+    //
+    // The discriminator exemption above must not be a blanket skip: a union arm
+    // really does inherit a [JsonPolymorphic] base naming the schema's const-pinned
+    // discriminator, so omitting it is still rejected on read.
 
     /// <summary>
     /// Where the generated contract record exposes the wire's required set as
@@ -416,11 +428,6 @@ public sealed class WireDtoSchemaConformanceTests
                 .Select(property => WireNameOf(property))
                 .ToHashSet(StringComparer.Ordinal);
 
-            // A union arm's discriminator (`kind` / `mode` / `verb` / ...) is not a CLR
-            // property at all: System.Text.Json reads and writes it through the base
-            // type's [JsonPolymorphic] converter, which rejects a document that omits
-            // it. That is a STRONGER guarantee than [JsonRequired], so the discriminator
-            // is required on the wire and enforced — just not by the attribute.
             var discriminator = PolymorphicDiscriminatorOf(generated);
             foreach (var missing in schemaRequired.Except(attributed, StringComparer.Ordinal))
             {
@@ -444,9 +451,6 @@ public sealed class WireDtoSchemaConformanceTests
         await Assert.That(compared).IsGreaterThan(20)
             .Because("the comparison must actually reach the generated record surface.");
 
-        // The discriminator exemption above must not be a blanket skip: a union arm
-        // really does inherit a [JsonPolymorphic] base naming the schema's const-pinned
-        // discriminator, so omitting it is still rejected on read.
         await Assert.That(PolymorphicDiscriminatorOf(typeof(Strategos.Contracts.Generated.SkillStep)))
             .IsEqualTo("kind")
             .Because("a union arm's discriminator is enforced by the polymorphic converter, "
@@ -566,6 +570,9 @@ public sealed class WireDtoSchemaConformanceTests
         return "object";
     }
 
+    // A ref to a union (anyOf) resolves to an object slot.
+    //
+    // Inline anyOf / oneOf / unspecified — an object slot.
     private static string SchemaCategory(JsonElement propSchema)
     {
         if (propSchema.TryGetProperty("type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String)
@@ -581,11 +588,9 @@ public sealed class WireDtoSchemaConformanceTests
                 return refType.GetString()!;
             }
 
-            // A ref to a union (anyOf) resolves to an object slot.
             return "object";
         }
 
-        // Inline anyOf / oneOf / unspecified — an object slot.
         return "object";
     }
 

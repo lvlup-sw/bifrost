@@ -35,25 +35,31 @@ public class OpenAiCompatibleEmbeddingProviderTests
         return new OpenAiCompatibleEmbeddingProvider(httpClient, Options.Create(opts), NullLogger<OpenAiCompatibleEmbeddingProvider>.Instance);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task EmbedAsync_SingleText_ReturnsFloatArray()
     {
-        // Arrange
         var expected = new[] { 0.1f, 0.2f, 0.3f };
         var provider = CreateProvider(_ =>
             Task.FromResult(CreateEmbeddingResponse([expected])));
 
-        // Act
         var result = await provider.EmbedAsync("hello world");
 
-        // Assert
         await Assert.That(result).IsEquivalentTo(expected);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task EmbedAsync_SendsCorrectRequestBody()
     {
-        // Arrange
         string? capturedBody = null;
         string? capturedAuth = null;
         string? capturedUri = null;
@@ -66,10 +72,8 @@ public class OpenAiCompatibleEmbeddingProviderTests
             return CreateEmbeddingResponse([new[] { 0.1f }]);
         });
 
-        // Act
         await provider.EmbedAsync("test input");
 
-        // Assert
         await Assert.That(capturedBody).IsNotNull();
         var doc = JsonDocument.Parse(capturedBody!);
         var root = doc.RootElement;
@@ -81,10 +85,14 @@ public class OpenAiCompatibleEmbeddingProviderTests
         await Assert.That(capturedUri).IsEqualTo("https://api.openai.com/v1/embeddings");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task EmbedBatchAsync_UnderBatchSize_SingleApiCall()
     {
-        // Arrange
         var callCount = 0;
         var provider = CreateProvider(_ =>
         {
@@ -95,17 +103,19 @@ public class OpenAiCompatibleEmbeddingProviderTests
 
         var texts = Enumerable.Range(0, 5).Select(i => $"text {i}").ToList();
 
-        // Act
         await provider.EmbedBatchAsync(texts);
 
-        // Assert
         await Assert.That(callCount).IsEqualTo(1);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task EmbedBatchAsync_ExceedsBatchSize_SplitsIntoBatches()
     {
-        // Arrange
         var callCount = 0;
         var provider = CreateProvider(async request =>
         {
@@ -124,17 +134,22 @@ public class OpenAiCompatibleEmbeddingProviderTests
 
         var texts = Enumerable.Range(0, 150).Select(i => $"text {i}").ToList();
 
-        // Act
         await provider.EmbedBatchAsync(texts);
 
-        // Assert
         await Assert.That(callCount).IsEqualTo(2);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // In the lambda passed to CreateProvider:
+    // Use the index as the embedding value so we can verify order
     [Test]
     public async Task EmbedBatchAsync_ReturnsAllEmbeddings_InOrder()
     {
-        // Arrange
         var provider = CreateProvider(async request =>
         {
             var body = await request.Content!.ReadAsStringAsync();
@@ -143,7 +158,6 @@ public class OpenAiCompatibleEmbeddingProviderTests
             var embeddings = new float[inputs.GetArrayLength()][];
             for (var i = 0; i < inputs.GetArrayLength(); i++)
             {
-                // Use the index as the embedding value so we can verify order
                 embeddings[i] = [i * 1.0f];
             }
 
@@ -152,10 +166,8 @@ public class OpenAiCompatibleEmbeddingProviderTests
 
         var texts = Enumerable.Range(0, 5).Select(i => $"text {i}").ToList();
 
-        // Act
         var results = await provider.EmbedBatchAsync(texts);
 
-        // Assert
         await Assert.That(results.Count).IsEqualTo(5);
         for (var i = 0; i < 5; i++)
         {
@@ -163,10 +175,12 @@ public class OpenAiCompatibleEmbeddingProviderTests
         }
     }
 
+    // Arrange
+    //
+    // Act & Assert
     [Test]
     public async Task Dimensions_ReturnsConfiguredValue()
     {
-        // Arrange
         var provider = CreateProvider(
             _ => Task.FromResult(CreateEmbeddingResponse([[0.1f]])),
             new OpenAiEmbeddingOptions
@@ -176,28 +190,32 @@ public class OpenAiCompatibleEmbeddingProviderTests
                 Dimensions = 768,
             });
 
-        // Act & Assert
         await Assert.That(provider.Dimensions).IsEqualTo(768);
     }
 
+    // Arrange
+    //
+    // Act & Assert
     [Test]
     public async Task EmbedAsync_HttpError_ThrowsHttpRequestException()
     {
-        // Arrange
         var provider = CreateProvider(_ =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
             {
                 Content = new StringContent("Unauthorized"),
             }));
 
-        // Act & Assert
         await Assert.That(async () => await provider.EmbedAsync("test")).Throws<HttpRequestException>();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task EmbedAsync_CustomEndpoint_UsesConfiguredUrl()
     {
-        // Arrange
         string? capturedUri = null;
         var provider = CreateProvider(request =>
         {
@@ -209,10 +227,8 @@ public class OpenAiCompatibleEmbeddingProviderTests
             ApiKey = "custom-key",
         });
 
-        // Act
         await provider.EmbedAsync("test");
 
-        // Assert
         await Assert.That(capturedUri).IsEqualTo("https://my-custom-api.example.com/v2/embeddings");
     }
 }

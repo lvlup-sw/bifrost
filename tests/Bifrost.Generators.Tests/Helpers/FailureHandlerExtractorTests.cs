@@ -28,13 +28,18 @@ public class FailureHandlerExtractorTests
     // A. Basic Extraction Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract returns empty list when no OnFailure calls.
     /// </summary>
     [Test]
     public async Task Extract_NoOnFailure_ReturnsEmptyList()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -53,12 +58,16 @@ public class CompleteStep : IWorkflowStep<TestState> { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = FailureHandlerExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).HasCount().EqualTo(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract finds workflow-scoped OnFailure.
@@ -66,7 +75,6 @@ public class CompleteStep : IWorkflowStep<TestState> { }
     [Test]
     public async Task Extract_WithWorkflowOnFailure_ReturnsFailureHandler()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -87,13 +95,17 @@ public class LogFailure : IWorkflowStep<TestState> { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = FailureHandlerExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).HasCount().EqualTo(1);
         await Assert.That(result[0].Scope).IsEqualTo(FailureHandlerScope.Workflow);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract captures failure handler steps.
@@ -101,7 +113,6 @@ public class LogFailure : IWorkflowStep<TestState> { }
     [Test]
     public async Task Extract_WithMultipleSteps_CapturesAllSteps()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -126,10 +137,8 @@ public class NotifyAdmin : IWorkflowStep<TestState> { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = FailureHandlerExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].StepNames).HasCount().EqualTo(2);
         await Assert.That(result[0].StepNames[0]).IsEqualTo("LogFailure");
         await Assert.That(result[0].StepNames[1]).IsEqualTo("NotifyAdmin");
@@ -139,13 +148,18 @@ public class NotifyAdmin : IWorkflowStep<TestState> { }
     // B. Terminal Flag Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract detects terminal handlers with Complete().
     /// </summary>
     [Test]
     public async Task Extract_WithComplete_SetsIsTerminalTrue()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -166,12 +180,16 @@ public class LogFailure : IWorkflowStep<TestState> { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = FailureHandlerExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].IsTerminal).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract detects non-terminal handlers without Complete().
@@ -179,7 +197,6 @@ public class LogFailure : IWorkflowStep<TestState> { }
     [Test]
     public async Task Extract_WithoutComplete_SetsIsTerminalFalse()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -200,10 +217,8 @@ public class LogFailure : IWorkflowStep<TestState> { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = FailureHandlerExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].IsTerminal).IsFalse();
     }
 
@@ -211,13 +226,20 @@ public class LogFailure : IWorkflowStep<TestState> { }
     // C. Handler ID Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Contains workflow name
+
     /// <summary>
     /// Verifies that Extract generates unique handler IDs.
     /// </summary>
     [Test]
     public async Task Extract_GeneratesHandlerId()
     {
-        // Arrange
         var source = @"
 using Strategos.Builders;
 using Strategos.Definitions;
@@ -238,11 +260,9 @@ public class LogFailure : IWorkflowStep<TestState> { }
 ";
         var context = ParserTestHelper.CreateParseContext(source, "test");
 
-        // Act
         var result = FailureHandlerExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].HandlerId).IsNotNull().And.IsNotEqualTo(string.Empty);
-        await Assert.That(result[0].HandlerId).Contains("test"); // Contains workflow name
+        await Assert.That(result[0].HandlerId).Contains("test");
     }
 }

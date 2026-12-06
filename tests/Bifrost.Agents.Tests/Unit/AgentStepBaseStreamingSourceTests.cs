@@ -33,10 +33,16 @@ public sealed class AgentStepBaseStreamingSourceTests
             .Because("INV-1: AgentStepBase must not emit the durable StreamingTokenReceived event.");
     }
 
+    // DR-4/DR-11: no bare `catch {` and no `catch (Exception` that doesn't rethrow or wrap.
+    //
+    // No bare catch.
+    //
+    // Every `catch (Exception ` in the streaming methods must be followed (within the
+    // block) by a throw — verified by ensuring the only Exception catches wrap as
+    // AgentStreamingException.
     [Test]
     public async Task StreamingPath_HasNoBareCatchOrCatchAllWithoutWrap()
     {
-        // DR-4/DR-11: no bare `catch {` and no `catch (Exception` that doesn't rethrow or wrap.
         var source = ReadAgentStepBaseSource();
         var lines = source.Split('\n');
 
@@ -44,7 +50,6 @@ public sealed class AgentStepBaseStreamingSourceTests
         {
             var trimmed = lines[i].TrimStart();
 
-            // No bare catch.
             await Assert.That(trimmed.StartsWith("catch {", StringComparison.Ordinal)
                     || trimmed.Equals("catch", StringComparison.Ordinal)
                     || trimmed.StartsWith("catch (Exception)", StringComparison.Ordinal))
@@ -52,9 +57,6 @@ public sealed class AgentStepBaseStreamingSourceTests
                 .Because($"Line {i + 1} is a bare/untyped catch: {trimmed}");
         }
 
-        // Every `catch (Exception ` in the streaming methods must be followed (within the
-        // block) by a throw — verified by ensuring the only Exception catches wrap as
-        // AgentStreamingException.
         var exceptionCatchCount = lines.Count(l => l.TrimStart().StartsWith("catch (Exception ", StringComparison.Ordinal));
         var wrapCount = lines.Count(l => l.Contains("throw new AgentStreamingException", StringComparison.Ordinal));
         await Assert.That(wrapCount).IsGreaterThanOrEqualTo(exceptionCatchCount)
@@ -67,9 +69,9 @@ public sealed class AgentStepBaseStreamingSourceTests
         return File.ReadAllText(path);
     }
 
+    // Walk up from the test assembly location to the repo, then into the production project.
     private static string LocateSource(string fileName)
     {
-        // Walk up from the test assembly location to the repo, then into the production project.
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {

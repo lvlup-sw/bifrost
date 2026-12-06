@@ -23,10 +23,17 @@ namespace Strategos.Agents.Tests.Unit;
 [Property("Category", "Unit")]
 public sealed class AgentStepBuilderReturnTypeTests
 {
+    // (1) Reflection: declared return type of Build is IAgentStep<,>, not AgentStepBase<,>.
+    //
+    // (2) Closed-form: construct a fully-configured builder and verify the binding still
+    //     produces an AgentStepBase<,> (the concrete type) even though the surface is the interface.
+    //
+    // (a) Assignable to the abstraction.
+    //
+    // (b) Concrete runtime type is still AgentStepBase<,> — the binding is intact.
     [Test]
     public async Task Build_ReturnType_IsIAgentStepInterfaceNotAgentStepBaseConcrete()
     {
-        // (1) Reflection: declared return type of Build is IAgentStep<,>, not AgentStepBase<,>.
         var builderOpen = typeof(AgentStepBuilder<,>);
         var buildMethod = builderOpen.GetMethod("Build")
             ?? throw new InvalidOperationException("Build method not found on AgentStepBuilder<,>.");
@@ -36,8 +43,6 @@ public sealed class AgentStepBuilderReturnTypeTests
         await Assert.That(returnType.GetGenericTypeDefinition()).IsEqualTo(typeof(IAgentStep<,>));
         await Assert.That(returnType.GetGenericTypeDefinition()).IsNotEqualTo(typeof(AgentStepBase<,>));
 
-        // (2) Closed-form: construct a fully-configured builder and verify the binding still
-        //     produces an AgentStepBase<,> (the concrete type) even though the surface is the interface.
         var builder = new AgentStepBuilder<TestState, string>();
         builder.WithSystemPrompt(_ => "sys");
         builder.WithUserPrompt(_ => "user");
@@ -45,9 +50,7 @@ public sealed class AgentStepBuilderReturnTypeTests
 
         var built = builder.Build(Substitute.For<IChatClient>());
 
-        // (a) Assignable to the abstraction.
         await Assert.That(built).IsAssignableTo<IAgentStep<TestState, string>>();
-        // (b) Concrete runtime type is still AgentStepBase<,> — the binding is intact.
         await Assert.That(built.GetType()).IsEqualTo(typeof(AgentStepBase<TestState, string>));
     }
 

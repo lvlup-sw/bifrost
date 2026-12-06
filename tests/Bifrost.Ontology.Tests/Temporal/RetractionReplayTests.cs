@@ -23,6 +23,7 @@ public class RetractionReplayTests
     private static readonly DateTimeOffset T1 = DateTimeOffset.Parse("2026-03-01T00:00:00Z");
     private static readonly DateTimeOffset T2 = DateTimeOffset.Parse("2026-06-01T00:00:00Z");
 
+    // Retract the first assertion at T2 — a CLOSE event, never a delete.
     private static IReadOnlyList<AssociationTemporalEvent> SampleLog() =>
     [
         AssociationTemporalEvent.Assert(
@@ -41,49 +42,52 @@ public class RetractionReplayTests
             validTo: null,
             systemFrom: T1,
             assertingAgent: "agent-b"),
-        // Retract the first assertion at T2 — a CLOSE event, never a delete.
         AssociationTemporalEvent.Retract(
             associationId: "emp-1",
             systemTo: T2,
             retractingAgent: "agent-a"),
     ];
 
+    // Fold the SAME ordered log twice through independent projections.
+    //
+    // INV-7 keystone: two replays of the same event log produce IDENTICAL
+    // terminal state. Sealed records give structural equality, so the whole
+    // projected set compares equal element-by-element (deterministic order).
+    //
+    // The retracted association is NOT deleted — its row survives with a CLOSED
+    // system interval (soft-delete via interval close).
+    //
+    // The non-retracted association stays OPEN (system_to null).
+    //
+    // No physical delete: both assertions are still present.
     [Test]
     public async Task Retract_ClosesTransactionInterval_NoPhysicalDelete_ReplayDeterministic()
     {
         var log = SampleLog();
 
-        // Fold the SAME ordered log twice through independent projections.
         var first = TemporalAssociationProjection.Replay(log);
         var second = TemporalAssociationProjection.Replay(log);
 
-        // INV-7 keystone: two replays of the same event log produce IDENTICAL
-        // terminal state. Sealed records give structural equality, so the whole
-        // projected set compares equal element-by-element (deterministic order).
         await Assert.That(first.Rows).IsEquivalentTo(second.Rows);
         await Assert.That(first.Rows.SequenceEqual(second.Rows)).IsTrue();
 
-        // The retracted association is NOT deleted — its row survives with a CLOSED
-        // system interval (soft-delete via interval close).
         var retracted = first.Rows.Single(r => r.AssociationId == "emp-1");
         await Assert.That(retracted.SystemTo).IsEqualTo(T2);
         await Assert.That(retracted.SystemFrom).IsEqualTo(T0);
 
-        // The non-retracted association stays OPEN (system_to null).
         var open = first.Rows.Single(r => r.AssociationId == "emp-2");
         await Assert.That(open.SystemTo).IsNull();
 
-        // No physical delete: both assertions are still present.
         await Assert.That(first.Rows.Count).IsEqualTo(2);
     }
 
+    // Folding three times must still match the first — the projection holds no
+    // mutable cross-fold state, reads no wall clock, and imposes a total order
+    // on its output (so a HashSet-style nondeterministic enumeration can never
+    // leak in).
     [Test]
     public async Task Replay_IsDeterministic_RegardlessOfFoldRepetition()
     {
-        // Folding three times must still match the first — the projection holds no
-        // mutable cross-fold state, reads no wall clock, and imposes a total order
-        // on its output (so a HashSet-style nondeterministic enumeration can never
-        // leak in).
         var log = SampleLog();
         var a = TemporalAssociationProjection.Replay(log).Rows;
         var b = TemporalAssociationProjection.Replay(log).Rows;
@@ -93,12 +97,12 @@ public class RetractionReplayTests
         await Assert.That(b.SequenceEqual(c)).IsTrue();
     }
 
+    // A close event for an association that was never asserted (out-of-order /
+    // duplicate stream) folds to a no-op — the projection stays well-defined
+    // and replay-deterministic rather than throwing mid-fold.
     [Test]
     public async Task Retract_UnknownAssociation_IsIgnored_NotAnError()
     {
-        // A close event for an association that was never asserted (out-of-order /
-        // duplicate stream) folds to a no-op — the projection stays well-defined
-        // and replay-deterministic rather than throwing mid-fold.
         IReadOnlyList<AssociationTemporalEvent> log =
         [
             AssociationTemporalEvent.Retract("ghost", systemTo: T2, retractingAgent: "agent-a"),
@@ -109,13 +113,15 @@ public class RetractionReplayTests
         await Assert.That(projection.Rows).IsEmpty();
     }
 
+    // A second assert for an association that already has an OPEN row (no retract
+    // in between) is an idempotent NO-OP — it must NOT overwrite the original open
+    // row and erase its SystemFrom. Symmetric with the retract no-op and consistent
+    // with RelateAsync being idempotent on a duplicate (src, link, tgt).
+    //
+    // Exactly one row survives; the original open interval is preserved.
     [Test]
     public async Task Assert_DuplicateOnOpenRow_IsIdempotent_PreservesOriginalInterval()
     {
-        // A second assert for an association that already has an OPEN row (no retract
-        // in between) is an idempotent NO-OP — it must NOT overwrite the original open
-        // row and erase its SystemFrom. Symmetric with the retract no-op and consistent
-        // with RelateAsync being idempotent on a duplicate (src, link, tgt).
         IReadOnlyList<AssociationTemporalEvent> log =
         [
             AssociationTemporalEvent.Assert("emp-1", "p1", "c1", T0, null, T1, "agent-a"),
@@ -124,18 +130,17 @@ public class RetractionReplayTests
 
         var rows = TemporalAssociationProjection.Replay(log).Rows;
 
-        // Exactly one row survives; the original open interval is preserved.
         await Assert.That(rows.Count).IsEqualTo(1);
         var row = rows.Single(r => r.AssociationId == "emp-1");
         await Assert.That(row.SystemFrom).IsEqualTo(T1);
         await Assert.That(row.SystemTo).IsNull();
     }
 
+    // An assertion with no matching retraction projects to an OPEN row — the
+    // as-of-now class (system_to IS NULL), the dominant query target.
     [Test]
     public async Task Replay_OpenAssertion_HasNullSystemTo()
     {
-        // An assertion with no matching retraction projects to an OPEN row — the
-        // as-of-now class (system_to IS NULL), the dominant query target.
         IReadOnlyList<AssociationTemporalEvent> log =
         [
             AssociationTemporalEvent.Assert("emp-1", "p1", "c1", T0, null, T0, "agent-a"),

@@ -16,6 +16,10 @@ namespace Strategos.Contracts.Tests.Diagnostics;
 [NotInParallel("tsp-compile")]
 public class EnforcementTests
 {
+    // check arm carries a CheckNode.
+    //
+    // audit arm carries an audit-prompt string (kebab wire name).
+
     /// <summary>
     /// Asserts <c>Enforcement</c> is an <c>anyOf</c> over the two mode arms, that
     /// the <c>check</c> arm carries a <c>CheckNode</c>, and that the <c>audit</c>
@@ -45,7 +49,6 @@ public class EnforcementTests
         await Assert.That(armsByMode.ContainsKey("audit")).IsTrue()
             .Because("Enforcement must carry an `audit` arm.");
 
-        // check arm carries a CheckNode.
         var checkProps = armsByMode["check"].GetProperty("properties");
         await Assert.That(checkProps.TryGetProperty("check", out var checkRef)).IsTrue()
             .Because("the check arm must carry a `check` member.");
@@ -53,7 +56,6 @@ public class EnforcementTests
         await Assert.That(checkRefName).IsEqualTo("CheckNode")
             .Because("the check arm's `check` member must reference CheckNode.");
 
-        // audit arm carries an audit-prompt string (kebab wire name).
         var auditProps = armsByMode["audit"].GetProperty("properties");
         await Assert.That(auditProps.TryGetProperty("audit-prompt", out var prompt)).IsTrue()
             .Because("the audit arm must carry a kebab-case `audit-prompt`.");

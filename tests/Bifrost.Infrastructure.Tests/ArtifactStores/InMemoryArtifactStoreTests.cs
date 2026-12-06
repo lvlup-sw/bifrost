@@ -20,23 +20,30 @@ public sealed class InMemoryArtifactStoreTests
     // A. StoreAsync Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StoreAsync returns a valid URI with memory scheme.
     /// </summary>
     [Test]
     public async Task StoreAsync_WithValidArtifact_ReturnsUriWithMemoryScheme()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
 
-        // Act
         var result = await store.StoreAsync(artifact, "test-category", CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result.Scheme).IsEqualTo("memory");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that StoreAsync throws ArgumentNullException when artifact is null.
@@ -44,14 +51,16 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task StoreAsync_WithNullArtifact_ThrowsArgumentNullException()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
 
-        // Act & Assert
         await Assert.That(async () => await store.StoreAsync<TestArtifact>(null!, "category", CancellationToken.None))
             .Throws<ArgumentNullException>()
             .WithParameterName("artifact");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that StoreAsync throws ArgumentException when category is null, empty, or whitespace.
@@ -63,15 +72,19 @@ public sealed class InMemoryArtifactStoreTests
     [Arguments("   ")]
     public async Task StoreAsync_WithInvalidCategory_ThrowsArgumentException(string? category)
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
 
-        // Act & Assert
         await Assert.That(async () => await store.StoreAsync(artifact, category!, CancellationToken.None))
             .Throws<ArgumentException>()
             .WithParameterName("category");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the returned URI contains the category in its path.
@@ -79,16 +92,19 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task StoreAsync_ReturnedUri_ContainsCategory()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
 
-        // Act
         var result = await store.StoreAsync(artifact, "my-category", CancellationToken.None);
 
-        // Assert
         await Assert.That(result.ToString()).Contains("my-category");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that multiple store operations return unique URIs.
@@ -96,16 +112,13 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task StoreAsync_CalledMultipleTimes_ReturnsUniqueUris()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact1 = new TestArtifact { Data = "data-1" };
         var artifact2 = new TestArtifact { Data = "data-2" };
 
-        // Act
         var uri1 = await store.StoreAsync(artifact1, "category", CancellationToken.None);
         var uri2 = await store.StoreAsync(artifact2, "category", CancellationToken.None);
 
-        // Assert
         await Assert.That(uri1).IsNotEqualTo(uri2);
     }
 
@@ -113,24 +126,31 @@ public sealed class InMemoryArtifactStoreTests
     // B. RetrieveAsync Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that RetrieveAsync returns the previously stored artifact.
     /// </summary>
     [Test]
     public async Task RetrieveAsync_WithValidReference_ReturnsStoredArtifact()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
-        // Act
         var result = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result.Data).IsEqualTo("test-data");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that RetrieveAsync throws ArgumentNullException when reference is null.
@@ -138,14 +158,16 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task RetrieveAsync_WithNullReference_ThrowsArgumentNullException()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
 
-        // Act & Assert
         await Assert.That(async () => await store.RetrieveAsync<TestArtifact>(null!, CancellationToken.None))
             .Throws<ArgumentNullException>()
             .WithParameterName("reference");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that RetrieveAsync throws KeyNotFoundException when artifact not found.
@@ -153,14 +175,16 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task RetrieveAsync_WithNonExistentReference_ThrowsKeyNotFoundException()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var nonExistentUri = new Uri("memory://artifacts/nonexistent/12345");
 
-        // Act & Assert
         await Assert.That(async () => await store.RetrieveAsync<TestArtifact>(nonExistentUri, CancellationToken.None))
             .Throws<KeyNotFoundException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that RetrieveAsync throws KeyNotFoundException after artifact is deleted.
@@ -168,13 +192,11 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task RetrieveAsync_AfterDelete_ThrowsKeyNotFoundException()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
         await store.DeleteAsync(uri, CancellationToken.None);
 
-        // Act & Assert
         await Assert.That(async () => await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None))
             .Throws<KeyNotFoundException>();
     }
@@ -183,24 +205,31 @@ public sealed class InMemoryArtifactStoreTests
     // C. DeleteAsync Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Verify artifact is gone
+
     /// <summary>
     /// Verifies that DeleteAsync removes the artifact from the store.
     /// </summary>
     [Test]
     public async Task DeleteAsync_WithValidReference_RemovesArtifact()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
-        // Act
         await store.DeleteAsync(uri, CancellationToken.None);
 
-        // Assert - Verify artifact is gone
         await Assert.That(async () => await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None))
             .Throws<KeyNotFoundException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that DeleteAsync throws ArgumentNullException when reference is null.
@@ -208,14 +237,16 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task DeleteAsync_WithNullReference_ThrowsArgumentNullException()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
 
-        // Act & Assert
         await Assert.That(async () => await store.DeleteAsync(null!, CancellationToken.None))
             .Throws<ArgumentNullException>()
             .WithParameterName("reference");
     }
+
+    // Arrange
+    //
+    // Act & Assert - Should not throw (idempotent)
 
     /// <summary>
     /// Verifies that DeleteAsync is idempotent - succeeds silently for non-existent artifact.
@@ -223,13 +254,17 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task DeleteAsync_WithNonExistentReference_SucceedsSilently()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var nonExistentUri = new Uri("memory://artifacts/nonexistent/12345");
 
-        // Act & Assert - Should not throw (idempotent)
         await store.DeleteAsync(nonExistentUri, CancellationToken.None);
     }
+
+    // Arrange
+    //
+    // Act - Delete twice
+    //
+    // Assert - No exception means success (implicit assertion)
 
     /// <summary>
     /// Verifies that DeleteAsync is idempotent - calling twice succeeds silently.
@@ -237,21 +272,23 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task DeleteAsync_CalledTwice_SucceedsSilently()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
-        // Act - Delete twice
         await store.DeleteAsync(uri, CancellationToken.None);
         await store.DeleteAsync(uri, CancellationToken.None);
-
-        // Assert - No exception means success (implicit assertion)
     }
 
     // =========================================================================
     // D. Concurrency Tests
     // =========================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - All URIs are unique
 
     /// <summary>
     /// Verifies that concurrent store operations all succeed with unique URIs.
@@ -259,11 +296,9 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task StoreAsync_ConcurrentCalls_AllSucceedWithUniqueUris()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var tasks = new List<Task<Uri>>();
 
-        // Act
         for (int i = 0; i < 100; i++)
         {
             var artifact = new TestArtifact { Data = $"data-{i}" };
@@ -272,10 +307,15 @@ public sealed class InMemoryArtifactStoreTests
 
         var uris = await Task.WhenAll(tasks);
 
-        // Assert - All URIs are unique
         var uniqueUris = uris.Distinct().ToList();
         await Assert.That(uniqueUris.Count).IsEqualTo(100);
     }
+
+    // Arrange
+    //
+    // Act - Read same artifact 50 times concurrently
+    //
+    // Assert - All reads return the same data
 
     /// <summary>
     /// Verifies that concurrent retrieve operations on the same URI work correctly.
@@ -283,14 +323,12 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task RetrieveAsync_ConcurrentReads_AllReturnCorrectData()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "shared-data" };
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
         var tasks = new List<Task<TestArtifact>>();
 
-        // Act - Read same artifact 50 times concurrently
         for (int i = 0; i < 50; i++)
         {
             tasks.Add(store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None).AsTask());
@@ -298,12 +336,19 @@ public sealed class InMemoryArtifactStoreTests
 
         var results = await Task.WhenAll(tasks);
 
-        // Assert - All reads return the same data
         foreach (var result in results)
         {
             await Assert.That(result.Data).IsEqualTo("shared-data");
         }
     }
+
+    // Arrange
+    //
+    // Act - Store 20 artifacts
+    //
+    // Delete first 10 while reading last 10
+    //
+    // Assert - Retrieved artifacts have correct data
 
     /// <summary>
     /// Verifies that concurrent mixed operations (store, retrieve, delete) work correctly.
@@ -311,12 +356,10 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task ConcurrentMixedOperations_AllCompleteSuccessfully()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var storeTasks = new List<Task<Uri>>();
         var deleteTasks = new List<Task>();
 
-        // Act - Store 20 artifacts
         for (int i = 0; i < 20; i++)
         {
             var artifact = new TestArtifact { Data = $"data-{i}" };
@@ -325,7 +368,6 @@ public sealed class InMemoryArtifactStoreTests
 
         var uris = await Task.WhenAll(storeTasks);
 
-        // Delete first 10 while reading last 10
         var retrieveTasks = new List<Task<TestArtifact>>();
         for (int i = 0; i < 10; i++)
         {
@@ -336,7 +378,6 @@ public sealed class InMemoryArtifactStoreTests
         await Task.WhenAll(deleteTasks);
         var retrieved = await Task.WhenAll(retrieveTasks);
 
-        // Assert - Retrieved artifacts have correct data
         for (int i = 0; i < 10; i++)
         {
             await Assert.That(retrieved[i].Data).IsEqualTo($"data-{i + 10}");
@@ -347,13 +388,18 @@ public sealed class InMemoryArtifactStoreTests
     // E. Complex Object Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies round-trip storage and retrieval of complex nested objects.
     /// </summary>
     [Test]
     public async Task RoundTrip_WithComplexNestedObject_PreservesAllData()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new ComplexArtifact
         {
@@ -373,11 +419,9 @@ public sealed class InMemoryArtifactStoreTests
             },
         };
 
-        // Act
         var uri = await store.StoreAsync(artifact, "complex", CancellationToken.None);
         var result = await store.RetrieveAsync<ComplexArtifact>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.Id).IsEqualTo(42);
         await Assert.That(result.Name).IsEqualTo("Test Artifact");
         await Assert.That(result.Tags).HasCount(3);
@@ -387,25 +431,36 @@ public sealed class InMemoryArtifactStoreTests
         await Assert.That(result.Nested.Description).IsEqualTo("Nested description");
     }
 
+    // Arrange
+    //
+    // 100KB of data
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies storage and retrieval of large artifacts.
     /// </summary>
     [Test]
     public async Task RoundTrip_WithLargeArtifact_SucceedsAndPreservesData()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
-        var largeData = new string('x', 100_000); // 100KB of data
+        var largeData = new string('x', 100_000);
         var artifact = new TestArtifact { Data = largeData };
 
-        // Act
         var uri = await store.StoreAsync(artifact, "large", CancellationToken.None);
         var result = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.Data).IsEqualTo(largeData);
         await Assert.That(result.Data.Length).IsEqualTo(100_000);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies storage of artifact with special characters in data.
@@ -413,16 +468,13 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task RoundTrip_WithSpecialCharacters_PreservesData()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var specialData = "Special chars: <>&\"'\\n\\t\u00e9\u00f1\u00fc emoji: \ud83d\ude00";
         var artifact = new TestArtifact { Data = specialData };
 
-        // Act
         var uri = await store.StoreAsync(artifact, "special", CancellationToken.None);
         var result = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.Data).IsEqualTo(specialData);
     }
 
@@ -430,24 +482,33 @@ public sealed class InMemoryArtifactStoreTests
     // F. Category and URI Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that same content stored twice gets unique URIs.
     /// </summary>
     [Test]
     public async Task StoreAsync_SameContentTwice_GeneratesUniqueUris()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact1 = new TestArtifact { Data = "identical-data" };
         var artifact2 = new TestArtifact { Data = "identical-data" };
 
-        // Act
         var uri1 = await store.StoreAsync(artifact1, "category", CancellationToken.None);
         var uri2 = await store.StoreAsync(artifact2, "category", CancellationToken.None);
 
-        // Assert
         await Assert.That(uri1).IsNotEqualTo(uri2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that different categories produce different URI paths.
@@ -455,20 +516,23 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task StoreAsync_DifferentCategories_ProduceDifferentPaths()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact1 = new TestArtifact { Data = "data" };
         var artifact2 = new TestArtifact { Data = "data" };
 
-        // Act
         var uri1 = await store.StoreAsync(artifact1, "category-a", CancellationToken.None);
         var uri2 = await store.StoreAsync(artifact2, "category-b", CancellationToken.None);
 
-        // Assert
         await Assert.That(uri1.ToString()).Contains("category-a");
         await Assert.That(uri2.ToString()).Contains("category-b");
         await Assert.That(uri1).IsNotEqualTo(uri2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that artifacts from different categories are isolated.
@@ -476,7 +540,6 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task RetrieveAsync_FromDifferentCategories_ReturnsCorrectArtifacts()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact1 = new TestArtifact { Data = "data-from-cat1" };
         var artifact2 = new TestArtifact { Data = "data-from-cat2" };
@@ -484,14 +547,18 @@ public sealed class InMemoryArtifactStoreTests
         var uri1 = await store.StoreAsync(artifact1, "cat1", CancellationToken.None);
         var uri2 = await store.StoreAsync(artifact2, "cat2", CancellationToken.None);
 
-        // Act
         var result1 = await store.RetrieveAsync<TestArtifact>(uri1, CancellationToken.None);
         var result2 = await store.RetrieveAsync<TestArtifact>(uri2, CancellationToken.None);
 
-        // Assert
         await Assert.That(result1.Data).IsEqualTo("data-from-cat1");
         await Assert.That(result2.Data).IsEqualTo("data-from-cat2");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the URI format follows expected pattern.
@@ -499,18 +566,23 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task StoreAsync_ReturnsUri_WithExpectedFormat()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test" };
 
-        // Act
         var uri = await store.StoreAsync(artifact, "my-category", CancellationToken.None);
 
-        // Assert
         await Assert.That(uri.Scheme).IsEqualTo("memory");
         await Assert.That(uri.Host).IsEqualTo("artifacts");
         await Assert.That(uri.AbsolutePath).StartsWith("/my-category/");
     }
+
+    // Arrange
+    //
+    // Create equivalent URI with different host but same path to test key extraction
+    //
+    // Act - Use altUri which has the same path but different host
+    //
+    // Assert - Should find the artifact since the path (key) is the same
 
     /// <summary>
     /// Verifies that retrieve works with URI that has different host format.
@@ -518,18 +590,14 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task RetrieveAsync_WithDifferentHost_ExtractsKeyFromPath()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
-        // Create equivalent URI with different host but same path to test key extraction
         var altUri = new Uri($"memory://alternate-host{uri.AbsolutePath}");
 
-        // Act - Use altUri which has the same path but different host
         var result = await store.RetrieveAsync<TestArtifact>(altUri, CancellationToken.None);
 
-        // Assert - Should find the artifact since the path (key) is the same
         await Assert.That(result).IsNotNull();
         await Assert.That(result.Data).IsEqualTo("test-data");
     }
@@ -538,13 +606,18 @@ public sealed class InMemoryArtifactStoreTests
     // G. Edge Case Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - uri2 should still be retrievable
+
     /// <summary>
     /// Verifies that delete does not affect other artifacts.
     /// </summary>
     [Test]
     public async Task DeleteAsync_DoesNotAffectOtherArtifacts()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact1 = new TestArtifact { Data = "data-1" };
         var artifact2 = new TestArtifact { Data = "data-2" };
@@ -552,13 +625,17 @@ public sealed class InMemoryArtifactStoreTests
         var uri1 = await store.StoreAsync(artifact1, "category", CancellationToken.None);
         var uri2 = await store.StoreAsync(artifact2, "category", CancellationToken.None);
 
-        // Act
         await store.DeleteAsync(uri1, CancellationToken.None);
 
-        // Assert - uri2 should still be retrievable
         var result = await store.RetrieveAsync<TestArtifact>(uri2, CancellationToken.None);
         await Assert.That(result.Data).IsEqualTo("data-2");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - URI should be different (counter increments, doesn't reuse)
 
     /// <summary>
     /// Verifies that store after delete uses new URI (counter not reused).
@@ -566,7 +643,6 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task StoreAsync_AfterDelete_UsesNewUri()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact1 = new TestArtifact { Data = "data-1" };
         var artifact2 = new TestArtifact { Data = "data-2" };
@@ -574,12 +650,17 @@ public sealed class InMemoryArtifactStoreTests
         var uri1 = await store.StoreAsync(artifact1, "category", CancellationToken.None);
         await store.DeleteAsync(uri1, CancellationToken.None);
 
-        // Act
         var uri2 = await store.StoreAsync(artifact2, "category", CancellationToken.None);
 
-        // Assert - URI should be different (counter increments, doesn't reuse)
         await Assert.That(uri1).IsNotEqualTo(uri2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Both should have similar URIs (both start at counter 1)
+    // but different store instances should be isolated
 
     /// <summary>
     /// Verifies that multiple stores maintain independent counters per instance.
@@ -587,20 +668,22 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task MultipleStoreInstances_HaveIndependentCounters()
     {
-        // Arrange
         var store1 = new InMemoryArtifactStore();
         var store2 = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "data" };
 
-        // Act
         var uri1 = await store1.StoreAsync(artifact, "category", CancellationToken.None);
         var uri2 = await store2.StoreAsync(artifact, "category", CancellationToken.None);
 
-        // Assert - Both should have similar URIs (both start at counter 1)
-        // but different store instances should be isolated
         await Assert.That(uri1.ToString()).Contains("category/1");
         await Assert.That(uri2.ToString()).Contains("category/1");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies retrieval with empty artifact data works correctly.
@@ -608,15 +691,12 @@ public sealed class InMemoryArtifactStoreTests
     [Test]
     public async Task RoundTrip_WithEmptyData_PreservesEmptyString()
     {
-        // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = string.Empty };
 
-        // Act
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
         var result = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.Data).IsEqualTo(string.Empty);
     }
 

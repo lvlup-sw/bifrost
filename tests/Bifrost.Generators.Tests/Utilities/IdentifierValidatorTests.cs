@@ -18,6 +18,10 @@ public class IdentifierValidatorTests
     // A. IsValidIdentifier Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that IsValidIdentifier returns true for valid identifiers.
     /// </summary>
@@ -28,12 +32,14 @@ public class IdentifierValidatorTests
     [Arguments("_")]
     public async Task IsValidIdentifier_ValidIdentifiers_ReturnsTrue(string identifier)
     {
-        // Act
         var result = IdentifierValidator.IsValidIdentifier(identifier);
 
-        // Assert
         await Assert.That(result).IsTrue();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that IsValidIdentifier returns false for invalid identifiers.
@@ -45,12 +51,14 @@ public class IdentifierValidatorTests
     [Arguments("")]
     public async Task IsValidIdentifier_InvalidIdentifiers_ReturnsFalse(string identifier)
     {
-        // Act
         var result = IdentifierValidator.IsValidIdentifier(identifier);
 
-        // Assert
         await Assert.That(result).IsFalse();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that IsValidIdentifier returns false for null.
@@ -58,10 +66,8 @@ public class IdentifierValidatorTests
     [Test]
     public async Task IsValidIdentifier_Null_ReturnsFalse()
     {
-        // Act
         var result = IdentifierValidator.IsValidIdentifier(null!);
 
-        // Assert
         await Assert.That(result).IsFalse();
     }
 
@@ -69,16 +75,19 @@ public class IdentifierValidatorTests
     // B. ValidateIdentifier Tests
     // =============================================================================
 
+    // Act & Assert - Should not throw
+
     /// <summary>
     /// Verifies that ValidateIdentifier does not throw for valid identifiers.
     /// </summary>
     [Test]
     public async Task ValidateIdentifier_ValidIdentifier_DoesNotThrow()
     {
-        // Act & Assert - Should not throw
         await Assert.That(() => IdentifierValidator.ValidateIdentifier("ValidName", "paramName"))
             .ThrowsNothing();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ValidateIdentifier throws ArgumentNullException for null.
@@ -86,10 +95,11 @@ public class IdentifierValidatorTests
     [Test]
     public async Task ValidateIdentifier_Null_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => IdentifierValidator.ValidateIdentifier(null!, "paramName"))
             .Throws<ArgumentNullException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ValidateIdentifier throws ArgumentException for invalid identifier.
@@ -97,10 +107,13 @@ public class IdentifierValidatorTests
     [Test]
     public async Task ValidateIdentifier_InvalidIdentifier_ThrowsArgumentException()
     {
-        // Act & Assert
         await Assert.That(() => IdentifierValidator.ValidateIdentifier("123Invalid", "paramName"))
             .Throws<ArgumentException>();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ValidateIdentifier includes identifier in exception message.
@@ -108,7 +121,6 @@ public class IdentifierValidatorTests
     [Test]
     public async Task ValidateIdentifier_InvalidIdentifier_ExceptionIncludesIdentifier()
     {
-        // Act
         ArgumentException? exception = null;
         try
         {
@@ -119,7 +131,6 @@ public class IdentifierValidatorTests
             exception = ex;
         }
 
-        // Assert
         await Assert.That(exception).IsNotNull();
         await Assert.That(exception!.Message).Contains("123Invalid");
     }
@@ -127,6 +138,8 @@ public class IdentifierValidatorTests
     // =============================================================================
     // C. ValidatePropertyPath Tests
     // =============================================================================
+
+    // Act & Assert - Should not throw
 
     /// <summary>
     /// Verifies that ValidatePropertyPath does not throw for valid paths.
@@ -137,10 +150,11 @@ public class IdentifierValidatorTests
     [Arguments("Nested.Deep.Path")]
     public async Task ValidatePropertyPath_ValidPath_DoesNotThrow(string path)
     {
-        // Act & Assert - Should not throw
         await Assert.That(() => IdentifierValidator.ValidatePropertyPath(path, "paramName"))
             .ThrowsNothing();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ValidatePropertyPath throws ArgumentNullException for null.
@@ -148,10 +162,11 @@ public class IdentifierValidatorTests
     [Test]
     public async Task ValidatePropertyPath_Null_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => IdentifierValidator.ValidatePropertyPath(null!, "paramName"))
             .Throws<ArgumentNullException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ValidatePropertyPath throws for empty string.
@@ -159,10 +174,11 @@ public class IdentifierValidatorTests
     [Test]
     public async Task ValidatePropertyPath_Empty_ThrowsArgumentException()
     {
-        // Act & Assert
         await Assert.That(() => IdentifierValidator.ValidatePropertyPath("", "paramName"))
             .Throws<ArgumentException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ValidatePropertyPath throws for whitespace string.
@@ -170,10 +186,11 @@ public class IdentifierValidatorTests
     [Test]
     public async Task ValidatePropertyPath_Whitespace_ThrowsArgumentException()
     {
-        // Act & Assert
         await Assert.That(() => IdentifierValidator.ValidatePropertyPath("   ", "paramName"))
             .Throws<ArgumentException>();
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ValidatePropertyPath throws for path with invalid segment.
@@ -181,10 +198,13 @@ public class IdentifierValidatorTests
     [Test]
     public async Task ValidatePropertyPath_InvalidSegment_ThrowsArgumentException()
     {
-        // Act & Assert
         await Assert.That(() => IdentifierValidator.ValidatePropertyPath("Valid.123Invalid.Path", "paramName"))
             .Throws<ArgumentException>();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ValidatePropertyPath exception includes invalid segment.
@@ -192,7 +212,6 @@ public class IdentifierValidatorTests
     [Test]
     public async Task ValidatePropertyPath_InvalidSegment_ExceptionIncludesSegment()
     {
-        // Act
         ArgumentException? exception = null;
         try
         {
@@ -203,7 +222,6 @@ public class IdentifierValidatorTests
             exception = ex;
         }
 
-        // Assert
         await Assert.That(exception).IsNotNull();
         await Assert.That(exception!.Message).Contains("123Invalid");
     }

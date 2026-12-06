@@ -20,13 +20,20 @@ public sealed class ProgressLedgerAllocationTests
     // A. GetRecentEntries Window Optimization Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Last 10, starting at 90
+
     /// <summary>
     /// Verifies that GetRecentEntries returns the correct subset when window is smaller than entries.
     /// </summary>
     [Test]
     public async Task GetRecentEntries_LargeWindow_ReturnsCorrectSubset()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
         for (var i = 0; i < 100; i++)
         {
@@ -37,14 +44,18 @@ public sealed class ProgressLedgerAllocationTests
                 progressMade: true));
         }
 
-        // Act
         var recent = ledger.GetRecentEntries(10);
 
-        // Assert
         await Assert.That(recent.Count).IsEqualTo(10);
-        await Assert.That(recent[0].Action).IsEqualTo("Action90"); // Last 10, starting at 90
+        await Assert.That(recent[0].Action).IsEqualTo("Action90");
         await Assert.That(recent[9].Action).IsEqualTo("Action99");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GetRecentEntries returns all entries when window is larger than entry count.
@@ -52,7 +63,6 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_WindowLargerThanEntries_ReturnsAllEntries()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
         for (var i = 0; i < 5; i++)
         {
@@ -63,12 +73,16 @@ public sealed class ProgressLedgerAllocationTests
                 progressMade: true));
         }
 
-        // Act
         var recent = ledger.GetRecentEntries(10);
 
-        // Assert
         await Assert.That(recent.Count).IsEqualTo(5);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GetRecentEntries returns empty list when ledger has no entries.
@@ -76,15 +90,18 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_EmptyLedger_ReturnsEmptyList()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
 
-        // Act
         var recent = ledger.GetRecentEntries(5);
 
-        // Assert
         await Assert.That(recent.Count).IsEqualTo(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should return all entries since window == count
 
     /// <summary>
     /// Verifies that GetRecentEntries returns the same instance when window covers all entries.
@@ -93,7 +110,6 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_WindowExactlyEqualsCount_ReturnsAllEntries()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
         for (var i = 0; i < 5; i++)
         {
@@ -104,14 +120,18 @@ public sealed class ProgressLedgerAllocationTests
                 progressMade: true));
         }
 
-        // Act
         var recent = ledger.GetRecentEntries(5);
 
-        // Assert - Should return all entries since window == count
         await Assert.That(recent.Count).IsEqualTo(5);
         await Assert.That(recent[0].Action).IsEqualTo("Action0");
         await Assert.That(recent[4].Action).IsEqualTo("Action4");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should be the same reference as Entries (no allocation)
 
     /// <summary>
     /// Verifies that the optimized implementation returns the original Entries
@@ -120,7 +140,6 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_WindowGreaterThanOrEqualToCount_ReturnsSameReference()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
         for (var i = 0; i < 5; i++)
         {
@@ -131,12 +150,16 @@ public sealed class ProgressLedgerAllocationTests
                 progressMade: true));
         }
 
-        // Act
         var recent = ledger.GetRecentEntries(10);
 
-        // Assert - Should be the same reference as Entries (no allocation)
         await Assert.That(ReferenceEquals(recent, ledger.Entries)).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that GetRecentEntries returns correct entries for boundary cases.
@@ -144,7 +167,6 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_WindowOfOne_ReturnsOnlyLastEntry()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
         for (var i = 0; i < 10; i++)
         {
@@ -155,10 +177,8 @@ public sealed class ProgressLedgerAllocationTests
                 progressMade: true));
         }
 
-        // Act
         var recent = ledger.GetRecentEntries(1);
 
-        // Assert
         await Assert.That(recent.Count).IsEqualTo(1);
         await Assert.That(recent[0].Action).IsEqualTo("Action9");
     }
@@ -167,6 +187,12 @@ public sealed class ProgressLedgerAllocationTests
     // B. Optimized Return Path Tests (Reference Identity)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act - Window size exactly matches entry count
+    //
+    // Assert - Should be the same reference as Entries (no allocation)
+
     /// <summary>
     /// Verifies that GetRecentEntries returns the same reference when windowSize
     /// exactly equals entry count (optimization: no allocation).
@@ -174,7 +200,6 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_WindowExactlyEqualsCount_ReturnsSameReference()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
         for (var i = 0; i < 5; i++)
         {
@@ -185,12 +210,16 @@ public sealed class ProgressLedgerAllocationTests
                 progressMade: true));
         }
 
-        // Act - Window size exactly matches entry count
         var recent = ledger.GetRecentEntries(5);
 
-        // Assert - Should be the same reference as Entries (no allocation)
         await Assert.That(ReferenceEquals(recent, ledger.Entries)).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should be the same reference as Entries (empty list, no allocation)
 
     /// <summary>
     /// Verifies that GetRecentEntries returns the same reference for empty ledger
@@ -199,15 +228,18 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_EmptyLedger_ReturnsSameReference()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
 
-        // Act
         var recent = ledger.GetRecentEntries(5);
 
-        // Assert - Should be the same reference as Entries (empty list, no allocation)
         await Assert.That(ReferenceEquals(recent, ledger.Entries)).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act - Window size is greater than entry count
+    //
+    // Assert - Should be the same reference (no allocation needed)
 
     /// <summary>
     /// Verifies that GetRecentEntries returns the same reference for single entry
@@ -216,7 +248,6 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_SingleEntry_WindowGreaterOrEqual_ReturnsSameReference()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
         ledger = (ProgressLedger)ledger.WithEntry(ProgressEntry.Create(
             taskId: "task-1",
@@ -224,14 +255,18 @@ public sealed class ProgressLedgerAllocationTests
             action: "SingleAction",
             progressMade: true));
 
-        // Act - Window size is greater than entry count
         var recent = ledger.GetRecentEntries(5);
 
-        // Assert - Should be the same reference (no allocation needed)
         await Assert.That(ReferenceEquals(recent, ledger.Entries)).IsTrue();
         await Assert.That(recent.Count).IsEqualTo(1);
         await Assert.That(recent[0].Action).IsEqualTo("SingleAction");
     }
+
+    // Arrange
+    //
+    // Act - Window size is less than entry count
+    //
+    // Assert - Should NOT be the same reference (new list allocated for slice)
 
     /// <summary>
     /// Verifies that GetRecentEntries returns a new list (not the same reference)
@@ -240,7 +275,6 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_WindowLessThanCount_ReturnsDifferentReference()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
         for (var i = 0; i < 10; i++)
         {
@@ -251,15 +285,17 @@ public sealed class ProgressLedgerAllocationTests
                 progressMade: true));
         }
 
-        // Act - Window size is less than entry count
         var recent = ledger.GetRecentEntries(5);
 
-        // Assert - Should NOT be the same reference (new list allocated for slice)
         await Assert.That(ReferenceEquals(recent, ledger.Entries)).IsFalse();
         await Assert.That(recent.Count).IsEqualTo(5);
         await Assert.That(recent[0].Action).IsEqualTo("Action5");
         await Assert.That(recent[4].Action).IsEqualTo("Action9");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that GetRecentEntries throws ArgumentOutOfRangeException for zero windowSize.
@@ -267,14 +303,16 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_ZeroWindowSize_ThrowsArgumentOutOfRangeException()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
 
-        // Act & Assert
         await Assert.That(() => ledger.GetRecentEntries(0))
             .Throws<ArgumentOutOfRangeException>()
             .WithParameterName("windowSize");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that GetRecentEntries throws ArgumentOutOfRangeException for negative windowSize.
@@ -282,10 +320,8 @@ public sealed class ProgressLedgerAllocationTests
     [Test]
     public async Task GetRecentEntries_NegativeWindowSize_ThrowsArgumentOutOfRangeException()
     {
-        // Arrange
         var ledger = ProgressLedger.Create("task-ledger-1");
 
-        // Act & Assert
         await Assert.That(() => ledger.GetRecentEntries(-1))
             .Throws<ArgumentOutOfRangeException>()
             .WithParameterName("windowSize");

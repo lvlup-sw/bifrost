@@ -24,18 +24,24 @@ public sealed class ScarcityMultipliersTests
     // A. For() Method Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Abundant scarcity level returns multiplier of 1.0 (no penalty).
     /// </summary>
     [Test]
     public async Task For_WithAbundant_ReturnsOnePointZero()
     {
-        // Arrange & Act
         var result = ScarcityMultipliers.For(ScarcityLevel.Abundant);
 
-        // Assert
         await Assert.That(result).IsEqualTo(1.0m);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Normal scarcity level returns multiplier of 0.8 (slight penalty).
@@ -43,12 +49,14 @@ public sealed class ScarcityMultipliersTests
     [Test]
     public async Task For_WithNormal_ReturnsZeroPointEight()
     {
-        // Arrange & Act
         var result = ScarcityMultipliers.For(ScarcityLevel.Normal);
 
-        // Assert
         await Assert.That(result).IsEqualTo(0.8m);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Scarce scarcity level returns multiplier of 0.5 (significant penalty).
@@ -56,12 +64,14 @@ public sealed class ScarcityMultipliersTests
     [Test]
     public async Task For_WithScarce_ReturnsZeroPointFive()
     {
-        // Arrange & Act
         var result = ScarcityMultipliers.For(ScarcityLevel.Scarce);
 
-        // Assert
         await Assert.That(result).IsEqualTo(0.5m);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Critical scarcity level returns multiplier of 0.2 (severe penalty).
@@ -69,12 +79,14 @@ public sealed class ScarcityMultipliersTests
     [Test]
     public async Task For_WithCritical_ReturnsZeroPointTwo()
     {
-        // Arrange & Act
         var result = ScarcityMultipliers.For(ScarcityLevel.Critical);
 
-        // Assert
         await Assert.That(result).IsEqualTo(0.2m);
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that invalid scarcity level throws ArgumentOutOfRangeException.
@@ -82,10 +94,8 @@ public sealed class ScarcityMultipliersTests
     [Test]
     public async Task For_WithInvalidLevel_ThrowsArgumentOutOfRangeException()
     {
-        // Arrange
         var invalidLevel = (ScarcityLevel)99;
 
-        // Act & Assert
         await Assert.That(() => ScarcityMultipliers.For(invalidLevel))
             .ThrowsException()
             .WithExceptionType(typeof(ArgumentOutOfRangeException));

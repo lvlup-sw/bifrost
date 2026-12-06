@@ -19,6 +19,21 @@ namespace Strategos.Infrastructure.Tests.Selection;
 [Property("Category", "Unit")]
 public sealed class InMemoryBeliefStoreIndexTests
 {
+    // Arrange
+    //
+    // Act - Add a belief to trigger index population
+    //
+    // Assert - Use reflection to verify internal index types
+    //
+    // Check _byAgent field
+    //
+    // The outer dictionary should map string -> HashSet<string>
+    //
+    // Verify the value type is HashSet<string> (wrapped in a thread-safe container)
+    // We check that it's NOT ConcurrentDictionary<string, byte>
+    //
+    // Check _byCategory field
+
     /// <summary>
     /// Verifies that the secondary indices use HashSet instead of ConcurrentDictionary
     /// to eliminate the byte sentinel overhead.
@@ -37,28 +52,21 @@ public sealed class InMemoryBeliefStoreIndexTests
     [Test]
     public async Task AddToIndices_HashSet_EliminatesByteSentinel()
     {
-        // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
-        // Act - Add a belief to trigger index population
         await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
 
-        // Assert - Use reflection to verify internal index types
         var storeType = store.GetType();
 
-        // Check _byAgent field
         var byAgentField = storeType.GetField("_byAgent", BindingFlags.NonPublic | BindingFlags.Instance);
         await Assert.That(byAgentField).IsNotNull();
 
         var byAgentValue = byAgentField!.GetValue(store);
         await Assert.That(byAgentValue).IsNotNull();
 
-        // The outer dictionary should map string -> HashSet<string>
         var byAgentType = byAgentValue!.GetType();
         var genericArgs = byAgentType.GetGenericArguments();
 
-        // Verify the value type is HashSet<string> (wrapped in a thread-safe container)
-        // We check that it's NOT ConcurrentDictionary<string, byte>
         await Assert.That(genericArgs.Length).IsGreaterThanOrEqualTo(2);
 
         var valueType = genericArgs[1];
@@ -71,7 +79,6 @@ public sealed class InMemoryBeliefStoreIndexTests
             .IsFalse()
             .Because("Index should use HashSet<string>, not ConcurrentDictionary<string, byte>");
 
-        // Check _byCategory field
         var byCategoryField = storeType.GetField("_byCategory", BindingFlags.NonPublic | BindingFlags.Instance);
         await Assert.That(byCategoryField).IsNotNull();
 
@@ -94,6 +101,12 @@ public sealed class InMemoryBeliefStoreIndexTests
             .Because("Index should use HashSet<string>, not ConcurrentDictionary<string, byte>");
     }
 
+    // Arrange
+    //
+    // Act - Perform concurrent updates from multiple tasks
+    //
+    // Assert - Verify all beliefs were indexed correctly
+
     /// <summary>
     /// Verifies that the HashSet-based indices still maintain thread safety
     /// under concurrent access.
@@ -101,12 +114,10 @@ public sealed class InMemoryBeliefStoreIndexTests
     [Test]
     public async Task HashSetIndices_ConcurrentAccess_MaintainsThreadSafety()
     {
-        // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         const int taskCount = 100;
         const int categoriesPerTask = 10;
 
-        // Act - Perform concurrent updates from multiple tasks
         var tasks = new List<Task>();
         for (int t = 0; t < taskCount; t++)
         {
@@ -122,7 +133,6 @@ public sealed class InMemoryBeliefStoreIndexTests
 
         await Task.WhenAll(tasks);
 
-        // Assert - Verify all beliefs were indexed correctly
         for (int t = 0; t < taskCount; t++)
         {
             var agentBeliefs = await store.GetBeliefsForAgentAsync($"agent-{t}");
@@ -138,6 +148,20 @@ public sealed class InMemoryBeliefStoreIndexTests
         }
     }
 
+    // Arrange
+    //
+    // Pre-populate with some data
+    //
+    // Act - Concurrent reads and writes
+    //
+    // Writers
+    //
+    // Readers (agent index)
+    //
+    // Readers (category index)
+    //
+    // Assert - No exceptions should have occurred
+
     /// <summary>
     /// Verifies that simultaneous reads and writes to the HashSet indices
     /// do not cause exceptions or data corruption.
@@ -145,24 +169,20 @@ public sealed class InMemoryBeliefStoreIndexTests
     [Test]
     public async Task HashSetIndices_SimultaneousReadsWrites_NoExceptions()
     {
-        // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         const int iterationCount = 50;
         var exceptions = new List<Exception>();
 
-        // Pre-populate with some data
         for (int i = 0; i < 10; i++)
         {
             await store.UpdateBeliefAsync($"agent-{i}", "initial-category", success: true);
         }
 
-        // Act - Concurrent reads and writes
         var tasks = new List<Task>();
         for (int i = 0; i < iterationCount; i++)
         {
             var index = i;
 
-            // Writers
             tasks.Add(Task.Run(async () =>
             {
                 try
@@ -178,7 +198,6 @@ public sealed class InMemoryBeliefStoreIndexTests
                 }
             }));
 
-            // Readers (agent index)
             tasks.Add(Task.Run(async () =>
             {
                 try
@@ -194,7 +213,6 @@ public sealed class InMemoryBeliefStoreIndexTests
                 }
             }));
 
-            // Readers (category index)
             tasks.Add(Task.Run(async () =>
             {
                 try
@@ -213,9 +231,16 @@ public sealed class InMemoryBeliefStoreIndexTests
 
         await Task.WhenAll(tasks);
 
-        // Assert - No exceptions should have occurred
         await Assert.That(exceptions).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act - Update the same belief many times
+    //
+    // Assert - The belief should appear exactly once in each index
+    //
+    // Verify the belief values are correct (accumulated from all updates)
 
     /// <summary>
     /// Verifies that indices remain consistent after multiple updates to the same belief.
@@ -224,17 +249,14 @@ public sealed class InMemoryBeliefStoreIndexTests
     [Test]
     public async Task IndexConsistency_MultipleUpdatesToSameBelief_NoIndexDuplicates()
     {
-        // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         const int updateCount = 50;
 
-        // Act - Update the same belief many times
         for (int i = 0; i < updateCount; i++)
         {
             await store.UpdateBeliefAsync("agent-1", "category-1", success: i % 2 == 0);
         }
 
-        // Assert - The belief should appear exactly once in each index
         var byAgent = await store.GetBeliefsForAgentAsync("agent-1");
         var byCategory = await store.GetBeliefsForCategoryAsync("category-1");
 
@@ -246,10 +268,15 @@ public sealed class InMemoryBeliefStoreIndexTests
         await Assert.That(byCategory.Value.Count).IsEqualTo(1)
             .Because("repeated updates should not create duplicate index entries");
 
-        // Verify the belief values are correct (accumulated from all updates)
         var belief = byAgent.Value[0];
         await Assert.That(belief.ObservationCount).IsEqualTo(updateCount);
     }
+
+    // Arrange
+    //
+    // Act - Concurrent updates to many different agents
+    //
+    // Assert - Each agent's index contains exactly 5 distinct categories
 
     /// <summary>
     /// Verifies that concurrent updates to different agents maintain index isolation.
@@ -258,12 +285,10 @@ public sealed class InMemoryBeliefStoreIndexTests
     [Test]
     public async Task ConcurrentUpdates_DifferentAgents_IndicesRemainIsolated()
     {
-        // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         const int agentCount = 50;
         const int updatesPerAgent = 20;
 
-        // Act - Concurrent updates to many different agents
         var tasks = new List<Task>();
         for (int a = 0; a < agentCount; a++)
         {
@@ -279,7 +304,6 @@ public sealed class InMemoryBeliefStoreIndexTests
 
         await Task.WhenAll(tasks);
 
-        // Assert - Each agent's index contains exactly 5 distinct categories
         for (int a = 0; a < agentCount; a++)
         {
             var beliefs = await store.GetBeliefsForAgentAsync($"agent-{a}");
@@ -291,22 +315,25 @@ public sealed class InMemoryBeliefStoreIndexTests
         }
     }
 
+    // Arrange
+    //
+    // Act - Save an updated belief with the same key
+    //
+    // Assert - Indices should have exactly one entry with updated values
+
     /// <summary>
     /// Verifies that SaveBeliefAsync correctly updates both indices when replacing an existing belief.
     /// </summary>
     [Test]
     public async Task SaveBeliefAsync_ReplacesExisting_IndicesRemainConsistent()
     {
-        // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         var initialBelief = Strategos.Selection.AgentBelief.CreatePrior("agent-1", "category-1");
         await store.SaveBeliefAsync(initialBelief);
 
-        // Act - Save an updated belief with the same key
         var updatedBelief = initialBelief.WithSuccess().WithSuccess().WithFailure();
         await store.SaveBeliefAsync(updatedBelief);
 
-        // Assert - Indices should have exactly one entry with updated values
         var byAgent = await store.GetBeliefsForAgentAsync("agent-1");
         var byCategory = await store.GetBeliefsForCategoryAsync("category-1");
 
@@ -317,6 +344,14 @@ public sealed class InMemoryBeliefStoreIndexTests
         await Assert.That(byAgent.Value[0].Beta).IsEqualTo(updatedBelief.Beta);
     }
 
+    // Arrange
+    //
+    // Act - Create beliefs for all combinations
+    //
+    // Assert - Verify agent indices (sample every 40th agent)
+    //
+    // Assert - Verify category indices (sample every 10th category)
+
     /// <summary>
     /// Verifies large-scale index operations with many agents and categories.
     /// Ensures indices correctly track a high volume of beliefs.
@@ -324,12 +359,10 @@ public sealed class InMemoryBeliefStoreIndexTests
     [Test]
     public async Task LargeScaleIndex_ManyAgentsAndCategories_IndicesCorrect()
     {
-        // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         const int agentCount = 200;
         const int categoryCount = 50;
 
-        // Act - Create beliefs for all combinations
         for (int a = 0; a < agentCount; a++)
         {
             for (int c = 0; c < categoryCount; c++)
@@ -338,7 +371,6 @@ public sealed class InMemoryBeliefStoreIndexTests
             }
         }
 
-        // Assert - Verify agent indices (sample every 40th agent)
         for (int a = 0; a < agentCount; a += 40)
         {
             var beliefs = await store.GetBeliefsForAgentAsync($"agent-{a}");
@@ -346,7 +378,6 @@ public sealed class InMemoryBeliefStoreIndexTests
             await Assert.That(beliefs.Value.Count).IsEqualTo(categoryCount);
         }
 
-        // Assert - Verify category indices (sample every 10th category)
         for (int c = 0; c < categoryCount; c += 10)
         {
             var beliefs = await store.GetBeliefsForCategoryAsync($"category-{c}");
@@ -355,6 +386,12 @@ public sealed class InMemoryBeliefStoreIndexTests
         }
     }
 
+    // Arrange
+    //
+    // Act - GetBeliefAsync creates a prior when belief doesn't exist
+    //
+    // Assert - The prior should be indexed correctly
+
     /// <summary>
     /// Verifies that GetBeliefAsync correctly adds new beliefs to indices
     /// when creating a prior for an unknown agent/category.
@@ -362,13 +399,10 @@ public sealed class InMemoryBeliefStoreIndexTests
     [Test]
     public async Task GetBeliefAsync_CreatesNewPrior_AddsToIndices()
     {
-        // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
-        // Act - GetBeliefAsync creates a prior when belief doesn't exist
         var result = await store.GetBeliefAsync("new-agent", "new-category");
 
-        // Assert - The prior should be indexed correctly
         await Assert.That(result.IsSuccess).IsTrue();
 
         var byAgent = await store.GetBeliefsForAgentAsync("new-agent");
@@ -383,6 +417,21 @@ public sealed class InMemoryBeliefStoreIndexTests
         await Assert.That(byCategory.Value[0].TaskCategory).IsEqualTo("new-category");
     }
 
+    // Arrange
+    //
+    // Act - Many concurrent operations on overlapping agent/category combinations
+    //
+    // Only 3 agents for high contention
+    //
+    // Only 2 categories for high contention
+    //
+    // Assert - No exceptions and data consistency
+    //
+    // Verify all beliefs are accessible and have correct counts
+    //
+    // In the lambda passed to Run:
+    // Concurrent read
+
     /// <summary>
     /// Verifies thread safety when concurrent reads and writes occur on overlapping keys.
     /// This tests the lock mechanism under contention.
@@ -390,20 +439,18 @@ public sealed class InMemoryBeliefStoreIndexTests
     [Test]
     public async Task ConcurrentReadsWrites_OverlappingKeys_NoDataCorruption()
     {
-        // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         const int taskCount = 100;
         var exceptions = new List<Exception>();
         var successCounts = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
         var failureCounts = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
 
-        // Act - Many concurrent operations on overlapping agent/category combinations
         var tasks = new List<Task>();
         for (int i = 0; i < taskCount; i++)
         {
             var index = i;
-            var agentId = $"agent-{index % 3}"; // Only 3 agents for high contention
-            var category = $"category-{index % 2}"; // Only 2 categories for high contention
+            var agentId = $"agent-{index % 3}";
+            var category = $"category-{index % 2}";
 
             tasks.Add(Task.Run(async () =>
             {
@@ -422,7 +469,6 @@ public sealed class InMemoryBeliefStoreIndexTests
                         failureCounts.AddOrUpdate(key, 1, (_, c) => c + 1);
                     }
 
-                    // Concurrent read
                     await store.GetBeliefsForAgentAsync(agentId);
                     await store.GetBeliefsForCategoryAsync(category);
                 }
@@ -438,10 +484,8 @@ public sealed class InMemoryBeliefStoreIndexTests
 
         await Task.WhenAll(tasks);
 
-        // Assert - No exceptions and data consistency
         await Assert.That(exceptions).IsEmpty();
 
-        // Verify all beliefs are accessible and have correct counts
         for (int a = 0; a < 3; a++)
         {
             var beliefs = await store.GetBeliefsForAgentAsync($"agent-{a}");
@@ -451,6 +495,12 @@ public sealed class InMemoryBeliefStoreIndexTests
         }
     }
 
+    // Arrange
+    //
+    // Act - Interleave Get and Update operations
+    //
+    // Assert - Exactly one entry in each index
+
     /// <summary>
     /// Verifies that indices correctly track beliefs when the same belief is accessed
     /// through both GetBeliefAsync and UpdateBeliefAsync in concurrent operations.
@@ -458,11 +508,9 @@ public sealed class InMemoryBeliefStoreIndexTests
     [Test]
     public async Task MixedGetAndUpdate_SameBelief_IndexRemainsSingleEntry()
     {
-        // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         const int operationCount = 100;
 
-        // Act - Interleave Get and Update operations
         var tasks = new List<Task>();
         for (int i = 0; i < operationCount; i++)
         {
@@ -479,7 +527,6 @@ public sealed class InMemoryBeliefStoreIndexTests
 
         await Task.WhenAll(tasks);
 
-        // Assert - Exactly one entry in each index
         var byAgent = await store.GetBeliefsForAgentAsync("agent-x");
         var byCategory = await store.GetBeliefsForCategoryAsync("category-y");
 

@@ -18,21 +18,27 @@ public class FluentDslParserTests
     // A. Step Extraction Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert - All step types should appear as enum values
+
     /// <summary>
     /// Verifies that step names from a linear workflow are extracted and included in the generated enum.
     /// </summary>
     [Test]
     public async Task Parse_LinearWorkflow_ExtractsStepNames()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderPhase.g.cs");
 
-        // Assert - All step types should appear as enum values
         await Assert.That(generatedSource).Contains("ValidateOrder");
         await Assert.That(generatedSource).Contains("ProcessPayment");
         await Assert.That(generatedSource).Contains("SendConfirmation");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Steps should appear in order: NotStarted, ValidateOrder, ProcessPayment, SendConfirmation, Completed, Failed
 
     /// <summary>
     /// Verifies that step order is preserved from the DSL definition.
@@ -40,11 +46,9 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LinearWorkflow_PreservesStepOrder()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderPhase.g.cs");
 
-        // Assert - Steps should appear in order: NotStarted, ValidateOrder, ProcessPayment, SendConfirmation, Completed, Failed
         var notStartedIndex = generatedSource.IndexOf("NotStarted", StringComparison.Ordinal);
         var validateOrderIndex = generatedSource.IndexOf("ValidateOrder", StringComparison.Ordinal);
         var processPaymentIndex = generatedSource.IndexOf("ProcessPayment", StringComparison.Ordinal);
@@ -57,35 +61,46 @@ public class FluentDslParserTests
         await Assert.That(sendConfirmationIndex).IsLessThan(completedIndex);
     }
 
+    // Arrange & Act
+    //
+    // Assert - Should have: NotStarted + 3 steps + Completed + Failed = 6 enum values
+    // Count enum value lines (lines that don't start with /// and contain a comma or the last value)
+    //
+    // Count actual enum values (excluding comments and empty lines)
+    //
+    // NotStarted, ValidateOrder, ProcessPayment, SendConfirmation, Completed, Failed
+
     /// <summary>
     /// Verifies that the generated enum values match the DSL step types exactly.
     /// </summary>
     [Test]
     public async Task Parse_LinearWorkflow_HasCorrectEnumValueCount()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderPhase.g.cs");
 
-        // Assert - Should have: NotStarted + 3 steps + Completed + Failed = 6 enum values
-        // Count enum value lines (lines that don't start with /// and contain a comma or the last value)
         var enumContentStart = generatedSource.IndexOf("{", generatedSource.IndexOf("public enum", StringComparison.Ordinal), StringComparison.Ordinal);
         var enumContentEnd = generatedSource.IndexOf("}", enumContentStart, StringComparison.Ordinal);
         var enumContent = generatedSource.Substring(enumContentStart, enumContentEnd - enumContentStart);
 
-        // Count actual enum values (excluding comments and empty lines)
         var enumValueLines = enumContent
             .Split('\n')
             .Where(l => !l.TrimStart().StartsWith("///") && !string.IsNullOrWhiteSpace(l) && l.Trim() != "{")
             .Where(l => l.Contains(",") || l.Contains("Failed"))
             .Count();
 
-        await Assert.That(enumValueLines).IsEqualTo(6); // NotStarted, ValidateOrder, ProcessPayment, SendConfirmation, Completed, Failed
+        await Assert.That(enumValueLines).IsEqualTo(6);
     }
 
     // =============================================================================
     // B. Workflow Without Steps Tests
     // =============================================================================
+
+    // Arrange - Use the simple attribute-only workflow
+    //
+    // Assert - Should have: NotStarted, Completed, Failed
+    //
+    // Should NOT have any step names
 
     /// <summary>
     /// Verifies that a workflow without steps still generates the standard phases.
@@ -93,16 +108,13 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_WorkflowWithoutSteps_HasOnlyStandardPhases()
     {
-        // Arrange - Use the simple attribute-only workflow
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.ClassWithWorkflowAttribute);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderPhase.g.cs");
 
-        // Assert - Should have: NotStarted, Completed, Failed
         await Assert.That(generatedSource).Contains("NotStarted");
         await Assert.That(generatedSource).Contains("Completed");
         await Assert.That(generatedSource).Contains("Failed");
 
-        // Should NOT have any step names
         await Assert.That(generatedSource).DoesNotContain("ValidateOrder");
     }
 
@@ -110,13 +122,18 @@ public class FluentDslParserTests
     // C. Method Recognition Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StartWith method is recognized.
     /// </summary>
     [Test]
     public async Task Parse_RecognizesStartWith()
     {
-        // Arrange
         var source = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -148,13 +165,15 @@ public class FluentDslParserTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(source);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "TwoStepPhase.g.cs");
 
-        // Assert
         await Assert.That(generatedSource).Contains("FirstStep");
     }
+
+    // Arrange & Act
+    //
+    // Assert - ProcessPayment comes from Then<ProcessPayment>()
 
     /// <summary>
     /// Verifies that Then method is recognized.
@@ -162,13 +181,15 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_RecognizesThen()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderPhase.g.cs");
 
-        // Assert - ProcessPayment comes from Then<ProcessPayment>()
         await Assert.That(generatedSource).Contains("ProcessPayment");
     }
+
+    // Arrange & Act
+    //
+    // Assert - SendConfirmation comes from Finally<SendConfirmation>()
 
     /// <summary>
     /// Verifies that Finally method is recognized.
@@ -176,11 +197,9 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_RecognizesFinally()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderPhase.g.cs");
 
-        // Assert - SendConfirmation comes from Finally<SendConfirmation>()
         await Assert.That(generatedSource).Contains("SendConfirmation");
     }
 
@@ -188,20 +207,26 @@ public class FluentDslParserTests
     // D. Loop Phase Detection Tests (Iteration 14)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert - Loop body steps should appear in enum (with or without prefix)
+
     /// <summary>
     /// Verifies that RepeatUntil loop body steps are detected in workflow definition.
     /// </summary>
     [Test]
     public async Task Generator_WorkflowWithLoop_DetectsLoopBodySteps()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementPhase.g.cs");
 
-        // Assert - Loop body steps should appear in enum (with or without prefix)
         await Assert.That(generatedSource).Contains("CritiqueStep");
         await Assert.That(generatedSource).Contains("RefineStep");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Loop body steps should be prefixed with loop name
 
     /// <summary>
     /// Verifies that loop body steps extract the parent loop name for prefixing.
@@ -209,13 +234,15 @@ public class FluentDslParserTests
     [Test]
     public async Task Generator_LoopBodyStep_ExtractsParentLoopName()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementPhase.g.cs");
 
-        // Assert - Loop body steps should be prefixed with loop name
         await Assert.That(generatedSource).Contains("Refinement_");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Each loop's steps should have their own prefix
 
     /// <summary>
     /// Verifies that multiple loops in a workflow are tracked separately.
@@ -223,11 +250,9 @@ public class FluentDslParserTests
     [Test]
     public async Task Generator_MultipleLoops_TracksEachLoopSeparately()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithMultipleLoops);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "MultiLoopPhase.g.cs");
 
-        // Assert - Each loop's steps should have their own prefix
         await Assert.That(generatedSource).Contains("Refinement_CritiqueStep");
         await Assert.That(generatedSource).Contains("Validation_CheckStep");
     }
@@ -236,20 +261,26 @@ public class FluentDslParserTests
     // E. Prefixed Phase Emission Tests (Iteration 15)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert - Prefixed phase should appear exactly as expected
+
     /// <summary>
     /// Verifies that loop body steps emit prefixed phase names with underscore separator.
     /// </summary>
     [Test]
     public async Task Generator_LoopBodyStep_EmitsPrefixedPhase()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementPhase.g.cs");
 
-        // Assert - Prefixed phase should appear exactly as expected
         await Assert.That(generatedSource).Contains("Refinement_CritiqueStep,");
         await Assert.That(generatedSource).Contains("Refinement_RefineStep,");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Full pattern match including XML doc comment
 
     /// <summary>
     /// Verifies the exact enum value format for Refinement_CritiqueStep step.
@@ -257,14 +288,16 @@ public class FluentDslParserTests
     [Test]
     public async Task Generator_Refinement_Critique_EmitsCorrectEnum()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementPhase.g.cs");
 
-        // Assert - Full pattern match including XML doc comment
         await Assert.That(generatedSource).Contains("/// <summary>Executing Refinement_CritiqueStep step.</summary>");
         await Assert.That(generatedSource).Contains("Refinement_CritiqueStep,");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should have: NotStarted + ValidateInput + Refinement_CritiqueStep + Refinement_RefineStep + PublishResult + Completed + Failed = 7 phases
 
     /// <summary>
     /// Verifies that workflow with loop has correct total phase count.
@@ -272,11 +305,9 @@ public class FluentDslParserTests
     [Test]
     public async Task Generator_WorkflowWithLoop_HasCorrectPhaseCount()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementPhase.g.cs");
 
-        // Assert - Should have: NotStarted + ValidateInput + Refinement_CritiqueStep + Refinement_RefineStep + PublishResult + Completed + Failed = 7 phases
         var enumContentStart = generatedSource.IndexOf("{", generatedSource.IndexOf("public enum", StringComparison.Ordinal), StringComparison.Ordinal);
         var enumContentEnd = generatedSource.IndexOf("}", enumContentStart, StringComparison.Ordinal);
         var enumContent = generatedSource.Substring(enumContentStart, enumContentEnd - enumContentStart);
@@ -294,6 +325,12 @@ public class FluentDslParserTests
     // F. Nested Loop Tests (Iteration 15 - Extended)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert - Outer loop step has single prefix
+    //
+    // Assert - Inner loop step has nested prefix (Outer_Inner_)
+
     /// <summary>
     /// Verifies that truly nested loops produce hierarchical phase names.
     /// Outer loop step should be prefixed with "Outer_".
@@ -302,16 +339,17 @@ public class FluentDslParserTests
     [Test]
     public async Task Generator_NestedLoops_PreservesHierarchy()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithNestedLoops);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "NestedLoopsPhase.g.cs");
 
-        // Assert - Outer loop step has single prefix
         await Assert.That(generatedSource).Contains("Outer_OuterStep,");
 
-        // Assert - Inner loop step has nested prefix (Outer_Inner_)
         await Assert.That(generatedSource).Contains("Outer_Inner_InnerStep,");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should NOT have "Inner_InnerStep" without Outer prefix
 
     /// <summary>
     /// Verifies nested loop body steps do NOT appear with only inner prefix.
@@ -320,13 +358,15 @@ public class FluentDslParserTests
     [Test]
     public async Task Generator_NestedLoop_DoesNotEmitPartialPrefix()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithNestedLoops);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "NestedLoopsPhase.g.cs");
 
-        // Assert - Should NOT have "Inner_InnerStep" without Outer prefix
         await Assert.That(generatedSource).DoesNotContain("    Inner_InnerStep,");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should NOT contain unprefixed loop body steps
 
     /// <summary>
     /// Verifies loop body steps do not appear unprefixed.
@@ -334,11 +374,9 @@ public class FluentDslParserTests
     [Test]
     public async Task Generator_LoopBodyStep_DoesNotEmitUnprefixedVersion()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementPhase.g.cs");
 
-        // Assert - Should NOT contain unprefixed loop body steps
         await Assert.That(generatedSource).DoesNotContain("    CritiqueStep,");
         await Assert.That(generatedSource).DoesNotContain("    RefineStep,");
     }
@@ -347,21 +385,27 @@ public class FluentDslParserTests
     // G. Step Type Name Extraction Tests (Milestone 8b - Full Saga Integration)
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert - Should extract all step names
+
     /// <summary>
     /// Verifies that ExtractStepModels returns StepModel records with step names.
     /// </summary>
     [Test]
     public async Task Parse_LinearWorkflow_ExtractsStepModels_WithStepNames()
     {
-        // Arrange
         var steps = ParserTestHelper.ExtractStepModels(SourceTexts.LinearWorkflow);
 
-        // Assert - Should extract all step names
         var stepNames = steps.Select(s => s.StepName).ToList();
         await Assert.That(stepNames).Contains("ValidateOrder");
         await Assert.That(stepNames).Contains("ProcessPayment");
         await Assert.That(stepNames).Contains("SendConfirmation");
     }
+
+    // Arrange
+    //
+    // Assert - Should include fully qualified type name with namespace
 
     /// <summary>
     /// Verifies that step type names include the namespace for DI registration.
@@ -369,14 +413,16 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_StepTypeName_ExtractsFullyQualifiedName()
     {
-        // Arrange
         var steps = ParserTestHelper.ExtractStepModels(SourceTexts.LinearWorkflow);
 
-        // Assert - Should include fully qualified type name with namespace
         var validateOrderStep = steps.FirstOrDefault(s => s.StepName == "ValidateOrder");
         await Assert.That(validateOrderStep).IsNotNull();
         await Assert.That(validateOrderStep!.StepTypeName).IsEqualTo("TestNamespace.ValidateOrder");
     }
+
+    // Arrange
+    //
+    // Assert - Loop body steps should have loop name set
 
     /// <summary>
     /// Verifies that step models preserve loop context information.
@@ -384,10 +430,8 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LoopSteps_ExtractsStepModelsWithLoopContext()
     {
-        // Arrange
         var steps = ParserTestHelper.ExtractStepModels(SourceTexts.WorkflowWithLoop);
 
-        // Assert - Loop body steps should have loop name set
         var critiqueStep = steps.FirstOrDefault(s => s.StepName == "CritiqueStep");
         await Assert.That(critiqueStep).IsNotNull();
         await Assert.That(critiqueStep!.LoopName).IsEqualTo("Refinement");
@@ -398,19 +442,25 @@ public class FluentDslParserTests
     // H. Loop Model Extraction Tests (Milestone 8c - Branch/Loop Saga Support)
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert - Should extract one loop
+
     /// <summary>
     /// Verifies that ExtractLoopModels extracts loop information from a workflow with a single loop.
     /// </summary>
     [Test]
     public async Task Parse_WorkflowWithLoop_ExtractsLoopModel()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithLoop, "ProcessClaim");
 
-        // Assert - Should extract one loop
         await Assert.That(loops.Count).IsEqualTo(1);
         await Assert.That(loops[0].LoopName).IsEqualTo("Refinement");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that loop model has correct condition ID.
@@ -418,12 +468,14 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LoopModel_HasCorrectConditionId()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithLoop, "ProcessClaim");
 
-        // Assert
         await Assert.That(loops[0].ConditionId).IsEqualTo("ProcessClaim-Refinement");
     }
+
+    // Arrange
+    //
+    // Assert - First body step should be prefixed
 
     /// <summary>
     /// Verifies that loop model extracts first body step name with prefix.
@@ -431,12 +483,14 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LoopModel_ExtractsFirstBodyStepName()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithLoop, "ProcessClaim");
 
-        // Assert - First body step should be prefixed
         await Assert.That(loops[0].FirstBodyStepName).IsEqualTo("Refinement_CritiqueStep");
     }
+
+    // Arrange
+    //
+    // Assert - Last body step should be prefixed
 
     /// <summary>
     /// Verifies that loop model extracts last body step name with prefix.
@@ -444,12 +498,14 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LoopModel_ExtractsLastBodyStepName()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithLoop, "ProcessClaim");
 
-        // Assert - Last body step should be prefixed
         await Assert.That(loops[0].LastBodyStepName).IsEqualTo("Refinement_RefineStep");
     }
+
+    // Arrange
+    //
+    // Assert - Continuation step is the step after the loop
 
     /// <summary>
     /// Verifies that loop model extracts continuation step name.
@@ -457,12 +513,21 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LoopModel_ExtractsContinuationStepName()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithLoop, "ProcessClaim");
 
-        // Assert - Continuation step is the step after the loop
         await Assert.That(loops[0].ContinuationStepName).IsEqualTo("PublishResult");
     }
+
+    // Arrange
+    //
+    // Assert - single loop carrying its body as configured StepModel records (not bare names)
+    //
+    // The gated loop-body step's confidence config reached the IR (the configure lambda was
+    // parsed, not dropped): threshold + the OnLowConfidence handler chain are both present.
+    //
+    // The non-gated body step carries no confidence.
+    //
+    // First/Last body-step-name projections are byte-identical to the pre-DR-5 bare-name shape.
 
     /// <summary>
     /// DR-5 (IR half): the loop body is carried as configured <c>StepModel</c> records, and a
@@ -475,16 +540,12 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LoopBodyConfidence_ReachesBodyStepModelConfidence()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithLoopBodyConfidence, "iterative-refinement");
 
-        // Assert - single loop carrying its body as configured StepModel records (not bare names)
         await Assert.That(loops.Count).IsEqualTo(1);
         var body = loops[0].BodySteps;
         await Assert.That(body.Count).IsEqualTo(2);
 
-        // The gated loop-body step's confidence config reached the IR (the configure lambda was
-        // parsed, not dropped): threshold + the OnLowConfidence handler chain are both present.
         var gated = body.Single(s => s.StepName == "CritiqueStep");
         await Assert.That(gated.Confidence).IsNotNull();
         await Assert.That(gated.Confidence!.Threshold).IsEqualTo(0.85);
@@ -492,14 +553,16 @@ public class FluentDslParserTests
         await Assert.That(gated.Confidence!.OnLowConfidenceHandlerChain).IsNotNull();
         await Assert.That(gated.Confidence!.OnLowConfidenceHandlerChain!.Steps[0].StepName).IsEqualTo("ReviewStep");
 
-        // The non-gated body step carries no confidence.
         var plain = body.Single(s => s.StepName == "RefineStep");
         await Assert.That(plain.Confidence).IsNull();
 
-        // First/Last body-step-name projections are byte-identical to the pre-DR-5 bare-name shape.
         await Assert.That(loops[0].FirstBodyStepName).IsEqualTo("Refinement_CritiqueStep");
         await Assert.That(loops[0].LastBodyStepName).IsEqualTo("Refinement_RefineStep");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that top-level loop has null parent loop name.
@@ -507,12 +570,14 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_TopLevelLoop_HasNullParentLoopName()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithLoop, "ProcessClaim");
 
-        // Assert
         await Assert.That(loops[0].ParentLoopName).IsNull();
     }
+
+    // Arrange
+    //
+    // Assert - Should have 2 loops: Outer and Inner
 
     /// <summary>
     /// Verifies that nested loop has parent loop name set.
@@ -520,10 +585,8 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_NestedLoop_HasParentLoopName()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithNestedLoops, "TestWorkflow");
 
-        // Assert - Should have 2 loops: Outer and Inner
         await Assert.That(loops.Count).IsEqualTo(2);
 
         var innerLoop = loops.FirstOrDefault(l => l.LoopName == "Inner");
@@ -531,20 +594,26 @@ public class FluentDslParserTests
         await Assert.That(innerLoop!.ParentLoopName).IsEqualTo("Outer");
     }
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that nested loop has correct full prefix in step names.
     /// </summary>
     [Test]
     public async Task Parse_NestedLoop_HasCorrectFullPrefix()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithNestedLoops, "TestWorkflow");
 
-        // Assert
         var innerLoop = loops.FirstOrDefault(l => l.LoopName == "Inner");
         await Assert.That(innerLoop!.FullPrefix).IsEqualTo("Outer_Inner");
         await Assert.That(innerLoop.FirstBodyStepName).IsEqualTo("Outer_Inner_InnerStep");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExtractLoopModels returns empty list for workflow without loops.
@@ -552,12 +621,16 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LinearWorkflow_ReturnsEmptyLoopList()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.LinearWorkflow, "ProcessOrder");
 
-        // Assert
         await Assert.That(loops.Count).IsEqualTo(0);
     }
+
+    // Arrange
+    //
+    // Assert - Should have 2 sibling loops
+    //
+    // Both should be top-level (no parent)
 
     /// <summary>
     /// Verifies that multiple sibling loops are extracted correctly.
@@ -565,10 +638,8 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_WorkflowWithMultipleLoops_ExtractsAllLoops()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithMultipleLoops, "TestWorkflow");
 
-        // Assert - Should have 2 sibling loops
         await Assert.That(loops.Count).IsEqualTo(2);
 
         var refinementLoop = loops.FirstOrDefault(l => l.LoopName == "Refinement");
@@ -577,10 +648,13 @@ public class FluentDslParserTests
         await Assert.That(refinementLoop).IsNotNull();
         await Assert.That(validationLoop).IsNotNull();
 
-        // Both should be top-level (no parent)
         await Assert.That(refinementLoop!.ParentLoopName).IsNull();
         await Assert.That(validationLoop!.ParentLoopName).IsNull();
     }
+
+    // Arrange
+    //
+    // Assert - MaxIterations comes from the DSL (default or explicit)
 
     /// <summary>
     /// Verifies that loop model extracts max iterations from DSL.
@@ -588,12 +662,18 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LoopModel_ExtractsMaxIterations()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithLoop, "ProcessClaim");
 
-        // Assert - MaxIterations comes from the DSL (default or explicit)
         await Assert.That(loops[0].MaxIterations).IsGreaterThan(0);
     }
+
+    // Arrange
+    //
+    // Assert - Should have exactly one loop
+    //
+    // Loop should have branch on exit set
+    //
+    // Branch ID should contain the workflow name and property path
 
     /// <summary>
     /// Verifies that loop model detects when Branch immediately follows RepeatUntil.
@@ -601,19 +681,19 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LoopWithBranchAfter_SetsBranchOnExitId()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithLoopThenBranch, "loop-then-branch");
 
-        // Assert - Should have exactly one loop
         await Assert.That(loops.Count).IsEqualTo(1);
 
-        // Loop should have branch on exit set
         await Assert.That(loops[0].HasBranchOnExit).IsTrue();
         await Assert.That(loops[0].BranchOnExitId).IsNotNull();
 
-        // Branch ID should contain the workflow name and property path
         await Assert.That(loops[0].BranchOnExitId).Contains("loop-then-branch");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that loop model without following Branch has null BranchOnExitId.
@@ -621,10 +701,8 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_LoopWithoutBranch_HasNullBranchOnExitId()
     {
-        // Arrange
         var loops = ParserTestHelper.ExtractLoopModels(SourceTexts.WorkflowWithLoop, "ProcessClaim");
 
-        // Assert
         await Assert.That(loops[0].HasBranchOnExit).IsFalse();
         await Assert.That(loops[0].BranchOnExitId).IsNull();
     }
@@ -633,18 +711,24 @@ public class FluentDslParserTests
     // I. Branch Model Extraction Tests (Milestone 8c - Branch/Loop Saga Support)
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert - Should have exactly one branch
+
     /// <summary>
     /// Verifies that a single branch is extracted from an enum-based branch workflow.
     /// </summary>
     [Test]
     public async Task Parse_EnumBranch_ExtractsSingleBranchModel()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithEnumBranch, "ProcessClaim");
 
-        // Assert - Should have exactly one branch
         await Assert.That(branches.Count).IsEqualTo(1);
     }
+
+    // Arrange
+    //
+    // Assert - Property path from state => state.Type
 
     /// <summary>
     /// Verifies that branch model extracts discriminator property path.
@@ -652,12 +736,14 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_BranchModel_ExtractsDiscriminatorPropertyPath()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithEnumBranch, "ProcessClaim");
 
-        // Assert - Property path from state => state.Type
         await Assert.That(branches[0].DiscriminatorPropertyPath).IsEqualTo("Type");
     }
+
+    // Arrange
+    //
+    // Assert - ClaimType is the enum type
 
     /// <summary>
     /// Verifies that branch model extracts enum discriminator type name.
@@ -665,13 +751,15 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_BranchModel_ExtractsEnumDiscriminatorTypeName()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithEnumBranch, "ProcessClaim");
 
-        // Assert - ClaimType is the enum type
         await Assert.That(branches[0].DiscriminatorTypeName).IsEqualTo("ClaimType");
         await Assert.That(branches[0].IsEnumDiscriminator).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert - 3 cases: Auto, Home, Otherwise (Life)
 
     /// <summary>
     /// Verifies that branch model extracts all cases.
@@ -679,12 +767,14 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_BranchModel_ExtractsAllCases()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithEnumBranch, "ProcessClaim");
 
-        // Assert - 3 cases: Auto, Home, Otherwise (Life)
         await Assert.That(branches[0].Cases.Count).IsEqualTo(3);
     }
+
+    // Arrange
+    //
+    // Assert - First case should be Auto
 
     /// <summary>
     /// Verifies that branch case extracts case value literal.
@@ -692,13 +782,15 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_BranchCase_ExtractsCaseValueLiteral()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithEnumBranch, "ProcessClaim");
 
-        // Assert - First case should be Auto
         var autoCase = branches[0].Cases.FirstOrDefault(c => c.CaseValueLiteral == "ClaimType.Auto");
         await Assert.That(autoCase).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Assert - Auto case should have ProcessAutoClaim step
 
     /// <summary>
     /// Verifies that branch case extracts step names.
@@ -706,14 +798,16 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_BranchCase_ExtractsStepNames()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithEnumBranch, "ProcessClaim");
 
-        // Assert - Auto case should have ProcessAutoClaim step
         var autoCase = branches[0].Cases.FirstOrDefault(c => c.CaseValueLiteral == "ClaimType.Auto");
         await Assert.That(autoCase!.StepNames.Count).IsEqualTo(1);
         await Assert.That(autoCase.StepNames[0]).IsEqualTo("ProcessAutoClaim");
     }
+
+    // Arrange
+    //
+    // Assert - Previous step before branch is ValidateClaim
 
     /// <summary>
     /// Verifies that branch model extracts previous step name.
@@ -721,12 +815,14 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_BranchModel_ExtractsPreviousStepName()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithEnumBranch, "ProcessClaim");
 
-        // Assert - Previous step before branch is ValidateClaim
         await Assert.That(branches[0].PreviousStepName).IsEqualTo("ValidateClaim");
     }
+
+    // Arrange
+    //
+    // Assert - Rejoin step after branch is CompleteClaim
 
     /// <summary>
     /// Verifies that branch model extracts rejoin step name.
@@ -734,12 +830,14 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_BranchModel_ExtractsRejoinStepName()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithEnumBranch, "ProcessClaim");
 
-        // Assert - Rejoin step after branch is CompleteClaim
         await Assert.That(branches[0].RejoinStepName).IsEqualTo("CompleteClaim");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that string discriminator branch extracts correct type.
@@ -747,13 +845,17 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_StringBranch_ExtractsStringDiscriminatorType()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithStringBranch, "ProcessDocument");
 
-        // Assert
         await Assert.That(branches[0].DiscriminatorTypeName).IsEqualTo("String");
         await Assert.That(branches[0].IsEnumDiscriminator).IsFalse();
     }
+
+    // Arrange
+    //
+    // Assert - The false case calls .Complete() making it terminal
+    //
+    // The true case does NOT call .Complete() so it's not terminal
 
     /// <summary>
     /// Verifies that terminal branch case is marked correctly.
@@ -761,17 +863,18 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_TerminalBranch_MarksTerminalCaseCorrectly()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithTerminalBranch, "ValidateOrder");
 
-        // Assert - The false case calls .Complete() making it terminal
         var falseCase = branches[0].Cases.FirstOrDefault(c => c.CaseValueLiteral == "false");
         await Assert.That(falseCase!.IsTerminal).IsTrue();
 
-        // The true case does NOT call .Complete() so it's not terminal
         var trueCase = branches[0].Cases.FirstOrDefault(c => c.CaseValueLiteral == "true");
         await Assert.That(trueCase!.IsTerminal).IsFalse();
     }
+
+    // Arrange
+    //
+    // Assert - High priority path has 3 steps
 
     /// <summary>
     /// Verifies that multi-step branch extracts all steps in order.
@@ -779,10 +882,8 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_MultiStepBranch_ExtractsAllStepsInOrder()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithMultiStepBranch, "ProcessTicket");
 
-        // Assert - High priority path has 3 steps
         var highCase = branches[0].Cases.FirstOrDefault(c => c.CaseValueLiteral == "Priority.High");
         await Assert.That(highCase!.StepNames.Count).IsEqualTo(3);
         await Assert.That(highCase.StepNames[0]).IsEqualTo("AssignAgent");
@@ -790,18 +891,24 @@ public class FluentDslParserTests
         await Assert.That(highCase.StepNames[2]).IsEqualTo("NotifyCustomer");
     }
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ExtractBranchModels returns empty list for workflow without branches.
     /// </summary>
     [Test]
     public async Task Parse_LinearWorkflow_ReturnsEmptyBranchList()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.LinearWorkflow, "ProcessOrder");
 
-        // Assert
         await Assert.That(branches.Count).IsEqualTo(0);
     }
+
+    // Arrange
+    //
+    // Assert - Method name from property path "Type" -> "RouteByType"
 
     /// <summary>
     /// Verifies that branch handler method name is computed correctly.
@@ -809,12 +916,14 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_BranchModel_ComputesBranchHandlerMethodName()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithEnumBranch, "ProcessClaim");
 
-        // Assert - Method name from property path "Type" -> "RouteByType"
         await Assert.That(branches[0].BranchHandlerMethodName).IsEqualTo("RouteByType");
     }
+
+    // Arrange
+    //
+    // Assert - Branch ID should contain workflow name
 
     /// <summary>
     /// Verifies that branch ID is set correctly.
@@ -822,10 +931,8 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_BranchModel_SetsBranchId()
     {
-        // Arrange
         var branches = ParserTestHelper.ExtractBranchModels(SourceTexts.WorkflowWithEnumBranch, "ProcessClaim");
 
-        // Assert - Branch ID should contain workflow name
         await Assert.That(branches[0].BranchId).Contains("ProcessClaim");
     }
 
@@ -833,21 +940,27 @@ public class FluentDslParserTests
     // J. Validation Guard Extraction Tests (Milestone 9 - Guard Logic Injection)
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert - ProcessPayment step should have validation predicate
+
     /// <summary>
     /// Verifies that ExtractStepModels extracts validation predicate from steps with .ValidateState().
     /// </summary>
     [Test]
     public async Task Parse_StepWithValidation_ExtractsValidationPredicate()
     {
-        // Arrange
         var steps = ParserTestHelper.ExtractStepModels(SourceTexts.WorkflowWithValidation);
 
-        // Assert - ProcessPayment step should have validation predicate
         var processPaymentStep = steps.FirstOrDefault(s => s.StepName == "ProcessPayment");
         await Assert.That(processPaymentStep).IsNotNull();
         await Assert.That(processPaymentStep!.HasValidation).IsTrue();
         await Assert.That(processPaymentStep.ValidationPredicate).Contains("Total > 0");
     }
+
+    // Arrange
+    //
+    // Assert - ProcessPayment step should have validation error message
 
     /// <summary>
     /// Verifies that ExtractStepModels extracts validation error message from steps with .ValidateState().
@@ -855,14 +968,16 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_StepWithValidation_ExtractsValidationErrorMessage()
     {
-        // Arrange
         var steps = ParserTestHelper.ExtractStepModels(SourceTexts.WorkflowWithValidation);
 
-        // Assert - ProcessPayment step should have validation error message
         var processPaymentStep = steps.FirstOrDefault(s => s.StepName == "ProcessPayment");
         await Assert.That(processPaymentStep).IsNotNull();
         await Assert.That(processPaymentStep!.ValidationErrorMessage).IsEqualTo("Total must be positive");
     }
+
+    // Arrange
+    //
+    // Assert - ValidatePayment step should NOT have validation
 
     /// <summary>
     /// Verifies that steps without validation have null validation properties.
@@ -870,10 +985,8 @@ public class FluentDslParserTests
     [Test]
     public async Task Parse_StepWithoutValidation_HasNullValidationProperties()
     {
-        // Arrange
         var steps = ParserTestHelper.ExtractStepModels(SourceTexts.WorkflowWithValidation);
 
-        // Assert - ValidatePayment step should NOT have validation
         var validatePaymentStep = steps.FirstOrDefault(s => s.StepName == "ValidatePayment");
         await Assert.That(validatePaymentStep).IsNotNull();
         await Assert.That(validatePaymentStep!.HasValidation).IsFalse();
@@ -881,23 +994,26 @@ public class FluentDslParserTests
         await Assert.That(validatePaymentStep.ValidationErrorMessage).IsNull();
     }
 
+    // Arrange
+    //
+    // Assert - ProcessItems step should have item count validation
+    //
+    // Assert - ChargePayment step should have total/verified validation
+
     /// <summary>
     /// Verifies that multiple validation guards are extracted correctly.
     /// </summary>
     [Test]
     public async Task Parse_WorkflowWithMultipleValidations_ExtractsAllValidations()
     {
-        // Arrange
         var steps = ParserTestHelper.ExtractStepModels(SourceTexts.WorkflowWithMultipleValidations);
 
-        // Assert - ProcessItems step should have item count validation
         var processItemsStep = steps.FirstOrDefault(s => s.StepName == "ProcessItems");
         await Assert.That(processItemsStep).IsNotNull();
         await Assert.That(processItemsStep!.HasValidation).IsTrue();
         await Assert.That(processItemsStep.ValidationPredicate).Contains("ItemCount > 0");
         await Assert.That(processItemsStep.ValidationErrorMessage).IsEqualTo("Order must have items");
 
-        // Assert - ChargePayment step should have total/verified validation
         var chargePaymentStep = steps.FirstOrDefault(s => s.StepName == "ChargePayment");
         await Assert.That(chargePaymentStep).IsNotNull();
         await Assert.That(chargePaymentStep!.HasValidation).IsTrue();
@@ -906,16 +1022,18 @@ public class FluentDslParserTests
         await Assert.That(chargePaymentStep.ValidationErrorMessage).IsEqualTo("Total must be positive and verified");
     }
 
+    // Arrange
+    //
+    // Assert - No steps should have validation
+
     /// <summary>
     /// Verifies that linear workflow without validation guards returns steps with null validation.
     /// </summary>
     [Test]
     public async Task Parse_LinearWorkflow_ReturnsStepsWithoutValidation()
     {
-        // Arrange
         var steps = ParserTestHelper.ExtractStepModels(SourceTexts.LinearWorkflow);
 
-        // Assert - No steps should have validation
         await Assert.That(steps.All(s => !s.HasValidation)).IsTrue();
     }
 }

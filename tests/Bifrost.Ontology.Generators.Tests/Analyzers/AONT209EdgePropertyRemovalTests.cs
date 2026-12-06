@@ -59,12 +59,12 @@ public class AONT209EdgePropertyRemovalTests
 
     // ---- Trigger: residual edge-property authoring fires AONT209 with the fix-it ----
 
+    // Residual ManyToMany(name, edgeConfig) authoring — the removed
+    // edge-config overload. Authored against a DomainOntology.Define()
+    // body so the analyzer's Define-scoping picks it up.
     [Test]
     public async Task Analyze_ResidualEdgePropertyAuthoring_FiresAONT209WithAssociationFixit()
     {
-        // Residual ManyToMany(name, edgeConfig) authoring — the removed
-        // edge-config overload. Authored against a DomainOntology.Define()
-        // body so the analyzer's Define-scoping picks it up.
         var source = @"
 using System;
 using Strategos.Ontology;
@@ -92,10 +92,10 @@ public class TestDomain : DomainOntology
         await Assert.That(diagnostics[0].GetMessage()).Contains("Association<T>");
     }
 
+    // Residual ICrossDomainLinkBuilder.WithEdge authoring.
     [Test]
     public async Task Analyze_ResidualWithEdgeAuthoring_FiresAONT209()
     {
-        // Residual ICrossDomainLinkBuilder.WithEdge authoring.
         var source = @"
 using System;
 using Strategos.Ontology;
@@ -122,10 +122,10 @@ public class TestDomain : DomainOntology
         await Assert.That(diagnostics.Length).IsEqualTo(1);
     }
 
+    // Residual IExtensionPointBuilder.RequiresEdgeProperty authoring.
     [Test]
     public async Task Analyze_ResidualRequiresEdgeProperty_FiresAONT209()
     {
-        // Residual IExtensionPointBuilder.RequiresEdgeProperty authoring.
         var source = @"
 using System;
 using Strategos.Ontology;

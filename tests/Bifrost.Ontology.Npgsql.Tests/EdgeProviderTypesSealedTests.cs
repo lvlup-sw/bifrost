@@ -26,6 +26,30 @@ public class EdgeProviderTypesSealedTests
 {
     private static Assembly NpgsqlAssembly => typeof(PgVectorObjectSetProvider).Assembly;
 
+    // RelateEndpoint (T9): resolved relate/unrelate endpoint operands.
+    //
+    // TraversalHop (T10): resolved instance-anchored traversal join operands.
+    //
+    // AssociationRelatePlan (T11): resolved attributed-relate plan.
+    //
+    // OntologySchemaIdentifierException (DR-11/T1): typed collision error
+    // for the 63-byte identifier guard.
+    //
+    // JunctionTableDescriptor (DR-11/T2): resolved per-(link, target)
+    // junction-table identity fed into the resolved-targets DDL builder.
+    //
+    // TraversalStep (DR-12/T5): one depth step of a chained traversal.
+    //
+    // TraversalPlan (DR-12/T5): the resolved depth-tiered traversal plan.
+    //
+    // TraversalLowering (DR-12/T5): the lowered traversal SQL + parameters.
+    //
+    // TemporalAssociationRow (DR-16/T20): the bitemporal-quartet projection
+    // of one reified-association assertion.
+    //
+    // Not-found is an offense, not a silent pass: a renamed or
+    // removed type must surface here, never weaken the guard.
+
     /// <summary>
     /// INV-6 (sealed), DR-4/DR-7/DR-10 provider surface: the resolved-plan
     /// records the edge provider feeds into the SQL builders must be sealed.
@@ -38,26 +62,14 @@ public class EdgeProviderTypesSealedTests
     {
         var names = new[]
         {
-            // RelateEndpoint (T9): resolved relate/unrelate endpoint operands.
             "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+RelateEndpoint",
-            // TraversalHop (T10): resolved instance-anchored traversal join operands.
             "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalHop",
-            // AssociationRelatePlan (T11): resolved attributed-relate plan.
             "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+AssociationRelatePlan",
-            // OntologySchemaIdentifierException (DR-11/T1): typed collision error
-            // for the 63-byte identifier guard.
             "Strategos.Ontology.Npgsql.Schema.OntologySchemaIdentifierException",
-            // JunctionTableDescriptor (DR-11/T2): resolved per-(link, target)
-            // junction-table identity fed into the resolved-targets DDL builder.
             "Strategos.Ontology.Npgsql.Schema.JunctionTableDescriptor",
-            // TraversalStep (DR-12/T5): one depth step of a chained traversal.
             "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalStep",
-            // TraversalPlan (DR-12/T5): the resolved depth-tiered traversal plan.
             "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalPlan",
-            // TraversalLowering (DR-12/T5): the lowered traversal SQL + parameters.
             "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalLowering",
-            // TemporalAssociationRow (DR-16/T20): the bitemporal-quartet projection
-            // of one reified-association assertion.
             "Strategos.Ontology.Npgsql.Temporal.TemporalAssociationRow",
         };
 
@@ -67,8 +79,6 @@ public class EdgeProviderTypesSealedTests
             var type = NpgsqlAssembly.GetType(name);
             if (type is null)
             {
-                // Not-found is an offense, not a silent pass: a renamed or
-                // removed type must surface here, never weaken the guard.
                 offenders.Add($"{name} (type not found)");
                 continue;
             }

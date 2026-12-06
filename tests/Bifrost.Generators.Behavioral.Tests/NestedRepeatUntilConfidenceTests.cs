@@ -51,6 +51,15 @@ public sealed class NestedRepeatUntilConfidenceTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase: the single-step OnLowConfidence handler calls
+    // MarkCompleted(), removing the persisted saga document.
+    //
+    // The prepare and loop-body assess steps each ran exactly once.
+    //
+    // Routing proof: confidence 0.5 < 0.85 → the review handler ran...
+    //
+    // ...and the gate diverted before the loop condition, so the finish step was skipped.
+
     /// <summary>
     /// Starts the generated low-confidence loop saga whose single loop-body step returns
     /// confidence 0.5 (below the 0.85 threshold). Asserts the loop completed handler routed to
@@ -69,20 +78,24 @@ public sealed class NestedRepeatUntilConfidenceTests
 
         var completed = await this.host.RunWorkflowAsync<LowLoopConfidenceSaga>(workflowId, startCommand);
 
-        // The saga reached its terminal phase: the single-step OnLowConfidence handler calls
-        // MarkCompleted(), removing the persisted saga document.
         await Assert.That(completed).IsTrue();
 
-        // The prepare and loop-body assess steps each ran exactly once.
         await Assert.That(this.host.Invocations.CountFor(nameof(LoopConfPrepareLow))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(LoopConfAssessLow))).IsEqualTo(1);
 
-        // Routing proof: confidence 0.5 < 0.85 → the review handler ran...
         await Assert.That(this.host.Invocations.CountFor(nameof(LoopConfReviewLow))).IsEqualTo(1);
 
-        // ...and the gate diverted before the loop condition, so the finish step was skipped.
         await Assert.That(this.host.Invocations.CountFor(nameof(LoopConfFinishLow))).IsEqualTo(0);
     }
+
+    // The saga reached its terminal phase via the finish step's MarkCompleted().
+    //
+    // The prepare and loop-body assess steps each ran exactly once.
+    //
+    // Routing proof: confidence 0.9 >= 0.85 → the gate did not fire; the loop condition
+    // evaluated (exit) and the finish step ran...
+    //
+    // ...and the OnLowConfidence review handler did NOT run.
 
     /// <summary>
     /// Starts the generated high-confidence loop saga whose loop-body step returns confidence 0.9
@@ -102,18 +115,13 @@ public sealed class NestedRepeatUntilConfidenceTests
 
         var completed = await this.host.RunWorkflowAsync<HighLoopConfidenceSaga>(workflowId, startCommand);
 
-        // The saga reached its terminal phase via the finish step's MarkCompleted().
         await Assert.That(completed).IsTrue();
 
-        // The prepare and loop-body assess steps each ran exactly once.
         await Assert.That(this.host.Invocations.CountFor(nameof(LoopConfPrepareHigh))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(LoopConfAssessHigh))).IsEqualTo(1);
 
-        // Routing proof: confidence 0.9 >= 0.85 → the gate did not fire; the loop condition
-        // evaluated (exit) and the finish step ran...
         await Assert.That(this.host.Invocations.CountFor(nameof(LoopConfFinishHigh))).IsEqualTo(1);
 
-        // ...and the OnLowConfidence review handler did NOT run.
         await Assert.That(this.host.Invocations.CountFor(nameof(LoopConfReviewHigh))).IsEqualTo(0);
     }
 }

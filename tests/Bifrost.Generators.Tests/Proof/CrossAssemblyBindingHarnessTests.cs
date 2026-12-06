@@ -107,6 +107,9 @@ public sealed class CrossAssemblyBindingHarnessTests
             .Because("a proved binding still lowers; proof and emission are not alternatives.");
     }
 
+    // The entry step's action now needs Stage == 9, which the bound action's
+    // precondition (Stage == 0) does not imply.
+
     /// <summary>
     /// The proof is real across the boundary: a workflow that does NOT refine the
     /// imported contract is refuted, with the same diagnostic a local refutation gets.
@@ -119,8 +122,6 @@ public sealed class CrossAssemblyBindingHarnessTests
     [Test]
     public async Task ConsumingAssembly_RefutesAWorkflowThatDoesNotRefineTheImportedContract()
     {
-        // The entry step's action now needs Stage == 9, which the bound action's
-        // precondition (Stage == 0) does not imply.
         var producer = TwoAssemblyHarness.CompileProducer(
             "OntologyProducer", OntologyAssembly(receiveRequires: 9));
         var consumer = TwoAssemblyHarness.CompileConsumer(WorkflowAssembly, producer);
@@ -189,6 +190,9 @@ public sealed class CrossAssemblyBindingHarnessTests
         await Assert.That(refusal[0].GetMessage()).Contains("eventually");
     }
 
+    // Named, not just counted: AGWF047 has many causes, and a case that refused for
+    // some other one would pin nothing about the member under test.
+
     /// <summary>
     /// A member of the wrong SHAPE is refused with the same discipline as a missing
     /// one, because each of these narrows a proof input rather than breaking it.
@@ -217,8 +221,6 @@ public sealed class CrossAssemblyBindingHarnessTests
             .Because($"a malformed member that would silently {label} is refused, not dropped: "
                 + "the build would otherwise stay green on a weaker proof than the catalog declared.");
 
-        // Named, not just counted: AGWF047 has many causes, and a case that refused for
-        // some other one would pin nothing about the member under test.
         await Assert.That(refusal[0].GetMessage()).Contains(reason)
             .Because("the refusal must be the one this malformed member causes.");
     }
@@ -250,6 +252,10 @@ public sealed class CrossAssemblyBindingHarnessTests
             "read-set entry with no name");
     }
 
+    // Every colliding identity is named, not just the first. A merge that reported
+    // one collision and quietly resolved the rest would leave the same ambiguity
+    // behind under a diagnostic that looks like it covered it.
+
     /// <summary>
     /// Two assemblies declaring one ordinal action identity is refused rather than
     /// resolved by reference order.
@@ -268,9 +274,6 @@ public sealed class CrossAssemblyBindingHarnessTests
             .Because("one ordinal identity must have one declaring assembly; picking a winner "
                 + "would make the proved contract depend on reference order.");
 
-        // Every colliding identity is named, not just the first. A merge that reported
-        // one collision and quietly resolved the rest would leave the same ambiguity
-        // behind under a diagnostic that looks like it covered it.
         var named = refusal.Select(diagnostic => diagnostic.GetMessage()).ToArray();
         foreach (var identity in new[]
         {

@@ -73,6 +73,8 @@ public class IAgentIdentityAccessorContractTests
         await Assert.That(sut.CurrentAgent).IsNull();
     }
 
+    // U+00E9 (é) violates the ASCII subset rule on construction.
+
     /// <summary>
     /// DR-5: an invalid workflow header value must not throw — the accessor
     /// returns null so projections, debuggers, and inspection paths stay reliable.
@@ -82,13 +84,14 @@ public class IAgentIdentityAccessorContractTests
     {
         var headers = new Dictionary<string, string>
         {
-            // U+00E9 (é) violates the ASCII subset rule on construction.
             [StrategosHeaders.WorkflowIdentity] = "wf-é-001",
         };
         var sut = new FakeAgentIdentityAccessor(headers);
 
         await Assert.That(sut.CurrentWorkflow).IsNull();
     }
+
+    // Control character violates the printable-ASCII subset rule on construction.
 
     /// <summary>
     /// DR-5 symmetric coverage: an invalid agent header value must not throw
@@ -102,7 +105,6 @@ public class IAgentIdentityAccessorContractTests
         var headers = new Dictionary<string, string>
         {
             [StrategosHeaders.WorkflowIdentity] = "wf-001",
-            // Control character violates the printable-ASCII subset rule on construction.
             [StrategosHeaders.AgentIdentity] = "wf-001#bad\nphase",
         };
         var sut = new FakeAgentIdentityAccessor(headers);

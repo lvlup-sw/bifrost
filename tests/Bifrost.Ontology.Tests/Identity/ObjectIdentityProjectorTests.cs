@@ -38,6 +38,9 @@ public class ObjectIdentityProjectorTests
         await Assert.That(first).IsEqualTo(second);
     }
 
+    // A null key value is a DATA error (distinct from a missing-accessor
+    // CONFIG error), so it surfaces as NullKeyValueException — not the
+    // shared InvalidOperationException of old.
     [Test]
     public async Task ProjectId_NullKeyValue_ThrowsNullKeyValueException()
     {
@@ -47,9 +50,6 @@ public class ObjectIdentityProjectorTests
             IdAccessor = o => ((NullableThing)o).Id,
         };
 
-        // A null key value is a DATA error (distinct from a missing-accessor
-        // CONFIG error), so it surfaces as NullKeyValueException — not the
-        // shared InvalidOperationException of old.
         await Assert.That(() => projector.ProjectId(descriptor, new NullableThing(null)))
             .ThrowsException()
             .WithExceptionType(typeof(NullKeyValueException));
@@ -61,16 +61,16 @@ public class ObjectIdentityProjectorTests
 
     private sealed record NullableThing(string? Id);
 
+    // Polyglot descriptor: no CLR type at all, only a SCIP moniker. The
+    // IdAccessor is supplied externally (as an IOntologySource would),
+    // reading a dictionary-shaped instance by key. The instance has no
+    // CLR property named "Id", so any reflection fallback would fail —
+    // proving the accessor is the only resolution path (INV-8).
     [Test]
     public async Task ProjectId_SymbolKeyOnlyDescriptor_ResolvesWithoutReflection()
     {
         var projector = new ObjectIdentityProjector();
 
-        // Polyglot descriptor: no CLR type at all, only a SCIP moniker. The
-        // IdAccessor is supplied externally (as an IOntologySource would),
-        // reading a dictionary-shaped instance by key. The instance has no
-        // CLR property named "Id", so any reflection fallback would fail —
-        // proving the accessor is the only resolution path (INV-8).
         var descriptor = new ObjectTypeDescriptor
         {
             Name = "Foo",
@@ -92,15 +92,15 @@ public class ObjectIdentityProjectorTests
         await Assert.That(first).IsEqualTo(second);
     }
 
+    // Composite key whose accessor yields a ValueTuple (ITuple). Each element
+    // is length-prefixed (V<len>:<text>) and joined by the reserved Unit
+    // Separator so the encoding is injective; single-value keys are plain
+    // ToString(). Determinism: same elements => same id.
     [Test]
     public async Task ProjectId_CompositeKey_FormatsDeterministicallyWithSeparator()
     {
         var projector = new ObjectIdentityProjector();
 
-        // Composite key whose accessor yields a ValueTuple (ITuple). Each element
-        // is length-prefixed (V<len>:<text>) and joined by the reserved Unit
-        // Separator so the encoding is injective; single-value keys are plain
-        // ToString(). Determinism: same elements => same id.
         var descriptor = new ObjectTypeDescriptor
         {
             Name = "CompositeThing",
@@ -121,6 +121,10 @@ public class ObjectIdentityProjectorTests
         await Assert.That(projected).IsEqualTo(again);
     }
 
+    // Both tuples join to "a<US>b<US>c" under the naive join-on-separator
+    // encoding: the first sneaks the separator INTO a component, the second
+    // splits it ACROSS components. A collision-free (injective) encoding must
+    // keep them distinct so the relate-store never merges two instances.
     [Test]
     public async Task ProjectId_CompositeKey_IsCollisionFreeAcrossSeparatorBoundaries()
     {
@@ -133,10 +137,6 @@ public class ObjectIdentityProjectorTests
             IdAccessor = o => ((IReadOnlyDictionary<string, object>)o)["key"],
         };
 
-        // Both tuples join to "a<US>b<US>c" under the naive join-on-separator
-        // encoding: the first sneaks the separator INTO a component, the second
-        // splits it ACROSS components. A collision-free (injective) encoding must
-        // keep them distinct so the relate-store never merges two instances.
         var sep = ObjectIdentityProjector.CompositeKeySeparator;
         var leftHasSeparator = new Dictionary<string, object> { ["key"] = ($"a{sep}b", "c") };
         var rightSplitAcross = new Dictionary<string, object> { ["key"] = ("a", $"b{sep}c") };
@@ -147,6 +147,10 @@ public class ObjectIdentityProjectorTests
         await Assert.That(left).IsNotEqualTo(right);
     }
 
+    // ("a", null) and ("a", "") must project to DIFFERENT ids: a null element
+    // is semantically distinct from the empty string and the two tuples are
+    // distinct instances. The naive encoding collapses null to string.Empty,
+    // merging them.
     [Test]
     public async Task ProjectId_CompositeKey_NullElement_DistinctFromEmpty()
     {
@@ -159,10 +163,6 @@ public class ObjectIdentityProjectorTests
             IdAccessor = o => ((IReadOnlyDictionary<string, object>)o)["key"],
         };
 
-        // ("a", null) and ("a", "") must project to DIFFERENT ids: a null element
-        // is semantically distinct from the empty string and the two tuples are
-        // distinct instances. The naive encoding collapses null to string.Empty,
-        // merging them.
         var withNull = new Dictionary<string, object> { ["key"] = ("a", (string?)null) };
         var withEmpty = new Dictionary<string, object> { ["key"] = ("a", string.Empty) };
 
@@ -184,6 +184,9 @@ public class ObjectIdentityProjectorTests
         await Assert.That(projected).IsEqualTo(id.ToString());
     }
 
+    // A missing accessor is a CONFIG error (descriptor misconfiguration),
+    // distinct from a null key VALUE (a data error). It surfaces as
+    // MissingIdAccessorException so callers can tell the two apart.
     [Test]
     public async Task ProjectId_DescriptorWithoutIdAccessor_ThrowsMissingIdAccessorException()
     {
@@ -196,9 +199,6 @@ public class ObjectIdentityProjectorTests
             IdAccessor = null,
         };
 
-        // A missing accessor is a CONFIG error (descriptor misconfiguration),
-        // distinct from a null key VALUE (a data error). It surfaces as
-        // MissingIdAccessorException so callers can tell the two apart.
         await Assert.That(() => projector.ProjectId(descriptor, new object()))
             .ThrowsException()
             .WithExceptionType(typeof(MissingIdAccessorException));

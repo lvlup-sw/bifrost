@@ -69,6 +69,10 @@ public sealed class AgwfCodeEnumTests
         ("RetryMaxAttemptsAboveLimit", "AGWF052"),
     ];
 
+    // Serialize → wire string.
+    //
+    // Deserialize wire string → member.
+
     /// <summary>
     /// Reflects over the generated <c>AgwfCode</c> enum and asserts the symbolic
     /// member set and the wire round-trip (serialize → <c>AGWF0xx</c>, back).
@@ -97,12 +101,10 @@ public sealed class AgwfCodeEnumTests
 
             var value = Enum.Parse(enumType!, name);
 
-            // Serialize → wire string.
             var json = JsonSerializer.Serialize(value, enumType!, options);
             await Assert.That(json).IsEqualTo($"\"{wire}\"")
                 .Because($"AgwfCode.{name} must serialize to \"{wire}\".");
 
-            // Deserialize wire string → member.
             var back = JsonSerializer.Deserialize($"\"{wire}\"", enumType!, options);
             await Assert.That(back!.ToString()).IsEqualTo(name)
                 .Because($"\"{wire}\" must deserialize back to AgwfCode.{name}.");

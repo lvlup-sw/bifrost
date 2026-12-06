@@ -46,6 +46,21 @@ internal static class FixtureExporter
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
     };
 
+    // Move-aside publish (T24): move the existing destination aside, move
+    // the staged temp into place, then delete the aside copy. A single
+    // failed Move leaves the prior destination recoverable as `.old`
+    // rather than destroyed (delete-then-move would lose it on a crash).
+    //
+    // Test seam: simulate a crash in the window where the prior export is
+    // aside but the new one is not yet in place — the path that must not
+    // destroy the last good export.
+    //
+    // If publish failed after moving the prior destination aside but
+    // before the temp landed at destination, the aside copy is the last
+    // good export. Restore it rather than deleting it; only reclaim the
+    // aside copy on the success path (where destination is already in
+    // place and the prior copy is genuinely redundant).
+
     /// <summary>
     /// Exports every corpus case to <paramref name="destination"/> atomically.
     /// </summary>
@@ -112,19 +127,12 @@ internal static class FixtureExporter
                 Path.Combine(temp, "index.json"),
                 JsonSerializer.Serialize(manifest, ManifestOptions));
 
-            // Move-aside publish (T24): move the existing destination aside, move
-            // the staged temp into place, then delete the aside copy. A single
-            // failed Move leaves the prior destination recoverable as `.old`
-            // rather than destroyed (delete-then-move would lose it on a crash).
             var hadExisting = Directory.Exists(destination);
             if (hadExisting)
             {
                 Directory.Move(destination, moveAside);
             }
 
-            // Test seam: simulate a crash in the window where the prior export is
-            // aside but the new one is not yet in place — the path that must not
-            // destroy the last good export.
             onBeforePublish?.Invoke();
 
             Directory.Move(temp, destination);
@@ -144,11 +152,6 @@ internal static class FixtureExporter
                 Directory.Delete(temp, recursive: true);
             }
 
-            // If publish failed after moving the prior destination aside but
-            // before the temp landed at destination, the aside copy is the last
-            // good export. Restore it rather than deleting it; only reclaim the
-            // aside copy on the success path (where destination is already in
-            // place and the prior copy is genuinely redundant).
             if (!published && Directory.Exists(moveAside))
             {
                 if (!Directory.Exists(destination))

@@ -18,6 +18,10 @@ namespace Strategos.Contracts.Tests.Workflow;
 [NotInParallel("tsp-compile")]
 public class StructuralDefsTests
 {
+    // A branch point carries its paths as a collection of branch paths.
+    //
+    // A loop's body steps reference the StepDefinition union.
+
     /// <summary>
     /// Asserts the transition / branch / loop / fork sub-definitions emit with
     /// their identifying graph fields.
@@ -35,7 +39,6 @@ public class StructuralDefsTests
         await AssertRequiredProps("ForkPointDefinition", "forkPointId", "fromStepId", "joinStepId");
         await AssertRequiredProps("ForkPathDefinition", "pathId", "pathIndex");
 
-        // A branch point carries its paths as a collection of branch paths.
         var branchPoint = await EventSchemas.LoadAsync("BranchPointDefinition");
         var paths = branchPoint.GetProperty("properties").GetProperty("paths");
         await Assert.That(paths.GetProperty("type").GetString()).IsEqualTo("array");
@@ -43,7 +46,6 @@ public class StructuralDefsTests
             paths.GetProperty("items").GetProperty("$ref").GetString());
         await Assert.That(itemRef).IsEqualTo("BranchPathDefinition");
 
-        // A loop's body steps reference the StepDefinition union.
         var loop = await EventSchemas.LoadAsync("LoopDefinition");
         var bodySteps = loop.GetProperty("properties").GetProperty("bodySteps");
         await Assert.That(bodySteps.GetProperty("type").GetString()).IsEqualTo("array");

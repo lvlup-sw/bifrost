@@ -23,6 +23,10 @@ public sealed class IArtifactStoreContractTests
     // A. Interface Return Type Contract Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StoreAsync returns ValueTask{Uri} instead of Task{Uri}.
     /// </summary>
@@ -33,11 +37,9 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task StoreAsync_ReturnsValueTask()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var storeAsyncMethod = interfaceType.GetMethod("StoreAsync");
 
-        // Assert
         await Assert.That(storeAsyncMethod).IsNotNull();
         await Assert.That(storeAsyncMethod!.ReturnType.IsGenericType).IsTrue();
         await Assert.That(storeAsyncMethod.ReturnType.GetGenericTypeDefinition())
@@ -45,6 +47,10 @@ public sealed class IArtifactStoreContractTests
         await Assert.That(storeAsyncMethod.ReturnType.GetGenericArguments()[0])
             .IsEqualTo(typeof(Uri));
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RetrieveAsync returns ValueTask{T} instead of Task{T}.
@@ -56,16 +62,18 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task RetrieveAsync_ReturnsValueTask()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var retrieveAsyncMethod = interfaceType.GetMethod("RetrieveAsync");
 
-        // Assert
         await Assert.That(retrieveAsyncMethod).IsNotNull();
         await Assert.That(retrieveAsyncMethod!.ReturnType.IsGenericType).IsTrue();
         await Assert.That(retrieveAsyncMethod.ReturnType.GetGenericTypeDefinition())
             .IsEqualTo(typeof(ValueTask<>));
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that DeleteAsync returns ValueTask instead of Task.
@@ -77,14 +85,18 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task DeleteAsync_ReturnsValueTask()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var deleteAsyncMethod = interfaceType.GetMethod("DeleteAsync");
 
-        // Assert
         await Assert.That(deleteAsyncMethod).IsNotNull();
         await Assert.That(deleteAsyncMethod!.ReturnType).IsEqualTo(typeof(ValueTask));
     }
+
+    // Arrange
+    //
+    // Assert - should have exactly 3 async methods
+    //
+    // Method should return either ValueTask or ValueTask<T>
 
     /// <summary>
     /// Verifies that all async methods on IArtifactStore use ValueTask for allocation optimization.
@@ -96,20 +108,17 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task AllAsyncMethods_UseValueTaskReturnType()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var asyncMethods = interfaceType.GetMethods()
             .Where(m => m.Name.EndsWith("Async", StringComparison.Ordinal))
             .ToList();
 
-        // Assert - should have exactly 3 async methods
         await Assert.That(asyncMethods.Count).IsEqualTo(3);
 
         foreach (var method in asyncMethods)
         {
             var returnType = method.ReturnType;
 
-            // Method should return either ValueTask or ValueTask<T>
             var isValueTask = returnType == typeof(ValueTask);
             var isGenericValueTask = returnType.IsGenericType &&
                                      returnType.GetGenericTypeDefinition() == typeof(ValueTask<>);
@@ -124,6 +133,12 @@ public sealed class IArtifactStoreContractTests
     // B. Method Signature Contract Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert
+    //
+    // class constraint means the base type constraint is Object and ReferenceTypeConstraint is set
+
     /// <summary>
     /// Verifies that StoreAsync has the required generic type constraint.
     /// </summary>
@@ -134,11 +149,9 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task StoreAsync_HasClassConstraint()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var method = interfaceType.GetMethod("StoreAsync");
 
-        // Assert
         await Assert.That(method).IsNotNull();
         var genericArguments = method!.GetGenericArguments();
         await Assert.That(genericArguments.Length).IsEqualTo(1);
@@ -146,11 +159,14 @@ public sealed class IArtifactStoreContractTests
         var typeParam = genericArguments[0];
         var constraints = typeParam.GetGenericParameterConstraints();
 
-        // class constraint means the base type constraint is Object and ReferenceTypeConstraint is set
         var hasClassConstraint = (typeParam.GenericParameterAttributes & GenericParameterAttributes.ReferenceTypeConstraint) != 0;
         await Assert.That(hasClassConstraint).IsTrue()
             .Because("StoreAsync generic parameter should have class constraint");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RetrieveAsync has the required generic type constraint.
@@ -162,11 +178,9 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task RetrieveAsync_HasClassConstraint()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var method = interfaceType.GetMethod("RetrieveAsync");
 
-        // Assert
         await Assert.That(method).IsNotNull();
         var genericArguments = method!.GetGenericArguments();
         await Assert.That(genericArguments.Length).IsEqualTo(1);
@@ -177,32 +191,45 @@ public sealed class IArtifactStoreContractTests
             .Because("RetrieveAsync generic parameter should have class constraint");
     }
 
+    // Arrange
+    //
+    // Assert
+    //
+    // First param: T artifact (generic)
+    //
+    // Second param: string category
+    //
+    // Third param: CancellationToken
+
     /// <summary>
     /// Verifies that StoreAsync has the correct parameter types and order.
     /// </summary>
     [Test]
     public async Task StoreAsync_HasCorrectParameters()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var method = interfaceType.GetMethod("StoreAsync");
 
-        // Assert
         await Assert.That(method).IsNotNull();
         var parameters = method!.GetParameters();
         await Assert.That(parameters.Length).IsEqualTo(3);
 
-        // First param: T artifact (generic)
         await Assert.That(parameters[0].Name).IsEqualTo("artifact");
 
-        // Second param: string category
         await Assert.That(parameters[1].Name).IsEqualTo("category");
         await Assert.That(parameters[1].ParameterType).IsEqualTo(typeof(string));
 
-        // Third param: CancellationToken
         await Assert.That(parameters[2].Name).IsEqualTo("cancellationToken");
         await Assert.That(parameters[2].ParameterType).IsEqualTo(typeof(CancellationToken));
     }
+
+    // Arrange
+    //
+    // Assert
+    //
+    // First param: Uri reference
+    //
+    // Second param: CancellationToken
 
     /// <summary>
     /// Verifies that RetrieveAsync has the correct parameter types and order.
@@ -210,23 +237,27 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task RetrieveAsync_HasCorrectParameters()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var method = interfaceType.GetMethod("RetrieveAsync");
 
-        // Assert
         await Assert.That(method).IsNotNull();
         var parameters = method!.GetParameters();
         await Assert.That(parameters.Length).IsEqualTo(2);
 
-        // First param: Uri reference
         await Assert.That(parameters[0].Name).IsEqualTo("reference");
         await Assert.That(parameters[0].ParameterType).IsEqualTo(typeof(Uri));
 
-        // Second param: CancellationToken
         await Assert.That(parameters[1].Name).IsEqualTo("cancellationToken");
         await Assert.That(parameters[1].ParameterType).IsEqualTo(typeof(CancellationToken));
     }
+
+    // Arrange
+    //
+    // Assert
+    //
+    // First param: Uri reference
+    //
+    // Second param: CancellationToken
 
     /// <summary>
     /// Verifies that DeleteAsync has the correct parameter types and order.
@@ -234,23 +265,23 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task DeleteAsync_HasCorrectParameters()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var method = interfaceType.GetMethod("DeleteAsync");
 
-        // Assert
         await Assert.That(method).IsNotNull();
         var parameters = method!.GetParameters();
         await Assert.That(parameters.Length).IsEqualTo(2);
 
-        // First param: Uri reference
         await Assert.That(parameters[0].Name).IsEqualTo("reference");
         await Assert.That(parameters[0].ParameterType).IsEqualTo(typeof(Uri));
 
-        // Second param: CancellationToken
         await Assert.That(parameters[1].Name).IsEqualTo("cancellationToken");
         await Assert.That(parameters[1].ParameterType).IsEqualTo(typeof(CancellationToken));
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that DeleteAsync returns non-generic ValueTask (void equivalent).
@@ -262,11 +293,9 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task DeleteAsync_ReturnsNonGenericValueTask()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var method = interfaceType.GetMethod("DeleteAsync");
 
-        // Assert
         await Assert.That(method).IsNotNull();
         await Assert.That(method!.ReturnType).IsEqualTo(typeof(ValueTask));
         await Assert.That(method.ReturnType.IsGenericType).IsFalse()
@@ -277,6 +306,12 @@ public sealed class IArtifactStoreContractTests
     // C. Interface Completeness Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies the interface has exactly the expected methods (no more, no less).
     /// </summary>
@@ -286,16 +321,19 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task Interface_HasExactlyThreeMethods()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
 
-        // Act
         var methods = interfaceType.GetMethods();
 
-        // Assert
         await Assert.That(methods.Length).IsEqualTo(3)
             .Because("IArtifactStore should have exactly 3 methods: StoreAsync, RetrieveAsync, DeleteAsync");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the interface contains all required method names.
@@ -303,14 +341,11 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task Interface_ContainsAllRequiredMethods()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
         var expectedMethods = new[] { "StoreAsync", "RetrieveAsync", "DeleteAsync" };
 
-        // Act
         var actualMethods = interfaceType.GetMethods().Select(m => m.Name).ToHashSet();
 
-        // Assert
         foreach (var expectedMethod in expectedMethods)
         {
             await Assert.That(actualMethods.Contains(expectedMethod)).IsTrue()
@@ -318,18 +353,24 @@ public sealed class IArtifactStoreContractTests
         }
     }
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies the interface is in the correct namespace.
     /// </summary>
     [Test]
     public async Task Interface_IsInCorrectNamespace()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
 
-        // Assert
         await Assert.That(interfaceType.Namespace).IsEqualTo("Strategos.Abstractions");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies the interface is public.
@@ -337,10 +378,8 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task Interface_IsPublic()
     {
-        // Arrange
         var interfaceType = typeof(IArtifactStore);
 
-        // Assert
         await Assert.That(interfaceType.IsPublic).IsTrue();
         await Assert.That(interfaceType.IsInterface).IsTrue();
     }
@@ -349,23 +388,30 @@ public sealed class IArtifactStoreContractTests
     // D. Behavioral Contract Tests (using TestableArtifactStore)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StoreAsync returns a valid URI with expected scheme.
     /// </summary>
     [Test]
     public async Task StoreAsync_ReturnsValidUri()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifact = new SimpleTestArtifact { Name = "test" };
 
-        // Act
         var uri = await store.StoreAsync(artifact, "test-category", CancellationToken.None);
 
-        // Assert
         await Assert.That(uri).IsNotNull();
         await Assert.That(uri.IsAbsoluteUri).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that StoreAsync throws ArgumentNullException for null artifact.
@@ -373,14 +419,16 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task StoreAsync_WithNullArtifact_ThrowsArgumentNullException()
     {
-        // Arrange
         var store = new TestableArtifactStore();
 
-        // Act & Assert
         await Assert.That(async () =>
             await store.StoreAsync<SimpleTestArtifact>(null!, "category", CancellationToken.None))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that StoreAsync throws ArgumentException for null/empty category.
@@ -391,15 +439,19 @@ public sealed class IArtifactStoreContractTests
     [Arguments("   ")]
     public async Task StoreAsync_WithInvalidCategory_ThrowsArgumentException(string? category)
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifact = new SimpleTestArtifact { Name = "test" };
 
-        // Act & Assert
         await Assert.That(async () =>
             await store.StoreAsync(artifact, category!, CancellationToken.None))
             .Throws<ArgumentException>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that RetrieveAsync returns stored artifact correctly.
@@ -407,19 +459,20 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task RetrieveAsync_WithValidUri_ReturnsStoredArtifact()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var original = new SimpleTestArtifact { Name = "test-data", Value = 42 };
         var uri = await store.StoreAsync(original, "category", CancellationToken.None);
 
-        // Act
         var retrieved = await store.RetrieveAsync<SimpleTestArtifact>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(retrieved).IsNotNull();
         await Assert.That(retrieved.Name).IsEqualTo("test-data");
         await Assert.That(retrieved.Value).IsEqualTo(42);
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that RetrieveAsync throws ArgumentNullException for null reference.
@@ -427,14 +480,16 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task RetrieveAsync_WithNullReference_ThrowsArgumentNullException()
     {
-        // Arrange
         var store = new TestableArtifactStore();
 
-        // Act & Assert
         await Assert.That(async () =>
             await store.RetrieveAsync<SimpleTestArtifact>(null!, CancellationToken.None))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that RetrieveAsync throws KeyNotFoundException for missing artifact.
@@ -442,15 +497,17 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task RetrieveAsync_WithNonExistentUri_ThrowsKeyNotFoundException()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var nonExistentUri = new Uri("test://artifacts/nonexistent/12345");
 
-        // Act & Assert
         await Assert.That(async () =>
             await store.RetrieveAsync<SimpleTestArtifact>(nonExistentUri, CancellationToken.None))
             .Throws<KeyNotFoundException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that DeleteAsync throws ArgumentNullException for null reference.
@@ -458,14 +515,16 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task DeleteAsync_WithNullReference_ThrowsArgumentNullException()
     {
-        // Arrange
         var store = new TestableArtifactStore();
 
-        // Act & Assert
         await Assert.That(async () =>
             await store.DeleteAsync(null!, CancellationToken.None))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert - should not throw
 
     /// <summary>
     /// Verifies that DeleteAsync is idempotent for non-existent artifacts.
@@ -473,13 +532,19 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task DeleteAsync_WithNonExistentUri_CompletesWithoutException()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var nonExistentUri = new Uri("test://artifacts/nonexistent/12345");
 
-        // Act & Assert - should not throw
         await store.DeleteAsync(nonExistentUri, CancellationToken.None);
     }
+
+    // Arrange
+    //
+    // Verify it exists
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that deleted artifacts cannot be retrieved.
@@ -487,19 +552,15 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task DeleteAsync_RemovesArtifact_CannotRetrieve()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifact = new SimpleTestArtifact { Name = "to-delete" };
         var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
-        // Verify it exists
         var retrieved = await store.RetrieveAsync<SimpleTestArtifact>(uri, CancellationToken.None);
         await Assert.That(retrieved.Name).IsEqualTo("to-delete");
 
-        // Act
         await store.DeleteAsync(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(async () =>
             await store.RetrieveAsync<SimpleTestArtifact>(uri, CancellationToken.None))
             .Throws<KeyNotFoundException>();
@@ -509,13 +570,18 @@ public sealed class IArtifactStoreContractTests
     // E. Type Parameter Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StoreAsync/RetrieveAsync works with complex nested types.
     /// </summary>
     [Test]
     public async Task StoreAndRetrieve_ComplexNestedType_Succeeds()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var complex = new ComplexTestArtifact
         {
@@ -532,11 +598,9 @@ public sealed class IArtifactStoreContractTests
             }
         };
 
-        // Act
         var uri = await store.StoreAsync(complex, "complex", CancellationToken.None);
         var retrieved = await store.RetrieveAsync<ComplexTestArtifact>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(retrieved.Id).IsEqualTo(complex.Id);
         await Assert.That(retrieved.Metadata).IsNotNull();
         await Assert.That(retrieved.Metadata!.Count).IsEqualTo(2);
@@ -544,23 +608,32 @@ public sealed class IArtifactStoreContractTests
         await Assert.That(retrieved.Children!.Count).IsEqualTo(2);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StoreAsync/RetrieveAsync works with string type.
     /// </summary>
     [Test]
     public async Task StoreAndRetrieve_StringType_Succeeds()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifact = "This is a simple string artifact with special chars: <>&\"'";
 
-        // Act
         var uri = await store.StoreAsync(artifact, "strings", CancellationToken.None);
         var retrieved = await store.RetrieveAsync<string>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(retrieved).IsEqualTo(artifact);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that StoreAsync/RetrieveAsync works with array type.
@@ -568,20 +641,23 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task StoreAndRetrieve_ArrayType_Succeeds()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifact = new[] { "one", "two", "three" };
 
-        // Act
         var uri = await store.StoreAsync(artifact, "arrays", CancellationToken.None);
         var retrieved = await store.RetrieveAsync<string[]>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(retrieved.Length).IsEqualTo(3);
         await Assert.That(retrieved[0]).IsEqualTo("one");
         await Assert.That(retrieved[1]).IsEqualTo("two");
         await Assert.That(retrieved[2]).IsEqualTo("three");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that StoreAsync/RetrieveAsync works with List collection type.
@@ -589,15 +665,12 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task StoreAndRetrieve_ListType_Succeeds()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifact = new List<int> { 1, 2, 3, 4, 5 };
 
-        // Act
         var uri = await store.StoreAsync(artifact, "lists", CancellationToken.None);
         var retrieved = await store.RetrieveAsync<List<int>>(uri, CancellationToken.None);
 
-        // Assert
         await Assert.That(retrieved.Count).IsEqualTo(5);
         await Assert.That(retrieved).Contains(3);
     }
@@ -606,22 +679,31 @@ public sealed class IArtifactStoreContractTests
     // F. Category Parameter Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that category is respected in URI structure.
     /// </summary>
     [Test]
     public async Task StoreAsync_CategoryIncludedInUri()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifact = new SimpleTestArtifact { Name = "test" };
 
-        // Act
         var uri = await store.StoreAsync(artifact, "my-category", CancellationToken.None);
 
-        // Assert
         await Assert.That(uri.ToString()).Contains("my-category");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that different categories result in different URI paths.
@@ -629,16 +711,13 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task StoreAsync_DifferentCategories_DifferentUriPaths()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifact1 = new SimpleTestArtifact { Name = "test1" };
         var artifact2 = new SimpleTestArtifact { Name = "test2" };
 
-        // Act
         var uri1 = await store.StoreAsync(artifact1, "category-a", CancellationToken.None);
         var uri2 = await store.StoreAsync(artifact2, "category-b", CancellationToken.None);
 
-        // Assert
         await Assert.That(uri1.ToString()).Contains("category-a");
         await Assert.That(uri2.ToString()).Contains("category-b");
         await Assert.That(uri1).IsNotEqualTo(uri2);
@@ -648,19 +727,23 @@ public sealed class IArtifactStoreContractTests
     // G. Multiple Artifacts Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act - store all
+    //
+    // Assert - retrieve all and verify
+
     /// <summary>
     /// Verifies that multiple artifacts can be stored and retrieved independently.
     /// </summary>
     [Test]
     public async Task MultipleArtifacts_StoredAndRetrievedIndependently()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifacts = Enumerable.Range(1, 10)
             .Select(i => new SimpleTestArtifact { Name = $"artifact-{i}", Value = i })
             .ToList();
 
-        // Act - store all
         var uris = new List<Uri>();
         foreach (var artifact in artifacts)
         {
@@ -668,7 +751,6 @@ public sealed class IArtifactStoreContractTests
             uris.Add(uri);
         }
 
-        // Assert - retrieve all and verify
         for (int i = 0; i < 10; i++)
         {
             var retrieved = await store.RetrieveAsync<SimpleTestArtifact>(uris[i], CancellationToken.None);
@@ -677,17 +759,21 @@ public sealed class IArtifactStoreContractTests
         }
     }
 
+    // Arrange
+    //
+    // Act - store same artifact multiple times
+    //
+    // Assert - all URIs should be unique
+
     /// <summary>
     /// Verifies that each stored artifact gets a unique URI.
     /// </summary>
     [Test]
     public async Task StoreAsync_EachArtifactGetsUniqueUri()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifact = new SimpleTestArtifact { Name = "same-content" };
 
-        // Act - store same artifact multiple times
         var uris = new HashSet<Uri>();
         for (int i = 0; i < 5; i++)
         {
@@ -695,7 +781,6 @@ public sealed class IArtifactStoreContractTests
             uris.Add(uri);
         }
 
-        // Assert - all URIs should be unique
         await Assert.That(uris.Count).IsEqualTo(5);
     }
 
@@ -703,17 +788,21 @@ public sealed class IArtifactStoreContractTests
     // H. Concurrent Operations Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act - launch concurrent stores
+    //
+    // Assert - all should succeed with unique URIs
+
     /// <summary>
     /// Verifies that concurrent store operations work correctly.
     /// </summary>
     [Test]
     public async Task ConcurrentStoreOperations_AllSucceed()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var tasks = new List<Task<Uri>>();
 
-        // Act - launch concurrent stores
         for (int i = 0; i < 20; i++)
         {
             var artifact = new SimpleTestArtifact { Name = $"concurrent-{i}", Value = i };
@@ -722,10 +811,15 @@ public sealed class IArtifactStoreContractTests
 
         var uris = await Task.WhenAll(tasks);
 
-        // Assert - all should succeed with unique URIs
         var uniqueUris = new HashSet<Uri>(uris);
         await Assert.That(uniqueUris.Count).IsEqualTo(20);
     }
+
+    // Arrange
+    //
+    // Act - launch concurrent retrieves
+    //
+    // Assert - all should return the same artifact
 
     /// <summary>
     /// Verifies that concurrent retrieve operations work correctly.
@@ -733,12 +827,10 @@ public sealed class IArtifactStoreContractTests
     [Test]
     public async Task ConcurrentRetrieveOperations_AllSucceed()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var artifact = new SimpleTestArtifact { Name = "shared", Value = 42 };
         var uri = await store.StoreAsync(artifact, "concurrent", CancellationToken.None);
 
-        // Act - launch concurrent retrieves
         var tasks = new List<Task<SimpleTestArtifact>>();
         for (int i = 0; i < 20; i++)
         {
@@ -747,7 +839,6 @@ public sealed class IArtifactStoreContractTests
 
         var results = await Task.WhenAll(tasks);
 
-        // Assert - all should return the same artifact
         foreach (var result in results)
         {
             await Assert.That(result.Name).IsEqualTo("shared");
@@ -755,18 +846,32 @@ public sealed class IArtifactStoreContractTests
         }
     }
 
+    // Arrange
+    //
+    // Pre-store artifacts in two disjoint sets to avoid race conditions
+    // Set 1: URIs for retrieval only (3 artifacts)
+    //
+    // Set 2: URIs for deletion only (2 artifacts)
+    //
+    // Act - launch mixed operations
+    //
+    // Store tasks (10 new artifacts)
+    //
+    // Retrieve tasks (only from retrieve-only set)
+    //
+    // Delete tasks (only from delete-only set, no overlap with retrieve)
+    //
+    // Assert - all operations completed (10 stores + 3 retrieves + 2 deletes = 15)
+
     /// <summary>
     /// Verifies that mixed concurrent operations (store, retrieve, delete) work correctly.
     /// </summary>
     [Test]
     public async Task MixedConcurrentOperations_CompleteWithoutDeadlock()
     {
-        // Arrange
         var store = new TestableArtifactStore();
         var completedOperations = new ConcurrentBag<string>();
 
-        // Pre-store artifacts in two disjoint sets to avoid race conditions
-        // Set 1: URIs for retrieval only (3 artifacts)
         var retrieveOnlyUris = new List<Uri>();
         for (int i = 0; i < 3; i++)
         {
@@ -775,7 +880,6 @@ public sealed class IArtifactStoreContractTests
             retrieveOnlyUris.Add(uri);
         }
 
-        // Set 2: URIs for deletion only (2 artifacts)
         var deleteOnlyUris = new List<Uri>();
         for (int i = 0; i < 2; i++)
         {
@@ -784,10 +888,8 @@ public sealed class IArtifactStoreContractTests
             deleteOnlyUris.Add(uri);
         }
 
-        // Act - launch mixed operations
         var tasks = new List<Task>();
 
-        // Store tasks (10 new artifacts)
         for (int i = 0; i < 10; i++)
         {
             var idx = i;
@@ -799,7 +901,6 @@ public sealed class IArtifactStoreContractTests
             }));
         }
 
-        // Retrieve tasks (only from retrieve-only set)
         foreach (var uri in retrieveOnlyUris)
         {
             var localUri = uri;
@@ -810,7 +911,6 @@ public sealed class IArtifactStoreContractTests
             }));
         }
 
-        // Delete tasks (only from delete-only set, no overlap with retrieve)
         foreach (var uri in deleteOnlyUris)
         {
             var localUri = uri;
@@ -823,7 +923,6 @@ public sealed class IArtifactStoreContractTests
 
         await Task.WhenAll(tasks);
 
-        // Assert - all operations completed (10 stores + 3 retrieves + 2 deletes = 15)
         await Assert.That(completedOperations.Count).IsGreaterThanOrEqualTo(15);
     }
 

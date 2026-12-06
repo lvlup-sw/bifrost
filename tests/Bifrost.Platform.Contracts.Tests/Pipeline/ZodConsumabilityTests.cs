@@ -19,6 +19,24 @@ namespace Strategos.Contracts.Tests.Pipeline;
 [NotInParallel("tsp-compile")]
 public class ZodConsumabilityTests
 {
+    // Run the smoke script; it dereferences + converts every emitted schema
+    // into a temp out-dir and prints the out-dir path on success.
+    //
+    // The envelope produced a Zod module.
+    //
+    // DR-1 (#150) — the GateClass closed enum must also derive to Zod with
+    // no manual post-processing, carrying its snake_case wire vocabulary so
+    // the Exarchos side consumes the same typed gate identity.
+    //
+    // DR-8 (#151) — the ForkTrigger closed enum must likewise derive to Zod
+    // with no manual post-processing, carrying its snake_case wire vocabulary
+    // so the Exarchos side consumes the same typed fork-trigger identity.
+    //
+    // The ForkOccurrence payload (DR-8) derives to Zod as well — its evidence
+    // block dereferences without manual post-processing.
+    //
+    // A barrel index re-exports the generated modules.
+
     /// <summary>
     /// Compiles the contracts <c>.tsp</c>, runs the Zod smoke script over the
     /// emitted schemas, and asserts it succeeds and emits a Zod module for the
@@ -34,8 +52,6 @@ public class ZodConsumabilityTests
         await Assert.That(File.Exists(scriptPath)).IsTrue()
             .Because($"expected the Zod smoke script at {scriptPath}");
 
-        // Run the smoke script; it dereferences + converts every emitted schema
-        // into a temp out-dir and prints the out-dir path on success.
         var outDir = Directory.CreateTempSubdirectory("contracts-zod-").FullName;
         try
         {
@@ -46,7 +62,6 @@ public class ZodConsumabilityTests
             await Assert.That(run.ExitCode).IsEqualTo(0)
                 .Because($"zod-smoke must convert every emitted schema without manual post-processing:\n{run.Output}");
 
-            // The envelope produced a Zod module.
             var envelopeZod = Path.Combine(outDir, "SdlcEventEnvelope.ts");
             await Assert.That(File.Exists(envelopeZod)).IsTrue()
                 .Because($"expected generated Zod for the envelope at {envelopeZod}\n{run.Output}");
@@ -54,9 +69,6 @@ public class ZodConsumabilityTests
             await Assert.That(zod).Contains("z.")
                 .Because("the generated module must contain Zod schema code.");
 
-            // DR-1 (#150) — the GateClass closed enum must also derive to Zod with
-            // no manual post-processing, carrying its snake_case wire vocabulary so
-            // the Exarchos side consumes the same typed gate identity.
             var gateClassZod = Path.Combine(outDir, "GateClass.ts");
             await Assert.That(File.Exists(gateClassZod)).IsTrue()
                 .Because($"expected generated Zod for the GateClass enum at {gateClassZod}\n{run.Output}");
@@ -66,9 +78,6 @@ public class ZodConsumabilityTests
             await Assert.That(gateClassCode).Contains("scoped_test")
                 .Because("the derived Zod must carry the GateClass snake_case wire vocabulary.");
 
-            // DR-8 (#151) — the ForkTrigger closed enum must likewise derive to Zod
-            // with no manual post-processing, carrying its snake_case wire vocabulary
-            // so the Exarchos side consumes the same typed fork-trigger identity.
             var forkTriggerZod = Path.Combine(outDir, "ForkTrigger.ts");
             await Assert.That(File.Exists(forkTriggerZod)).IsTrue()
                 .Because($"expected generated Zod for the ForkTrigger enum at {forkTriggerZod}\n{run.Output}");
@@ -78,8 +87,6 @@ public class ZodConsumabilityTests
             await Assert.That(forkTriggerCode).Contains("ratification_failure")
                 .Because("the derived Zod must carry the ForkTrigger snake_case wire vocabulary.");
 
-            // The ForkOccurrence payload (DR-8) derives to Zod as well — its evidence
-            // block dereferences without manual post-processing.
             var forkOccurrenceZod = Path.Combine(outDir, "ForkOccurrence.ts");
             await Assert.That(File.Exists(forkOccurrenceZod)).IsTrue()
                 .Because($"expected generated Zod for the ForkOccurrence payload at {forkOccurrenceZod}\n{run.Output}");
@@ -87,7 +94,6 @@ public class ZodConsumabilityTests
             await Assert.That(forkOccurrenceCode).Contains("z.")
                 .Because("the generated ForkOccurrence module must contain Zod schema code.");
 
-            // A barrel index re-exports the generated modules.
             await Assert.That(File.Exists(Path.Combine(outDir, "index.ts"))).IsTrue()
                 .Because("the smoke script must emit a barrel index.ts.");
         }

@@ -30,13 +30,14 @@ public class LoopBuilderForkTests
     // A. Fork Validation Tests
     // =============================================================================
 
+    // Arrange & Act & Assert
+
     /// <summary>
     /// Verifies that Fork with zero paths throws ArgumentException.
     /// </summary>
     [Test]
     public async Task Fork_WithZeroPaths_ThrowsArgumentException()
     {
-        // Arrange & Act & Assert
         await Assert.That(() =>
             Workflow<TestWorkflowState>.Create("test-workflow")
                 .StartWith<TestStartStep>()
@@ -49,13 +50,14 @@ public class LoopBuilderForkTests
             .Throws<ArgumentException>();
     }
 
+    // Arrange & Act & Assert
+
     /// <summary>
     /// Verifies that Fork with single path throws ArgumentException.
     /// </summary>
     [Test]
     public async Task Fork_WithSinglePath_ThrowsArgumentException()
     {
-        // Arrange & Act & Assert
         await Assert.That(() =>
             Workflow<TestWorkflowState>.Create("test-workflow")
                 .StartWith<TestStartStep>()
@@ -68,13 +70,17 @@ public class LoopBuilderForkTests
             .Throws<ArgumentException>();
     }
 
+    // Arrange & Act & Assert
+    //
+    // In the lambda passed to That > the lambda passed to RepeatUntil:
+    // Empty path
+
     /// <summary>
     /// Verifies that Fork with empty path throws ArgumentException.
     /// </summary>
     [Test]
     public async Task Fork_WithEmptyPath_ThrowsArgumentException()
     {
-        // Arrange & Act & Assert
         await Assert.That(() =>
             Workflow<TestWorkflowState>.Create("test-workflow")
                 .StartWith<TestStartStep>()
@@ -82,7 +88,7 @@ public class LoopBuilderForkTests
                     state => state.QualityScore >= 1.0m,
                     "ProcessLoop",
                     loop => loop.Fork(
-                        path => { }, // Empty path
+                        path => { },
                         path => path.Then<ParallelStep2>()),
                     maxIterations: 10)
                 .Finally<TestFinalStep>())
@@ -93,16 +99,20 @@ public class LoopBuilderForkTests
     // B. Fork Builder Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Fork with two paths returns ILoopForkJoinBuilder.
     /// </summary>
     [Test]
     public async Task Fork_WithTwoPaths_ReturnsILoopForkJoinBuilder()
     {
-        // Arrange
         ILoopForkJoinBuilder<TestWorkflowState>? capturedBuilder = null;
 
-        // Act
         Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -118,10 +128,15 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(capturedBuilder).IsNotNull();
         await Assert.That(capturedBuilder).IsTypeOf<ILoopForkJoinBuilder<TestWorkflowState>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Fork with three paths returns ILoopForkJoinBuilder.
@@ -129,10 +144,8 @@ public class LoopBuilderForkTests
     [Test]
     public async Task Fork_WithThreePaths_ReturnsILoopForkJoinBuilder()
     {
-        // Arrange
         ILoopForkJoinBuilder<TestWorkflowState>? capturedBuilder = null;
 
-        // Act
         Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -149,9 +162,12 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(capturedBuilder).IsNotNull();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Fork paths can have multiple steps.
@@ -159,7 +175,6 @@ public class LoopBuilderForkTests
     [Test]
     public async Task Fork_PathWithMultipleSteps_AddsAllStepsToPath()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -173,7 +188,6 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(workflow.ForkPoints).HasCount().EqualTo(1);
         await Assert.That(workflow.ForkPoints[0].Paths[0].Steps).HasCount().EqualTo(2);
         await Assert.That(workflow.ForkPoints[0].Paths[1].Steps).HasCount().EqualTo(1);
@@ -183,16 +197,20 @@ public class LoopBuilderForkTests
     // C. Join Builder Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Join returns ILoopBuilder for continued chaining.
     /// </summary>
     [Test]
     public async Task Join_AfterFork_ReturnsILoopBuilder()
     {
-        // Arrange
         ILoopBuilder<TestWorkflowState>? capturedBuilder = null;
 
-        // Act
         Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -209,10 +227,15 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(capturedBuilder).IsNotNull();
         await Assert.That(capturedBuilder).IsTypeOf<ILoopBuilder<TestWorkflowState>>();
     }
+
+    // Arrange & Act
+    //
+    // Assert
+    //
+    // Should have: PreForkStep, ParallelStep1, ParallelStep2, JoinStep, PostJoinStep
 
     /// <summary>
     /// Verifies that steps can be added after Join.
@@ -220,7 +243,6 @@ public class LoopBuilderForkTests
     [Test]
     public async Task Join_ThenAfterJoin_AddsStepToLoopBody()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -236,11 +258,9 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(workflow.Loops).HasCount().EqualTo(1);
         var bodySteps = workflow.Loops[0].BodySteps;
 
-        // Should have: PreForkStep, ParallelStep1, ParallelStep2, JoinStep, PostJoinStep
         await Assert.That(bodySteps).HasCount().EqualTo(5);
         await Assert.That(bodySteps.Last().StepType).IsEqualTo(typeof(PostJoinStep));
     }
@@ -249,13 +269,16 @@ public class LoopBuilderForkTests
     // D. WorkflowDefinition Integration Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Fork inside loop creates ForkPoint in workflow definition.
     /// </summary>
     [Test]
     public async Task Fork_InsideLoop_CreatesForkPointDefinition()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -269,11 +292,14 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(workflow.ForkPoints).IsNotNull();
         await Assert.That(workflow.ForkPoints).HasCount().EqualTo(1);
         await Assert.That(workflow.ForkPoints[0].Paths).HasCount().EqualTo(2);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Fork sets JoinStepId on the ForkPoint.
@@ -281,7 +307,6 @@ public class LoopBuilderForkTests
     [Test]
     public async Task Fork_Join_SetsJoinStepId()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -295,10 +320,13 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(workflow.ForkPoints[0].JoinStepId).IsNotNull();
         await Assert.That(workflow.ForkPoints[0].JoinStepId).IsNotEmpty();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Fork steps are marked as loop body steps.
@@ -306,7 +334,6 @@ public class LoopBuilderForkTests
     [Test]
     public async Task Fork_Steps_AreMarkedAsLoopBodySteps()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -320,7 +347,6 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         var loopId = workflow.Loops[0].LoopId;
         var bodySteps = workflow.Loops[0].BodySteps;
 
@@ -328,13 +354,16 @@ public class LoopBuilderForkTests
         await Assert.That(bodySteps.All(s => s.ParentLoopId == loopId)).IsTrue();
     }
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Fork join step is marked as loop body step.
     /// </summary>
     [Test]
     public async Task Fork_JoinStep_IsMarkedAsLoopBodyStep()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -348,7 +377,6 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         var loopId = workflow.Loops[0].LoopId;
         var joinStepId = workflow.ForkPoints[0].JoinStepId;
         var joinStep = workflow.Steps.FirstOrDefault(s => s.StepId == joinStepId);
@@ -362,13 +390,16 @@ public class LoopBuilderForkTests
     // E. Complex Scenarios
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Fork can be preceded by Then steps in loop body.
     /// </summary>
     [Test]
     public async Task Fork_AfterThenStep_WorksCorrectly()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -383,10 +414,13 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(workflow.Loops[0].BodySteps).HasCount().EqualTo(4);
         await Assert.That(workflow.Loops[0].BodySteps[0].StepType).IsEqualTo(typeof(PreForkStep));
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that workflow can have both loop Fork and non-loop Fork.
@@ -394,7 +428,6 @@ public class LoopBuilderForkTests
     [Test]
     public async Task Workflow_WithBothLoopForkAndRegularFork_WorksCorrectly()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .Fork(
@@ -412,9 +445,12 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(workflow.ForkPoints).HasCount().EqualTo(2);
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that multiple Forks inside same loop work correctly.
@@ -422,7 +458,6 @@ public class LoopBuilderForkTests
     [Test]
     public async Task Loop_WithMultipleForks_CreatesMultipleForkPoints()
     {
-        // Arrange & Act
         var workflow = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<TestStartStep>()
             .RepeatUntil(
@@ -441,7 +476,6 @@ public class LoopBuilderForkTests
                 maxIterations: 10)
             .Finally<TestFinalStep>();
 
-        // Assert
         await Assert.That(workflow.ForkPoints).HasCount().EqualTo(2);
     }
 

@@ -37,27 +37,33 @@ public class TestDocDomain : DomainOntology
 
 public class IngestionPipelineIntegrationTests
 {
+    // Arrange -- use real chunker + mock embedder + InMemory writer
+    //
+    // Mock embedding provider that returns fixed-dimension vectors
+    //
+    // Act -- run ingestion pipeline
+    //
+    // Assert
+    //
+    // In the lambda passed to Returns:
+    // Return deterministic embeddings based on text length
     [Test]
     public async Task FullPipeline_IngestAndQuery_ReturnsResults()
     {
-        // Arrange -- use real chunker + mock embedder + InMemory writer
         var chunker = new SentenceBoundaryChunker();
 
-        // Mock embedding provider that returns fixed-dimension vectors
         var embedder = Substitute.For<IEmbeddingProvider>();
         embedder.Dimensions.Returns(3);
         embedder.EmbedBatchAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
                 var texts = callInfo.Arg<IReadOnlyList<string>>();
-                // Return deterministic embeddings based on text length
                 var embeddings = texts.Select(t => new float[] { t.Length / 100f, 0.5f, 0.1f }).ToList();
                 return Task.FromResult<IReadOnlyList<float[]>>(embeddings);
             });
 
         var inMemoryProvider = new InMemoryObjectSetProvider(embedder);
 
-        // Act -- run ingestion pipeline
         var result = await IngestionPipeline<DocumentChunk>.Create()
             .Chunk(chunker)
             .Embed(embedder)
@@ -71,16 +77,21 @@ public class IngestionPipelineIntegrationTests
             .Build()
             .ExecuteAsync(new[] { "This is a test document. It has multiple sentences. The sentences contain useful content." });
 
-        // Assert
         await Assert.That(result.ChunksProcessed).IsGreaterThan(0);
         await Assert.That(result.ItemsStored).IsGreaterThan(0);
         await Assert.That(result.Duration).IsGreaterThan(TimeSpan.Zero);
     }
 
+    // Arrange -- set up mock embedder that produces distinct vectors per input
+    //
+    // Ingest documents
+    //
+    // Query -- similarity search against the ingested data
+    //
+    // Assert -- should find ingested chunks
     [Test]
     public async Task FullPipeline_IngestThenSimilaritySearch_FindsMatches()
     {
-        // Arrange -- set up mock embedder that produces distinct vectors per input
         var embedder = Substitute.For<IEmbeddingProvider>();
         embedder.Dimensions.Returns(3);
         embedder.EmbedBatchAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
@@ -100,7 +111,6 @@ public class IngestionPipelineIntegrationTests
         var inMemoryProvider = new InMemoryObjectSetProvider(embedder);
         var chunker = new SentenceBoundaryChunker();
 
-        // Ingest documents
         await IngestionPipeline<DocumentChunk>.Create()
             .Chunk(chunker)
             .Embed(embedder)
@@ -118,7 +128,6 @@ public class IngestionPipelineIntegrationTests
                 "Financial markets exhibit volatility. Diversification reduces portfolio risk.",
             });
 
-        // Query -- similarity search against the ingested data
         var searchExpression = new SimilarityExpression(
             new RootExpression(typeof(DocumentChunk), nameof(DocumentChunk)),
             queryText: "machine learning training",
@@ -127,35 +136,38 @@ public class IngestionPipelineIntegrationTests
 
         var searchResult = await inMemoryProvider.ExecuteSimilarityAsync<DocumentChunk>(searchExpression);
 
-        // Assert -- should find ingested chunks
         await Assert.That(searchResult.Items.Count).IsGreaterThan(0);
         await Assert.That(searchResult.Scores.Count).IsGreaterThan(0);
     }
 
+    // Test that the DI wiring pattern works
+    //
+    // Register core ontology with InMemoryObjectSetProvider
+    //
+    // Verify provider resolves
+    //
+    // InMemoryObjectSetProvider also implements IObjectSetWriter;
+    // verify the auto-detection wiring from OntologyServiceCollectionExtensions
+    //
+    // Verify graph was built with our domain
     [Test]
     public async Task FullPipeline_WithDI_ResolvesAllComponents()
     {
-        // Test that the DI wiring pattern works
         var services = new ServiceCollection();
 
-        // Register core ontology with InMemoryObjectSetProvider
         services.AddOntology(opts =>
         {
             opts.AddDomain<TestDocDomain>();
             opts.UseObjectSetProvider<InMemoryObjectSetProvider>();
         });
 
-        // Verify provider resolves
         var provider = services.BuildServiceProvider();
         var objectSetProvider = provider.GetService<IObjectSetProvider>();
         await Assert.That(objectSetProvider).IsNotNull();
 
-        // InMemoryObjectSetProvider also implements IObjectSetWriter;
-        // verify the auto-detection wiring from OntologyServiceCollectionExtensions
         var writer = provider.GetService<IObjectSetWriter>();
         await Assert.That(writer).IsNotNull();
 
-        // Verify graph was built with our domain
         var graph = provider.GetRequiredService<OntologyGraph>();
         await Assert.That(graph.Domains).HasCount().EqualTo(1);
 
@@ -163,10 +175,14 @@ public class IngestionPipelineIntegrationTests
         await Assert.That(domain.DomainName).IsEqualTo("documents");
     }
 
+    // Arrange
+    //
+    // Act -- ingest empty string
+    //
+    // Assert
     [Test]
     public async Task FullPipeline_EmptyInput_ReturnsZeroCounts()
     {
-        // Arrange
         var embedder = Substitute.For<IEmbeddingProvider>();
         embedder.Dimensions.Returns(3);
         embedder.EmbedBatchAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
@@ -186,18 +202,27 @@ public class IngestionPipelineIntegrationTests
             .WriteTo(inMemoryProvider)
             .Build();
 
-        // Act -- ingest empty string
         var result = await pipeline.ExecuteAsync(new[] { "" });
 
-        // Assert
         await Assert.That(result.ChunksProcessed).IsEqualTo(0);
         await Assert.That(result.ItemsStored).IsEqualTo(0);
     }
 
+    // Arrange
+    //
+    // The pipeline calls IProgress.Report(...) inline for each phase during
+    // ExecuteAsync, so a SYNCHRONOUS recorder captures every phase deterministically.
+    // Progress<T> instead marshals callbacks to the thread pool; paired with a fixed
+    // post-run delay that raced under CI's saturated parallel load and intermittently
+    // observed zero phases.
+    //
+    // Act
+    //
+    // Assert -- chunking, embedding, and storing phases were reported (recorded
+    // synchronously, so no post-run delay is needed).
     [Test]
     public async Task FullPipeline_ProgressReporting_ReportsPhases()
     {
-        // Arrange
         var embedder = Substitute.For<IEmbeddingProvider>();
         embedder.Dimensions.Returns(3);
         embedder.EmbedBatchAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
@@ -211,11 +236,6 @@ public class IngestionPipelineIntegrationTests
         var inMemoryProvider = new InMemoryObjectSetProvider();
         var reportedPhases = new List<string>();
 
-        // The pipeline calls IProgress.Report(...) inline for each phase during
-        // ExecuteAsync, so a SYNCHRONOUS recorder captures every phase deterministically.
-        // Progress<T> instead marshals callbacks to the thread pool; paired with a fixed
-        // post-run delay that raced under CI's saturated parallel load and intermittently
-        // observed zero phases.
         var progress = new SynchronousProgress<IngestionProgress>(p => reportedPhases.Add(p.Phase));
 
         var pipeline = IngestionPipeline<DocumentChunk>.Create()
@@ -231,11 +251,8 @@ public class IngestionPipelineIntegrationTests
             .OnProgress(progress)
             .Build();
 
-        // Act
         await pipeline.ExecuteAsync(new[] { "First sentence. Second sentence." });
 
-        // Assert -- chunking, embedding, and storing phases were reported (recorded
-        // synchronously, so no post-run delay is needed).
         await Assert.That(reportedPhases.Count).IsGreaterThanOrEqualTo(1);
     }
 

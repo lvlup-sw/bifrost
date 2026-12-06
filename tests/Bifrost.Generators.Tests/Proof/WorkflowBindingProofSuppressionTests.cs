@@ -149,6 +149,13 @@ public sealed class WorkflowBindingProofSuppressionTests
         await Assert.That(refutations[0].IsSuppressed).IsFalse();
     }
 
+    // The fixture's binding names a workflow in another assembly, which is now
+    // DEFERRED by default. The project declares itself the end of the chain, so the
+    // deferral becomes the error this test is about.
+    //
+    // The control: a configurable diagnostic from the same generator IS removed by
+    // the same options, so "AGWF039 survived" cannot be an inert-options result.
+
     /// <summary>
     /// The resolution diagnostics are no longer silenceable: a cross-assembly layout
     /// now has a real exit, so it no longer needs a suppression.
@@ -178,9 +185,6 @@ public sealed class WorkflowBindingProofSuppressionTests
             ["AGWF002"] = ReportDiagnostic.Suppress,
         });
 
-        // The fixture's binding names a workflow in another assembly, which is now
-        // DEFERRED by default. The project declares itself the end of the chain, so the
-        // deferral becomes the error this test is about.
         var endOfChain = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["StrategosProofRequireLocalBindings"] = "true",
@@ -193,8 +197,6 @@ public sealed class WorkflowBindingProofSuppressionTests
         await Assert.That(unsilenced.Count(diagnostic => diagnostic.Id == "AGWF039")).IsEqualTo(1)
             .Because("an unresolved binding whose contract cannot be exported is an Error");
 
-        // The control: a configurable diagnostic from the same generator IS removed by
-        // the same options, so "AGWF039 survived" cannot be an inert-options result.
         await Assert.That(attemptedSilence.Any(diagnostic => diagnostic.Id == "AGWF002")).IsFalse()
             .Because("a configurable diagnostic must be removed by the same options, proving the "
                 + "driver filter was applied at all");

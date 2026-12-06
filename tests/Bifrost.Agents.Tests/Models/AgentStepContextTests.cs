@@ -12,31 +12,40 @@ namespace Strategos.Agents.Tests.Models;
 [Property("Category", "Unit")]
 public class AgentStepContextTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AgentStepContext constructor sets required properties correctly.
     /// </summary>
     [Test]
     public async Task Create_WithRequiredValues_SetsProperties()
     {
-        // Arrange
         var chatClient = Substitute.For<IChatClient>();
         var workflowId = Guid.NewGuid();
         var stepName = "TestStep";
         var stepExecutionId = Guid.NewGuid();
 
-        // Act
         var context = new AgentStepContext(
             chatClient,
             workflowId,
             stepName,
             stepExecutionId);
 
-        // Assert
         await Assert.That(context.ChatClient).IsSameReferenceAs(chatClient);
         await Assert.That(context.WorkflowId).IsEqualTo(workflowId);
         await Assert.That(context.StepName).IsEqualTo(stepName);
         await Assert.That(context.StepExecutionId).IsEqualTo(stepExecutionId);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that optional parameters default to null.
@@ -44,20 +53,23 @@ public class AgentStepContextTests
     [Test]
     public async Task Create_WithOptionalDefaults_SetsNullValues()
     {
-        // Arrange
         var chatClient = Substitute.For<IChatClient>();
 
-        // Act
         var context = new AgentStepContext(
             chatClient,
             Guid.NewGuid(),
             "TestStep",
             Guid.NewGuid());
 
-        // Assert
         await Assert.That(context.StreamingCallback).IsNull();
         await Assert.That(context.ConversationThreadManager).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AgentStepContext can include StreamingCallback.
@@ -65,11 +77,9 @@ public class AgentStepContextTests
     [Test]
     public async Task Create_WithStreamingCallback_SetsProperty()
     {
-        // Arrange
         var chatClient = Substitute.For<IChatClient>();
         var callback = Substitute.For<IStreamingCallback>();
 
-        // Act
         var context = new AgentStepContext(
             chatClient,
             Guid.NewGuid(),
@@ -77,9 +87,14 @@ public class AgentStepContextTests
             Guid.NewGuid(),
             StreamingCallback: callback);
 
-        // Assert
         await Assert.That(context.StreamingCallback).IsSameReferenceAs(callback);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AgentStepContext can include ConversationThreadManager.
@@ -87,11 +102,9 @@ public class AgentStepContextTests
     [Test]
     public async Task Create_WithConversationThreadManager_SetsProperty()
     {
-        // Arrange
         var chatClient = Substitute.For<IChatClient>();
         var threadManager = Substitute.For<IConversationThreadManager>();
 
-        // Act
         var context = new AgentStepContext(
             chatClient,
             Guid.NewGuid(),
@@ -99,9 +112,12 @@ public class AgentStepContextTests
             Guid.NewGuid(),
             ConversationThreadManager: threadManager);
 
-        // Assert
         await Assert.That(context.ConversationThreadManager).IsSameReferenceAs(threadManager);
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that two AgentStepContexts with same values are equal.
@@ -109,7 +125,6 @@ public class AgentStepContextTests
     [Test]
     public async Task Equality_WithSameValues_ReturnsTrue()
     {
-        // Arrange
         var chatClient = Substitute.For<IChatClient>();
         var workflowId = Guid.NewGuid();
         var stepExecutionId = Guid.NewGuid();
@@ -117,7 +132,6 @@ public class AgentStepContextTests
         var context1 = new AgentStepContext(chatClient, workflowId, "TestStep", stepExecutionId);
         var context2 = new AgentStepContext(chatClient, workflowId, "TestStep", stepExecutionId);
 
-        // Assert
         await Assert.That(context1).IsEqualTo(context2);
     }
 }

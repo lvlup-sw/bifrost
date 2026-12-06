@@ -68,6 +68,19 @@ public sealed class CodegenGuardTests
         }
     }
 
+    // Pick a generated RECORD (one carrying init-only members) — not an enum
+    // (e.g. AgwfCode.g.cs, which sorts first but has no `{ get; init; }`), so
+    // the simulated init->set hand-edit actually mutates the file.
+    //
+    // Simulate a hand-edit: someone mutates a generated record by hand.
+    //
+    // Regenerate from the committed schemas into a clean temp dir.
+    //
+    // The emitter produces init-only; the hand-edit produces set. The
+    // guard's diff (regenerated vs hand-edited working tree) is non-empty.
+    //
+    // And the emitter reproduces the committed file verbatim (idempotent).
+
     /// <summary>
     /// Regenerates the C# records into a temp directory from the committed
     /// schemas, then asserts a hand-edited generated file does NOT match the
@@ -79,9 +92,6 @@ public sealed class CodegenGuardTests
     {
         var generatedDir = Path.Combine(RepoLayout.ContractsProjectDir, "Generated");
 
-        // Pick a generated RECORD (one carrying init-only members) — not an enum
-        // (e.g. AgwfCode.g.cs, which sorts first but has no `{ get; init; }`), so
-        // the simulated init->set hand-edit actually mutates the file.
         string? committed = null;
         foreach (var file in Directory.GetFiles(generatedDir, "*.g.cs").OrderBy(f => f, StringComparer.Ordinal))
         {
@@ -95,13 +105,11 @@ public sealed class CodegenGuardTests
         await Assert.That(committed).IsNotNull()
             .Because("at least one generated record must carry init-only members.");
 
-        // Simulate a hand-edit: someone mutates a generated record by hand.
         var handEdited = (await File.ReadAllTextAsync(committed!))
             .Replace("{ get; init; }", "{ get; set; }", StringComparison.Ordinal);
         await Assert.That(handEdited).IsNotEqualTo(await File.ReadAllTextAsync(committed))
             .Because("the simulated hand-edit must change the file (it flips init -> set).");
 
-        // Regenerate from the committed schemas into a clean temp dir.
         var tempOut = Directory.CreateTempSubdirectory("contracts-guard-").FullName;
         try
         {
@@ -118,12 +126,9 @@ public sealed class CodegenGuardTests
             var regenerated = await File.ReadAllTextAsync(
                 Path.Combine(tempOut, Path.GetFileName(committed!)));
 
-            // The emitter produces init-only; the hand-edit produces set. The
-            // guard's diff (regenerated vs hand-edited working tree) is non-empty.
             await Assert.That(regenerated).IsNotEqualTo(handEdited)
                 .Because("the codegen-guard must detect the hand-edit as a divergence.");
 
-            // And the emitter reproduces the committed file verbatim (idempotent).
             await Assert.That(regenerated).IsEqualTo(await File.ReadAllTextAsync(committed!))
                 .Because("regeneration must be idempotent against the committed output.");
         }

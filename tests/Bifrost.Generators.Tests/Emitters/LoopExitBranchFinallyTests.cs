@@ -150,6 +150,9 @@ public sealed class LoopExitBranchFinallyTests
             .Because("a denied claim must never be routed to the declared terminal.");
     }
 
+    // Walk back to the method signature that owns the parameter, then forward to the closing
+    // brace at member indentation, so an assertion cannot accidentally read a sibling handler.
+
     /// <summary>
     /// Extracts the single completed-event handler method for the named event from the emitted saga.
     /// </summary>
@@ -168,8 +171,6 @@ public sealed class LoopExitBranchFinallyTests
                 $"The emitted saga has no handler accepting '{eventName}'. Emitted source:{Environment.NewLine}{saga}");
         }
 
-        // Walk back to the method signature that owns the parameter, then forward to the closing
-        // brace at member indentation, so an assertion cannot accidentally read a sibling handler.
         var start = saga.LastIndexOf("    public ", parameterIndex, StringComparison.Ordinal);
         var end = saga.IndexOf($"{Environment.NewLine}    }}", parameterIndex, StringComparison.Ordinal);
         if (start < 0 || end < 0)

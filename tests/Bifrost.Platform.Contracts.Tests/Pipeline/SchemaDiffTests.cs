@@ -767,6 +767,10 @@ public class SchemaDiffTests
         }
     }
 
+    // The narrowing is allowlisted, so this fixture isolates the version
+    // policy: the rows that fail do so because the increment is wrong, not
+    // because the change is unaccounted for.
+
     /// <summary>
     /// The process gate applies the documented pre-1.0-minor/post-1.0-major
     /// breaking-version policy, and rejects non-forward versions.
@@ -801,9 +805,6 @@ public class SchemaDiffTests
             await File.WriteAllTextAsync(Path.Combine(previousDirectory, "Widget.json"), BaseSchema);
             await File.WriteAllTextAsync(Path.Combine(nextDirectory, "Widget.json"), narrowed);
 
-            // The narrowing is allowlisted, so this fixture isolates the version
-            // policy: the rows that fail do so because the increment is wrong, not
-            // because the change is unaccounted for.
             var allowlist = await WriteAllowlistAsync(
                 nextDirectory,
                 (SizeRemoved.File, SizeRemoved.Path, SizeRemoved.Kind, candidateVersion));
@@ -1296,6 +1297,8 @@ public class SchemaDiffTests
         }
     }
 
+    // 0.3.0 is below the compared window's lower bound: already published.
+
     /// <summary>
     /// An entry whose <c>version</c> falls outside the compared
     /// <c>(previous, candidate]</c> window is stale: it describes a narrowing that
@@ -1313,7 +1316,6 @@ public class SchemaDiffTests
             await File.WriteAllTextAsync(Path.Combine(previousDirectory, "Widget.json"), BaseSchema);
             await File.WriteAllTextAsync(Path.Combine(nextDirectory, "Widget.json"), BaseSchema);
 
-            // 0.3.0 is below the compared window's lower bound: already published.
             var allowlist = await WriteAllowlistAsync(
                 nextDirectory,
                 (SizeRemoved.File, SizeRemoved.Path, SizeRemoved.Kind, "0.3.0"));

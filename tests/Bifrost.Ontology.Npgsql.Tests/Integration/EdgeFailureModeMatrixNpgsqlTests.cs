@@ -66,6 +66,9 @@ public class EdgeFailureModeMatrixNpgsqlTests
     // Mode 1 — non-existent endpoint (DB-GATED)
     // -----------------------------------------------------------------------
 
+    // only the source exists
+    //
+    // No dangling junction row survives the failed relate.
     [Test]
     [SkipIfNoPostgres]
     public async Task Relate_NonExistentEndpoint_ThrowsTypedError()
@@ -73,7 +76,7 @@ public class EdgeFailureModeMatrixNpgsqlTests
         var conn = RequireConn();
         var graph = BuildGraph(allowsSelfLoop: false);
         await using var harness = await EdgeFailureModeNpgsqlHarness.CreateAsync(conn, graph);
-        await harness.SeedNodeAsync("a"); // only the source exists
+        await harness.SeedNodeAsync("a");
 
         IObjectSetWriter writer = harness.Provider;
 
@@ -81,7 +84,6 @@ public class EdgeFailureModeMatrixNpgsqlTests
                 await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "ghost"))
             .Throws<RelationEndpointNotFoundException>();
 
-        // No dangling junction row survives the failed relate.
         await Assert.That(await harness.JunctionRowCountAsync()).IsEqualTo(0);
     }
 
@@ -90,6 +92,8 @@ public class EdgeFailureModeMatrixNpgsqlTests
     // had NO self-loop guard, so this is the test that drove the provider fix.
     // -----------------------------------------------------------------------
 
+    // Parity with the in-memory provider: a disallowed self-loop is REFUSED
+    // with the SAME typed error, never silently written.
     [Test]
     [SkipIfNoPostgres]
     public async Task SelfLoop_WhenLinkDisallows_ThrowsTypedError_NeverSilentDrop()
@@ -101,8 +105,6 @@ public class EdgeFailureModeMatrixNpgsqlTests
 
         IObjectSetWriter writer = harness.Provider;
 
-        // Parity with the in-memory provider: a disallowed self-loop is REFUSED
-        // with the SAME typed error, never silently written.
         await Assert.That(async () =>
                 await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "a"))
             .Throws<SelfLoopNotAllowedException>();
@@ -110,6 +112,7 @@ public class EdgeFailureModeMatrixNpgsqlTests
         await Assert.That(await harness.JunctionRowCountAsync()).IsEqualTo(0);
     }
 
+    // When the link permits self-loops, (x, link, x) is a legitimate row.
     [Test]
     [SkipIfNoPostgres]
     public async Task SelfLoop_WhenLinkAllows_CreatesRow()
@@ -121,7 +124,6 @@ public class EdgeFailureModeMatrixNpgsqlTests
 
         IObjectSetWriter writer = harness.Provider;
 
-        // When the link permits self-loops, (x, link, x) is a legitimate row.
         await writer.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "a");
 
         await Assert.That(await harness.JunctionRowCountAsync()).IsEqualTo(1);
@@ -131,6 +133,9 @@ public class EdgeFailureModeMatrixNpgsqlTests
     // Mode 3 — zero relations (DB-GATED)
     // -----------------------------------------------------------------------
 
+    // Relate a -> b, then traverse from "c", which has NO junction rows.
+    //
+    // Empty — never the whole FmNode table (the #114 type-level-fetch defect).
     [Test]
     [SkipIfNoPostgres]
     public async Task Traverse_ZeroRelations_ReturnsEmpty_NotAllTargets()
@@ -142,12 +147,10 @@ public class EdgeFailureModeMatrixNpgsqlTests
         await harness.SeedNodeAsync("b");
         await harness.SeedNodeAsync("c");
 
-        // Relate a -> b, then traverse from "c", which has NO junction rows.
         await harness.Provider.RelateAsync(NodeDescriptor, "a", LinkName, NodeDescriptor, "b");
 
         var count = await harness.TraverseTargetCountAsync("c");
 
-        // Empty — never the whole FmNode table (the #114 type-level-fetch defect).
         await Assert.That(count).IsEqualTo(0);
     }
 
@@ -165,18 +168,18 @@ public class EdgeFailureModeMatrixNpgsqlTests
     // divergence, tracked for the #128 follow-up.
     // -----------------------------------------------------------------------
 
+    // A link whose target is NOT graph-resolvable: empty TargetTypeName, no
+    // TargetSymbolKey, no override. The provider's graph-first hop resolver
+    // (ResolveHopTargetDescriptorName, reached via ResolveTraversalHop) must
+    // REFUSE with a typed InvalidOperationException rather than mis-route to a
+    // first-CLR-match partition. This refusal is DB-free (the resolver throws
+    // before any SQL), so the live connection is only the gate.
     [Test]
     [SkipIfNoPostgres]
     public async Task Traverse_AmbiguousMultiRegistrationWithoutOverride_ThrowsAtRuntime()
     {
         var conn = RequireConn();
 
-        // A link whose target is NOT graph-resolvable: empty TargetTypeName, no
-        // TargetSymbolKey, no override. The provider's graph-first hop resolver
-        // (ResolveHopTargetDescriptorName, reached via ResolveTraversalHop) must
-        // REFUSE with a typed InvalidOperationException rather than mis-route to a
-        // first-CLR-match partition. This refusal is DB-free (the resolver throws
-        // before any SQL), so the live connection is only the gate.
         await Assert.That(conn).IsNotNull();
 
         var graph = BuildUnresolvableTargetGraph();
@@ -203,6 +206,7 @@ public class EdgeFailureModeMatrixNpgsqlTests
     // non-corrupting backend difference.
     // -----------------------------------------------------------------------
 
+    // The link is not declared on the source descriptor — refuse before SQL.
     [Test]
     [SkipIfNoPostgres]
     public async Task Relate_UndeclaredLink_ThrowsTypedError_NeverLateSqlFailure()
@@ -215,7 +219,6 @@ public class EdgeFailureModeMatrixNpgsqlTests
 
         IObjectSetWriter writer = harness.Provider;
 
-        // The link is not declared on the source descriptor — refuse before SQL.
         await Assert.That(async () =>
                 await writer.RelateAsync(NodeDescriptor, "a", "not_a_declared_link", NodeDescriptor, "b"))
             .Throws<InvalidOperationException>();
@@ -228,6 +231,8 @@ public class EdgeFailureModeMatrixNpgsqlTests
     // can only go through the graph (INV-8), mirroring the rationale corpus.
     // -----------------------------------------------------------------------
 
+    // A self-targeting link (target = FmNode via its SymbolKey) so the
+    // self-loop policy is exercisable end-to-end.
     private static OntologyGraph BuildGraph(bool allowsSelfLoop)
     {
         var node = new ObjectTypeDescriptor
@@ -243,8 +248,6 @@ public class EdgeFailureModeMatrixNpgsqlTests
             KeyProperty = new PropertyDescriptor(KeyField, typeof(string)),
             Links =
             [
-                // A self-targeting link (target = FmNode via its SymbolKey) so the
-                // self-loop policy is exercisable end-to-end.
                 new LinkDescriptor(LinkName, string.Empty, LinkCardinality.OneToMany)
                 {
                     TargetSymbolKey = "scip . . fm/node#FmNode",
@@ -263,6 +266,8 @@ public class EdgeFailureModeMatrixNpgsqlTests
             workflowChains: []);
     }
 
+    // Target names NOTHING the graph can resolve: empty TargetTypeName,
+    // no TargetSymbolKey, no override -> the hop resolver must refuse.
     private static OntologyGraph BuildUnresolvableTargetGraph()
     {
         var node = new ObjectTypeDescriptor
@@ -278,8 +283,6 @@ public class EdgeFailureModeMatrixNpgsqlTests
             KeyProperty = new PropertyDescriptor(KeyField, typeof(string)),
             Links =
             [
-                // Target names NOTHING the graph can resolve: empty TargetTypeName,
-                // no TargetSymbolKey, no override -> the hop resolver must refuse.
                 new LinkDescriptor(LinkName, string.Empty, LinkCardinality.OneToMany)
                 {
                     Source = DescriptorSource.Ingested,
@@ -296,13 +299,13 @@ public class EdgeFailureModeMatrixNpgsqlTests
             workflowChains: []);
     }
 
+    // The skip attribute guarantees this only runs with a connection
+    // string; assert defensively so a misconfigured lane fails loud.
     private static string RequireConn()
     {
         var conn = Environment.GetEnvironmentVariable(SkipIfNoPostgresAttribute.ConnectionEnvVar);
         if (string.IsNullOrWhiteSpace(conn))
         {
-            // The skip attribute guarantees this only runs with a connection
-            // string; assert defensively so a misconfigured lane fails loud.
             throw new InvalidOperationException(
                 $"{SkipIfNoPostgresAttribute.ConnectionEnvVar} is not set; the gated test should "
                 + "have been skipped.");
@@ -353,6 +356,9 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
 
     public PgVectorObjectSetProvider Provider { get; }
 
+    // CreateSchemaAsync failed before the harness was handed to the caller,
+    // so its DisposeAsync will never run — dispose the data source here so
+    // the connection pool is not leaked.
     public static async Task<EdgeFailureModeNpgsqlHarness> CreateAsync(
         string connectionString, OntologyGraph graph)
     {
@@ -364,9 +370,6 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
         }
         catch
         {
-            // CreateSchemaAsync failed before the harness was handed to the caller,
-            // so its DisposeAsync will never run — dispose the data source here so
-            // the connection pool is not leaked.
             await dataSource.DisposeAsync();
             throw;
         }
@@ -374,11 +377,11 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
         return harness;
     }
 
+    // Serialize rather than interpolate so an id carrying quotes or backslashes
+    // still produces valid JSON.
     public async Task SeedNodeAsync(string id)
     {
         var table = TableName();
-        // Serialize rather than interpolate so an id carrying quotes or backslashes
-        // still produces valid JSON.
         var json = JsonSerializer.Serialize(new { Id = id });
         await ExecuteAsync(
             $"INSERT INTO \"{_schema}\".\"{table}\" (data) VALUES (@data::jsonb);",
@@ -394,10 +397,10 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
         return Convert.ToInt64(scalar);
     }
 
+    // Instance-anchored traversal SQL (the SAME shape the provider's read path
+    // emits): count the targets reachable from the anchor along the link.
     public async Task<long> TraverseTargetCountAsync(string sourceId)
     {
-        // Instance-anchored traversal SQL (the SAME shape the provider's read path
-        // emits): count the targets reachable from the anchor along the link.
         var hop = PgVectorObjectSetProvider.ResolveTraversalHop(
             _graph, NodeDescriptor, LinkName, targetDescriptorOverride: null);
         var sql = SqlGenerator.BuildInstanceAnchoredTraversalSql(
@@ -409,23 +412,25 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
         return Convert.ToInt64(scalar);
     }
 
+    // Drop the per-instance schema (and everything in it) before tearing down
+    // the data source, so a long-lived shared Postgres does not accumulate
+    // orphaned per-run schemas.
+    //
+    // Best-effort cleanup; a failed drop must not mask a test result.
     public async ValueTask DisposeAsync()
     {
-        // Drop the per-instance schema (and everything in it) before tearing down
-        // the data source, so a long-lived shared Postgres does not accumulate
-        // orphaned per-run schemas.
         try
         {
             await ExecuteAsync($"DROP SCHEMA IF EXISTS \"{_schema}\" CASCADE;");
         }
         catch (NpgsqlException)
         {
-            // Best-effort cleanup; a failed drop must not mask a test result.
         }
 
         await _dataSource.DisposeAsync();
     }
 
+    // Self-link junction (source table == target table).
     private async Task CreateSchemaAsync()
     {
         await ExecuteAsync($"CREATE SCHEMA IF NOT EXISTS \"{_schema}\";");
@@ -435,7 +440,6 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
             $"CREATE TABLE \"{_schema}\".\"{table}\" "
             + "(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), data jsonb NOT NULL);");
 
-        // Self-link junction (source table == target table).
         var ddl = SqlGenerator.BuildJunctionTableDdl(_schema, table, LinkName, table);
         await ExecuteAsync(ddl);
     }

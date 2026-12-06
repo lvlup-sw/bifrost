@@ -27,24 +27,33 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     // A. TryGetCachedResultAsync Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that TryGetCachedResultAsync returns null when cache is empty.
     /// </summary>
     [Test]
     public async Task TryGetCachedResultAsync_WhenCacheEmpty_ReturnsNull()
     {
-        // Arrange
         var ledger = CreateLedger();
 
-        // Act
         var result = await ledger.TryGetCachedResultAsync<TestResult>(
             "step-name",
             "input-hash",
             CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that TryGetCachedResultAsync returns cached result when found.
@@ -52,7 +61,6 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task TryGetCachedResultAsync_WhenCached_ReturnsCachedResult()
     {
-        // Arrange
         var ledger = CreateLedger();
         var expected = new TestResult("cached-value");
         await ledger.CacheResultAsync(
@@ -62,16 +70,18 @@ public sealed partial class InMemoryStepExecutionLedgerTests
             null,
             CancellationToken.None);
 
-        // Act
         var result = await ledger.TryGetCachedResultAsync<TestResult>(
             "step-name",
             "input-hash",
             CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result!.Value).IsEqualTo("cached-value");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that TryGetCachedResultAsync throws ArgumentException for null step name.
@@ -82,10 +92,8 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Arguments("   ")]
     public async Task TryGetCachedResultAsync_WithInvalidStepName_ThrowsArgumentException(string? stepName)
     {
-        // Arrange
         var ledger = CreateLedger();
 
-        // Act & Assert
         await Assert.That(async () => await ledger.TryGetCachedResultAsync<TestResult>(
             stepName!,
             "input-hash",
@@ -93,6 +101,10 @@ public sealed partial class InMemoryStepExecutionLedgerTests
             .Throws<ArgumentException>()
             .WithParameterName("stepName");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that TryGetCachedResultAsync throws ArgumentException for null input hash.
@@ -103,10 +115,8 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Arguments("   ")]
     public async Task TryGetCachedResultAsync_WithInvalidInputHash_ThrowsArgumentException(string? inputHash)
     {
-        // Arrange
         var ledger = CreateLedger();
 
-        // Act & Assert
         await Assert.That(async () => await ledger.TryGetCachedResultAsync<TestResult>(
             "step-name",
             inputHash!,
@@ -115,13 +125,18 @@ public sealed partial class InMemoryStepExecutionLedgerTests
             .WithParameterName("inputHash");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that different step names have separate cache entries.
     /// </summary>
     [Test]
     public async Task TryGetCachedResultAsync_DifferentStepNames_ReturnsSeparateResults()
     {
-        // Arrange
         var ledger = CreateLedger();
         var result1 = new TestResult("result-1");
         var result2 = new TestResult("result-2");
@@ -129,11 +144,9 @@ public sealed partial class InMemoryStepExecutionLedgerTests
         await ledger.CacheResultAsync("step-1", "hash", result1, null, CancellationToken.None);
         await ledger.CacheResultAsync("step-2", "hash", result2, null, CancellationToken.None);
 
-        // Act
         var cached1 = await ledger.TryGetCachedResultAsync<TestResult>("step-1", "hash", CancellationToken.None);
         var cached2 = await ledger.TryGetCachedResultAsync<TestResult>("step-2", "hash", CancellationToken.None);
 
-        // Assert
         await Assert.That(cached1!.Value).IsEqualTo("result-1");
         await Assert.That(cached2!.Value).IsEqualTo("result-2");
     }
@@ -142,17 +155,21 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     // B. CacheResultAsync Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Verify by retrieval
+
     /// <summary>
     /// Verifies that CacheResultAsync stores the result successfully.
     /// </summary>
     [Test]
     public async Task CacheResultAsync_WithValidInput_StoresResult()
     {
-        // Arrange
         var ledger = CreateLedger();
         var result = new TestResult("test-value");
 
-        // Act
         await ledger.CacheResultAsync(
             "step-name",
             "input-hash",
@@ -160,7 +177,6 @@ public sealed partial class InMemoryStepExecutionLedgerTests
             null,
             CancellationToken.None);
 
-        // Assert - Verify by retrieval
         var cached = await ledger.TryGetCachedResultAsync<TestResult>(
             "step-name",
             "input-hash",
@@ -169,6 +185,10 @@ public sealed partial class InMemoryStepExecutionLedgerTests
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("test-value");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that CacheResultAsync throws ArgumentException for null step name.
@@ -179,11 +199,9 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Arguments("   ")]
     public async Task CacheResultAsync_WithInvalidStepName_ThrowsArgumentException(string? stepName)
     {
-        // Arrange
         var ledger = CreateLedger();
         var result = new TestResult("test-value");
 
-        // Act & Assert
         await Assert.That(() => ledger.CacheResultAsync(
             stepName!,
             "input-hash",
@@ -194,6 +212,10 @@ public sealed partial class InMemoryStepExecutionLedgerTests
             .WithParameterName("stepName");
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that CacheResultAsync throws ArgumentException for null input hash.
     /// </summary>
@@ -203,11 +225,9 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Arguments("   ")]
     public async Task CacheResultAsync_WithInvalidInputHash_ThrowsArgumentException(string? inputHash)
     {
-        // Arrange
         var ledger = CreateLedger();
         var result = new TestResult("test-value");
 
-        // Act & Assert
         await Assert.That(() => ledger.CacheResultAsync(
             "step-name",
             inputHash!,
@@ -218,16 +238,18 @@ public sealed partial class InMemoryStepExecutionLedgerTests
             .WithParameterName("inputHash");
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that CacheResultAsync throws ArgumentNullException for null result.
     /// </summary>
     [Test]
     public async Task CacheResultAsync_WithNullResult_ThrowsArgumentNullException()
     {
-        // Arrange
         var ledger = CreateLedger();
 
-        // Act & Assert
         await Assert.That(() => ledger.CacheResultAsync<TestResult>(
             "step-name",
             "input-hash",
@@ -238,26 +260,35 @@ public sealed partial class InMemoryStepExecutionLedgerTests
             .WithParameterName("result");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that CacheResultAsync overwrites existing cache entry.
     /// </summary>
     [Test]
     public async Task CacheResultAsync_CalledTwice_OverwritesPreviousEntry()
     {
-        // Arrange
         var ledger = CreateLedger();
         var result1 = new TestResult("first");
         var result2 = new TestResult("second");
 
         await ledger.CacheResultAsync("step", "hash", result1, null, CancellationToken.None);
 
-        // Act
         await ledger.CacheResultAsync("step", "hash", result2, null, CancellationToken.None);
 
-        // Assert
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
         await Assert.That(cached!.Value).IsEqualTo("second");
     }
+
+    // Arrange
+    //
+    // Act - Advance time past TTL
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that CacheResultAsync respects TTL and expires entries.
@@ -265,7 +296,6 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_WithTtl_ExpiresAfterDuration()
     {
-        // Arrange
         var timeProvider = new FakeTimeProvider();
         var ledger = CreateLedger(timeProvider);
         var result = new TestResult("test-value");
@@ -273,12 +303,10 @@ public sealed partial class InMemoryStepExecutionLedgerTests
 
         await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None);
 
-        // Act - Advance time past TTL
         timeProvider.Advance(TimeSpan.FromMinutes(6));
 
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
-        // Assert
         await Assert.That(cached).IsNull();
     }
 
@@ -286,23 +314,32 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     // C. ComputeInputHash Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ComputeInputHash returns consistent hash for same input.
     /// </summary>
     [Test]
     public async Task ComputeInputHash_SameInput_ReturnsSameHash()
     {
-        // Arrange
         var ledger = CreateLedger();
         var input = new TestInput(1, "test");
 
-        // Act
         var hash1 = ledger.ComputeInputHash(input);
         var hash2 = ledger.ComputeInputHash(input);
 
-        // Assert
         await Assert.That(hash1).IsEqualTo(hash2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ComputeInputHash returns different hash for different input.
@@ -310,18 +347,19 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task ComputeInputHash_DifferentInput_ReturnsDifferentHash()
     {
-        // Arrange
         var ledger = CreateLedger();
         var input1 = new TestInput(1, "test");
         var input2 = new TestInput(2, "test");
 
-        // Act
         var hash1 = ledger.ComputeInputHash(input1);
         var hash2 = ledger.ComputeInputHash(input2);
 
-        // Assert
         await Assert.That(hash1).IsNotEqualTo(hash2);
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that ComputeInputHash throws ArgumentNullException for null input.
@@ -329,14 +367,18 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task ComputeInputHash_WithNullInput_ThrowsArgumentNullException()
     {
-        // Arrange
         var ledger = CreateLedger();
 
-        // Act & Assert
         await Assert.That(() => ledger.ComputeInputHash<TestInput>(null!))
             .Throws<ArgumentNullException>()
             .WithParameterName("input");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - SHA256 produces 64 hex characters
 
     /// <summary>
     /// Verifies that ComputeInputHash returns hex-encoded string.
@@ -344,14 +386,11 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task ComputeInputHash_ReturnsHexEncodedString()
     {
-        // Arrange
         var ledger = CreateLedger();
         var input = new TestInput(1, "test");
 
-        // Act
         var hash = ledger.ComputeInputHash(input);
 
-        // Assert - SHA256 produces 64 hex characters
         await Assert.That(hash.Length).IsEqualTo(64);
         await Assert.That(hash.All(c => char.IsLetterOrDigit(c))).IsTrue();
     }
@@ -359,6 +398,12 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     // =========================================================================
     // D. ValueTask Optimization Tests
     // =========================================================================
+
+    // Arrange
+    //
+    // Act - Get the method return type to verify it's ValueTask
+    //
+    // Assert - Method should return ValueTask<TResult?>
 
     /// <summary>
     /// Verifies that TryGetCachedResultAsync returns ValueTask to avoid Task allocations
@@ -372,19 +417,22 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task TryGetCachedResultAsync_ReturnsValueTask()
     {
-        // Arrange
         var ledger = CreateLedger();
         var result = new TestResult("test-value");
         await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None);
 
-        // Act - Get the method return type to verify it's ValueTask
         var method = typeof(InMemoryStepExecutionLedger).GetMethod(
             nameof(InMemoryStepExecutionLedger.TryGetCachedResultAsync));
 
-        // Assert - Method should return ValueTask<TResult?>
         await Assert.That(method).IsNotNull();
         await Assert.That(method!.ReturnType.GetGenericTypeDefinition()).IsEqualTo(typeof(ValueTask<>));
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that cache miss returns default ValueTask without allocation.
@@ -392,18 +440,21 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task TryGetCachedResultAsync_CacheMiss_ReturnsDefaultValueTask()
     {
-        // Arrange
         var ledger = CreateLedger();
 
-        // Act
         var result = await ledger.TryGetCachedResultAsync<TestResult>(
             "nonexistent-step",
             "nonexistent-hash",
             CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that cache hit returns ValueTask with result.
@@ -411,18 +462,15 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task TryGetCachedResultAsync_CacheHit_ReturnsValueTaskWithResult()
     {
-        // Arrange
         var ledger = CreateLedger();
         var expected = new TestResult("cached-value");
         await ledger.CacheResultAsync("step", "hash", expected, null, CancellationToken.None);
 
-        // Act
         var result = await ledger.TryGetCachedResultAsync<TestResult>(
             "step",
             "hash",
             CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result!.Value).IsEqualTo("cached-value");
     }
@@ -431,23 +479,26 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     // E. Integration Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies end-to-end flow: compute hash, cache, and retrieve.
     /// </summary>
     [Test]
     public async Task EndToEnd_ComputeCacheRetrieve_WorksCorrectly()
     {
-        // Arrange
         var ledger = CreateLedger();
         var input = new TestInput(42, "workflow-step");
         var result = new TestResult("computed-result");
 
-        // Act
         var inputHash = ledger.ComputeInputHash(input);
         await ledger.CacheResultAsync("process-step", inputHash, result, null, CancellationToken.None);
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("process-step", inputHash, CancellationToken.None);
 
-        // Assert
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("computed-result");
     }
@@ -456,13 +507,18 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     // F. TTL Boundary Tests (ConcurrentDictionary Backend)
     // =========================================================================
 
+    // Arrange
+    //
+    // Act - Advance time to exactly TTL (not past it)
+    //
+    // Assert - Entry should still be valid at exact boundary
+
     /// <summary>
     /// Verifies that entry is still valid at exact TTL boundary.
     /// </summary>
     [Test]
     public async Task TryGetCachedResultAsync_AtExactTtlBoundary_EntryStillValid()
     {
-        // Arrange
         var timeProvider = new FakeTimeProvider();
         var ledger = CreateLedger(timeProvider);
         var result = new TestResult("boundary-test");
@@ -470,15 +526,19 @@ public sealed partial class InMemoryStepExecutionLedgerTests
 
         await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None);
 
-        // Act - Advance time to exactly TTL (not past it)
         timeProvider.Advance(ttl);
 
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
-        // Assert - Entry should still be valid at exact boundary
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("boundary-test");
     }
+
+    // Arrange
+    //
+    // Act - Advance time to just past TTL
+    //
+    // Assert - Entry should be expired
 
     /// <summary>
     /// Verifies that entry expires just after TTL boundary.
@@ -486,7 +546,6 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task TryGetCachedResultAsync_JustAfterTtlBoundary_EntryExpired()
     {
-        // Arrange
         var timeProvider = new FakeTimeProvider();
         var ledger = CreateLedger(timeProvider);
         var result = new TestResult("boundary-test");
@@ -494,14 +553,18 @@ public sealed partial class InMemoryStepExecutionLedgerTests
 
         await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None);
 
-        // Act - Advance time to just past TTL
         timeProvider.Advance(ttl + TimeSpan.FromTicks(1));
 
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
-        // Assert - Entry should be expired
         await Assert.That(cached).IsNull();
     }
+
+    // Arrange
+    //
+    // Act - Advance time significantly
+    //
+    // Assert - Entry should still exist
 
     /// <summary>
     /// Verifies that entries without TTL never expire.
@@ -509,22 +572,25 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task TryGetCachedResultAsync_WithoutTtl_NeverExpires()
     {
-        // Arrange
         var timeProvider = new FakeTimeProvider();
         var ledger = CreateLedger(timeProvider);
         var result = new TestResult("persistent-value");
 
         await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None);
 
-        // Act - Advance time significantly
         timeProvider.Advance(TimeSpan.FromDays(365));
 
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
-        // Assert - Entry should still exist
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("persistent-value");
     }
+
+    // Arrange
+    //
+    // Act - Advance time past TTL and try to get twice
+    //
+    // Assert - Both attempts should return null (entry removed on first attempt)
 
     /// <summary>
     /// Verifies that expired entry is removed and returns null.
@@ -532,7 +598,6 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task TryGetCachedResultAsync_ExpiredEntry_RemovesAndReturnsNull()
     {
-        // Arrange
         var timeProvider = new FakeTimeProvider();
         var ledger = CreateLedger(timeProvider);
         var result = new TestResult("will-expire");
@@ -540,12 +605,10 @@ public sealed partial class InMemoryStepExecutionLedgerTests
 
         await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None);
 
-        // Act - Advance time past TTL and try to get twice
         timeProvider.Advance(TimeSpan.FromMinutes(2));
         var firstAttempt = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
         var secondAttempt = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
-        // Assert - Both attempts should return null (entry removed on first attempt)
         await Assert.That(firstAttempt).IsNull();
         await Assert.That(secondAttempt).IsNull();
     }
@@ -554,17 +617,21 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     // G. Concurrent Access Tests (ConcurrentDictionary Backend)
     // =========================================================================
 
+    // Arrange
+    //
+    // Act - Execute concurrent writes
+    //
+    // Assert - All entries should be retrievable
+
     /// <summary>
     /// Verifies that concurrent writes to the cache all succeed.
     /// </summary>
     [Test]
     public async Task CacheResultAsync_ConcurrentWrites_AllSucceed()
     {
-        // Arrange
         var ledger = CreateLedger();
         const int taskCount = 100;
 
-        // Act - Execute concurrent writes
         var tasks = Enumerable.Range(0, taskCount)
             .Select(async i =>
             {
@@ -574,7 +641,6 @@ public sealed partial class InMemoryStepExecutionLedgerTests
 
         await Task.WhenAll(tasks);
 
-        // Assert - All entries should be retrievable
         var retrievedCount = 0;
         for (var i = 0; i < taskCount; i++)
         {
@@ -588,19 +654,23 @@ public sealed partial class InMemoryStepExecutionLedgerTests
         await Assert.That(retrievedCount).IsEqualTo(taskCount);
     }
 
+    // Arrange
+    //
+    // Act - Execute concurrent reads
+    //
+    // Assert - All reads should return the same value
+
     /// <summary>
     /// Verifies that concurrent reads from the cache all succeed.
     /// </summary>
     [Test]
     public async Task TryGetCachedResultAsync_ConcurrentReads_AllSucceed()
     {
-        // Arrange
         var ledger = CreateLedger();
         var result = new TestResult("shared-value");
         await ledger.CacheResultAsync("shared-step", "hash", result, null, CancellationToken.None);
         const int taskCount = 100;
 
-        // Act - Execute concurrent reads
         var tasks = Enumerable.Range(0, taskCount)
             .Select(async _ =>
             {
@@ -610,9 +680,16 @@ public sealed partial class InMemoryStepExecutionLedgerTests
 
         var results = await Task.WhenAll(tasks);
 
-        // Assert - All reads should return the same value
         await Assert.That(results.All(v => v == "shared-value")).IsTrue();
     }
+
+    // Arrange
+    //
+    // Pre-populate some entries
+    //
+    // Act - Execute concurrent reads and writes
+    //
+    // Assert - No exceptions should be thrown
 
     /// <summary>
     /// Verifies that concurrent reads and writes do not throw exceptions.
@@ -620,17 +697,14 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_ConcurrentReadsAndWrites_NoExceptions()
     {
-        // Arrange
         var ledger = CreateLedger();
 
-        // Pre-populate some entries
         for (var i = 0; i < 50; i++)
         {
             var result = new TestResult($"initial-{i}");
             await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None);
         }
 
-        // Act - Execute concurrent reads and writes
         var writeTasks = Enumerable.Range(50, 50)
             .Select(async i =>
             {
@@ -644,10 +718,15 @@ public sealed partial class InMemoryStepExecutionLedgerTests
                 await ledger.TryGetCachedResultAsync<TestResult>($"step-{i}", "hash", CancellationToken.None);
             });
 
-        // Assert - No exceptions should be thrown
         await Assert.That(async () => await Task.WhenAll(writeTasks.Concat(readTasks)))
             .ThrowsNothing();
     }
+
+    // Arrange
+    //
+    // Act - Execute concurrent overwrites to the same key
+    //
+    // Assert - Should have some value (last write wins, but order is non-deterministic)
 
     /// <summary>
     /// Verifies that concurrent overwrites to the same key work correctly.
@@ -655,11 +734,9 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_ConcurrentOverwrites_LastWriteWins()
     {
-        // Arrange
         var ledger = CreateLedger();
         const int taskCount = 50;
 
-        // Act - Execute concurrent overwrites to the same key
         var tasks = Enumerable.Range(0, taskCount)
             .Select(async i =>
             {
@@ -669,7 +746,6 @@ public sealed partial class InMemoryStepExecutionLedgerTests
 
         await Task.WhenAll(tasks);
 
-        // Assert - Should have some value (last write wins, but order is non-deterministic)
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("same-step", "same-hash", CancellationToken.None);
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).Contains("value-");
@@ -679,25 +755,34 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     // H. Edge Case Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that very long step names are handled correctly.
     /// </summary>
     [Test]
     public async Task CacheResultAsync_VeryLongStepName_WorksCorrectly()
     {
-        // Arrange
         var ledger = CreateLedger();
         var longStepName = new string('x', 10000);
         var result = new TestResult("long-key-value");
 
-        // Act
         await ledger.CacheResultAsync(longStepName, "hash", result, null, CancellationToken.None);
         var cached = await ledger.TryGetCachedResultAsync<TestResult>(longStepName, "hash", CancellationToken.None);
 
-        // Assert
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("long-key-value");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that very long input hashes are handled correctly.
@@ -705,19 +790,22 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_VeryLongInputHash_WorksCorrectly()
     {
-        // Arrange
         var ledger = CreateLedger();
         var longHash = new string('a', 10000);
         var result = new TestResult("long-hash-value");
 
-        // Act
         await ledger.CacheResultAsync("step", longHash, result, null, CancellationToken.None);
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", longHash, CancellationToken.None);
 
-        // Assert
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("long-hash-value");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that large result values are handled correctly.
@@ -725,20 +813,21 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_LargeResultValue_WorksCorrectly()
     {
-        // Arrange
         var ledger = CreateLedger();
         var largeValue = new string('z', 100000);
         var result = new TestResult(largeValue);
 
-        // Act
         await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None);
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
-        // Assert
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value.Length).IsEqualTo(100000);
         await Assert.That(cached.Value).IsEqualTo(largeValue);
     }
+
+    // Arrange
+    //
+    // Act & Assert - Rapid set/get cycles
 
     /// <summary>
     /// Verifies that rapid set/get cycles work correctly.
@@ -746,11 +835,9 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_RapidSetGetCycles_WorksCorrectly()
     {
-        // Arrange
         var ledger = CreateLedger();
         const int cycleCount = 100;
 
-        // Act & Assert - Rapid set/get cycles
         for (var i = 0; i < cycleCount; i++)
         {
             var result = new TestResult($"cycle-{i}");
@@ -762,30 +849,39 @@ public sealed partial class InMemoryStepExecutionLedgerTests
         }
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that different input hashes for the same step name are isolated.
     /// </summary>
     [Test]
     public async Task CacheResultAsync_DifferentHashes_SameStepName_AreIsolated()
     {
-        // Arrange
         var ledger = CreateLedger();
         var result1 = new TestResult("hash1-value");
         var result2 = new TestResult("hash2-value");
 
-        // Act
         await ledger.CacheResultAsync("step", "hash1", result1, null, CancellationToken.None);
         await ledger.CacheResultAsync("step", "hash2", result2, null, CancellationToken.None);
 
         var cached1 = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash1", CancellationToken.None);
         var cached2 = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash2", CancellationToken.None);
 
-        // Assert
         await Assert.That(cached1).IsNotNull();
         await Assert.That(cached1!.Value).IsEqualTo("hash1-value");
         await Assert.That(cached2).IsNotNull();
         await Assert.That(cached2!.Value).IsEqualTo("hash2-value");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that special characters in step names are handled correctly.
@@ -793,19 +889,22 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_SpecialCharactersInStepName_WorksCorrectly()
     {
-        // Arrange
         var ledger = CreateLedger();
         var specialStepName = "step:with/special\\chars!@#$%^&*()";
         var result = new TestResult("special-chars-value");
 
-        // Act
         await ledger.CacheResultAsync(specialStepName, "hash", result, null, CancellationToken.None);
         var cached = await ledger.TryGetCachedResultAsync<TestResult>(specialStepName, "hash", CancellationToken.None);
 
-        // Assert
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("special-chars-value");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Unicode characters in step names are handled correctly.
@@ -813,16 +912,13 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_UnicodeInStepName_WorksCorrectly()
     {
-        // Arrange
         var ledger = CreateLedger();
         var unicodeStepName = "step-\u4e2d\u6587-\u0420\u0443\u0441\u0441\u043a\u0438\u0439-\u0639\u0631\u0628\u064a";
         var result = new TestResult("unicode-value");
 
-        // Act
         await ledger.CacheResultAsync(unicodeStepName, "hash", result, null, CancellationToken.None);
         var cached = await ledger.TryGetCachedResultAsync<TestResult>(unicodeStepName, "hash", CancellationToken.None);
 
-        // Assert
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("unicode-value");
     }
@@ -831,22 +927,31 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     // I. ComputeInputHash Additional Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - SHA256 produces 64 hex characters, all lowercase
+
     /// <summary>
     /// Verifies that ComputeInputHash returns lowercase hex string.
     /// </summary>
     [Test]
     public async Task ComputeInputHash_ReturnsLowercaseHex()
     {
-        // Arrange
         var ledger = CreateLedger();
         var input = new TestInput(1, "test");
 
-        // Act
         var hash = ledger.ComputeInputHash(input);
 
-        // Assert - SHA256 produces 64 hex characters, all lowercase
         await Assert.That(hash.All(c => char.IsDigit(c) || (c >= 'a' && c <= 'f'))).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that equivalent inputs produce identical hashes.
@@ -854,18 +959,21 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task ComputeInputHash_EquivalentInputs_ProduceSameHash()
     {
-        // Arrange
         var ledger = CreateLedger();
         var input1 = new TestInput(42, "test");
         var input2 = new TestInput(42, "test");
 
-        // Act
         var hash1 = ledger.ComputeInputHash(input1);
         var hash2 = ledger.ComputeInputHash(input2);
 
-        // Assert
         await Assert.That(hash1).IsEqualTo(hash2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that inputs with different IDs produce different hashes.
@@ -873,18 +981,21 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task ComputeInputHash_DifferentIds_ProduceDifferentHashes()
     {
-        // Arrange
         var ledger = CreateLedger();
         var input1 = new TestInput(1, "test");
         var input2 = new TestInput(2, "test");
 
-        // Act
         var hash1 = ledger.ComputeInputHash(input1);
         var hash2 = ledger.ComputeInputHash(input2);
 
-        // Assert
         await Assert.That(hash1).IsNotEqualTo(hash2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that inputs with different names produce different hashes.
@@ -892,16 +1003,13 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task ComputeInputHash_DifferentNames_ProduceDifferentHashes()
     {
-        // Arrange
         var ledger = CreateLedger();
         var input1 = new TestInput(1, "test1");
         var input2 = new TestInput(1, "test2");
 
-        // Act
         var hash1 = ledger.ComputeInputHash(input1);
         var hash2 = ledger.ComputeInputHash(input2);
 
-        // Assert
         await Assert.That(hash1).IsNotEqualTo(hash2);
     }
 
@@ -909,26 +1017,35 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     // J. TTL Edge Cases
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that very short TTL works correctly.
     /// </summary>
     [Test]
     public async Task CacheResultAsync_VeryShortTtl_ExpiresQuickly()
     {
-        // Arrange
         var timeProvider = new FakeTimeProvider();
         var ledger = CreateLedger(timeProvider);
         var result = new TestResult("short-lived");
         var ttl = TimeSpan.FromTicks(1);
 
-        // Act
         await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None);
         timeProvider.Advance(TimeSpan.FromTicks(2));
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
-        // Assert
         await Assert.That(cached).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that very long TTL does not expire prematurely.
@@ -936,21 +1053,26 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_VeryLongTtl_DoesNotExpirePrematurely()
     {
-        // Arrange
         var timeProvider = new FakeTimeProvider();
         var ledger = CreateLedger(timeProvider);
         var result = new TestResult("long-lived");
         var ttl = TimeSpan.FromDays(365);
 
-        // Act
         await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None);
         timeProvider.Advance(TimeSpan.FromDays(364));
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
-        // Assert
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("long-lived");
     }
+
+    // Arrange
+    //
+    // Act - Cache with short TTL, then update with longer TTL
+    //
+    // Advance past original TTL but before new TTL
+    //
+    // Assert - Entry should still be valid due to extended TTL
 
     /// <summary>
     /// Verifies that updating TTL on existing entry works correctly.
@@ -958,22 +1080,18 @@ public sealed partial class InMemoryStepExecutionLedgerTests
     [Test]
     public async Task CacheResultAsync_UpdateTtl_ExtendsExpiration()
     {
-        // Arrange
         var timeProvider = new FakeTimeProvider();
         var ledger = CreateLedger(timeProvider);
         var result = new TestResult("will-be-extended");
         var shortTtl = TimeSpan.FromMinutes(1);
         var longTtl = TimeSpan.FromMinutes(10);
 
-        // Act - Cache with short TTL, then update with longer TTL
         await ledger.CacheResultAsync("step", "hash", result, shortTtl, CancellationToken.None);
         await ledger.CacheResultAsync("step", "hash", result, longTtl, CancellationToken.None);
 
-        // Advance past original TTL but before new TTL
         timeProvider.Advance(TimeSpan.FromMinutes(5));
         var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
-        // Assert - Entry should still be valid due to extended TTL
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("will-be-extended");
     }

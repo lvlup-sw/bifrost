@@ -21,21 +21,27 @@ public class LoopConditionEmitterTests
     // A. Guard Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that EmitConditionMethod throws for null StringBuilder.
     /// </summary>
     [Test]
     public async Task EmitConditionMethod_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var model = CreateModel();
         var loop = CreateLoop("Refinement");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitConditionMethod(null!, model, loop))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitConditionMethod throws for null model.
@@ -43,15 +49,17 @@ public class LoopConditionEmitterTests
     [Test]
     public async Task EmitConditionMethod_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var sb = new StringBuilder();
         var loop = CreateLoop("Refinement");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitConditionMethod(sb, null!, loop))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitConditionMethod throws for null loop.
@@ -59,12 +67,10 @@ public class LoopConditionEmitterTests
     [Test]
     public async Task EmitConditionMethod_NullLoop_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var sb = new StringBuilder();
         var model = CreateModel();
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitConditionMethod(sb, model, null!))
             .Throws<ArgumentNullException>();
     }
@@ -73,25 +79,34 @@ public class LoopConditionEmitterTests
     // B. Method Signature Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitConditionMethod generates protected virtual method.
     /// </summary>
     [Test]
     public async Task EmitConditionMethod_ValidLoop_GeneratesProtectedVirtualMethod()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var sb = new StringBuilder();
         var model = CreateModel();
         var loop = CreateLoop("Refinement");
 
-        // Act
         emitter.EmitConditionMethod(sb, model, loop);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("protected virtual bool ShouldExitRefinementLoop()");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that method name includes loop name.
@@ -99,17 +114,14 @@ public class LoopConditionEmitterTests
     [Test]
     public async Task EmitConditionMethod_ValidLoop_MethodNameIncludesLoopName()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var sb = new StringBuilder();
         var model = CreateModel();
         var loop = CreateLoop("Processing");
 
-        // Act
         emitter.EmitConditionMethod(sb, model, loop);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("ShouldExitProcessingLoop");
     }
 
@@ -117,25 +129,34 @@ public class LoopConditionEmitterTests
     // C. Method Body Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitConditionMethod generates registry call.
     /// </summary>
     [Test]
     public async Task EmitConditionMethod_ValidLoop_GeneratesRegistryCall()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var sb = new StringBuilder();
         var model = CreateModel();
         var loop = CreateLoop("Refinement");
 
-        // Act
         emitter.EmitConditionMethod(sb, model, loop);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("WorkflowConditionRegistry.Evaluate<TestState>(\"TestWorkflow-Refinement\", State)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitConditionMethod generates registry reference comment.
@@ -143,17 +164,14 @@ public class LoopConditionEmitterTests
     [Test]
     public async Task EmitConditionMethod_ValidLoop_GeneratesRegistryComment()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var sb = new StringBuilder();
         var model = CreateModel();
         var loop = CreateLoop("Refinement");
 
-        // Act
         emitter.EmitConditionMethod(sb, model, loop);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("WorkflowConditionRegistry");
     }
 
@@ -161,26 +179,35 @@ public class LoopConditionEmitterTests
     // D. XML Documentation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitConditionMethod generates XML documentation.
     /// </summary>
     [Test]
     public async Task EmitConditionMethod_ValidLoop_GeneratesXmlDocumentation()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var sb = new StringBuilder();
         var model = CreateModel();
         var loop = CreateLoop("Refinement");
 
-        // Act
         emitter.EmitConditionMethod(sb, model, loop);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("/// <summary>");
         await Assert.That(result).Contains("/// </summary>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitConditionMethod generates remarks with condition ID.
@@ -188,20 +215,23 @@ public class LoopConditionEmitterTests
     [Test]
     public async Task EmitConditionMethod_ValidLoop_GeneratesRemarksWithConditionId()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var sb = new StringBuilder();
         var model = CreateModel();
         var loop = CreateLoop("Refinement");
 
-        // Act
         emitter.EmitConditionMethod(sb, model, loop);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("Condition ID:");
         await Assert.That(result).Contains("TestWorkflow-Refinement");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitConditionMethod generates returns documentation.
@@ -209,23 +239,28 @@ public class LoopConditionEmitterTests
     [Test]
     public async Task EmitConditionMethod_ValidLoop_GeneratesReturnsDoc()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var sb = new StringBuilder();
         var model = CreateModel();
         var loop = CreateLoop("Refinement");
 
-        // Act
         emitter.EmitConditionMethod(sb, model, loop);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("/// <returns>");
     }
 
     // =============================================================================
     // E. Nested Loop Tests
     // =============================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should use hierarchical method name (ShouldExitOuterInnerLoop)
+    //
+    // Should NOT use just the inner loop name (ShouldExitInnerLoop)
 
     /// <summary>
     /// Verifies that nested loops use hierarchical method names.
@@ -235,7 +270,6 @@ public class LoopConditionEmitterTests
     [Test]
     public async Task EmitConditionMethod_NestedLoop_UsesHierarchicalMethodName()
     {
-        // Arrange
         var emitter = new LoopConditionEmitter();
         var sb = new StringBuilder();
         var model = CreateModel();
@@ -246,13 +280,10 @@ public class LoopConditionEmitterTests
             bodySteps: [StepModel.Create("Outer_Inner_InnerStep", "TestNamespace.Outer_Inner_InnerStep")],
             parentLoopName: "Outer");
 
-        // Act
         emitter.EmitConditionMethod(sb, model, nestedLoop);
         var result = sb.ToString();
 
-        // Assert - Should use hierarchical method name (ShouldExitOuterInnerLoop)
         await Assert.That(result).Contains("protected virtual bool ShouldExitOuterInnerLoop()");
-        // Should NOT use just the inner loop name (ShouldExitInnerLoop)
         await Assert.That(result).DoesNotContain("ShouldExitInnerLoop()");
     }
 

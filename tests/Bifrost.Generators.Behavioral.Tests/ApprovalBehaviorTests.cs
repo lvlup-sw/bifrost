@@ -52,6 +52,18 @@ public sealed class ApprovalBehaviorTests
         this.host = host;
     }
 
+    // The checkpoint really was reached: without this a run that never paused for
+    // approval would satisfy every other assertion in this test.
+    //
+    // Exact per-step counts, never a whole-log total: a workflow that fails to
+    // terminate outlives the test that started it and keeps incrementing the shared
+    // log, so a total is not a stable oracle.
+    //
+    // The discriminating assertion. The rejection chain ends in Complete(), so a
+    // terminal that wrongly cascades into it still removes the saga document and still
+    // leaves each main-flow step at one invocation. What separates the two routes is
+    // that nothing runs after the terminal.
+
     /// <summary>
     /// The approved path completes: the checkpoint is reached and approved, the terminal
     /// runs exactly once and is the last step to run, and neither the rejection step nor
@@ -72,16 +84,11 @@ public sealed class ApprovalBehaviorTests
                 "an approved checkpoint must resume the main flow and reach the declared "
                 + $"terminal, which completes the saga — {outcome.Diagnostic}");
 
-        // The checkpoint really was reached: without this a run that never paused for
-        // approval would satisfy every other assertion in this test.
         await Assert.That(
                 this.host.Invocations.CountFor(CreditOfficerApprovalDecisionHandler.ApprovalRequested))
             .IsEqualTo(1)
             .Because("the saga must ask for a decision exactly once before resuming");
 
-        // Exact per-step counts, never a whole-log total: a workflow that fails to
-        // terminate outlives the test that started it and keeps incrementing the shared
-        // log, so a total is not a stable oracle.
         await Assert.That(this.host.Invocations.CountFor(nameof(NotifyApplicantDeclined)))
             .IsEqualTo(0)
             .Because(
@@ -98,10 +105,6 @@ public sealed class ApprovalBehaviorTests
             .IsEqualTo(1)
             .Because("the declared terminal runs exactly once");
 
-        // The discriminating assertion. The rejection chain ends in Complete(), so a
-        // terminal that wrongly cascades into it still removes the saga document and still
-        // leaves each main-flow step at one invocation. What separates the two routes is
-        // that nothing runs after the terminal.
         var lastStep = this.host.Invocations.Invocations.LastOrDefault(IsCreditLimitReviewStep);
 
         await Assert.That(lastStep)

@@ -49,6 +49,13 @@ public sealed class CompensateOnFailureInteropTests
         this.host = host;
     }
 
+    // Both the compensation rollback AND the OnFailure handler step ran exactly
+    // once: this is the interop proof (previously mutually exclusive).
+    //
+    // Fixed ordering: the rollback ran BEFORE the OnFailure handler step.
+    //
+    // The prepare step ran once; the terminal step never ran.
+
     // The saga reached its terminal phase: the saga document is deleted by
     // MarkCompleted() on the terminal OnFailure completed handler.
     /// <summary>
@@ -75,19 +82,15 @@ public sealed class CompensateOnFailureInteropTests
 
         await Assert.That(reachedTerminal).IsTrue();
 
-        // Both the compensation rollback AND the OnFailure handler step ran exactly
-        // once: this is the interop proof (previously mutually exclusive).
         await Assert.That(this.host.Invocations.CountFor(nameof(CofRollbackStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(CofNotifyFailure))).IsEqualTo(1);
 
-        // Fixed ordering: the rollback ran BEFORE the OnFailure handler step.
         var invocations = this.host.Invocations.Invocations;
         var rollbackIndex = invocations.ToList().IndexOf(nameof(CofRollbackStep));
         var notifyIndex = invocations.ToList().IndexOf(nameof(CofNotifyFailure));
         await Assert.That(rollbackIndex).IsGreaterThanOrEqualTo(0);
         await Assert.That(notifyIndex).IsGreaterThan(rollbackIndex);
 
-        // The prepare step ran once; the terminal step never ran.
         await Assert.That(this.host.Invocations.CountFor(nameof(CofPrepareStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(CofNeverReachedStep))).IsEqualTo(0);
     }

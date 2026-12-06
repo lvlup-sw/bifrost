@@ -19,6 +19,14 @@ namespace Strategos.Contracts.Tests.Diagnostics;
 [Property("Category", "Diagnostics")]
 public sealed class AgwfRoundTripTests
 {
+    // (1) name is a real enum member NAME (not an ordinal lookup).
+    //
+    // (2) member serializes to the catalog id wire value.
+    //
+    // (3) the id deserializes back to the same member by name.
+    //
+    // The map is total: every enum member is covered by a catalog entry.
+
     /// <summary>
     /// For each catalog entry: (1) its <c>name</c> is a real <c>AgwfCode</c>
     /// member name; (2) serializing that member yields the entry's <c>id</c>;
@@ -49,18 +57,15 @@ public sealed class AgwfRoundTripTests
             var name = entry.GetProperty("name").GetString()!;
             var id = entry.GetProperty("id").GetString()!;
 
-            // (1) name is a real enum member NAME (not an ordinal lookup).
             await Assert.That(memberNames).Contains(name)
                 .Because($"catalog entry name '{name}' must be an AgwfCode member name (by name, not ordinal).");
 
             var value = Enum.Parse(enumType, name);
 
-            // (2) member serializes to the catalog id wire value.
             var json = JsonSerializer.Serialize(value, enumType, options);
             await Assert.That(json).IsEqualTo($"\"{id}\"")
                 .Because($"AgwfCode.{name} must serialize to the catalog id \"{id}\".");
 
-            // (3) the id deserializes back to the same member by name.
             var back = JsonSerializer.Deserialize($"\"{id}\"", enumType, options);
             await Assert.That(back!.ToString()).IsEqualTo(name)
                 .Because($"catalog id \"{id}\" must round-trip back to AgwfCode.{name} by name.");
@@ -68,7 +73,6 @@ public sealed class AgwfRoundTripTests
             matchedNames.Add(name);
         }
 
-        // The map is total: every enum member is covered by a catalog entry.
         await Assert.That(matchedNames.Count).IsEqualTo(memberNames.Count)
             .Because("the name<->id map must be total (every AgwfCode member has a catalog entry).");
     }

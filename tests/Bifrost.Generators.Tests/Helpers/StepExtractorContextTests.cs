@@ -24,6 +24,12 @@ public class StepExtractorContextTests
     // A. Linear Flow Context Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ExtractRawStepInfos returns all steps with Linear context
     /// for a simple linear workflow.
@@ -31,13 +37,10 @@ public class StepExtractorContextTests
     [Test]
     public async Task ExtractRawStepInfos_LinearFlow_AllStepsHaveLinearContext()
     {
-        // Arrange
         var context = CreateContext(SourceTexts.LinearWorkflow);
 
-        // Act
         var rawSteps = StepExtractor.ExtractRawStepInfos(context);
 
-        // Assert
         await Assert.That(rawSteps.Count).IsEqualTo(3);
         await Assert.That(rawSteps.All(s => s.Context == StepContext.Linear)).IsTrue();
     }
@@ -46,23 +49,32 @@ public class StepExtractorContextTests
     // B. Fork Path Context Tests
     // =============================================================================
 
+    // Arrange - WorkflowWithFork has fork paths with ProcessPayment and ReserveInventory
+    //
+    // Act
+    //
+    // Assert - fork path steps should have ForkPath context
+
     /// <summary>
     /// Verifies that ExtractRawStepInfos marks fork path steps with ForkPath context.
     /// </summary>
     [Test]
     public async Task ExtractRawStepInfos_ForkPaths_StepsHaveForkPathContext()
     {
-        // Arrange - WorkflowWithFork has fork paths with ProcessPayment and ReserveInventory
         var context = CreateContext(SourceTexts.WorkflowWithFork);
 
-        // Act
         var rawSteps = StepExtractor.ExtractRawStepInfos(context);
 
-        // Assert - fork path steps should have ForkPath context
         var forkSteps = rawSteps.Where(s => s.StepName is "ProcessPayment" or "ReserveInventory").ToList();
         await Assert.That(forkSteps.Count).IsEqualTo(2);
         await Assert.That(forkSteps.All(s => s.Context == StepContext.ForkPath)).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - ValidateOrder and SendConfirmation should be Linear
 
     /// <summary>
     /// Verifies that non-fork steps in a fork workflow still have Linear context.
@@ -70,13 +82,10 @@ public class StepExtractorContextTests
     [Test]
     public async Task ExtractRawStepInfos_ForkWorkflow_NonForkStepsHaveLinearContext()
     {
-        // Arrange
         var context = CreateContext(SourceTexts.WorkflowWithFork);
 
-        // Act
         var rawSteps = StepExtractor.ExtractRawStepInfos(context);
 
-        // Assert - ValidateOrder and SendConfirmation should be Linear
         var linearSteps = rawSteps.Where(s => s.StepName is "ValidateOrder" or "SendConfirmation").ToList();
         await Assert.That(linearSteps.Count).IsEqualTo(2);
         await Assert.That(linearSteps.All(s => s.Context == StepContext.Linear)).IsTrue();
@@ -86,19 +95,22 @@ public class StepExtractorContextTests
     // C. Branch Path Context Tests
     // =============================================================================
 
+    // Arrange - WorkflowWithEnumBranch has branch paths with ProcessAutoClaim, ProcessHomeClaim, ProcessLifeClaim
+    //
+    // Act
+    //
+    // Assert - branch path steps should have BranchPath context
+
     /// <summary>
     /// Verifies that ExtractRawStepInfos marks branch path steps with BranchPath context.
     /// </summary>
     [Test]
     public async Task ExtractRawStepInfos_BranchPaths_StepsHaveBranchPathContext()
     {
-        // Arrange - WorkflowWithEnumBranch has branch paths with ProcessAutoClaim, ProcessHomeClaim, ProcessLifeClaim
         var context = CreateContext(SourceTexts.WorkflowWithEnumBranch);
 
-        // Act
         var rawSteps = StepExtractor.ExtractRawStepInfos(context);
 
-        // Assert - branch path steps should have BranchPath context
         var branchSteps = rawSteps.Where(s =>
             s.StepName is "ProcessAutoClaim" or "ProcessHomeClaim" or "ProcessLifeClaim").ToList();
 
@@ -110,6 +122,12 @@ public class StepExtractorContextTests
     // D. No Deduplication Tests
     // =============================================================================
 
+    // Arrange - Create a workflow with duplicate steps in fork paths
+    //
+    // Act
+    //
+    // Assert - should have TWO AnalyzeStep entries (no deduplication)
+
     /// <summary>
     /// Verifies that ExtractRawStepInfos does NOT deduplicate steps.
     /// This is the key difference from ExtractStepInfos - duplicates are preserved
@@ -118,7 +136,6 @@ public class StepExtractorContextTests
     [Test]
     public async Task ExtractRawStepInfos_DuplicateStepsInForkPaths_PreservesDuplicates()
     {
-        // Arrange - Create a workflow with duplicate steps in fork paths
         const string duplicateForkWorkflow = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -177,13 +194,17 @@ public class StepExtractorContextTests
 
         var context = CreateContext(duplicateForkWorkflow);
 
-        // Act
         var rawSteps = StepExtractor.ExtractRawStepInfos(context);
 
-        // Assert - should have TWO AnalyzeStep entries (no deduplication)
         var analyzeStepCount = rawSteps.Count(s => s.StepName == "AnalyzeStep");
         await Assert.That(analyzeStepCount).IsEqualTo(2);
     }
+
+    // Arrange - Same workflow as above
+    //
+    // Act
+    //
+    // Assert - should have only ONE AnalyzeStep (deduplication preserved)
 
     /// <summary>
     /// Verifies that the existing ExtractStepInfos still deduplicates (unchanged behavior).
@@ -191,7 +212,6 @@ public class StepExtractorContextTests
     [Test]
     public async Task ExtractStepInfos_DuplicateStepsInForkPaths_Deduplicates()
     {
-        // Arrange - Same workflow as above
         const string duplicateForkWorkflow = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -250,10 +270,8 @@ public class StepExtractorContextTests
 
         var context = CreateContext(duplicateForkWorkflow);
 
-        // Act
         var dedupedSteps = StepExtractor.ExtractStepInfos(context);
 
-        // Assert - should have only ONE AnalyzeStep (deduplication preserved)
         var analyzeStepCount = dedupedSteps.Count(s => s.StepName == "AnalyzeStep");
         await Assert.That(analyzeStepCount).IsEqualTo(1);
     }
@@ -923,11 +941,17 @@ public class StepExtractorContextTests
         return FluentDslParseContext.Create(root, semanticModel, null, CancellationToken.None);
     }
 
+    // Add core runtime references
+    //
+    // Add loaded assemblies (filtering out dynamic ones)
+    //
+    // Ignore assemblies that can't be loaded as references
+    //
+    // Add the Workflow library reference
     private static List<MetadataReference> GetMetadataReferences()
     {
         var references = new List<MetadataReference>();
 
-        // Add core runtime references
         var runtimePath = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
 
         var coreAssemblies = new[]
@@ -946,7 +970,6 @@ public class StepExtractorContextTests
             }
         }
 
-        // Add loaded assemblies (filtering out dynamic ones)
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
             if (!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
@@ -957,12 +980,10 @@ public class StepExtractorContextTests
                 }
                 catch
                 {
-                    // Ignore assemblies that can't be loaded as references
                 }
             }
         }
 
-        // Add the Workflow library reference
         var workflowAssembly = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(workflowAssembly.Location))
         {

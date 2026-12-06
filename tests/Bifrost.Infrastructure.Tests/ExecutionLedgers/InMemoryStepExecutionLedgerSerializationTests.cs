@@ -26,13 +26,18 @@ public sealed partial class InMemoryStepExecutionLedgerSerializationTests
     // A. MemoryPack Serialization Tests
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that CacheResultAsync correctly serializes and deserializes using MemoryPack.
     /// </summary>
     [Test]
     public async Task CacheResultAsync_MemoryPack_SerializesAndDeserializesCorrectly()
     {
-        // Arrange
         var timeProvider = TimeProvider.System;
         var ledger = new InMemoryStepExecutionLedger(timeProvider, NullLogger<InMemoryStepExecutionLedger>.Instance);
         var stepName = "TestStep";
@@ -40,15 +45,19 @@ public sealed partial class InMemoryStepExecutionLedgerSerializationTests
         var inputHash = ledger.ComputeInputHash(input);
         var result = new MemoryPackableCacheResult("TestValue", 42);
 
-        // Act
         await ledger.CacheResultAsync(stepName, inputHash, result, TimeSpan.FromMinutes(5), CancellationToken.None);
         var retrieved = await ledger.TryGetCachedResultAsync<MemoryPackableCacheResult>(stepName, inputHash, CancellationToken.None);
 
-        // Assert
         await Assert.That(retrieved).IsNotNull();
         await Assert.That(retrieved!.Value).IsEqualTo("TestValue");
         await Assert.That(retrieved.Count).IsEqualTo(42);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ComputeInputHash produces consistent hashes for the same input.
@@ -56,18 +65,21 @@ public sealed partial class InMemoryStepExecutionLedgerSerializationTests
     [Test]
     public async Task ComputeInputHash_SameInput_ProducesConsistentHash()
     {
-        // Arrange
         var timeProvider = TimeProvider.System;
         var ledger = new InMemoryStepExecutionLedger(timeProvider, NullLogger<InMemoryStepExecutionLedger>.Instance);
         var input = new MemoryPackableInput("test", 123);
 
-        // Act
         var hash1 = ledger.ComputeInputHash(input);
         var hash2 = ledger.ComputeInputHash(input);
 
-        // Assert
         await Assert.That(hash1).IsEqualTo(hash2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that complex nested objects serialize correctly with MemoryPack.
@@ -75,7 +87,6 @@ public sealed partial class InMemoryStepExecutionLedgerSerializationTests
     [Test]
     public async Task CacheResultAsync_ComplexObject_SerializesCorrectly()
     {
-        // Arrange
         var timeProvider = TimeProvider.System;
         var ledger = new InMemoryStepExecutionLedger(timeProvider, NullLogger<InMemoryStepExecutionLedger>.Instance);
         var stepName = "ComplexStep";
@@ -85,11 +96,9 @@ public sealed partial class InMemoryStepExecutionLedgerSerializationTests
             ["a", "b", "c"]);
         var inputHash = "test-hash-123";
 
-        // Act
         await ledger.CacheResultAsync(stepName, inputHash, result, null, CancellationToken.None);
         var retrieved = await ledger.TryGetCachedResultAsync<MemoryPackableComplexResult>(stepName, inputHash, CancellationToken.None);
 
-        // Assert
         await Assert.That(retrieved).IsNotNull();
         await Assert.That(retrieved!.Name).IsEqualTo("outer");
         await Assert.That(retrieved.Nested).IsNotNull();
@@ -98,24 +107,27 @@ public sealed partial class InMemoryStepExecutionLedgerSerializationTests
         await Assert.That(retrieved.Tags).IsEquivalentTo(["a", "b", "c"]);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that null nested properties serialize correctly with MemoryPack.
     /// </summary>
     [Test]
     public async Task CacheResultAsync_NullNestedProperty_SerializesCorrectly()
     {
-        // Arrange
         var timeProvider = TimeProvider.System;
         var ledger = new InMemoryStepExecutionLedger(timeProvider, NullLogger<InMemoryStepExecutionLedger>.Instance);
         var stepName = "NullNestedStep";
         var result = new MemoryPackableComplexResult("outer", null, []);
         var inputHash = "test-hash-null";
 
-        // Act
         await ledger.CacheResultAsync(stepName, inputHash, result, null, CancellationToken.None);
         var retrieved = await ledger.TryGetCachedResultAsync<MemoryPackableComplexResult>(stepName, inputHash, CancellationToken.None);
 
-        // Assert
         await Assert.That(retrieved).IsNotNull();
         await Assert.That(retrieved!.Name).IsEqualTo("outer");
         await Assert.That(retrieved.Nested).IsNull();

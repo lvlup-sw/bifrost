@@ -67,6 +67,14 @@ public sealed class ApprovalHostFixture : IAsyncInitializer, IAsyncDisposable
     /// </summary>
     public WorkflowInvocationLog Invocations { get; } = new();
 
+    // If host startup throws after the container is up, dispose the Postgres
+    // fixture so a failed Initialize does not leak a container for the run.
+    //
+    // In the lambda passed to UseWolverine:
+    // The brokers that answer each saga's request-approval event. Registered
+    // by explicit type so handler discovery pulls in these classes and
+    // nothing else from the test assembly.
+
     /// <summary>
     /// Starts the shared Postgres container, then builds and starts the Wolverine host
     /// with Marten-backed saga storage and the generated approval workflow registration.
@@ -96,9 +104,6 @@ public sealed class ApprovalHostFixture : IAsyncInitializer, IAsyncDisposable
                     opts.Services.AddLoanOriginationWorkflow();
                     opts.Services.AddWireTransferReviewWorkflow();
 
-                    // The brokers that answer each saga's request-approval event. Registered
-                    // by explicit type so handler discovery pulls in these classes and
-                    // nothing else from the test assembly.
                     opts.Discovery.IncludeType(typeof(CreditOfficerApprovalDecisionHandler));
                     opts.Discovery.IncludeType(typeof(PurchasingManagerApprovalDecisionHandler));
                     opts.Discovery.IncludeType(typeof(FinanceControllerApprovalDecisionHandler));
@@ -112,8 +117,6 @@ public sealed class ApprovalHostFixture : IAsyncInitializer, IAsyncDisposable
         }
         catch
         {
-            // If host startup throws after the container is up, dispose the Postgres
-            // fixture so a failed Initialize does not leak a container for the run.
             await this.postgres.DisposeAsync();
             throw;
         }
@@ -147,6 +150,8 @@ public sealed class ApprovalHostFixture : IAsyncInitializer, IAsyncDisposable
             startCommand,
             timeout ?? TimeSpan.FromSeconds(30));
 
+    // A parked approval settles the cascade without completing the saga.
+
     /// <summary>
     /// Publishes a command and waits for the tracked cascade to settle. Does not
     /// require the saga to complete — used to park at a checkpoint and then
@@ -168,7 +173,6 @@ public sealed class ApprovalHostFixture : IAsyncInitializer, IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            // A parked approval settles the cascade without completing the saga.
         }
     }
 

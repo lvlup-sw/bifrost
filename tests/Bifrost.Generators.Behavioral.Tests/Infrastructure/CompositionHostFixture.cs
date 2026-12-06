@@ -70,6 +70,14 @@ public sealed class CompositionHostFixture : IAsyncInitializer, IAsyncDisposable
     /// </summary>
     public CompositionImmutableProbe Immutable { get; } = new();
 
+    // In the lambda passed to UseWolverine:
+    // The three T019 precedence workflows: each generated saga carries
+    // all four lowered capabilities on its middle step (retry +
+    // compensation on the worker chain, timeout cascade + saga handler,
+    // confidence gate in the completed handler).
+    //
+    // The T020 race + T021 immutable-input workflows.
+
     /// <summary>
     /// Starts the shared Postgres container, then builds and starts the Wolverine
     /// host with Marten-backed saga storage and the generated composition-workflow
@@ -92,15 +100,10 @@ public sealed class CompositionHostFixture : IAsyncInitializer, IAsyncDisposable
                     .IntegrateWithWolverine()
                     .ApplyAllDatabaseChangesOnStartup();
 
-                // The three T019 precedence workflows: each generated saga carries
-                // all four lowered capabilities on its middle step (retry +
-                // compensation on the worker chain, timeout cascade + saga handler,
-                // confidence gate in the completed handler).
                 opts.Services.AddCompositionTransientWorkflow();
                 opts.Services.AddCompositionLowConfidenceWorkflow();
                 opts.Services.AddCompositionFailWorkflow();
 
-                // The T020 race + T021 immutable-input workflows.
                 opts.Services.AddCompositionRaceWorkflow();
                 opts.Services.AddCompositionImmutableWorkflow();
 

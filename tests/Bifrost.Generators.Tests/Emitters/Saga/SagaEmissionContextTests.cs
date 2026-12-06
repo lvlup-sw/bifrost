@@ -21,13 +21,14 @@ public sealed class SagaEmissionContextTests
     // Section A: Guard Clause Tests
     // ====================================================================
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create throws ArgumentNullException when model is null.
     /// </summary>
     [Test]
     public async Task Create_NullModel_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => SagaEmissionContext.Create(null!))
             .Throws<ArgumentNullException>();
     }
@@ -36,21 +37,30 @@ public sealed class SagaEmissionContextTests
     // Section B: Basic Creation Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create returns a non-null context for a valid model.
     /// </summary>
     [Test]
     public async Task Create_ValidModel_ReturnsNonNullContext()
     {
-        // Arrange
         var model = CreateMinimalModel();
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create stores the model.
@@ -58,15 +68,18 @@ public sealed class SagaEmissionContextTests
     [Test]
     public async Task Create_ValidModel_StoresModel()
     {
-        // Arrange
         var model = CreateMinimalModel();
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(ReferenceEquals(context.Model, model)).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create computes the saga class name.
@@ -74,15 +87,18 @@ public sealed class SagaEmissionContextTests
     [Test]
     public async Task Create_ValidModel_ComputesSagaClassName()
     {
-        // Arrange
         var model = CreateMinimalModel(pascalName: "ProcessOrder");
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.SagaClassName).IsEqualTo("ProcessOrderSaga");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create includes version suffix when version > 1.
@@ -90,13 +106,10 @@ public sealed class SagaEmissionContextTests
     [Test]
     public async Task Create_ModelWithVersion_StoresSagaClassNameWithVersionSuffix()
     {
-        // Arrange
         var model = CreateMinimalModel(pascalName: "ProcessOrder", version: 2);
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.SagaClassName).IsEqualTo("ProcessOrderSagaV2");
     }
 
@@ -104,22 +117,31 @@ public sealed class SagaEmissionContextTests
     // Section C: Loop Lookup Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create returns empty loops dictionary when model has no loops.
     /// </summary>
     [Test]
     public async Task Create_ModelWithoutLoops_ReturnsEmptyLoopsDictionary()
     {
-        // Arrange
         var model = CreateMinimalModel();
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.LoopsByLastStep).IsNotNull();
         await Assert.That(context.LoopsByLastStep.Count).IsEqualTo(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create builds loops lookup keyed by last step name.
@@ -127,18 +149,26 @@ public sealed class SagaEmissionContextTests
     [Test]
     public async Task Create_ModelWithLoops_BuildsLoopsByLastStepLookup()
     {
-        // Arrange
         var loop = CreateLoop("Refinement", lastBodyStepName: "Refine");
         var model = CreateMinimalModel(loops: [loop]);
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.LoopsByLastStep.ContainsKey("Refine")).IsTrue();
         await Assert.That(context.LoopsByLastStep["Refine"].Count).IsEqualTo(1);
         await Assert.That(context.LoopsByLastStep["Refine"][0].LoopName).IsEqualTo("Refinement");
     }
+
+    // Arrange
+    // Inner loop has parent, so its FullPrefix has more underscores (deeper nesting)
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Innermost first
+    //
+    // Outermost second
 
     /// <summary>
     /// Verifies that nested loops are ordered innermost first.
@@ -146,26 +176,28 @@ public sealed class SagaEmissionContextTests
     [Test]
     public async Task Create_ModelWithNestedLoops_OrdersLoopsInnermostFirst()
     {
-        // Arrange
-        // Inner loop has parent, so its FullPrefix has more underscores (deeper nesting)
         var outerLoop = CreateLoop("Outer", lastBodyStepName: "SharedStep", parentLoopName: null);
         var innerLoop = CreateLoop("Inner", lastBodyStepName: "SharedStep", parentLoopName: "Outer");
         var model = CreateMinimalModel(loops: [outerLoop, innerLoop]);
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.LoopsByLastStep.ContainsKey("SharedStep")).IsTrue();
         var loops = context.LoopsByLastStep["SharedStep"];
         await Assert.That(loops.Count).IsEqualTo(2);
-        await Assert.That(loops[0].LoopName).IsEqualTo("Inner"); // Innermost first
-        await Assert.That(loops[1].LoopName).IsEqualTo("Outer"); // Outermost second
+        await Assert.That(loops[0].LoopName).IsEqualTo("Inner");
+        await Assert.That(loops[1].LoopName).IsEqualTo("Outer");
     }
 
     // ====================================================================
     // Section D: Branch Lookup Tests
     // ====================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create returns empty branches dictionary when model has no branches.
@@ -173,16 +205,19 @@ public sealed class SagaEmissionContextTests
     [Test]
     public async Task Create_ModelWithoutBranches_ReturnsEmptyBranchesDictionary()
     {
-        // Arrange
         var model = CreateMinimalModel();
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.BranchesByPreviousStep).IsNotNull();
         await Assert.That(context.BranchesByPreviousStep.Count).IsEqualTo(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create builds branches lookup keyed by previous step name.
@@ -190,17 +225,20 @@ public sealed class SagaEmissionContextTests
     [Test]
     public async Task Create_ModelWithBranches_BuildsBranchesByPreviousStepLookup()
     {
-        // Arrange
         var branch = CreateBranch("Status", previousStepName: "Validate");
         var model = CreateMinimalModel(branches: [branch]);
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.BranchesByPreviousStep.ContainsKey("Validate")).IsTrue();
         await Assert.That(context.BranchesByPreviousStep["Validate"].BranchId).IsEqualTo("Status");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create builds branch path info for non-terminal branch cases.
@@ -208,7 +246,6 @@ public sealed class SagaEmissionContextTests
     [Test]
     public async Task Create_ModelWithBranchPaths_BuildsBranchPathInfoLookup()
     {
-        // Arrange
         var branchCase = BranchCaseModel.Create(
             caseValueLiteral: "OrderStatus.Approved",
             branchPathPrefix: "Approved",
@@ -225,15 +262,19 @@ public sealed class SagaEmissionContextTests
             cases: [branchCase]);
         var model = CreateMinimalModel(branches: [branch]);
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.BranchPathInfo.ContainsKey("Approved_Complete")).IsTrue();
         var pathInfo = context.BranchPathInfo["Approved_Complete"];
         await Assert.That(pathInfo.Branch.BranchId).IsEqualTo("Status");
         await Assert.That(pathInfo.Case.BranchPathPrefix).IsEqualTo("Approved");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that a workflow-ending branch case is included in path info even when a sibling
@@ -250,7 +291,6 @@ public sealed class SagaEmissionContextTests
     [Test]
     public async Task Create_ModelWithTerminalBranch_IncludesInPathInfo()
     {
-        // Arrange
         var terminalCase = BranchCaseModel.Create(
             caseValueLiteral: "OrderStatus.Rejected",
             branchPathPrefix: "Rejected",
@@ -272,10 +312,8 @@ public sealed class SagaEmissionContextTests
             cases: [rejoiningCase, terminalCase]);
         var model = CreateMinimalModel(branches: [branch]);
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.BranchPathInfo.ContainsKey("Rejected_Handle")).IsTrue();
         await Assert.That(context.BranchPathInfo["Rejected_Handle"].Case.IsTerminal).IsTrue();
         await Assert.That(context.BranchPathInfo.ContainsKey("Approved_Process")).IsTrue();
@@ -363,22 +401,31 @@ public sealed class SagaEmissionContextTests
     // Section E: Step Lookup Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create returns empty steps dictionary when model has no steps.
     /// </summary>
     [Test]
     public async Task Create_ModelWithoutSteps_ReturnsEmptyStepsDictionary()
     {
-        // Arrange
         var model = CreateMinimalModel();
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.StepsByName).IsNotNull();
         await Assert.That(context.StepsByName.Count).IsEqualTo(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create builds steps lookup keyed by step name.
@@ -386,7 +433,6 @@ public sealed class SagaEmissionContextTests
     [Test]
     public async Task Create_ModelWithSteps_BuildsStepsByNameLookup()
     {
-        // Arrange
         var step = StepModel.Create(
             stepName: "Validate",
             stepTypeName: "Test.ValidateStep",
@@ -394,10 +440,8 @@ public sealed class SagaEmissionContextTests
             validationErrorMessage: "State is not valid");
         var model = CreateMinimalModel(steps: [step]);
 
-        // Act
         var context = SagaEmissionContext.Create(model);
 
-        // Assert
         await Assert.That(context.StepsByName.ContainsKey("Validate")).IsTrue();
         await Assert.That(context.StepsByName["Validate"].HasValidation).IsTrue();
     }

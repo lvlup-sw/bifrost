@@ -56,6 +56,10 @@ public sealed class DiagnosticForkHostFixture : IAsyncInitializer, IAsyncDisposa
     /// </summary>
     public WorkflowInvocationLog Invocations { get; } = new();
 
+    // In the lambda passed to UseWolverine:
+    // The generated diagnostic-fork proof workflow registration: registers the
+    // saga's step types, worker handlers, and the inline snapshot projection.
+
     /// <summary>
     /// Starts the shared Postgres container, then builds and starts a Wolverine host with
     /// a Marten event store integrated with Wolverine and the generated diagnostic-fork
@@ -92,8 +96,6 @@ public sealed class DiagnosticForkHostFixture : IAsyncInitializer, IAsyncDisposa
                     .IntegrateWithWolverine()
                     .ApplyAllDatabaseChangesOnStartup();
 
-                // The generated diagnostic-fork proof workflow registration: registers the
-                // saga's step types, worker handlers, and the inline snapshot projection.
                 opts.Services.AddDiagnosticForkProofWorkflow();
 
                 opts.Services.AddSingleton(this.Invocations);
@@ -151,6 +153,10 @@ public sealed class DiagnosticForkHostFixture : IAsyncInitializer, IAsyncDisposa
         return events.Select(e => e.Id.ToString("D")).ToList();
     }
 
+    // The seeded compensation may release through the durable inbox/outbox past
+    // the tracked window; the proofs poll the invocation log / stream / saga doc
+    // afterwards, which is the authoritative signal.
+
     /// <summary>
     /// Publishes the fork decision command and awaits all synchronously-tracked cascaded
     /// activity (the guard evaluation and, on a valid fork, the seeded compensation).
@@ -174,9 +180,6 @@ public sealed class DiagnosticForkHostFixture : IAsyncInitializer, IAsyncDisposa
         }
         catch (TimeoutException)
         {
-            // The seeded compensation may release through the durable inbox/outbox past
-            // the tracked window; the proofs poll the invocation log / stream / saga doc
-            // afterwards, which is the authoritative signal.
         }
     }
 

@@ -19,24 +19,26 @@ public sealed class LoopModelFactoryTests
     /// </summary>
     private static StepModel Step(string phaseName) => StepModel.Create(phaseName, $"TestNamespace.{phaseName}");
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithValidParameters_ReturnsModel()
     {
-        // Arrange
         var loopName = "Refinement";
         var conditionId = "ProcessClaim-Refinement";
         var maxIterations = 10;
         var firstBodyStepName = "Refinement_Analyze";
         var lastBodyStepName = "Refinement_Validate";
 
-        // Act
         var model = LoopModel.Create(
             loopName: loopName,
             conditionId: conditionId,
             maxIterations: maxIterations,
             bodySteps: [Step(firstBodyStepName), Step(lastBodyStepName)]);
 
-        // Assert
         await Assert.That(model.LoopName).IsEqualTo(loopName);
         await Assert.That(model.ConditionId).IsEqualTo(conditionId);
         await Assert.That(model.MaxIterations).IsEqualTo(maxIterations);
@@ -46,10 +48,14 @@ public sealed class LoopModelFactoryTests
         await Assert.That(model.ParentLoopName).IsNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithNestedLoopParameters_ReturnsModel()
     {
-        // Arrange
         var loopName = "Inner";
         var conditionId = "ProcessClaim-Inner";
         var maxIterations = 5;
@@ -58,7 +64,6 @@ public sealed class LoopModelFactoryTests
         var continuationStepName = "Outer_Continue";
         var parentLoopName = "Outer";
 
-        // Act
         var model = LoopModel.Create(
             loopName: loopName,
             conditionId: conditionId,
@@ -67,20 +72,22 @@ public sealed class LoopModelFactoryTests
             continuationStepName: continuationStepName,
             parentLoopName: parentLoopName);
 
-        // Assert
         await Assert.That(model.ContinuationStepName).IsEqualTo(continuationStepName);
         await Assert.That(model.ParentLoopName).IsEqualTo(parentLoopName);
         await Assert.That(model.FullPrefix).IsEqualTo("Outer_Inner");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithNullLoopName_ThrowsArgumentNullException()
     {
-        // Arrange
         string? loopName = null;
         var conditionId = "ProcessClaim-Refinement";
 
-        // Act
         var exception = Assert.Throws<ArgumentNullException>(() =>
         {
             LoopModel.Create(
@@ -90,18 +97,22 @@ public sealed class LoopModelFactoryTests
                 bodySteps: [Step("Refinement_Analyze"), Step("Refinement_Validate")]);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Hyphen is not valid
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithInvalidLoopName_ThrowsArgumentException()
     {
-        // Arrange
-        var loopName = "Invalid-Loop"; // Hyphen is not valid
+        var loopName = "Invalid-Loop";
         var conditionId = "ProcessClaim-Refinement";
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             LoopModel.Create(
@@ -111,18 +122,20 @@ public sealed class LoopModelFactoryTests
                 bodySteps: [Step("Refinement_Analyze"), Step("Refinement_Validate")]);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithEmptyConditionId_ThrowsArgumentException()
     {
-        // Arrange
         var loopName = "Refinement";
         var conditionId = "";
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             LoopModel.Create(
@@ -132,18 +145,20 @@ public sealed class LoopModelFactoryTests
                 bodySteps: [Step("Refinement_Analyze"), Step("Refinement_Validate")]);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithMaxIterationsZero_ThrowsArgumentOutOfRangeException()
     {
-        // Arrange
         var loopName = "Refinement";
         var conditionId = "ProcessClaim-Refinement";
 
-        // Act
         var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
         {
             LoopModel.Create(
@@ -153,18 +168,20 @@ public sealed class LoopModelFactoryTests
                 bodySteps: [Step("Refinement_Analyze"), Step("Refinement_Validate")]);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithEmptyBodySteps_ThrowsArgumentException()
     {
-        // Arrange
         var loopName = "Refinement";
         var conditionId = "ProcessClaim-Refinement";
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             LoopModel.Create(
@@ -174,19 +191,23 @@ public sealed class LoopModelFactoryTests
                 bodySteps: []);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 
+    // Arrange
+    //
+    // Hyphen is not valid
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task Create_WithInvalidParentLoopName_ThrowsArgumentException()
     {
-        // Arrange
         var loopName = "Inner";
         var conditionId = "ProcessClaim-Inner";
-        var parentLoopName = "Invalid-Parent"; // Hyphen is not valid
+        var parentLoopName = "Invalid-Parent";
 
-        // Act
         var exception = Assert.Throws<ArgumentException>(() =>
         {
             LoopModel.Create(
@@ -197,7 +218,6 @@ public sealed class LoopModelFactoryTests
                 parentLoopName: parentLoopName);
         });
 
-        // Assert
         await Assert.That(exception).IsNotNull();
     }
 }

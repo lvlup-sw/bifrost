@@ -92,11 +92,11 @@ public class TestDomain : DomainOntology
         await Assert.That(diagnostics.Length).IsEqualTo(1);
     }
 
+    // Reverse-order mirror: Modifies(...).ReadOnly() must also fire so
+    // the analyzer doesn't depend on the chaining direction.
     [Test]
     public async Task AONT036_ModifiesThenReadOnly_FiresDiagnostic()
     {
-        // Reverse-order mirror: Modifies(...).ReadOnly() must also fire so
-        // the analyzer doesn't depend on the chaining direction.
         var source = @"
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;

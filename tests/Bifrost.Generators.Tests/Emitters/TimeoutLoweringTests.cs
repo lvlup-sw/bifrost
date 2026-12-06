@@ -144,6 +144,16 @@ public class TimeoutLoweringTests
         }
         """;
 
+    // Arrange & Act
+    //
+    // Assert — the timeout message record derives from Wolverine.TimeoutMessage,
+    // carries the step name, and is scheduled from the configured 30s duration.
+    //
+    // The step-start handler cascades the timeout message alongside the worker
+    // command so the deadline race begins when the step begins.
+    //
+    // The saga handles the timeout later (race guard / failure routing).
+
     /// <summary>
     /// Verifies a step with a timeout lowers into a <c>TimeoutMessage</c>-derived
     /// record, a saga handler for it, and a cascade of that message from the
@@ -153,23 +163,21 @@ public class TimeoutLoweringTests
     [Test]
     public async Task Emit_StepWithTimeout_GeneratesTimeoutMessageRecordAndSagaHandler()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithStepTimeout);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert — the timeout message record derives from Wolverine.TimeoutMessage,
-        // carries the step name, and is scheduled from the configured 30s duration.
         await Assert.That(sagaSource).Contains("ProcessPaymentTimeout");
         await Assert.That(sagaSource).Contains(": TimeoutMessage");
 
-        // The step-start handler cascades the timeout message alongside the worker
-        // command so the deadline race begins when the step begins.
         await Assert.That(sagaSource).Contains("new ProcessPaymentTimeout(");
 
-        // The saga handles the timeout later (race guard / failure routing).
         await Assert.That(sagaSource).Contains("Handle(");
         await Assert.That(sagaSource).Contains("ProcessPaymentTimeout t");
     }
+
+    // Arrange & Act
+    //
+    // Assert — no timeout message, no derivation, no cascade.
 
     /// <summary>
     /// Verifies a workflow with no timeout on any step lowers no timeout
@@ -179,11 +187,9 @@ public class TimeoutLoweringTests
     [Test]
     public async Task Emit_StepWithoutTimeout_GeneratesNoTimeoutMessage()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(WorkflowWithoutTimeout);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert — no timeout message, no derivation, no cascade.
         await Assert.That(sagaSource).DoesNotContain(": TimeoutMessage");
         await Assert.That(sagaSource).DoesNotContain("Timeout(");
     }

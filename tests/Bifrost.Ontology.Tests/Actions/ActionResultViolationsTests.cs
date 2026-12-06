@@ -15,10 +15,14 @@ public class ActionResultViolationsTests
         await Assert.That(result.Violations).IsNull();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task ActionResult_NewWithViolations_PreservesReport()
     {
-        // Arrange
         var precondition = new ActionPrecondition(
             ActionPredicate.Property(
                 new PredicatePropertyReference("Quantity", PredicateScalarKind.Integer),
@@ -35,10 +39,8 @@ public class ActionResultViolationsTests
             Soft: [],
             SuggestedCorrection: null);
 
-        // Act
         var result = new ActionResult(false, null, "preconditions failed", report);
 
-        // Assert
         await Assert.That(result.Violations).IsNotNull();
         await Assert.That(result.Violations!.Hard.Count).IsEqualTo(2);
     }

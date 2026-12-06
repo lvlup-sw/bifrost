@@ -18,17 +18,19 @@ public class SagaEmitterIntegrationTests
     // A. Saga File Generation Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the generator produces a Saga file for linear workflows.
     /// </summary>
     [Test]
     public async Task Generator_LinearWorkflow_GeneratesSagaFile()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).IsNotNull().And.IsNotEmpty();
     }
 
@@ -36,19 +38,25 @@ public class SagaEmitterIntegrationTests
     // B. Saga Structure Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the saga extends Wolverine's Saga base class.
     /// </summary>
     [Test]
     public async Task Generator_Saga_ExtendsSagaBaseClass()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).Contains(": Saga");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the saga has the SagaIdentity attribute on WorkflowId.
@@ -56,13 +64,19 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_HasSagaIdentityAttribute()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).Contains("[SagaIdentity]");
     }
+
+    // Arrange & Act
+    //
+    // Assert
+    // Fully qualified [JasperFx.Identity] (the Marten document-identity
+    // attribute) to avoid CS0616: the short [Identity] form collides with
+    // the Strategos.Identity namespace in consumers that reference
+    // Strategos.Identity.Abstractions.
 
     /// <summary>
     /// Verifies that the saga has the Identity attribute for Marten.
@@ -70,17 +84,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_HasMartenIdentityAttribute()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert
-        // Fully qualified [JasperFx.Identity] (the Marten document-identity
-        // attribute) to avoid CS0616: the short [Identity] form collides with
-        // the Strategos.Identity namespace in consumers that reference
-        // Strategos.Identity.Abstractions.
         await Assert.That(sagaSource).Contains("[JasperFx.Identity]");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that optimistic concurrency comes from the <c>JasperFx.IRevisioned</c>
@@ -95,14 +107,16 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_DerivesConcurrencyFromIRevisioned_NotAVersionAttribute()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).Contains("JasperFx.IRevisioned");
         await Assert.That(sagaSource).DoesNotContain("[Version]");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the saga has a Phase property using the generated enum.
@@ -110,11 +124,9 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_HasPhaseProperty()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).Contains("ProcessOrderPhase Phase");
     }
 
@@ -122,20 +134,26 @@ public class SagaEmitterIntegrationTests
     // C. Start Method Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the saga has a static Start method.
     /// </summary>
     [Test]
     public async Task Generator_Saga_HasStaticStartMethod()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).Contains("public static");
         await Assert.That(sagaSource).Contains("Start(");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the Start method accepts the StartCommand.
@@ -143,13 +161,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_StartMethodAcceptsStartCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).Contains("StartProcessOrderCommand command");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should return tuple with saga and first step's start command (two-phase pattern)
 
     /// <summary>
     /// Verifies that the Start method returns a tuple with saga and cascade command.
@@ -157,11 +177,9 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_StartMethodReturnsTuple()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Should return tuple with saga and first step's start command (two-phase pattern)
         await Assert.That(sagaSource).Contains("(ProcessOrderSaga Saga, StartValidateOrderCommand");
     }
 
@@ -169,20 +187,26 @@ public class SagaEmitterIntegrationTests
     // D. Step Handler Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert - Handle method exists for first step's completed event (with ILogger method injection)
+
     /// <summary>
     /// Verifies that the saga has Handle methods for step completed events.
     /// </summary>
     [Test]
     public async Task Generator_Saga_HasHandleMethodForFirstStep()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Handle method exists for first step's completed event (with ILogger method injection)
         await Assert.That(sagaSource).Contains("ValidateOrderCompleted evt,");
         await Assert.That(sagaSource).Contains("ILogger<ProcessOrderSaga> logger)");
     }
+
+    // Arrange & Act
+    //
+    // Assert - ValidateOrder completed handler should return StartProcessPayment command (two-phase)
 
     /// <summary>
     /// Verifies that the middle step handler returns the next step command.
@@ -190,13 +214,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_MiddleStepHandlerReturnsNextCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - ValidateOrder completed handler should return StartProcessPayment command (two-phase)
         await Assert.That(sagaSource).Contains("StartProcessPaymentCommand");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the final step handler calls MarkCompleted.
@@ -204,11 +230,9 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_FinalStepHandlerCallsMarkCompleted()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).Contains("MarkCompleted()");
     }
 
@@ -216,17 +240,19 @@ public class SagaEmitterIntegrationTests
     // E. NotFound Handler Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the saga has NotFound handlers for commands.
     /// </summary>
     [Test]
     public async Task Generator_Saga_HasNotFoundHandlers()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).Contains("public static void NotFound(");
     }
 
@@ -234,13 +260,18 @@ public class SagaEmitterIntegrationTests
     // F. Versioning Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Version 2 should have V2 suffix
+
     /// <summary>
     /// Verifies that versioned workflows generate versioned saga class names.
     /// </summary>
     [Test]
     public async Task Generator_VersionedWorkflow_GeneratesVersionedSagaName()
     {
-        // Arrange
         const string versionedWorkflow = """
             using Strategos.Abstractions;
             using Strategos.Attributes;
@@ -279,11 +310,9 @@ public class SagaEmitterIntegrationTests
             }
             """;
 
-        // Act
         var result = GeneratorTestHelper.RunGenerator(versionedWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSagaV2.g.cs");
 
-        // Assert - Version 2 should have V2 suffix
         await Assert.That(sagaSource).Contains("ProcessOrderSagaV2");
     }
 
@@ -291,19 +320,25 @@ public class SagaEmitterIntegrationTests
     // G. State Property Tests (Milestone 8b - Full Saga Integration)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert - Should have State property with correct type
+
     /// <summary>
     /// Verifies that the saga has a State property with the correct state type.
     /// </summary>
     [Test]
     public async Task Generator_Saga_HasStateProperty_WithCorrectType()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Should have State property with correct type
         await Assert.That(sagaSource).Contains("OrderState State { get; set; }");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should have default initialization
 
     /// <summary>
     /// Verifies that the State property has a default initialization.
@@ -311,13 +346,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_StateProperty_HasDefaultInitialization()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Should have default initialization
         await Assert.That(sagaSource).Contains("State { get; set; } = default!");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Start method should assign State from command
 
     /// <summary>
     /// Verifies that the Start method initializes State from the command's InitialState.
@@ -325,11 +362,9 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_Start_InitializesStateFromCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Start method should assign State from command
         await Assert.That(sagaSource).Contains("State = command.InitialState");
     }
 
@@ -337,19 +372,25 @@ public class SagaEmitterIntegrationTests
     // H. Two-Phase Handler Tests (Milestone 8b - Message Tripling)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert - Start should return StartValidateOrderCommand (not Execute)
+
     /// <summary>
     /// Verifies that the Start method returns StartStepCommand instead of ExecuteCommand.
     /// </summary>
     [Test]
     public async Task Generator_Saga_StartMethod_ReturnsStartStepCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Start should return StartValidateOrderCommand (not Execute)
         await Assert.That(sagaSource).Contains("StartValidateOrderCommand Command)");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should have Handle method for StartStepCommand (with ILogger method injection)
 
     /// <summary>
     /// Verifies that the saga has handlers for StartStep commands.
@@ -357,15 +398,17 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_HasHandleStartStepMethod()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Should have Handle method for StartStepCommand (with ILogger method injection)
         await Assert.That(sagaSource).Contains("Handle(");
         await Assert.That(sagaSource).Contains("StartValidateOrderCommand command,");
         await Assert.That(sagaSource).Contains("ILogger<ProcessOrderSaga> logger)");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Handler should set Phase
 
     /// <summary>
     /// Verifies that StartStep handler transitions the phase.
@@ -373,13 +416,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_HandleStartStep_TransitionsPhase()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Handler should set Phase
         await Assert.That(sagaSource).Contains("Phase = ProcessOrderPhase.ValidateOrder");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should return ExecuteWorkerCommand
 
     /// <summary>
     /// Verifies that StartStep handler returns ExecuteWorkerCommand with state.
@@ -387,13 +432,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_HandleStartStep_ReturnsWorkerCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Should return ExecuteWorkerCommand
         await Assert.That(sagaSource).Contains("ExecuteValidateOrderWorkerCommand");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Worker command should receive State
 
     /// <summary>
     /// Verifies that StartStep handler passes current state to worker command.
@@ -401,11 +448,9 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_HandleStartStep_PassesCurrentState()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Worker command should receive State
         await Assert.That(sagaSource).Contains("State)");
     }
 
@@ -413,19 +458,25 @@ public class SagaEmitterIntegrationTests
     // I. Reducer Integration Tests (Milestone 8b)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert - Should call reducer
+
     /// <summary>
     /// Verifies that step completion handler applies the reducer.
     /// </summary>
     [Test]
     public async Task Generator_Saga_HandleCompleted_AppliesReducer()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Should call reducer
         await Assert.That(sagaSource).Contains("OrderStateReducer.Reduce(");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should assign result of reducer to State
 
     /// <summary>
     /// Verifies that step completion handler assigns reduced state.
@@ -433,13 +484,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_HandleCompleted_AssignsReducedState()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - Should assign result of reducer to State
         await Assert.That(sagaSource).Contains("State = OrderStateReducer.Reduce(State, evt.UpdatedState)");
     }
+
+    // Arrange & Act
+    //
+    // Assert - ValidateOrderCompleted should return StartProcessPaymentCommand
 
     /// <summary>
     /// Verifies that step completion handler returns StartNextStepCommand.
@@ -447,11 +500,9 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_Saga_HandleCompleted_ReturnsStartNextCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        // Assert - ValidateOrderCompleted should return StartProcessPaymentCommand
         await Assert.That(sagaSource).Contains("StartProcessPaymentCommand");
     }
 
@@ -459,19 +510,25 @@ public class SagaEmitterIntegrationTests
     // J. Loop Support Tests (Milestone 8c - Branch/Loop Saga Support)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that workflow with loop generates saga file.
     /// </summary>
     [Test]
     public async Task Generator_LoopWorkflow_GeneratesSagaFile()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).IsNotNull().And.IsNotEmpty();
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should have iteration count property for "Refinement" loop
 
     /// <summary>
     /// Verifies that saga has iteration count property for each loop.
@@ -479,13 +536,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_LoopWorkflow_Saga_HasIterationCountProperty()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementSaga.g.cs");
 
-        // Assert - Should have iteration count property for "Refinement" loop
         await Assert.That(sagaSource).Contains("RefinementIterationCount");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should be int type
 
     /// <summary>
     /// Verifies that iteration count property has correct type.
@@ -493,13 +552,16 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_LoopWorkflow_Saga_IterationCountPropertyIsInt()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementSaga.g.cs");
 
-        // Assert - Should be int type
         await Assert.That(sagaSource).Contains("int RefinementIterationCount");
     }
+
+    // Arrange & Act
+    //
+    // Assert - RefineStepCompleted handler should check loop condition
+    // The handler should reference the condition evaluation (via registry or generated method)
 
     /// <summary>
     /// Verifies that last loop step handler has condition evaluation.
@@ -507,14 +569,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_LoopWorkflow_Saga_LastLoopStepHandler_HasConditionCheck()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementSaga.g.cs");
 
-        // Assert - RefineStepCompleted handler should check loop condition
-        // The handler should reference the condition evaluation (via registry or generated method)
         await Assert.That(sagaSource).Contains("ShouldExitRefinementLoop");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should increment the iteration count
 
     /// <summary>
     /// Verifies that loop continuation increments iteration count.
@@ -522,13 +585,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_LoopWorkflow_Saga_LoopContinuation_IncrementsIterationCount()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementSaga.g.cs");
 
-        // Assert - Should increment the iteration count
         await Assert.That(sagaSource).Contains("RefinementIterationCount++");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Continuation should return StartCritiqueStepCommand (first loop body step)
 
     /// <summary>
     /// Verifies that loop continuation returns start command for first loop body step.
@@ -536,13 +601,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_LoopWorkflow_Saga_LoopContinuation_ReturnsFirstLoopStepCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementSaga.g.cs");
 
-        // Assert - Continuation should return StartCritiqueStepCommand (first loop body step)
         await Assert.That(sagaSource).Contains("StartRefinement_CritiqueStepCommand");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Loop exit should return StartPublishResultCommand (continuation step)
 
     /// <summary>
     /// Verifies that loop exit returns continuation step command.
@@ -550,13 +617,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_LoopWorkflow_Saga_LoopExit_ReturnsContinuationStepCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementSaga.g.cs");
 
-        // Assert - Loop exit should return StartPublishResultCommand (continuation step)
         await Assert.That(sagaSource).Contains("StartPublishResultCommand");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should check against max iterations (5 in the test source)
 
     /// <summary>
     /// Verifies that max iteration guard is present.
@@ -564,11 +633,9 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_LoopWorkflow_Saga_HasMaxIterationGuard()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithLoop);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "IterativeRefinementSaga.g.cs");
 
-        // Assert - Should check against max iterations (5 in the test source)
         await Assert.That(sagaSource).Contains("RefinementIterationCount >= 5");
     }
 
@@ -576,19 +643,26 @@ public class SagaEmitterIntegrationTests
     // K. Branch Support Tests (Milestone 8c - Branch/Loop Saga Support)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that workflow with branch generates saga file.
     /// </summary>
     [Test]
     public async Task Generator_BranchWorkflow_GeneratesSagaFile()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithEnumBranch);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessClaimSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).IsNotNull().And.IsNotEmpty();
     }
+
+    // Arrange & Act
+    //
+    // Assert - After ValidateClaim completes, should have branch routing logic
+    // The handler should evaluate the discriminator (State.Type) and route to appropriate path
 
     /// <summary>
     /// Verifies that saga has branch routing handler for the step before branch.
@@ -596,14 +670,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_BranchWorkflow_Saga_HasBranchRoutingHandler()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithEnumBranch);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessClaimSaga.g.cs");
 
-        // Assert - After ValidateClaim completes, should have branch routing logic
-        // The handler should evaluate the discriminator (State.Type) and route to appropriate path
         await Assert.That(sagaSource).Contains("ValidateClaimCompleted");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should evaluate the discriminator (State.Type in this case)
 
     /// <summary>
     /// Verifies that branch routing evaluates discriminator.
@@ -611,13 +686,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_BranchWorkflow_Saga_BranchRoutingEvaluatesDiscriminator()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithEnumBranch);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessClaimSaga.g.cs");
 
-        // Assert - Should evaluate the discriminator (State.Type in this case)
         await Assert.That(sagaSource).Contains("State.Type");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should have cases for Auto and Home claim types
 
     /// <summary>
     /// Verifies that branch routing has case for each branch path.
@@ -625,14 +702,16 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_BranchWorkflow_Saga_HasCasesForEachPath()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithEnumBranch);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessClaimSaga.g.cs");
 
-        // Assert - Should have cases for Auto and Home claim types
         await Assert.That(sagaSource).Contains("ClaimType.Auto");
         await Assert.That(sagaSource).Contains("ClaimType.Home");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should return start commands for branch path steps
 
     /// <summary>
     /// Verifies that branch routing returns correct start command for each case.
@@ -640,14 +719,16 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_BranchWorkflow_Saga_CasesReturnCorrectStartCommands()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithEnumBranch);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessClaimSaga.g.cs");
 
-        // Assert - Should return start commands for branch path steps
         await Assert.That(sagaSource).Contains("StartProcessAutoClaimCommand");
         await Assert.That(sagaSource).Contains("StartProcessHomeClaimCommand");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Branch path completions should lead to rejoin step (CompleteClaim)
 
     /// <summary>
     /// Verifies that branch paths complete to rejoin step.
@@ -655,13 +736,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_BranchWorkflow_Saga_BranchPathsLeadToRejoin()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithEnumBranch);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessClaimSaga.g.cs");
 
-        // Assert - Branch path completions should lead to rejoin step (CompleteClaim)
         await Assert.That(sagaSource).Contains("StartCompleteClaimCommand");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should have default/otherwise handling (ProcessLifeClaim in this workflow)
 
     /// <summary>
     /// Verifies that otherwise case is handled.
@@ -669,11 +752,9 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_BranchWorkflow_Saga_HasOtherwiseCase()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithEnumBranch);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessClaimSaga.g.cs");
 
-        // Assert - Should have default/otherwise handling (ProcessLifeClaim in this workflow)
         await Assert.That(sagaSource).Contains("StartProcessLifeClaimCommand");
     }
 
@@ -681,19 +762,26 @@ public class SagaEmitterIntegrationTests
     // L. Validation Guard Tests (Milestone 9 - Guard Logic Injection)
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that workflow with validation generates saga file.
     /// </summary>
     [Test]
     public async Task Generator_ValidationWorkflow_GeneratesSagaFile()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithValidation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessPaymentSaga.g.cs");
 
-        // Assert
         await Assert.That(sagaSource).IsNotNull().And.IsNotEmpty();
     }
+
+    // Arrange & Act
+    //
+    // Assert - ProcessPayment has validation, so its StartStep handler should return IEnumerable<object>
+    // and include ILogger method injection
 
     /// <summary>
     /// Verifies that step with validation has handler returning IEnumerable for yield support.
@@ -701,16 +789,18 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_ValidationWorkflow_Saga_HandleStartStep_ReturnsEnumerable()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithValidation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessPaymentSaga.g.cs");
 
-        // Assert - ProcessPayment has validation, so its StartStep handler should return IEnumerable<object>
-        // and include ILogger method injection
         await Assert.That(sagaSource).Contains("IEnumerable<object> Handle(");
         await Assert.That(sagaSource).Contains("StartProcessPaymentCommand command,");
         await Assert.That(sagaSource).Contains("ILogger<ProcessPaymentSaga> logger)");
     }
+
+    // Arrange & Act
+    //
+    // Assert - ValidatePayment has no validation, should return normal worker command type
+    // and include ILogger method injection
 
     /// <summary>
     /// Verifies that step without validation has normal handler (no IEnumerable).
@@ -718,16 +808,17 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_ValidationWorkflow_Saga_HandleStartStep_WithoutValidation_ReturnsWorkerCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithValidation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessPaymentSaga.g.cs");
 
-        // Assert - ValidatePayment has no validation, should return normal worker command type
-        // and include ILogger method injection
         await Assert.That(sagaSource).Contains("ExecuteValidatePaymentWorkerCommand? Handle(");
         await Assert.That(sagaSource).Contains("StartValidatePaymentCommand command,");
         await Assert.That(sagaSource).Contains("ILogger<ProcessPaymentSaga> logger)");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should have validation predicate check (Total > 0)
 
     /// <summary>
     /// Verifies that validation guard checks the predicate before dispatching.
@@ -735,13 +826,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_ValidationWorkflow_Saga_HasValidationGuard()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithValidation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessPaymentSaga.g.cs");
 
-        // Assert - Should have validation predicate check (Total > 0)
         await Assert.That(sagaSource).Contains("State.Total > 0");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should yield ValidationFailed event on failure
 
     /// <summary>
     /// Verifies that validation failure yields ValidationFailed event.
@@ -749,13 +842,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_ValidationWorkflow_Saga_ValidationFailure_YieldsValidationFailedEvent()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithValidation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessPaymentSaga.g.cs");
 
-        // Assert - Should yield ValidationFailed event on failure
         await Assert.That(sagaSource).Contains("yield return new ProcessPaymentValidationFailed");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should transition to ValidationFailed phase
 
     /// <summary>
     /// Verifies that validation failure transitions to ValidationFailed phase.
@@ -763,13 +858,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_ValidationWorkflow_Saga_ValidationFailure_TransitionsPhase()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithValidation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessPaymentSaga.g.cs");
 
-        // Assert - Should transition to ValidationFailed phase
         await Assert.That(sagaSource).Contains("Phase = ProcessPaymentPhase.ValidationFailed");
     }
+
+    // Arrange & Act
+    //
+    // Assert - Should use yield break instead of throwing
 
     /// <summary>
     /// Verifies that validation failure uses yield break (not exception).
@@ -777,13 +874,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_ValidationWorkflow_Saga_ValidationFailure_UsesYieldBreak()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithValidation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessPaymentSaga.g.cs");
 
-        // Assert - Should use yield break instead of throwing
         await Assert.That(sagaSource).Contains("yield break");
     }
+
+    // Arrange & Act
+    //
+    // Assert - On validation success, should yield the worker command
 
     /// <summary>
     /// Verifies that validation success yields the worker command.
@@ -791,13 +890,15 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_ValidationWorkflow_Saga_ValidationSuccess_YieldsWorkerCommand()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithValidation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessPaymentSaga.g.cs");
 
-        // Assert - On validation success, should yield the worker command
         await Assert.That(sagaSource).Contains("yield return new ExecuteProcessPaymentWorkerCommand");
     }
+
+    // Arrange & Act
+    //
+    // Assert - ValidationFailed event should include step name and error message
 
     /// <summary>
     /// Verifies that ValidationFailed event includes step name and error message.
@@ -805,11 +906,9 @@ public class SagaEmitterIntegrationTests
     [Test]
     public async Task Generator_ValidationWorkflow_Saga_ValidationFailedEvent_IncludesStepNameAndMessage()
     {
-        // Arrange & Act
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.WorkflowWithValidation);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessPaymentSaga.g.cs");
 
-        // Assert - ValidationFailed event should include step name and error message
         await Assert.That(sagaSource).Contains("\"ProcessPayment\"");
         await Assert.That(sagaSource).Contains("\"Total must be positive\"");
     }

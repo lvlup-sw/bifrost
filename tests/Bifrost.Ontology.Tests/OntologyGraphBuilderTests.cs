@@ -670,6 +670,9 @@ public class OntologyGraphBuilderTests
     // (closes follow-up review feedback on PR #34 finding #5)
     // -----------------------------------------------------------------------
 
+    // Chain must NOT be silently first-wins bound — it must be skipped entirely.
+    //
+    // A warning must name the workflow, the ambiguous type, and both domains.
     [Test]
     public async Task GraphBuilder_WorkflowMetadata_WithAmbiguousConsumedType_EmitsWarningAndSkipsChain()
     {
@@ -685,10 +688,8 @@ public class OntologyGraphBuilderTests
 
         var graph = graphBuilder.Build();
 
-        // Chain must NOT be silently first-wins bound — it must be skipped entirely.
         await Assert.That(graph.WorkflowChains).HasCount().EqualTo(0);
 
-        // A warning must name the workflow, the ambiguous type, and both domains.
         var ambiguityWarnings = graph.Warnings
             .Where(w => w.Contains("ambiguous-workflow") && w.Contains("AmbiguousFoo") && w.Contains("ambiguous"))
             .ToList();
@@ -718,6 +719,7 @@ public class OntologyGraphBuilderTests
         await Assert.That(graph.Warnings.Where(w => w.Contains("unambiguous-workflow"))).HasCount().EqualTo(0);
     }
 
+    // not registered in UnambiguousDomainOntology
     [Test]
     public async Task GraphBuilder_WorkflowMetadata_WithUnknownConsumedType_EmitsWarningAndSkipsChain()
     {
@@ -726,7 +728,7 @@ public class OntologyGraphBuilderTests
         graphBuilder.AddWorkflowMetadata(new[]
         {
             new WorkflowMetadataBuilder("unknown-consumed-workflow")
-                .Consumes<TrackCBar>() // not registered in UnambiguousDomainOntology
+                .Consumes<TrackCBar>()
                 .Produces<AmbiguousBar>(),
         });
 

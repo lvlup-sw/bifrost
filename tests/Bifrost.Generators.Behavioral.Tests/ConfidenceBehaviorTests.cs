@@ -62,6 +62,15 @@ public sealed class ConfidenceBehaviorTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase: the single-step OnLowConfidence
+    // handler calls MarkCompleted(), removing the persisted saga document.
+    //
+    // The prepare and classify steps each ran exactly once.
+    //
+    // Routing proof: confidence 0.5 < 0.85 → the human-review handler ran...
+    //
+    // ...and the primary finish step was skipped (the gate diverted before it).
+
     /// <summary>
     /// Starts the generated low-confidence workflow saga whose classify step
     /// returns confidence 0.5 (below the 0.85 threshold). Asserts the saga routed
@@ -80,20 +89,24 @@ public sealed class ConfidenceBehaviorTests
 
         var completed = await this.host.RunWorkflowAsync<LowConfidenceSaga>(workflowId, startCommand);
 
-        // The saga reached its terminal phase: the single-step OnLowConfidence
-        // handler calls MarkCompleted(), removing the persisted saga document.
         await Assert.That(completed).IsTrue();
 
-        // The prepare and classify steps each ran exactly once.
         await Assert.That(this.host.Invocations.CountFor(nameof(ConfPrepareStepLow))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(ClassifyStepLow))).IsEqualTo(1);
 
-        // Routing proof: confidence 0.5 < 0.85 → the human-review handler ran...
         await Assert.That(this.host.Invocations.CountFor(nameof(HumanReviewStepLow))).IsEqualTo(1);
 
-        // ...and the primary finish step was skipped (the gate diverted before it).
         await Assert.That(this.host.Invocations.CountFor(nameof(ConfFinishStepLow))).IsEqualTo(0);
     }
+
+    // The saga reached its terminal phase via the primary finish step's
+    // MarkCompleted().
+    //
+    // The prepare and classify steps each ran exactly once.
+    //
+    // Routing proof: confidence 0.9 >= 0.85 → the primary finish step ran...
+    //
+    // ...and the human-review handler did NOT run.
 
     /// <summary>
     /// Starts the generated high-confidence workflow saga whose classify step
@@ -113,18 +126,13 @@ public sealed class ConfidenceBehaviorTests
 
         var completed = await this.host.RunWorkflowAsync<HighConfidenceSaga>(workflowId, startCommand);
 
-        // The saga reached its terminal phase via the primary finish step's
-        // MarkCompleted().
         await Assert.That(completed).IsTrue();
 
-        // The prepare and classify steps each ran exactly once.
         await Assert.That(this.host.Invocations.CountFor(nameof(ConfPrepareStepHigh))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(ClassifyStepHigh))).IsEqualTo(1);
 
-        // Routing proof: confidence 0.9 >= 0.85 → the primary finish step ran...
         await Assert.That(this.host.Invocations.CountFor(nameof(ConfFinishStepHigh))).IsEqualTo(1);
 
-        // ...and the human-review handler did NOT run.
         await Assert.That(this.host.Invocations.CountFor(nameof(HumanReviewStepHigh))).IsEqualTo(0);
     }
 }

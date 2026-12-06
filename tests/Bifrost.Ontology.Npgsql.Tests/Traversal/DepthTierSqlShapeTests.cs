@@ -22,12 +22,25 @@ namespace Strategos.Ontology.Npgsql.Tests.Traversal;
 /// </remarks>
 public class DepthTierSqlShapeTests
 {
+    // Account --writtenBy--> Author --employedBy--> Firm: a two-hop monomorphic
+    // chain (within the budget of 3) lowers to a FLAT join chain anchored at
+    // the account's business id, projecting the FINAL (Firm) target rows.
+    //
+    // Flat join chain — NOT a recursive CTE — within the budget.
+    //
+    // Anchored at the source vertex by its business id (parameter-bound).
+    //
+    // Hop 1: account ⋈ account_written_by ⋈ author.
+    //
+    // Hop 2: author ⋈ author_employed_by ⋈ firm, chained off hop 1's vertex.
+    //
+    // Projects the FINAL hop's target rows (the far endpoint).
+    //
+    // No all-targets fallback — every join is inner, the target is never the
+    // FROM root (#114 / DR-8 guard preserved at depth).
     [Test]
     public async Task Lower_TwoHopMonomorphic_EmitsVertexJunctionVertexJoinChain()
     {
-        // Account --writtenBy--> Author --employedBy--> Firm: a two-hop monomorphic
-        // chain (within the budget of 3) lowers to a FLAT join chain anchored at
-        // the account's business id, projecting the FINAL (Firm) target rows.
         var graph = TraversalChainGraphs.AccountAuthorFirm();
         var expression = TraversalChainGraphs.ChainFrom(
             "Account", "acct-1", ("writtenBy", typeof(object)), ("employedBy", typeof(object)));
@@ -35,36 +48,29 @@ public class DepthTierSqlShapeTests
         var sql = SqlGenerator.BuildDepthTieredTraversalSql(
             "public", PgVectorObjectSetProvider.BuildTraversalPlan(graph, expression));
 
-        // Flat join chain — NOT a recursive CTE — within the budget.
         await Assert.That(sql).DoesNotContain("WITH RECURSIVE");
 
-        // Anchored at the source vertex by its business id (parameter-bound).
         await Assert.That(sql).Contains("FROM \"public\".\"account\" s");
         await Assert.That(sql).Contains("s.data->>'Id' = @srcId");
 
-        // Hop 1: account ⋈ account_written_by ⋈ author.
         await Assert.That(sql).Contains("JOIN \"public\".\"account_written_by\" j0 ON j0.source_id = s.id");
         await Assert.That(sql).Contains("JOIN \"public\".\"author\" t0 ON t0.id = j0.target_id");
 
-        // Hop 2: author ⋈ author_employed_by ⋈ firm, chained off hop 1's vertex.
         await Assert.That(sql).Contains("JOIN \"public\".\"author_employed_by\" j1 ON j1.source_id = t0.id");
         await Assert.That(sql).Contains("JOIN \"public\".\"firm\" t1 ON t1.id = j1.target_id");
 
-        // Projects the FINAL hop's target rows (the far endpoint).
         await Assert.That(sql).Contains("SELECT t1.id, t1.data");
 
-        // No all-targets fallback — every join is inner, the target is never the
-        // FROM root (#114 / DR-8 guard preserved at depth).
         await Assert.That(sql).DoesNotContain("LEFT JOIN");
         await Assert.That(sql).DoesNotContain("FROM \"public\".\"firm\"");
     }
 
+    // Exactly at the budget (3 hops, all monomorphic) — still a flat join
+    // chain, the deepest depth that stays inside join_collapse_limit (1 + 3×2
+    // = 7 relations < 8).
     [Test]
     public async Task Lower_ThreeHopMonomorphic_StaysWithinJoinChainBudget()
     {
-        // Exactly at the budget (3 hops, all monomorphic) — still a flat join
-        // chain, the deepest depth that stays inside join_collapse_limit (1 + 3×2
-        // = 7 relations < 8).
         var graph = TraversalChainGraphs.FourLevelChain();
         var expression = TraversalChainGraphs.ChainFrom(
             "L0", "n0",
@@ -78,13 +84,26 @@ public class DepthTierSqlShapeTests
         await Assert.That(sql).Contains("JOIN \"public\".\"l3\" t2 ON t2.id = j2.target_id");
     }
 
+    // FOUR monomorphic hops (L0 -> L1 -> L2 -> L3 -> L4) is PAST the budget of
+    // 3 — a flat join would join 1 + 4×2 = 9 relations, over join_collapse_limit
+    // (8), so the planner would degrade. The lowering switches to a RECURSIVE
+    // CTE that walks the junction edges one depth level at a time.
+    //
+    // Recursive CTE — NOT a flat join chain — past the budget.
+    //
+    // Base case: the anchor's surrogate id, addressed by its business id at depth 0.
+    //
+    // The recursion advances one depth level per chain step, following the
+    // step's own junction table (tr.depth = i) — the chain's link sequence,
+    // not any junction.
+    //
+    // Projects the FINAL-depth target rows (L4 at depth 4).
+    //
+    // No all-targets fallback: the projection joins through the recursion's
+    // reached node ids, never an unconditional target scan.
     [Test]
     public async Task Lower_FourHopOrVariableDepth_EmitsRecursiveCte()
     {
-        // FOUR monomorphic hops (L0 -> L1 -> L2 -> L3 -> L4) is PAST the budget of
-        // 3 — a flat join would join 1 + 4×2 = 9 relations, over join_collapse_limit
-        // (8), so the planner would degrade. The lowering switches to a RECURSIVE
-        // CTE that walks the junction edges one depth level at a time.
         var graph = TraversalChainGraphs.FiveLevelChain();
         var expression = TraversalChainGraphs.ChainFrom(
             "L0", "n0",
@@ -94,35 +113,27 @@ public class DepthTierSqlShapeTests
         var sql = SqlGenerator.BuildDepthTieredTraversalSql(
             "public", PgVectorObjectSetProvider.BuildTraversalPlan(graph, expression));
 
-        // Recursive CTE — NOT a flat join chain — past the budget.
         await Assert.That(sql).Contains("WITH RECURSIVE traversal");
 
-        // Base case: the anchor's surrogate id, addressed by its business id at depth 0.
         await Assert.That(sql).Contains("FROM \"public\".\"l0\" s WHERE s.data->>'Id' = @srcId");
 
-        // The recursion advances one depth level per chain step, following the
-        // step's own junction table (tr.depth = i) — the chain's link sequence,
-        // not any junction.
         await Assert.That(sql).Contains("\"public\".\"l0_to_l1\"");
         await Assert.That(sql).Contains("\"public\".\"l3_to_l4\"");
         await Assert.That(sql).Contains("tr.depth = 0");
         await Assert.That(sql).Contains("tr.depth = 3");
 
-        // Projects the FINAL-depth target rows (L4 at depth 4).
         await Assert.That(sql).Contains("FROM \"public\".\"l4\" t ");
         await Assert.That(sql).Contains("tr.depth = 4");
 
-        // No all-targets fallback: the projection joins through the recursion's
-        // reached node ids, never an unconditional target scan.
         await Assert.That(sql).DoesNotContain("LEFT JOIN");
     }
 
+    // The boundary is the join-collapse depth budget: 3 hops is the deepest
+    // flat join chain, 4 hops crosses into the recursive-CTE tier. Pinning the
+    // boundary keeps the budget honest if JoinChainDepthBudget is ever retuned.
     [Test]
     public async Task Lower_TierBoundary_ThreeHopsJoinChain_FourHopsCte()
     {
-        // The boundary is the join-collapse depth budget: 3 hops is the deepest
-        // flat join chain, 4 hops crosses into the recursive-CTE tier. Pinning the
-        // boundary keeps the budget honest if JoinChainDepthBudget is ever retuned.
         await Assert.That(SqlGenerator.JoinChainDepthBudget).IsEqualTo(3);
 
         var threeHop = SqlGenerator.BuildDepthTieredTraversalSql(

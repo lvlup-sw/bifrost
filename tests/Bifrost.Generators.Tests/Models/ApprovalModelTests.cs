@@ -27,24 +27,28 @@ public class ApprovalModelTests
     // A. Create Factory Method Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create with valid parameters creates ApprovalModel.
     /// </summary>
     [Test]
     public async Task Create_WithValidParameters_CreatesApprovalModel()
     {
-        // Act
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder");
 
-        // Assert
         await Assert.That(model).IsNotNull();
         await Assert.That(model.ApprovalPointName).IsEqualTo("ManagerReview");
         await Assert.That(model.ApproverTypeName).IsEqualTo("MyApp.Approvers.ManagerApprover");
         await Assert.That(model.PrecedingStepName).IsEqualTo("ValidateOrder");
     }
+
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create with null approvalPointName throws ArgumentNullException.
@@ -52,7 +56,6 @@ public class ApprovalModelTests
     [Test]
     public async Task Create_WithNullApprovalPointName_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => ApprovalModel.Create(
             approvalPointName: null!,
             approverTypeName: "MyApp.Approvers.ManagerApprover",
@@ -60,13 +63,14 @@ public class ApprovalModelTests
             .Throws<ArgumentNullException>();
     }
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create with invalid identifier throws ArgumentException.
     /// </summary>
     [Test]
     public async Task Create_WithInvalidIdentifier_ThrowsArgumentException()
     {
-        // Act & Assert
         await Assert.That(() => ApprovalModel.Create(
             approvalPointName: "123Invalid",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
@@ -74,13 +78,14 @@ public class ApprovalModelTests
             .Throws<ArgumentException>();
     }
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create with null approverTypeName throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Create_WithNullApproverTypeName_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: null!,
@@ -88,13 +93,14 @@ public class ApprovalModelTests
             .Throws<ArgumentNullException>();
     }
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create with empty approverTypeName throws ArgumentException.
     /// </summary>
     [Test]
     public async Task Create_WithEmptyApproverTypeName_ThrowsArgumentException()
     {
-        // Act & Assert
         await Assert.That(() => ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "   ",
@@ -102,13 +108,14 @@ public class ApprovalModelTests
             .Throws<ArgumentException>();
     }
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create with null precedingStepName throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Create_WithNullPrecedingStepName_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
@@ -120,19 +127,21 @@ public class ApprovalModelTests
     // B. PhaseName Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that PhaseName returns approval point name with AwaitApproval prefix.
     /// </summary>
     [Test]
     public async Task PhaseName_ReturnsAwaitApprovalPrefix()
     {
-        // Arrange
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder");
 
-        // Act & Assert
         await Assert.That(model.PhaseName).IsEqualTo("AwaitApproval_ManagerReview");
     }
 
@@ -140,29 +149,38 @@ public class ApprovalModelTests
     // C. Optional Handler Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create with escalation handler steps captures them.
     /// </summary>
     [Test]
     public async Task Create_WithEscalationSteps_CapturesSteps()
     {
-        // Arrange
         var escalationSteps = new List<StepModel>
         {
             StepModel.Create("NotifyAdmin", "MyApp.Steps.NotifyAdmin"),
         };
 
-        // Act
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder",
             escalationSteps: escalationSteps);
 
-        // Assert
         await Assert.That(model.EscalationSteps).HasCount().EqualTo(1);
         await Assert.That(model.EscalationSteps![0].StepName).IsEqualTo("NotifyAdmin");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create with rejection handler steps captures them.
@@ -170,23 +188,26 @@ public class ApprovalModelTests
     [Test]
     public async Task Create_WithRejectionSteps_CapturesSteps()
     {
-        // Arrange
         var rejectionSteps = new List<StepModel>
         {
             StepModel.Create("LogRejection", "MyApp.Steps.LogRejection"),
         };
 
-        // Act
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder",
             rejectionSteps: rejectionSteps);
 
-        // Assert
         await Assert.That(model.RejectionSteps).HasCount().EqualTo(1);
         await Assert.That(model.RejectionSteps![0].StepName).IsEqualTo("LogRejection");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create with nested escalation approvals captures them.
@@ -194,7 +215,6 @@ public class ApprovalModelTests
     [Test]
     public async Task Create_WithNestedApprovals_CapturesNestedApprovals()
     {
-        // Arrange
         var nestedApproval = ApprovalModel.Create(
             approvalPointName: "DirectorReview",
             approverTypeName: "MyApp.Approvers.DirectorApprover",
@@ -202,14 +222,12 @@ public class ApprovalModelTests
 
         var nestedApprovals = new List<ApprovalModel> { nestedApproval };
 
-        // Act
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder",
             nestedEscalationApprovals: nestedApprovals);
 
-        // Assert
         await Assert.That(model.NestedEscalationApprovals).HasCount().EqualTo(1);
         await Assert.That(model.NestedEscalationApprovals![0].ApprovalPointName).IsEqualTo("DirectorReview");
     }
@@ -218,13 +236,16 @@ public class ApprovalModelTests
     // D. HasEscalation and HasRejection Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that HasEscalation returns true when escalation steps exist.
     /// </summary>
     [Test]
     public async Task HasEscalation_WithSteps_ReturnsTrue()
     {
-        // Arrange
         var escalationSteps = new List<StepModel>
         {
             StepModel.Create("NotifyAdmin", "MyApp.Steps.NotifyAdmin"),
@@ -236,9 +257,12 @@ public class ApprovalModelTests
             precedingStepName: "ValidateOrder",
             escalationSteps: escalationSteps);
 
-        // Act & Assert
         await Assert.That(model.HasEscalation).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that HasEscalation returns true when nested approvals exist.
@@ -246,7 +270,6 @@ public class ApprovalModelTests
     [Test]
     public async Task HasEscalation_WithNestedApprovals_ReturnsTrue()
     {
-        // Arrange
         var nestedApproval = ApprovalModel.Create(
             approvalPointName: "DirectorReview",
             approverTypeName: "MyApp.Approvers.DirectorApprover",
@@ -258,9 +281,12 @@ public class ApprovalModelTests
             precedingStepName: "ValidateOrder",
             nestedEscalationApprovals: [nestedApproval]);
 
-        // Act & Assert
         await Assert.That(model.HasEscalation).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that HasEscalation returns false when no escalation configured.
@@ -268,15 +294,17 @@ public class ApprovalModelTests
     [Test]
     public async Task HasEscalation_WithoutEscalation_ReturnsFalse()
     {
-        // Arrange
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder");
 
-        // Act & Assert
         await Assert.That(model.HasEscalation).IsFalse();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that HasRejection returns true when rejection steps exist.
@@ -284,7 +312,6 @@ public class ApprovalModelTests
     [Test]
     public async Task HasRejection_WithSteps_ReturnsTrue()
     {
-        // Arrange
         var rejectionSteps = new List<StepModel>
         {
             StepModel.Create("LogRejection", "MyApp.Steps.LogRejection"),
@@ -296,9 +323,12 @@ public class ApprovalModelTests
             precedingStepName: "ValidateOrder",
             rejectionSteps: rejectionSteps);
 
-        // Act & Assert
         await Assert.That(model.HasRejection).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that HasRejection returns false when no rejection configured.
@@ -306,13 +336,11 @@ public class ApprovalModelTests
     [Test]
     public async Task HasRejection_WithoutRejection_ReturnsFalse()
     {
-        // Arrange
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder");
 
-        // Act & Assert
         await Assert.That(model.HasRejection).IsFalse();
     }
 
@@ -320,21 +348,27 @@ public class ApprovalModelTests
     // E. IsTerminal Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that IsEscalationTerminal defaults to false.
     /// </summary>
     [Test]
     public async Task IsEscalationTerminal_ByDefault_IsFalse()
     {
-        // Arrange
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder");
 
-        // Act & Assert
         await Assert.That(model.IsEscalationTerminal).IsFalse();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that IsRejectionTerminal defaults to false.
@@ -342,15 +376,17 @@ public class ApprovalModelTests
     [Test]
     public async Task IsRejectionTerminal_ByDefault_IsFalse()
     {
-        // Arrange
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder");
 
-        // Act & Assert
         await Assert.That(model.IsRejectionTerminal).IsFalse();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create with isEscalationTerminal true captures the flag.
@@ -358,16 +394,18 @@ public class ApprovalModelTests
     [Test]
     public async Task Create_WithEscalationTerminal_CapturesFlag()
     {
-        // Act
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder",
             isEscalationTerminal: true);
 
-        // Assert
         await Assert.That(model.IsEscalationTerminal).IsTrue();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Create with isRejectionTerminal true captures the flag.
@@ -375,14 +413,12 @@ public class ApprovalModelTests
     [Test]
     public async Task Create_WithRejectionTerminal_CapturesFlag()
     {
-        // Act
         var model = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "MyApp.Approvers.ManagerApprover",
             precedingStepName: "ValidateOrder",
             isRejectionTerminal: true);
 
-        // Assert
         await Assert.That(model.IsRejectionTerminal).IsTrue();
     }
 }

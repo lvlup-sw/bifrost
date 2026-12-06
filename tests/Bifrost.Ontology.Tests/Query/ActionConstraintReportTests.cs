@@ -28,6 +28,18 @@ public class ConstraintReportOntology : DomainOntology
 {
     public override string DomainName => "report-test";
 
+    // In the lambda passed to Object:
+    // Action with no preconditions
+    //
+    // Action with hard property predicate
+    //
+    // Action with hard Quantity > 0 constraint
+    //
+    // Action with soft link constraint
+    //
+    // Action with mixed constraints: hard Status + soft Quantity
+    //
+    // Action with hard constraint that will be unsatisfied
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<ReportTarget>(obj =>
@@ -44,32 +56,26 @@ public class ConstraintReportOntology : DomainOntology
             obj.Property(i => i.Status);
             obj.HasMany<ReportTarget>("Targets");
 
-            // Action with no preconditions
             obj.Action("Create")
                 .Description("Create a new item");
 
-            // Action with hard property predicate
             obj.Action("Activate")
                 .Description("Activate the item")
                 .Requires(i => i.Status == ReportTestStatus.Pending);
 
-            // Action with hard Quantity > 0 constraint
             obj.Action("Ship")
                 .Description("Ship the item")
                 .Requires(i => i.Quantity > 0);
 
-            // Action with soft link constraint
             obj.Action("Audit")
                 .Description("Audit the item")
                 .RequiresLinkSoft("Targets");
 
-            // Action with mixed constraints: hard Status + soft Quantity
             obj.Action("Archive")
                 .Description("Archive the item")
                 .Requires(i => i.Status == ReportTestStatus.Active)
                 .RequiresSoft(i => i.Quantity > 0);
 
-            // Action with hard constraint that will be unsatisfied
             obj.Action("Close")
                 .Description("Close the item")
                 .Requires(i => i.Status == ReportTestStatus.Active)
@@ -149,16 +155,17 @@ public class ActionConstraintReportTests
         await Assert.That(unsatisfied.ExpectedShape!.ContainsKey("Quantity")).IsTrue();
     }
 
+    // No knownProperties at all -- soft link constraint is unknown
+    //
+    // Soft constraint not satisfied but action still available
     [Test]
     public async Task GetActionConstraintReport_LinkExistsUnknown_SoftConstraintStillAvailable()
     {
         var query = ReportTestGraphFactory.CreateQueryService();
 
-        // No knownProperties at all -- soft link constraint is unknown
         var reports = query.GetActionConstraintReport("ReportItem");
 
         var auditReport = reports.Single(r => r.Action.Name == "Audit");
-        // Soft constraint not satisfied but action still available
         await Assert.That(auditReport.IsAvailable).IsTrue();
         await Assert.That(auditReport.Constraints[0].Strength).IsEqualTo(ConstraintStrength.Soft);
         await Assert.That(auditReport.Constraints[0].TruthValue)
@@ -177,6 +184,7 @@ public class ActionConstraintReportTests
         await Assert.That(createReport.Constraints).IsEmpty();
     }
 
+    // Hard constraint (Status == Active) satisfied, soft (Quantity > 0) unsatisfied
     [Test]
     public async Task GetActionConstraintReport_MultipleConstraints_PartialSatisfaction()
     {
@@ -190,7 +198,6 @@ public class ActionConstraintReportTests
         var reports = query.GetActionConstraintReport("ReportItem", knownProps);
 
         var archiveReport = reports.Single(r => r.Action.Name == "Archive");
-        // Hard constraint (Status == Active) satisfied, soft (Quantity > 0) unsatisfied
         await Assert.That(archiveReport.IsAvailable).IsTrue();
 
         var satisfied = archiveReport.Constraints.Where(c => c.IsSatisfied).ToList();
@@ -210,6 +217,7 @@ public class ActionConstraintReportTests
         await Assert.That(reports).IsEmpty();
     }
 
+    // Close requires Status == Active (hard) -- Pending doesn't match
     [Test]
     public async Task GetActionConstraintReport_HardConstraintUnsatisfied_IsAvailableFalse()
     {
@@ -222,7 +230,6 @@ public class ActionConstraintReportTests
         var reports = query.GetActionConstraintReport("ReportItem", knownProps);
 
         var closeReport = reports.Single(r => r.Action.Name == "Close");
-        // Close requires Status == Active (hard) -- Pending doesn't match
         await Assert.That(closeReport.IsAvailable).IsFalse();
 
         var hardUnsatisfied = closeReport.Constraints

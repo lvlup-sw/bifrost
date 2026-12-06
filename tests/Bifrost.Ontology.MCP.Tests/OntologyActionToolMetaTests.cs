@@ -8,10 +8,14 @@ public class OntologyActionToolMetaTests
 {
     private static readonly ActionPrincipal Principal = new("User", "user-1");
 
+    // Arrange
+    //
+    // Act — single-object dispatch
+    //
+    // Assert
     [Test]
     public async Task Action_ResultCarriesMetaWithGraphVersion()
     {
-        // Arrange
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var dispatcher = Substitute.For<IActionDispatcher>();
         dispatcher
@@ -21,7 +25,6 @@ public class OntologyActionToolMetaTests
         var provider = Substitute.For<IObjectSetProvider>();
         var tool = new OntologyActionTool(graph, dispatcher, provider);
 
-        // Act — single-object dispatch
         var result = await tool.ExecuteAsync(
             principal: Principal,
             objectType: "TestPosition",
@@ -30,7 +33,6 @@ public class OntologyActionToolMetaTests
             domain: "trading",
             objectId: "p1");
 
-        // Assert
         await Assert.That(result.Meta).IsNotNull();
         await Assert.That(result.Meta.OntologyVersion).IsEqualTo("sha256:" + graph.Version);
     }
@@ -62,18 +64,21 @@ public class OntologyActionToolMetaTests
         await Assert.That(result.Meta.OntologyVersion).IsEqualTo("sha256:" + graph.Version);
     }
 
+    // Both error paths (unknown object type, unknown action) must still
+    // stamp Meta — caches downstream key on it regardless of success.
+    //
+    // Unknown object type
+    //
+    // Unknown action on a real type
     [Test]
     public async Task Action_ErrorPaths_CarryMeta()
     {
-        // Both error paths (unknown object type, unknown action) must still
-        // stamp Meta — caches downstream key on it regardless of success.
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var dispatcher = Substitute.For<IActionDispatcher>();
         var provider = Substitute.For<IObjectSetProvider>();
         var tool = new OntologyActionTool(graph, dispatcher, provider);
         var expected = "sha256:" + graph.Version;
 
-        // Unknown object type
         var r1 = await tool.ExecuteAsync(
             principal: Principal,
             objectType: "DoesNotExist",
@@ -83,7 +88,6 @@ public class OntologyActionToolMetaTests
         await Assert.That(r1.Meta).IsNotNull();
         await Assert.That(r1.Meta.OntologyVersion).IsEqualTo(expected);
 
-        // Unknown action on a real type
         var r2 = await tool.ExecuteAsync(
             principal: Principal,
             objectType: "TestPosition",
@@ -94,10 +98,10 @@ public class OntologyActionToolMetaTests
         await Assert.That(r2.Meta.OntologyVersion).IsEqualTo(expected);
     }
 
+    // Wire-format proof.
     [Test]
     public async Task ActionToolResult_Json_KeysMetaAsUnderscoreMeta()
     {
-        // Wire-format proof.
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var dispatcher = Substitute.For<IActionDispatcher>();
         dispatcher

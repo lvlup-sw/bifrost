@@ -55,13 +55,13 @@ public sealed class ApiDriftRemediationMessageTests
             .Contains("PublicAPI.Unshipped.txt");
     }
 
+    // Present even when empty — forces author intent on every release that
+    // touches the builder surface (design §6.2).
     [Test]
     public async Task Changelog_HasCrossProductBreakingChangesSection()
     {
         var changelog = await File.ReadAllTextAsync(ChangelogPath);
 
-        // Present even when empty — forces author intent on every release that
-        // touches the builder surface (design §6.2).
         await Assert.That(changelog)
             .Contains("Cross-product breaking changes");
     }

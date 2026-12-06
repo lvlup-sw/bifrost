@@ -90,6 +90,10 @@ public class DR8EdgeCasesIntegrationTests
         await Assert.That(() => new AgentIdentity(string.Empty)).Throws<ArgumentException>();
     }
 
+    // U+00E9 — printable in UTF-8, but outside the 0x20..0x7E ASCII subset.
+    //
+    // Control character — outside 0x20..0x7E.
+
     /// <summary>
     /// DR-8 Row 6: non-ASCII header values are rejected by both record
     /// constructors so the transport layer never sees an un-encodable byte.
@@ -97,11 +101,9 @@ public class DR8EdgeCasesIntegrationTests
     [Test]
     public async Task DR8_HeaderValueWithNonAsciiCharacter_RecordConstructorRejects()
     {
-        // U+00E9 — printable in UTF-8, but outside the 0x20..0x7E ASCII subset.
         await Assert.That(() => new WorkflowIdentity("workflow-é")).Throws<ArgumentException>();
         await Assert.That(() => new AgentIdentity("agent-é")).Throws<ArgumentException>();
 
-        // Control character — outside 0x20..0x7E.
         await Assert.That(() => new WorkflowIdentity("workflow\n1")).Throws<ArgumentException>();
         await Assert.That(() => new AgentIdentity("agent\t1")).Throws<ArgumentException>();
     }

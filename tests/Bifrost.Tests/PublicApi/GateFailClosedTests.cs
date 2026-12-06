@@ -106,19 +106,28 @@ public sealed class GateFailClosedTests
         }
         """;
 
+    // Guard: the synthetic-drift line must really be in the baseline, else
+    // the "drift" would be a no-op and the test would prove nothing.
+    //
+    // --- DRIFT: drop one tracked member from the shipped baseline. ---
+    //
+    // Fails closed: non-zero exit.
+    //
+    // Emits the analyzer drift diagnostic and the VERBATIM remediation.
+    //
+    // Always restore the committed baseline, even if an assertion threw.
+    //
+    // --- BASELINE: unmodified baseline must pass (exit zero). ---
     [Test]
     public async Task Gate_FailsClosedWithVerbatimRemediation_OnDrift_ThenPassesOnRestoredBaseline()
     {
         var original = await File.ReadAllTextAsync(ShippedBaselinePath);
 
-        // Guard: the synthetic-drift line must really be in the baseline, else
-        // the "drift" would be a no-op and the test would prove nothing.
         await Assert.That(original)
             .Contains(DriftLineToRemove);
 
         try
         {
-            // --- DRIFT: drop one tracked member from the shipped baseline. ---
             var drifted = string.Join(
                 '\n',
                 original
@@ -128,20 +137,16 @@ public sealed class GateFailClosedTests
 
             var (driftExit, driftOutput) = await RunGateAsync(StrategosProject);
 
-            // Fails closed: non-zero exit.
             await Assert.That(driftExit).IsNotEqualTo(0);
 
-            // Emits the analyzer drift diagnostic and the VERBATIM remediation.
             await Assert.That(driftOutput).Contains("RS0016");
             await Assert.That(driftOutput).Contains(Remediation);
         }
         finally
         {
-            // Always restore the committed baseline, even if an assertion threw.
             await File.WriteAllTextAsync(ShippedBaselinePath, original);
         }
 
-        // --- BASELINE: unmodified baseline must pass (exit zero). ---
         var (cleanExit, cleanOutput) = await RunGateAsync(StrategosProject);
 
         await Assert.That(cleanExit).IsEqualTo(0);
@@ -313,6 +318,9 @@ public sealed class GateFailClosedTests
         return RunScriptAsync(FixturePaths.RepoRoot, GateScriptPath, projects);
     }
 
+    // Bound the wait so a wedged gate (e.g. a hung `dotnet build`) fails the
+    // test deterministically instead of hanging CI. 5 min comfortably covers
+    // a cold restore+build while still being a hard ceiling.
     private static async Task<(int ExitCode, string Output)> RunScriptAsync(
         string workingDirectory,
         string scriptPath,
@@ -335,9 +343,6 @@ public sealed class GateFailClosedTests
         var stdoutTask = proc.StandardOutput.ReadToEndAsync();
         var stderrTask = proc.StandardError.ReadToEndAsync();
 
-        // Bound the wait so a wedged gate (e.g. a hung `dotnet build`) fails the
-        // test deterministically instead of hanging CI. 5 min comfortably covers
-        // a cold restore+build while still being a hard ceiling.
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         try
         {
@@ -409,6 +414,9 @@ public sealed class GateFailClosedTests
                 string.Join('\n', lines) + "\n");
         }
 
+        // A temp tree that outlives the test is not a test result.
+        //
+        // Same: cleanup is best-effort, the assertions already ran.
         public void Dispose()
         {
             try
@@ -417,14 +425,15 @@ public sealed class GateFailClosedTests
             }
             catch (IOException)
             {
-                // A temp tree that outlives the test is not a test result.
             }
             catch (UnauthorizedAccessException)
             {
-                // Same: cleanup is best-effort, the assertions already ran.
             }
         }
 
+        // Ignore ambient git configuration so the fixture is byte-identical on a
+        // developer machine and on a runner: no hooks, no signing, no template dir,
+        // and an identity that does not depend on the machine having one.
         private static async Task RunGitAsync(string workingDirectory, params string[] arguments)
         {
             var psi = new ProcessStartInfo("git")
@@ -439,9 +448,6 @@ public sealed class GateFailClosedTests
                 psi.ArgumentList.Add(argument);
             }
 
-            // Ignore ambient git configuration so the fixture is byte-identical on a
-            // developer machine and on a runner: no hooks, no signing, no template dir,
-            // and an identity that does not depend on the machine having one.
             psi.Environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
             psi.Environment["GIT_CONFIG_SYSTEM"] = "/dev/null";
             psi.Environment["GIT_AUTHOR_NAME"] = "Strategos Tests";

@@ -16,20 +16,23 @@ public class AssembledContextBuilderTests
     // A. AddStateContext Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AddStateContext adds a StateContextSegment.
     /// </summary>
     [Test]
     public async Task AddStateContext_WithValue_AddsStateSegment()
     {
-        // Arrange
         var builder = new AssembledContextBuilder();
 
-        // Act
         builder.AddStateContext("userName", "John Doe");
         var context = builder.Build();
 
-        // Assert
         await Assert.That(context.Segments).HasCount(1);
         await Assert.That(context.Segments[0]).IsTypeOf<StateContextSegment>();
 
@@ -42,13 +45,18 @@ public class AssembledContextBuilderTests
     // B. AddRetrievalContext Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AddRetrievalContext adds a RetrievalContextSegment.
     /// </summary>
     [Test]
     public async Task AddRetrievalContext_WithResults_AddsRetrievalSegment()
     {
-        // Arrange
         var builder = new AssembledContextBuilder();
         var results = new List<RetrievalResult>
         {
@@ -56,11 +64,9 @@ public class AssembledContextBuilderTests
             new("Document content 2", 0.85),
         };
 
-        // Act
         builder.AddRetrievalContext("knowledge-base", results);
         var context = builder.Build();
 
-        // Assert
         await Assert.That(context.Segments).HasCount(1);
         await Assert.That(context.Segments[0]).IsTypeOf<RetrievalContextSegment>();
 
@@ -73,21 +79,24 @@ public class AssembledContextBuilderTests
     // C. AddLiteralContext Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AddLiteralContext adds a LiteralContextSegment.
     /// </summary>
     [Test]
     public async Task AddLiteralContext_WithString_AddsLiteralSegment()
     {
-        // Arrange
         var builder = new AssembledContextBuilder();
         var literal = "You are a helpful assistant.";
 
-        // Act
         builder.AddLiteralContext(literal);
         var context = builder.Build();
 
-        // Assert
         await Assert.That(context.Segments).HasCount(1);
         await Assert.That(context.Segments[0]).IsTypeOf<LiteralContextSegment>();
 
@@ -99,20 +108,24 @@ public class AssembledContextBuilderTests
     // D. Build Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Build with multiple sources returns context in order.
     /// </summary>
     [Test]
     public async Task Build_WithMultipleSources_ReturnsAssembledContextInOrder()
     {
-        // Arrange
         var builder = new AssembledContextBuilder();
         var results = new List<RetrievalResult>
         {
             new("Retrieved doc", 0.9),
         };
 
-        // Act
         builder
             .AddLiteralContext("First literal")
             .AddStateContext("field", "state value")
@@ -120,7 +133,6 @@ public class AssembledContextBuilderTests
             .AddLiteralContext("Last literal");
         var context = builder.Build();
 
-        // Assert
         await Assert.That(context.Segments).HasCount(4);
         await Assert.That(context.Segments[0]).IsTypeOf<LiteralContextSegment>();
         await Assert.That(context.Segments[1]).IsTypeOf<StateContextSegment>();
@@ -128,19 +140,22 @@ public class AssembledContextBuilderTests
         await Assert.That(context.Segments[3]).IsTypeOf<LiteralContextSegment>();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Build with no sources returns empty context.
     /// </summary>
     [Test]
     public async Task Build_WithNoSources_ReturnsEmptyContext()
     {
-        // Arrange
         var builder = new AssembledContextBuilder();
 
-        // Act
         var context = builder.Build();
 
-        // Assert
         await Assert.That(context).IsEqualTo(AssembledContext.Empty);
         await Assert.That(context.IsEmpty).IsTrue();
     }
@@ -149,25 +164,34 @@ public class AssembledContextBuilderTests
     // E. Fluent API Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that builder methods return the builder for chaining.
     /// </summary>
     [Test]
     public async Task AllMethods_ReturnBuilder_ForChaining()
     {
-        // Arrange
         var builder = new AssembledContextBuilder();
 
-        // Act
         var result1 = builder.AddStateContext("name", "value");
         var result2 = builder.AddLiteralContext("literal");
         var result3 = builder.AddRetrievalContext("coll", []);
 
-        // Assert
         await Assert.That(result1).IsEqualTo(builder);
         await Assert.That(result2).IsEqualTo(builder);
         await Assert.That(result3).IsEqualTo(builder);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Build can be called multiple times.
@@ -175,15 +199,12 @@ public class AssembledContextBuilderTests
     [Test]
     public async Task Build_CalledMultipleTimes_ReturnsSameContent()
     {
-        // Arrange
         var builder = new AssembledContextBuilder();
         builder.AddLiteralContext("content");
 
-        // Act
         var context1 = builder.Build();
         var context2 = builder.Build();
 
-        // Assert
         await Assert.That(context1.Segments).HasCount(1);
         await Assert.That(context2.Segments).HasCount(1);
         await Assert.That(context1.ToPromptString()).IsEqualTo(context2.ToPromptString());

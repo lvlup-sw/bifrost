@@ -67,11 +67,11 @@ public class OntologyToolDiscoveryAnnotationTests
         }
     }
 
+    // The query tool returns a discriminated union of QueryResult / SemanticQueryResult;
+    // its OutputSchema must reflect that with oneOf + the resultKind discriminator.
     [Test]
     public async Task Discover_OntologyQuery_OutputSchemaIsOneOfUnion()
     {
-        // The query tool returns a discriminated union of QueryResult / SemanticQueryResult;
-        // its OutputSchema must reflect that with oneOf + the resultKind discriminator.
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var tool = new OntologyToolDiscovery(graph).Discover()
             .First(t => t.Name == "ontology_query");

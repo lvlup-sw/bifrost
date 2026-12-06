@@ -52,6 +52,14 @@ public sealed class FailureHandlerSuccessPathTests
         this.host = host;
     }
 
+    // Exact per-step counts, never a whole-log total: a workflow that fails to
+    // terminate outlives the test that started it and keeps incrementing the shared
+    // log, so a total is not a stable oracle while any workflow on this host can hang.
+    //
+    // The discriminating assertion: the terminal is where the saga ends, so nothing of
+    // this workflow's may run after it. A terminal that cascades into the appended
+    // failure-handler step satisfies every assertion above and fails only this one.
+
     /// <summary>
     /// The saga reaches the declared terminal step and completes THERE: the terminal runs
     /// exactly once, nothing runs after it, and the saga document is removed — with the run
@@ -85,9 +93,6 @@ public sealed class FailureHandlerSuccessPathTests
                 "the declared terminal must complete the saga even though the workflow-level "
                 + $"OnFailure handler is appended after it in the step list — {outcome.Diagnostic}");
 
-        // Exact per-step counts, never a whole-log total: a workflow that fails to
-        // terminate outlives the test that started it and keeps incrementing the shared
-        // log, so a total is not a stable oracle while any workflow on this host can hang.
         await Assert.That(this.host.Invocations.CountFor(nameof(ConfirmShipment)))
             .IsEqualTo(1)
             .Because("the declared terminal step runs exactly once on the success path");
@@ -100,9 +105,6 @@ public sealed class FailureHandlerSuccessPathTests
             .IsEqualTo(1)
             .Because("the guarded middle step succeeds, so it runs exactly once and is not retried");
 
-        // The discriminating assertion: the terminal is where the saga ends, so nothing of
-        // this workflow's may run after it. A terminal that cascades into the appended
-        // failure-handler step satisfies every assertion above and fails only this one.
         var lastStep = this.host.Invocations.Invocations.LastOrDefault(IsOrderFulfillmentStep);
 
         await Assert.That(lastStep)
@@ -112,6 +114,11 @@ public sealed class FailureHandlerSuccessPathTests
                 + "it means the terminal handed its successor to an appended off-main-flow step "
                 + "instead of completing the saga");
     }
+
+    // The recorded sequence is filtered to this fixture's own steps because the log is
+    // shared with every other workflow on the session host, then compared as an ordered
+    // sequence. Counts alone would accept a route that ran each step once but chained
+    // the terminal into the handler.
 
     /// <summary>
     /// The appended failure-handler step never runs on a route where nothing failed, and
@@ -148,10 +155,6 @@ public sealed class FailureHandlerSuccessPathTests
                 + "it running is the terminal cascading into the appended handler instead of "
                 + "completing the saga");
 
-        // The recorded sequence is filtered to this fixture's own steps because the log is
-        // shared with every other workflow on the session host, then compared as an ordered
-        // sequence. Counts alone would accept a route that ran each step once but chained
-        // the terminal into the handler.
         var observed = string.Join(
             " -> ",
             this.host.Invocations.Invocations.Where(IsOrderFulfillmentStep));

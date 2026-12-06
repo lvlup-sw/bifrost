@@ -181,6 +181,9 @@ public class LossinessMarkerTests
     // does not descend into).
     // -------------------------------------------------------------------------
 
+    // A member must not be BOTH marked and excluded — a stale allow-list
+    // entry that lies about a field the marker actually covers.
+
     /// <summary>
     /// T-LM4 — every public settable <see cref="ApprovalConfiguration"/> member is
     /// <b>either</b> demonstrably marker-covered (proven: setting it drives
@@ -205,8 +208,6 @@ public class LossinessMarkerTests
                     "WorkflowDefinitionProjection.HasApprovalContext (and prove it emits hasContext:true) " +
                     "or add it to ConfigExclusions with a one-line justification (DR-14).");
 
-            // A member must not be BOTH marked and excluded — a stale allow-list
-            // entry that lies about a field the marker actually covers.
             await Assert.That(isMarked && isExcluded).IsFalse()
                 .Because(
                     $"ApprovalConfiguration.{prop.Name} is on the exclusion allow-list yet its value " +
@@ -343,6 +344,10 @@ public class LossinessMarkerTests
     // Part D — the marker is additive (JsonSchemaDiff NON-BREAKING).
     // -------------------------------------------------------------------------
 
+    // The shipped schema must actually carry the root hasContext marker to remove.
+    //
+    // Synthesize the pre-marker root: the shipped schema with the hasContext root property removed.
+
     /// <summary>
     /// T-LM11 — adding the optional <c>hasContext</c> marker to the approval schema
     /// is a NON-BREAKING change: it lands in <c>properties</c> but never in
@@ -359,13 +364,11 @@ public class LossinessMarkerTests
     {
         var emitted = await File.ReadAllTextAsync(ApprovalSchemaPath);
 
-        // The shipped schema must actually carry the root hasContext marker to remove.
         using var doc = JsonDocument.Parse(emitted);
         await Assert.That(doc.RootElement.GetProperty("properties").TryGetProperty("hasContext", out _))
             .IsTrue()
             .Because("the emitted ApprovalDefinition schema must actually carry the root hasContext marker (DR-14).");
 
-        // Synthesize the pre-marker root: the shipped schema with the hasContext root property removed.
         var before = RemoveRootProperty(emitted, "hasContext");
 
         var result = JsonSchemaDiff.Compare(before, emitted);

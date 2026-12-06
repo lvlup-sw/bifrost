@@ -156,6 +156,8 @@ public class ObjectTypeBuilderTests
         await Assert.That(selfLoop).IsNotNull();
     }
 
+    // In the lambda passed to Lifecycle:
+    // Closed is intentionally NOT declared
     [Test]
     public async Task Build_WithValidFromStateForUndeclaredState_Throws()
     {
@@ -163,7 +165,6 @@ public class ObjectTypeBuilderTests
         builder.Lifecycle<TrackATestState>(t => t.Status, lc =>
         {
             lc.State(TrackATestState.Open).Initial();
-            // Closed is intentionally NOT declared
         });
         builder.Action("Inspect").ValidFromState(TrackATestState.Closed);
 

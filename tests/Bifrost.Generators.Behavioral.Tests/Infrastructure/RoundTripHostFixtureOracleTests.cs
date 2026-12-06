@@ -131,6 +131,8 @@ public sealed class RoundTripHostFixtureOracleTests
             .Because("the completed run must report the positive evidence it was accepted on");
     }
 
+    // Stand in for work an earlier run in the same test body already recorded.
+
     /// <summary>
     /// Invocation evidence is attributed to the call that produced it. The log is shared
     /// across the whole host, so a test body that runs two workflows must not be able to have
@@ -148,7 +150,6 @@ public sealed class RoundTripHostFixtureOracleTests
     {
         this.host.Invocations.Reset();
 
-        // Stand in for work an earlier run in the same test body already recorded.
         this.host.Invocations.Record("ValidateOrder");
         this.host.Invocations.Record("ShipOrder");
 

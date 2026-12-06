@@ -33,6 +33,9 @@ namespace Strategos.Generators.Behavioral.Tests;
 [Property("Category", "FixtureExport")]
 public sealed class RoundTripConfigExportEquivalenceTests
 {
+    // The twin's real projection → wire JSON, with the forced-distinct monikers/name renamed to the
+    // import's (RtConfigTwin* → RtConfigImport*, roundtrip-config-twin → roundtrip-config-import).
+
     /// <summary>
     /// The config twin's <c>ToContract()</c> export, with its distinct monikers/name renamed to the
     /// import's, is field-for-field equivalent (name, ordered step monikers + terminal flags, middle-step
@@ -42,8 +45,6 @@ public sealed class RoundTripConfigExportEquivalenceTests
     [Test]
     public async Task ConfigImportFixture_IsTheConfigTwinsActualToContractExport()
     {
-        // The twin's real projection → wire JSON, with the forced-distinct monikers/name renamed to the
-        // import's (RtConfigTwin* → RtConfigImport*, roundtrip-config-twin → roundtrip-config-import).
         var twinExportJson = ContractsJson.Serialize(RoundtripConfigTwinWorkflowDefinition.Definition.ToContract())
             .Replace("RtConfigTwin", "RtConfigImport", StringComparison.Ordinal)
             .Replace("roundtrip-config-twin", "roundtrip-config-import", StringComparison.Ordinal);

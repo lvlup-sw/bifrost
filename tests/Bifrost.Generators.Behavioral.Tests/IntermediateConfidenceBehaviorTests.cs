@@ -58,6 +58,15 @@ public sealed class IntermediateConfidenceBehaviorTests
         this.host = host;
     }
 
+    // The saga started and reached the gated step — without these the run proves nothing,
+    // because an absent saga document is also what "never created" looks like.
+    //
+    // Routing proof: the declared OnLowConfidence handler ran...
+    //
+    // ...instead of the step the gated one would otherwise have chained to.
+    //
+    // The diverted path is never marked succeeded, so the join never fires.
+
     /// <summary>
     /// The gated INTERMEDIATE fork-path step returns confidence 0.5, below its 0.85
     /// threshold. The generic completed handler's gate must route to the declared handler
@@ -78,8 +87,6 @@ public sealed class IntermediateConfidenceBehaviorTests
             workflowId,
             startCommand);
 
-        // The saga started and reached the gated step — without these the run proves nothing,
-        // because an absent saga document is also what "never created" looks like.
         await Assert.That(this.host.Invocations.CountFor(nameof(UnderwritingIntakeStep)))
             .IsEqualTo(1)
             .Because("the entry step must have run for this to be a real run of the workflow");
@@ -87,19 +94,16 @@ public sealed class IntermediateConfidenceBehaviorTests
             .IsEqualTo(1)
             .Because("the gated intermediate fork-path step must have run and produced its score");
 
-        // Routing proof: the declared OnLowConfidence handler ran...
         await Assert.That(this.host.Invocations.CountFor(nameof(UnderwritingManualReviewStep)))
             .IsEqualTo(1)
             .Because("confidence 0.5 is below the 0.85 threshold, so the declared handler must run");
 
-        // ...instead of the step the gated one would otherwise have chained to.
         await Assert.That(this.host.Invocations.CountFor(nameof(UnderwritingPricingStep)))
             .IsEqualTo(0)
             .Because(
                 "the gate diverts the path, so the fork path's LAST step must not run — "
                 + "running it would mean the intermediate gate was skipped and the path chained on");
 
-        // The diverted path is never marked succeeded, so the join never fires.
         await Assert.That(this.host.Invocations.CountFor(nameof(UnderwritingAggregateStep)))
             .IsEqualTo(0)
             .Because("the join cannot fire while the gated path is diverted");
@@ -111,6 +115,10 @@ public sealed class IntermediateConfidenceBehaviorTests
             .IsTrue()
             .Because("the single-step handler chain terminates the workflow, removing the saga document");
     }
+
+    // Routing proof: the declared OnLowConfidence handler ran...
+    //
+    // ...instead of the loop body's LAST step.
 
     /// <summary>
     /// The gated INTERMEDIATE loop-body step returns confidence 0.5, below its 0.85
@@ -144,12 +152,10 @@ public sealed class IntermediateConfidenceBehaviorTests
             .IsEqualTo(1)
             .Because("the gated intermediate loop-body step must have run and produced its score");
 
-        // Routing proof: the declared OnLowConfidence handler ran...
         await Assert.That(this.host.Invocations.CountFor(nameof(ManuscriptEditorReviewStep)))
             .IsEqualTo(1)
             .Because("confidence 0.5 is below the 0.85 threshold, so the declared handler must run");
 
-        // ...instead of the loop body's LAST step.
         await Assert.That(this.host.Invocations.CountFor(nameof(ManuscriptReviseStep)))
             .IsEqualTo(0)
             .Because(

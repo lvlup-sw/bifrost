@@ -88,11 +88,11 @@ public sealed class AgentStepBuilderOptionsTests
         await Assert.That(step.Configuration.StreamingHandler).IsSameReferenceAs((IStreamingHandler)handler);
     }
 
+    // INV-6: every newly introduced concrete streaming type must be sealed.
+    // We scope to the production assembly's types whose name relates to streaming.
     [Test]
     public async Task NewStreamingTypes_AreSealed()
     {
-        // INV-6: every newly introduced concrete streaming type must be sealed.
-        // We scope to the production assembly's types whose name relates to streaming.
         var assembly = typeof(AgentStepBuilder<,>).Assembly;
         var streamingTypes = assembly.GetTypes()
             .Where(t => t.IsClass && !t.IsAbstract)

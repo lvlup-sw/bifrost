@@ -130,6 +130,11 @@ public sealed class LinearWorkflowOutputRegressionTests
                 + "generator varied run to run, a baseline mismatch would be unattributable");
     }
 
+    // The shape a leak would take: one more phase transition in the emitted saga.
+    //
+    // The declared normalization covers the tool version and nothing else: two emits that
+    // differ only in that argument still compare equal, and that is the whole exemption.
+
     /// <summary>
     /// The guard is sensitive to the emit's content: an altered emit does not match the
     /// baseline. Without this, a normalization that flattened too much — or a comparison
@@ -142,7 +147,6 @@ public sealed class LinearWorkflowOutputRegressionTests
         var baselinePath = Path.Combine(AppContext.BaseDirectory, BaselineRelativePath);
         var expected = Normalize(File.ReadAllText(baselinePath));
 
-        // The shape a leak would take: one more phase transition in the emitted saga.
         var altered = Normalize(File.ReadAllText(baselinePath))
             .Replace("MarkCompleted();", "MarkCompleted(); // leaked", StringComparison.Ordinal);
 
@@ -150,8 +154,6 @@ public sealed class LinearWorkflowOutputRegressionTests
             .IsNotEqualTo(expected)
             .Because("a changed emit must not compare equal to the baseline");
 
-        // The declared normalization covers the tool version and nothing else: two emits that
-        // differ only in that argument still compare equal, and that is the whole exemption.
         var restamped = expected.Replace(
             VersionPlaceholder,
             "9.9.9-only-the-version-differs",
@@ -161,6 +163,10 @@ public sealed class LinearWorkflowOutputRegressionTests
             .IsEqualTo(expected)
             .Because("the tool-version argument is the only token the comparison normalizes away");
     }
+
+    // One step renamed, the workflow name left alone so the emit still lands under the
+    // same hint name. Everything the step contributes — its phase, commands, events and
+    // handlers — moves with it.
 
     /// <summary>
     /// The comparison is sensitive to what the GENERATOR produced, not merely to text the
@@ -181,9 +187,6 @@ public sealed class LinearWorkflowOutputRegressionTests
         var baselinePath = Path.Combine(AppContext.BaseDirectory, BaselineRelativePath);
         var expected = Normalize(File.ReadAllText(baselinePath));
 
-        // One step renamed, the workflow name left alone so the emit still lands under the
-        // same hint name. Everything the step contributes — its phase, commands, events and
-        // handlers — moves with it.
         var altered = SourceTexts.LinearWorkflow.Replace(
             "ProcessPayment",
             "AuthorizePayment",

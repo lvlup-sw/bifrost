@@ -143,6 +143,9 @@ public sealed class TransientAllResilienceStep(WorkflowInvocationLog log) : IWor
 {
     private readonly WorkflowInvocationLog log = log;
 
+    // High confidence (>= 0.85): the completed handler must proceed on the
+    // primary path, NOT route to the low-confidence handler.
+
     /// <inheritdoc />
     public Task<StepResult<CompositionState>> ExecuteAsync(
         CompositionState state,
@@ -160,8 +163,6 @@ public sealed class TransientAllResilienceStep(WorkflowInvocationLog log) : IWor
 
         var updated = state with { StepCount = state.StepCount + 1 };
 
-        // High confidence (>= 0.85): the completed handler must proceed on the
-        // primary path, NOT route to the low-confidence handler.
         return Task.FromResult(StepResult<CompositionState>.WithConfidence(updated, 0.9));
     }
 }
@@ -289,6 +290,10 @@ public sealed class LowConfAllResilienceStep(WorkflowInvocationLog log) : IWorkf
 {
     private readonly WorkflowInvocationLog log = log;
 
+    // Low confidence (< 0.85): the completed handler must route to the
+    // OnLowConfidence handler. The step still SUCCEEDED, so compensation must
+    // not run.
+
     /// <inheritdoc />
     public Task<StepResult<CompositionState>> ExecuteAsync(
         CompositionState state,
@@ -298,9 +303,6 @@ public sealed class LowConfAllResilienceStep(WorkflowInvocationLog log) : IWorkf
         this.log.Record(nameof(LowConfAllResilienceStep));
         var updated = state with { StepCount = state.StepCount + 1 };
 
-        // Low confidence (< 0.85): the completed handler must route to the
-        // OnLowConfidence handler. The step still SUCCEEDED, so compensation must
-        // not run.
         return Task.FromResult(StepResult<CompositionState>.WithConfidence(updated, 0.5));
     }
 }

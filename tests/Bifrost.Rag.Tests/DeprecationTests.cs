@@ -17,72 +17,82 @@ namespace Strategos.Rag.Tests;
 [Property("Category", "Unit")]
 public class DeprecationTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task IRagCollection_HasObsoleteAttribute()
     {
-        // Arrange
         var type = typeof(IRagCollection);
 
-        // Act
         var attribute = type.GetCustomAttribute<ObsoleteAttribute>();
 
-        // Assert
         await Assert.That(attribute).IsNotNull();
         await Assert.That(attribute!.IsError).IsFalse();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task IVectorSearchAdapterGeneric_HasObsoleteAttribute()
     {
-        // Arrange
         var type = typeof(IVectorSearchAdapter<>);
 
-        // Act
         var attribute = type.GetCustomAttribute<ObsoleteAttribute>();
 
-        // Assert
         await Assert.That(attribute).IsNotNull();
         await Assert.That(attribute!.IsError).IsFalse();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task InMemoryVectorSearchAdapter_HasObsoleteAttribute()
     {
-        // Arrange
         var type = typeof(InMemoryVectorSearchAdapter);
 
-        // Act
         var attribute = type.GetCustomAttribute<ObsoleteAttribute>();
 
-        // Assert
         await Assert.That(attribute).IsNotNull();
         await Assert.That(attribute!.IsError).IsFalse();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task RagServiceExtensions_HasObsoleteAttribute()
     {
-        // Arrange
         var type = typeof(RagServiceExtensions);
 
-        // Act
         var attribute = type.GetCustomAttribute<ObsoleteAttribute>();
 
-        // Assert
         await Assert.That(attribute).IsNotNull();
         await Assert.That(attribute!.IsError).IsFalse();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task RagConfiguration_HasObsoleteAttribute()
     {
-        // Arrange
         var type = typeof(RagConfiguration);
 
-        // Act
         var attribute = type.GetCustomAttribute<ObsoleteAttribute>();
 
-        // Assert
         await Assert.That(attribute).IsNotNull();
         await Assert.That(attribute!.IsError).IsFalse();
     }

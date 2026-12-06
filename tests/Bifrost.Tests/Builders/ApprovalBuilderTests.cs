@@ -44,22 +44,31 @@ public class ApprovalBuilderTests
     // A. WithContext Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WithContext returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task WithContext_ReturnsBuilder()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var result = builder.WithContext("Review this request");
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IApprovalBuilder<TestWorkflowState, TestApprover>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WithContext sets the static context message.
@@ -67,16 +76,17 @@ public class ApprovalBuilderTests
     [Test]
     public async Task WithContext_SetsStaticContext()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         builder.WithContext("Review this request");
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.Configuration.StaticContext).IsEqualTo("Review this request");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that WithContext with null throws ArgumentNullException.
@@ -84,10 +94,8 @@ public class ApprovalBuilderTests
     [Test]
     public async Task WithContext_WithNull_ThrowsArgumentNullException()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act & Assert
         await Assert.That(() => builder.WithContext(null!))
             .Throws<ArgumentNullException>();
     }
@@ -96,22 +104,31 @@ public class ApprovalBuilderTests
     // B. WithContextFrom Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WithContextFrom returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task WithContextFrom_ReturnsBuilder()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var result = builder.WithContextFrom(state => $"Order {state.OrderId}");
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IApprovalBuilder<TestWorkflowState, TestApprover>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WithContextFrom sets the context factory expression.
@@ -119,16 +136,17 @@ public class ApprovalBuilderTests
     [Test]
     public async Task WithContextFrom_SetsContextFactoryExpression()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         builder.WithContextFrom(state => $"Order {state.OrderId}");
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.Configuration.ContextFactoryExpression).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that WithContextFrom with null factory throws ArgumentNullException.
@@ -136,10 +154,8 @@ public class ApprovalBuilderTests
     [Test]
     public async Task WithContextFrom_WithNull_ThrowsArgumentNullException()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act & Assert
         await Assert.That(() => builder.WithContextFrom(null!))
             .Throws<ArgumentNullException>();
     }
@@ -148,22 +164,31 @@ public class ApprovalBuilderTests
     // C. WithTimeout Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WithTimeout returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task WithTimeout_ReturnsBuilder()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var result = builder.WithTimeout(TimeSpan.FromHours(2));
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IApprovalBuilder<TestWorkflowState, TestApprover>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WithTimeout sets the timeout value.
@@ -171,17 +196,20 @@ public class ApprovalBuilderTests
     [Test]
     public async Task WithTimeout_SetsTimeout()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
         var timeout = TimeSpan.FromMinutes(30);
 
-        // Act
         builder.WithTimeout(timeout);
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.Configuration.Timeout).IsEqualTo(timeout);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that default timeout is 24 hours.
@@ -189,13 +217,10 @@ public class ApprovalBuilderTests
     [Test]
     public async Task Build_ByDefault_HasDefaultTimeout()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.Configuration.Timeout).IsEqualTo(TimeSpan.FromHours(24));
     }
 
@@ -203,22 +228,31 @@ public class ApprovalBuilderTests
     // D. WithOption Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WithOption returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task WithOption_ReturnsBuilder()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var result = builder.WithOption("approve", "Approve", "Approve this request");
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IApprovalBuilder<TestWorkflowState, TestApprover>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WithOption adds option to the configuration.
@@ -226,19 +260,22 @@ public class ApprovalBuilderTests
     [Test]
     public async Task WithOption_AddsOptionToConfiguration()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         builder.WithOption("approve", "Approve", "Approve the request");
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.Configuration.Options).HasCount().EqualTo(1);
         await Assert.That(definition.Configuration.Options[0].OptionId).IsEqualTo("approve");
         await Assert.That(definition.Configuration.Options[0].Label).IsEqualTo("Approve");
         await Assert.That(definition.Configuration.Options[0].Description).IsEqualTo("Approve the request");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WithOption can add multiple options.
@@ -246,18 +283,21 @@ public class ApprovalBuilderTests
     [Test]
     public async Task WithOption_MultipleCalls_AddsMultipleOptions()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         builder
             .WithOption("approve", "Approve", "Approve the request")
             .WithOption("reject", "Reject", "Reject the request");
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.Configuration.Options).HasCount().EqualTo(2);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WithOption with isDefault flag sets the default option.
@@ -265,14 +305,11 @@ public class ApprovalBuilderTests
     [Test]
     public async Task WithOption_WithIsDefaultTrue_SetsDefaultOption()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         builder.WithOption("approve", "Approve", "Approve the request", isDefault: true);
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.Configuration.Options[0].IsDefault).IsTrue();
     }
 
@@ -280,22 +317,31 @@ public class ApprovalBuilderTests
     // E. WithMetadata Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WithMetadata returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task WithMetadata_ReturnsBuilder()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var result = builder.WithMetadata("priority", "high");
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IApprovalBuilder<TestWorkflowState, TestApprover>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WithMetadata adds static metadata.
@@ -303,14 +349,11 @@ public class ApprovalBuilderTests
     [Test]
     public async Task WithMetadata_AddsStaticMetadata()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         builder.WithMetadata("priority", "high");
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.Configuration.StaticMetadata.ContainsKey("priority")).IsTrue();
         await Assert.That(definition.Configuration.StaticMetadata["priority"]).IsEqualTo("high");
     }
@@ -319,22 +362,31 @@ public class ApprovalBuilderTests
     // F. WithMetadataFrom Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WithMetadataFrom returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task WithMetadataFrom_ReturnsBuilder()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var result = builder.WithMetadataFrom("orderId", state => state.OrderId);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IApprovalBuilder<TestWorkflowState, TestApprover>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WithMetadataFrom adds dynamic metadata expression.
@@ -342,14 +394,11 @@ public class ApprovalBuilderTests
     [Test]
     public async Task WithMetadataFrom_AddsDynamicMetadataExpression()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         builder.WithMetadataFrom("orderId", state => state.OrderId);
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.Configuration.DynamicMetadataExpressions.ContainsKey("orderId")).IsTrue();
     }
 
@@ -357,22 +406,31 @@ public class ApprovalBuilderTests
     // G. OnTimeout Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that OnTimeout returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task OnTimeout_ReturnsBuilder()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var result = builder.OnTimeout(escalation => escalation.Complete());
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IApprovalBuilder<TestWorkflowState, TestApprover>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that OnTimeout configures escalation handler.
@@ -380,16 +438,17 @@ public class ApprovalBuilderTests
     [Test]
     public async Task OnTimeout_ConfiguresEscalationHandler()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         builder.OnTimeout(escalation => escalation.Complete());
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.EscalationHandler).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that OnTimeout with null configure action throws ArgumentNullException.
@@ -397,10 +456,8 @@ public class ApprovalBuilderTests
     [Test]
     public async Task OnTimeout_WithNull_ThrowsArgumentNullException()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act & Assert
         await Assert.That(() => builder.OnTimeout(null!))
             .Throws<ArgumentNullException>();
     }
@@ -409,22 +466,31 @@ public class ApprovalBuilderTests
     // H. OnRejection Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that OnRejection returns the builder for fluent chaining.
     /// </summary>
     [Test]
     public async Task OnRejection_ReturnsBuilder()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var result = builder.OnRejection(rejection => rejection.Complete());
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IApprovalBuilder<TestWorkflowState, TestApprover>>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that OnRejection configures rejection handler.
@@ -432,16 +498,17 @@ public class ApprovalBuilderTests
     [Test]
     public async Task OnRejection_ConfiguresRejectionHandler()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         builder.OnRejection(rejection => rejection.Complete());
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.RejectionHandler).IsNotNull();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that OnRejection with null configure action throws ArgumentNullException.
@@ -449,10 +516,8 @@ public class ApprovalBuilderTests
     [Test]
     public async Task OnRejection_WithNull_ThrowsArgumentNullException()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act & Assert
         await Assert.That(() => builder.OnRejection(null!))
             .Throws<ArgumentNullException>();
     }
@@ -461,21 +526,30 @@ public class ApprovalBuilderTests
     // I. Build Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Build creates ApprovalDefinition with correct approver type.
     /// </summary>
     [Test]
     public async Task Build_CreatesDefinitionWithApproverType()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.ApproverType).IsEqualTo(typeof(TestApprover));
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Build creates ApprovalDefinition with correct preceding step.
@@ -483,15 +557,18 @@ public class ApprovalBuilderTests
     [Test]
     public async Task Build_CreatesDefinitionWithPrecedingStep()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.PrecedingStepId).IsEqualTo("step-1");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Build creates ApprovalDefinition with generated ID.
@@ -499,16 +576,19 @@ public class ApprovalBuilderTests
     [Test]
     public async Task Build_CreatesDefinitionWithGeneratedId()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var definition = builder.Build();
 
-        // Assert
         await Assert.That(definition.ApprovalPointId).IsNotNull();
         await Assert.That(definition.ApprovalPointId).IsNotEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Build with full configuration creates complete definition.
@@ -516,10 +596,8 @@ public class ApprovalBuilderTests
     [Test]
     public async Task Build_WithFullConfiguration_CreatesCompleteDefinition()
     {
-        // Arrange
         var builder = new ApprovalBuilder<TestWorkflowState, TestApprover>("step-1");
 
-        // Act
         var definition = builder
             .WithContext("Review request")
             .WithTimeout(TimeSpan.FromHours(4))
@@ -530,7 +608,6 @@ public class ApprovalBuilderTests
             .OnRejection(rejection => rejection.Complete())
             .Build();
 
-        // Assert
         await Assert.That(definition.ApproverType).IsEqualTo(typeof(TestApprover));
         await Assert.That(definition.Configuration.StaticContext).IsEqualTo("Review request");
         await Assert.That(definition.Configuration.Timeout).IsEqualTo(TimeSpan.FromHours(4));

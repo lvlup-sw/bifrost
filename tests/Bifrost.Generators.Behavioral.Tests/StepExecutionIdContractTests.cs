@@ -52,6 +52,9 @@ public sealed class StepExecutionIdContractTests
         this.host = host;
     }
 
+    // Two deliveries of the identical command, exactly as a redelivered inbox
+    // message would arrive.
+
     /// <summary>
     /// Handles the SAME generated forward worker command twice through the generated
     /// worker handler resolved from the running host — the redelivery case Wolverine's
@@ -78,8 +81,6 @@ public sealed class StepExecutionIdContractTests
         var handler = scope.ServiceProvider
             .GetRequiredService<DerivedForwardAStepHandler>();
 
-        // Two deliveries of the identical command, exactly as a redelivered inbox
-        // message would arrive.
         await handler.Handle(command, CancellationToken.None);
         await handler.Handle(command, CancellationToken.None);
 
@@ -92,6 +93,14 @@ public sealed class StepExecutionIdContractTests
         await Assert.That(observed[1].IsCompensation).IsFalse();
         await Assert.That(observed[0].RollbackId).IsNull();
     }
+
+    // Forward dispatches: a durable, non-empty identity that is NOT a rollback id.
+    //
+    // Inverse dispatches: the execution identity IS the rollback id, and the
+    // derived IsCompensation flag agrees with it by construction.
+    //
+    // The two inverse dispatches are distinct executions, so they carry distinct
+    // idempotency keys.
 
     /// <summary>
     /// Runs the typed derived-compensation workflow to its terminal phase on the real
@@ -120,7 +129,6 @@ public sealed class StepExecutionIdContractTests
 
         await Assert.That(reachedTerminal).IsTrue();
 
-        // Forward dispatches: a durable, non-empty identity that is NOT a rollback id.
         foreach (var stepName in new[]
         {
             nameof(DerivedForwardAStep),
@@ -139,8 +147,6 @@ public sealed class StepExecutionIdContractTests
             }
         }
 
-        // Inverse dispatches: the execution identity IS the rollback id, and the
-        // derived IsCompensation flag agrees with it by construction.
         var inverse = this.host.ExecutionIds.For(nameof(DerivedUndoBStep))
             .Concat(this.host.ExecutionIds.For(nameof(DerivedUndoAStep)))
             .ToList();
@@ -155,8 +161,6 @@ public sealed class StepExecutionIdContractTests
             await Assert.That(observation.ExecutionId).IsEqualTo(observation.RollbackId!.Value);
         }
 
-        // The two inverse dispatches are distinct executions, so they carry distinct
-        // idempotency keys.
         await Assert.That(inverse[0].ExecutionId).IsNotEqualTo(inverse[1].ExecutionId);
     }
 }

@@ -58,6 +58,24 @@ public sealed class ContextBehaviorTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase via the finish step's MarkCompleted().
+    //
+    // Every step ran exactly once, including the context-declaring enrich step.
+    //
+    // Retrieval proof: the lowered SimilarityExpression reached the provider
+    // with the declared TopK / MinRelevance / query exactly once.
+    //
+    // Assembly proof: the worker handler assembled context BEFORE the step ran
+    // and delivered it to the context-aware step.
+    //
+    // All three declared sources are present, in order: state, retrieval, literal.
+    //
+    // State segment carries the value the prepare step folded into state.
+    //
+    // Retrieval segment carries the single canned stub document.
+    //
+    // Literal segment carries the declared brand-guidelines literal.
+
     /// <summary>
     /// Runs the generated context workflow saga whose enrich step declares
     /// <c>.WithContext(...)</c>. Asserts the generated assembler assembled the
@@ -78,16 +96,12 @@ public sealed class ContextBehaviorTests
 
         var completed = await this.host.RunWorkflowAsync<ContextFlowSaga>(workflowId, startCommand);
 
-        // The saga reached its terminal phase via the finish step's MarkCompleted().
         await Assert.That(completed).IsTrue();
 
-        // Every step ran exactly once, including the context-declaring enrich step.
         await Assert.That(this.host.Invocations.CountFor(nameof(ContextPrepareStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(EnrichStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(ContextFinishStep))).IsEqualTo(1);
 
-        // Retrieval proof: the lowered SimilarityExpression reached the provider
-        // with the declared TopK / MinRelevance / query exactly once.
         await Assert.That(this.host.Probe.SimilarityCallCount).IsEqualTo(1);
         var similarity = this.host.Probe.LastSimilarity;
         await Assert.That(similarity).IsNotNull();
@@ -95,29 +109,23 @@ public sealed class ContextBehaviorTests
         await Assert.That(similarity.MinRelevance).IsEqualTo(0.8);
         await Assert.That(similarity.QueryText).IsEqualTo("recommended widgets");
 
-        // Assembly proof: the worker handler assembled context BEFORE the step ran
-        // and delivered it to the context-aware step.
         var assembled = this.host.Probe.LastAssembledContext;
         await Assert.That(assembled).IsNotNull();
         await Assert.That(assembled!.IsEmpty).IsFalse();
 
-        // All three declared sources are present, in order: state, retrieval, literal.
         await Assert.That(assembled.Segments.Count).IsEqualTo(3);
         await Assert.That(assembled.Segments[0]).IsTypeOf<StateContextSegment>();
         await Assert.That(assembled.Segments[1]).IsTypeOf<RetrievalContextSegment>();
         await Assert.That(assembled.Segments[2]).IsTypeOf<LiteralContextSegment>();
 
-        // State segment carries the value the prepare step folded into state.
         var stateSegment = (StateContextSegment)assembled.Segments[0];
         await Assert.That(stateSegment.Value as string).IsEqualTo("Ada Lovelace");
 
-        // Retrieval segment carries the single canned stub document.
         var retrievalSegment = (RetrievalContextSegment)assembled.Segments[1];
         await Assert.That(retrievalSegment.CollectionName).IsEqualTo(nameof(ProductCatalog));
         await Assert.That(retrievalSegment.Results.Count).IsEqualTo(1);
         await Assert.That(retrievalSegment.Results[0].Score).IsEqualTo(StubObjectSetProvider.StubScore);
 
-        // Literal segment carries the declared brand-guidelines literal.
         var literalSegment = (LiteralContextSegment)assembled.Segments[2];
         await Assert.That(literalSegment.Value).IsEqualTo("Follow brand guidelines.");
     }

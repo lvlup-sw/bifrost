@@ -60,13 +60,13 @@ public class OntologyGraphTests
         await Assert.That(graph.WorkflowChains).IsNotNull();
     }
 
+    // Arrays implement IReadOnlyList<T> but remain writable after a downcast. A frozen graph
+    // therefore must not expose its internal arrays through the public collection surfaces.
     [Test]
     public async Task OntologyGraph_IsFrozen_CollectionsAreImmutable()
     {
         var graph = BuildGraphWithTwoDomains();
 
-        // Arrays implement IReadOnlyList<T> but remain writable after a downcast. A frozen graph
-        // therefore must not expose its internal arrays through the public collection surfaces.
         await Assert.That(graph.Domains is DomainDescriptor[]).IsFalse();
         await Assert.That(graph.ObjectTypes is ObjectTypeDescriptor[]).IsFalse();
         await Assert.That(graph.Interfaces is InterfaceDescriptor[]).IsFalse();

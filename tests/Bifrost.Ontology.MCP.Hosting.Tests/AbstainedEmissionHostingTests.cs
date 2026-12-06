@@ -20,6 +20,7 @@ public sealed class AbstainedEmissionHostingTests
     private static readonly RecordRef RecordA = new("Instrument", "inst-1");
     private static readonly RecordRef RecordB = new("Instrument", "inst-2");
 
+    // No record identity leaks into the audit line.
     [Test]
     public async Task HostingWiredComposer_Abstain_LogsAbstainedRecordWithCount()
     {
@@ -35,7 +36,6 @@ public sealed class AbstainedEmissionHostingTests
         await Assert.That(abstentionLogs[0].Level).IsEqualTo(LogLevel.Information);
         await Assert.That(abstentionLogs[0].Message).Contains("nearest records searched: 2");
 
-        // No record identity leaks into the audit line.
         await Assert.That(abstentionLogs[0].Message).DoesNotContain("inst-1");
         await Assert.That(abstentionLogs[0].Message).DoesNotContain("inst-2");
     }

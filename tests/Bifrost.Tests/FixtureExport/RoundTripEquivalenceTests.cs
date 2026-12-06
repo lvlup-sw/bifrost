@@ -200,6 +200,13 @@ public sealed class RoundTripEquivalenceTests
         }
         """;
 
+    // The partition invariant: exactly one of {saga emitted, carrier rejected}.
+    //
+    // A context-free approval (approval-free-*) is importable (bucket a) even though it shares
+    // the awaitApproval tag with the context-bearing carriers (bucket b) — classify per case.
+    //
+    // The rejection proof is NOT vacuous: each carrier family populates bucket (b).
+
     /// <summary>
     /// Every <see cref="WorkflowCorpus"/> fixture lands in EXACTLY ONE bucket: importable ⇒ saga
     /// emitted &amp; no rejection, or carrier-bearing ⇒ the specific DR-14 diagnostic &amp; no saga.
@@ -230,7 +237,6 @@ public sealed class RoundTripEquivalenceTests
                 .Select(d => d.Id)
                 .FirstOrDefault(id => RejectionCodes.Contains(id));
 
-            // The partition invariant: exactly one of {saga emitted, carrier rejected}.
             if (sagaEmitted == (rejectionCode is not null))
             {
                 var allDiags = string.Join(" || ", result.Diagnostics.Select(d => d.Id + ": " + d.GetMessage()).Distinct());
@@ -240,8 +246,6 @@ public sealed class RoundTripEquivalenceTests
                 continue;
             }
 
-            // A context-free approval (approval-free-*) is importable (bucket a) even though it shares
-            // the awaitApproval tag with the context-bearing carriers (bucket b) — classify per case.
             if (ImportableTags.Contains(c.Tag) || IsContextFreeApproval(c))
             {
                 if (!sagaEmitted)
@@ -280,7 +284,6 @@ public sealed class RoundTripEquivalenceTests
         await Assert.That(importableCount + carrierCount).IsEqualTo(cases.Count)
             .Because("every fixture must be counted into exactly one bucket.");
 
-        // The rejection proof is NOT vacuous: each carrier family populates bucket (b).
         await Assert.That(carrierByCode.GetValueOrDefault(BranchPointCode)).IsGreaterThan(0)
             .Because("the branch family must populate bucket (b) via AGWF028.");
         await Assert.That(carrierByCode.GetValueOrDefault(LoopCode)).IsGreaterThan(0)
@@ -337,6 +340,8 @@ public sealed class RoundTripEquivalenceTests
         await AssertCarrierNamesPath(compilation, cases, "awaitApproval", ApprovalContextCode, "$.approvalPoints[");
     }
 
+    // Pick a CARRIER case for this tag: exclude the importable context-free approval so the
+    // awaitApproval spot-check lands on a context-bearing carrier (bucket b), not approval-free-*.
     private static async Task AssertCarrierNamesPath(
         Compilation compilation,
         IReadOnlyList<WorkflowCorpus.Case> cases,
@@ -344,8 +349,6 @@ public sealed class RoundTripEquivalenceTests
         string expectedCode,
         string expectedJsonPathPrefix)
     {
-        // Pick a CARRIER case for this tag: exclude the importable context-free approval so the
-        // awaitApproval spot-check lands on a context-bearing carrier (bucket b), not approval-free-*.
         var c = cases.First(x => x.Tag == tag && !IsContextFreeApproval(x));
         var json = ContractsJson.Serialize(c.Workflow.ToContract());
         var result = RunImport(compilation, c.Name + ".workflow.json", json);
@@ -386,6 +389,7 @@ public sealed class RoundTripEquivalenceTests
         return driver.RunGenerators(compilation).GetRunResult();
     }
 
+    // Ignore assemblies that can't be loaded as references.
     private static List<MetadataReference> GetReferences()
     {
         var references = new List<MetadataReference>();
@@ -410,7 +414,6 @@ public sealed class RoundTripEquivalenceTests
                 }
                 catch
                 {
-                    // Ignore assemblies that can't be loaded as references.
                 }
             }
         }

@@ -57,13 +57,14 @@ public sealed class StartFlakyStep(WorkflowInvocationLog log) : IWorkflowStep<St
 {
     private readonly WorkflowInvocationLog log = log;
 
+    // Record FIRST, then decide based on this invocation's attempt number.
+
     /// <inheritdoc />
     public Task<StepResult<StartFinallyState>> ExecuteAsync(
         StartFinallyState state,
         StepContext context,
         CancellationToken cancellationToken)
     {
-        // Record FIRST, then decide based on this invocation's attempt number.
         this.log.Record(nameof(StartFlakyStep));
         var attempt = this.log.CountFor(nameof(StartFlakyStep));
 
@@ -155,6 +156,17 @@ public sealed class FinallySlowTimedStep(WorkflowInvocationLog log, IDocumentSto
     private readonly WorkflowInvocationLog log = log;
     private readonly IDocumentStore store = store;
 
+    // Exceed the configured 50 ms deadline by a wide margin. Honest deadline race:
+    // the step runs to completion; what matters is the timeout message reaches the
+    // saga first. Do NOT honour the cancellation token — the saga-level deadline
+    // race does not cancel the in-flight handler.
+    //
+    // Route-specific proof: by now the 50 ms timeout must have driven the saga to
+    // Failed + MarkCompleted (which removes the document). If the saga document is
+    // already gone, the timeout preempted this completion — record the marker the
+    // test asserts. If it still exists, the timeout did NOT win and the marker stays
+    // absent, failing the route-specific assertion instead of passing silently.
+
     /// <inheritdoc />
     public async Task<StepResult<StartFinallyState>> ExecuteAsync(
         StartFinallyState state,
@@ -163,17 +175,8 @@ public sealed class FinallySlowTimedStep(WorkflowInvocationLog log, IDocumentSto
     {
         this.log.Record(nameof(FinallySlowTimedStep));
 
-        // Exceed the configured 50 ms deadline by a wide margin. Honest deadline race:
-        // the step runs to completion; what matters is the timeout message reaches the
-        // saga first. Do NOT honour the cancellation token — the saga-level deadline
-        // race does not cancel the in-flight handler.
         await Task.Delay(TimeSpan.FromMilliseconds(3000), CancellationToken.None);
 
-        // Route-specific proof: by now the 50 ms timeout must have driven the saga to
-        // Failed + MarkCompleted (which removes the document). If the saga document is
-        // already gone, the timeout preempted this completion — record the marker the
-        // test asserts. If it still exists, the timeout did NOT win and the marker stays
-        // absent, failing the route-specific assertion instead of passing silently.
         await using var query = this.store.QuerySession();
         var saga = await query.LoadAsync<FinallyTimeoutProofSaga>(context.WorkflowId);
         if (saga is null)

@@ -4,10 +4,10 @@ namespace Strategos.Ontology.Tests.Actions;
 
 public class ConstraintEvaluationLocationTests
 {
+    // The canonical home of ConstraintEvaluation is Strategos.Ontology.Actions.
     [Test]
     public async Task ConstraintEvaluation_LivesInActionsNamespace()
     {
-        // The canonical home of ConstraintEvaluation is Strategos.Ontology.Actions.
         var ontologyAssembly = System.Reflection.Assembly.Load("Strategos.Ontology");
 
         var actionsType = ontologyAssembly.GetType(

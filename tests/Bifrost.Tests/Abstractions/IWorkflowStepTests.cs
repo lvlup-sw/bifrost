@@ -14,25 +14,34 @@ namespace Strategos.Tests.Abstractions;
 [Property("Category", "Unit")]
 public class IWorkflowStepTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that IWorkflowStep.ExecuteAsync returns StepResult.
     /// </summary>
     [Test]
     public async Task IWorkflowStep_ExecuteAsync_ReturnsStepResult()
     {
-        // Arrange
         var step = new TestWorkflowStep();
         var state = new TestWorkflowState { WorkflowId = Guid.NewGuid(), TestData = "initial" };
         var context = StepContext.Create(state.WorkflowId, "TestStep", "Testing");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result.UpdatedState).IsNotNull();
         await Assert.That(result.UpdatedState.TestData).IsEqualTo("initial-processed");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that IWorkflowStep implementation receives correct context.
@@ -40,20 +49,21 @@ public class IWorkflowStepTests
     [Test]
     public async Task IWorkflowStep_ReceivesCorrectContext()
     {
-        // Arrange
         var capturedContext = Substitute.For<IContextCapture>();
         var step = new ContextCapturingStep(capturedContext);
         var state = new TestWorkflowState { WorkflowId = Guid.NewGuid() };
         var context = StepContext.Create(state.WorkflowId, "CapturingStep", "Executing");
 
-        // Act
         await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         capturedContext.Received(1).Capture(Arg.Is<StepContext>(c =>
             c.WorkflowId == state.WorkflowId &&
             c.StepName == "CapturingStep"));
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that IWorkflowStep implementation respects cancellation.
@@ -61,17 +71,21 @@ public class IWorkflowStepTests
     [Test]
     public async Task IWorkflowStep_RespectsCancellation()
     {
-        // Arrange
         var step = new CancellableStep();
         var state = new TestWorkflowState { WorkflowId = Guid.NewGuid() };
         var context = StepContext.Create(state.WorkflowId, "CancellableStep", "Testing");
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
-        // Act & Assert
         await Assert.That(async () => await step.ExecuteAsync(state, context, cts.Token))
             .Throws<OperationCanceledException>();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that IWorkflowStep can return result with confidence.
@@ -79,15 +93,12 @@ public class IWorkflowStepTests
     [Test]
     public async Task IWorkflowStep_CanReturnResultWithConfidence()
     {
-        // Arrange
         var step = new ConfidenceReturningStep();
         var state = new TestWorkflowState { WorkflowId = Guid.NewGuid() };
         var context = StepContext.Create(state.WorkflowId, "ConfidenceStep", "Analyzing");
 
-        // Act
         var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(result.Confidence).IsEqualTo(0.85);
     }
 }

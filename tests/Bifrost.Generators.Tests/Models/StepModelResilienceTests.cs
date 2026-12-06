@@ -16,6 +16,12 @@ namespace Strategos.Generators.Tests.Models;
 [Property("Category", "Unit")]
 public sealed class StepModelResilienceTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that a <see cref="StepModel"/> created with resilience configuration
     /// carries back the retry, timeout, compensation, and confidence models intact.
@@ -23,7 +29,6 @@ public sealed class StepModelResilienceTests
     [Test]
     public async Task StepModel_WithResilienceConfig_CarriesRetryTimeoutCompensationConfidence()
     {
-        // Arrange
         var retry = new RetryModel(
             MaxAttempts: 3,
             InitialDelay: TimeSpan.FromSeconds(2),
@@ -38,7 +43,6 @@ public sealed class StepModelResilienceTests
             Threshold: 0.8,
             OnLowConfidenceHandlerId: "EscalateToHuman");
 
-        // Act
         var model = StepModel.Create(
             stepName: "ProcessPayment",
             stepTypeName: "MyApp.Steps.ProcessPayment",
@@ -47,7 +51,6 @@ public sealed class StepModelResilienceTests
             compensation: compensation,
             confidence: confidence);
 
-        // Assert
         await Assert.That(model.Retry).IsEqualTo(retry);
         await Assert.That(model.Retry!.MaxAttempts).IsEqualTo(3);
         await Assert.That(model.Retry!.InitialDelay).IsEqualTo(TimeSpan.FromSeconds(2));
@@ -67,6 +70,10 @@ public sealed class StepModelResilienceTests
         await Assert.That(model.Confidence!.OnLowConfidenceHandlerId).IsEqualTo("EscalateToHuman");
     }
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the four resilience fields default to null when not supplied,
     /// so existing call sites that omit resilience config are unaffected.
@@ -74,12 +81,10 @@ public sealed class StepModelResilienceTests
     [Test]
     public async Task StepModel_WithoutResilienceConfig_DefaultsToNull()
     {
-        // Arrange & Act
         var model = StepModel.Create(
             stepName: "ProcessPayment",
             stepTypeName: "MyApp.Steps.ProcessPayment");
 
-        // Assert
         await Assert.That(model.Retry).IsNull();
         await Assert.That(model.Timeout).IsNull();
         await Assert.That(model.Compensation).IsNull();

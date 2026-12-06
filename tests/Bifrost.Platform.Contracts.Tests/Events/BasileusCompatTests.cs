@@ -28,6 +28,18 @@ public class BasileusCompatTests
         "source", "schemaVersion", "data",
     ];
 
+    // Build an instance via init setters with representative values.
+    //
+    // Every key the record emits must be a known Basileus envelope key
+    // (camelCase) — no PascalCase leak, no unexpected member.
+    //
+    // The required envelope keys must be present on a populated instance.
+    //
+    // source must serialize as its string wire value ('remit'), not a
+    // numeric enum ordinal — Basileus reads source as a string.
+    //
+    // sequence serializes as a JSON number (int32 → matches Basileus long).
+
     /// <summary>
     /// Constructs a generated <c>SdlcEventEnvelope</c>, serializes it with
     /// System.Text.Json, and asserts the emitted JSON keys are exactly the
@@ -42,7 +54,6 @@ public class BasileusCompatTests
         await Assert.That(envelopeType).IsNotNull()
             .Because("SdlcEventEnvelope must be a generated contract type.");
 
-        // Build an instance via init setters with representative values.
         var instance = Activator.CreateInstance(envelopeType!)!;
         Set(envelopeType!, instance, "StreamId", "feature-42");
         Set(envelopeType!, instance, "Sequence", 7);
@@ -55,36 +66,30 @@ public class BasileusCompatTests
         using var doc = JsonDocument.Parse(json);
         var emittedKeys = doc.RootElement.EnumerateObject().Select(p => p.Name).ToHashSet();
 
-        // Every key the record emits must be a known Basileus envelope key
-        // (camelCase) — no PascalCase leak, no unexpected member.
         foreach (var key in emittedKeys)
         {
             await Assert.That(BasileusEnvelopeKeys).Contains(key)
                 .Because($"emitted envelope key '{key}' must match the Basileus wire contract (camelCase).");
         }
 
-        // The required envelope keys must be present on a populated instance.
         foreach (var key in new[] { "streamId", "sequence", "timestamp", "type" })
         {
             await Assert.That(emittedKeys.Contains(key)).IsTrue()
                 .Because($"required envelope key '{key}' must serialize.");
         }
 
-        // source must serialize as its string wire value ('remit'), not a
-        // numeric enum ordinal — Basileus reads source as a string.
         await Assert.That(doc.RootElement.GetProperty("source").GetString()).IsEqualTo("remit")
             .Because("the source enum must serialize to its string wire value for Basileus.");
 
-        // sequence serializes as a JSON number (int32 → matches Basileus long).
         await Assert.That(doc.RootElement.GetProperty("sequence").ValueKind).IsEqualTo(JsonValueKind.Number);
     }
 
+    // Convert string -> enum for enum-typed members (e.g. Source).
     private static void Set(Type type, object instance, string prop, object value)
     {
         var p = type.GetProperty(prop, BindingFlags.Public | BindingFlags.Instance)
             ?? throw new InvalidOperationException($"missing property {prop} on {type.Name}");
 
-        // Convert string -> enum for enum-typed members (e.g. Source).
         var target = p.PropertyType;
         var underlying = Nullable.GetUnderlyingType(target) ?? target;
         var converted = underlying.IsEnum && value is string s

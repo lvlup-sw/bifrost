@@ -16,18 +16,24 @@ public class CompensationConfigurationTests
     // A. Factory Method Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create with a type captures the compensation step type.
     /// </summary>
     [Test]
     public async Task Create_WithStepType_CapturesType()
     {
-        // Act
         var config = CompensationConfiguration.Create(typeof(TestCompensationStep));
 
-        // Assert
         await Assert.That(config.CompensationStepType).IsEqualTo(typeof(TestCompensationStep));
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the generic Create method captures the type.
@@ -35,10 +41,8 @@ public class CompensationConfigurationTests
     [Test]
     public async Task Create_Generic_CapturesGenericType()
     {
-        // Act
         var config = CompensationConfiguration.Create<TestCompensationStep>();
 
-        // Assert
         await Assert.That(config.CompensationStepType).IsEqualTo(typeof(TestCompensationStep));
     }
 
@@ -70,13 +74,14 @@ public class CompensationConfigurationTests
             .Throws<ArgumentNullException>();
     }
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create throws for null step type.
     /// </summary>
     [Test]
     public async Task Create_WithNullType_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => CompensationConfiguration.Create(null!))
             .Throws<ArgumentNullException>();
         await Assert.That(() => CompensationConfiguration.Create(
@@ -89,18 +94,24 @@ public class CompensationConfigurationTests
     // B. Default Value Tests
     // =============================================================================
 
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that RequiredOnFailure defaults to true.
     /// </summary>
     [Test]
     public async Task Create_RequiredOnFailure_DefaultsToTrue()
     {
-        // Act
         var config = CompensationConfiguration.Create<TestCompensationStep>();
 
-        // Assert
         await Assert.That(config.RequiredOnFailure).IsTrue();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Timeout defaults to null.
@@ -108,10 +119,8 @@ public class CompensationConfigurationTests
     [Test]
     public async Task Create_Timeout_DefaultsToNull()
     {
-        // Act
         var config = CompensationConfiguration.Create<TestCompensationStep>();
 
-        // Assert
         await Assert.That(config.Timeout).IsNull();
     }
 
@@ -119,22 +128,31 @@ public class CompensationConfigurationTests
     // C. WithTimeout Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that WithTimeout sets the timeout value.
     /// </summary>
     [Test]
     public async Task WithTimeout_SetsTimeout()
     {
-        // Arrange
         var config = CompensationConfiguration.Create<TestCompensationStep>();
         var timeout = TimeSpan.FromMinutes(5);
 
-        // Act
         var updated = config.WithTimeout(timeout);
 
-        // Assert
         await Assert.That(updated.Timeout).IsEqualTo(TimeSpan.FromMinutes(5));
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that WithTimeout preserves original instance.
@@ -142,13 +160,10 @@ public class CompensationConfigurationTests
     [Test]
     public async Task WithTimeout_PreservesOriginal()
     {
-        // Arrange
         var original = CompensationConfiguration.Create<TestCompensationStep>();
 
-        // Act
         var updated = original.WithTimeout(TimeSpan.FromMinutes(5));
 
-        // Assert
         await Assert.That(original.Timeout).IsNull();
         await Assert.That(updated.Timeout).IsNotNull();
     }
@@ -157,23 +172,30 @@ public class CompensationConfigurationTests
     // D. Immutability Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act - Use record with syntax
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that CompensationConfiguration is an immutable record.
     /// </summary>
     [Test]
     public async Task CompensationConfiguration_IsImmutableRecord()
     {
-        // Arrange
         var original = CompensationConfiguration.Create<TestCompensationStep>();
 
-        // Act - Use record with syntax
         var modified = original with { RequiredOnFailure = false };
 
-        // Assert
         await Assert.That(original.RequiredOnFailure).IsTrue();
         await Assert.That(modified.RequiredOnFailure).IsFalse();
         await Assert.That(original).IsNotEqualTo(modified);
     }
+
+    // Arrange
+    //
+    // Assert - Same type, same defaults
 
     /// <summary>
     /// Verifies that equal configurations are considered equal.
@@ -181,11 +203,9 @@ public class CompensationConfigurationTests
     [Test]
     public async Task Equality_SameValues_AreEqual()
     {
-        // Arrange
         var config1 = CompensationConfiguration.Create<TestCompensationStep>();
         var config2 = CompensationConfiguration.Create<TestCompensationStep>();
 
-        // Assert - Same type, same defaults
         await Assert.That(config1.CompensationStepType).IsEqualTo(config2.CompensationStepType);
         await Assert.That(config1.RequiredOnFailure).IsEqualTo(config2.RequiredOnFailure);
     }

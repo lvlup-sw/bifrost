@@ -372,6 +372,21 @@ public sealed class StepConfigParityTests
     private static readonly IReadOnlyDictionary<string, DeferredEntry> Deferred =
         new Dictionary<string, DeferredEntry>(StringComparer.Ordinal);
 
+    // Every Lowered entry must name a behavioral proof (not a shape/golden test) that
+    // actually RUNS. A substring search over the proof file is not a forcing function:
+    // a suppressed test, a commented-out test and a name that only appears inside a
+    // <see cref> all contain the method name and all three prove nothing. The inspector
+    // parses the file and requires a real test-method declaration a default run
+    // executes. (Parse-level check; we deliberately do NOT add a project reference to
+    // the behavioral suite, which would pull Testcontainers/Marten.)
+    //
+    // The reference is "ClassName.MethodName"; the method name is the last segment.
+    //
+    // Every Deferred entry must carry a tracking issue AND a diagnostic that actually
+    // fires on the shape it describes. A positive issue number alone is not a control:
+    // four entries carried one while citing a diagnostic aimed at a lowering that had
+    // already landed, and nothing ever ran the shape to check.
+
     /// <summary>
     /// Asserts every member of the declared step-configuration surface (builder methods and
     /// IR fields) is classified in exactly one of <see cref="Lowered"/> or
@@ -399,13 +414,6 @@ public sealed class StepConfigParityTests
                 "a member must be in EXACTLY one set; double-classified: " +
                 string.Join(", ", doubleClassified));
 
-        // Every Lowered entry must name a behavioral proof (not a shape/golden test) that
-        // actually RUNS. A substring search over the proof file is not a forcing function:
-        // a suppressed test, a commented-out test and a name that only appears inside a
-        // <see cref> all contain the method name and all three prove nothing. The inspector
-        // parses the file and requires a real test-method declaration a default run
-        // executes. (Parse-level check; we deliberately do NOT add a project reference to
-        // the behavioral suite, which would pull Testcontainers/Marten.)
         var repoRoot = FindRepoRoot();
         foreach (var (member, proof) in Lowered)
         {
@@ -416,7 +424,6 @@ public sealed class StepConfigParityTests
                 .Contains("Behavioral.Tests")
                 .Because($"Lowered member '{member}' proof must live in the behavioral suite, not a shape test");
 
-            // The reference is "ClassName.MethodName"; the method name is the last segment.
             var methodName = proof.BehavioralTest.Split('.').Last();
             var proofPath = Path.Combine(repoRoot, "tests", proof.BehavioralTestFile);
             var inspection = BehavioralProofInspector.InspectFile(proofPath, methodName);
@@ -429,10 +436,6 @@ public sealed class StepConfigParityTests
                     + inspection.Detail);
         }
 
-        // Every Deferred entry must carry a tracking issue AND a diagnostic that actually
-        // fires on the shape it describes. A positive issue number alone is not a control:
-        // four entries carried one while citing a diagnostic aimed at a lowering that had
-        // already landed, and nothing ever ran the shape to check.
         foreach (var (member, entry) in Deferred)
         {
             await Assert.That(entry.TrackingIssue)
@@ -452,6 +455,17 @@ public sealed class StepConfigParityTests
         }
     }
 
+    // A synthetic surface: two real classified members plus one fabricated member that
+    // appears in NEITHER set, and one that appears in BOTH.
+    //
+    // classified (Lowered)
+    //
+    // classified (Lowered)
+    //
+    // unclassified -> must be flagged
+    //
+    // A member present in both sets must be reported as double-classified.
+
     /// <summary>
     /// Negative guard for the forcing function: a synthetic config surface that includes an
     /// UNCLASSIFIED member must be flagged by the same classification logic, and a member
@@ -463,13 +477,11 @@ public sealed class StepConfigParityTests
     [Test]
     public async Task StepConfigParity_UnclassifiedOrDoubleClassifiedMember_IsFlagged()
     {
-        // A synthetic surface: two real classified members plus one fabricated member that
-        // appears in NEITHER set, and one that appears in BOTH.
         var syntheticSurface = new[]
         {
-            "WithRetry",                 // classified (Lowered)
-            "RequireConfidence",         // classified (Lowered)
-            "WithBrandNewUnloweredKnob", // unclassified -> must be flagged
+            "WithRetry",
+            "RequireConfidence",
+            "WithBrandNewUnloweredKnob",
         };
 
         var (unclassified, _) = Classify(syntheticSurface);
@@ -482,7 +494,6 @@ public sealed class StepConfigParityTests
             .DoesNotContain("WithRetry")
             .Because("a classified member must NOT be reported as unclassified");
 
-        // A member present in both sets must be reported as double-classified.
         var doubleSurface = new[] { "WithRetry" };
         var doubleSets = new HashSet<string>(StringComparer.Ordinal) { "WithRetry" };
         var (_, doubleClassified) = Classify(
@@ -494,6 +505,24 @@ public sealed class StepConfigParityTests
             .Contains("WithRetry")
             .Because("a member present in BOTH sets must be reported as double-classified");
     }
+
+    // A real, running proof is the one and only accepted shape.
+    //
+    // A skipped test: present in the file text, but it can never fail.
+    //
+    // An opt-in-only test is excluded from a default run for the same reason.
+    //
+    // A class-level suppression suppresses every test the class declares.
+    //
+    // A name that exists only inside a doc-comment reference.
+    //
+    // A commented-out test is likewise text without a declaration.
+    //
+    // A declared method with no test attribute is not a test at all.
+    //
+    // A name that is not in the file at all — the stale/typo'd reference case.
+    //
+    // None of the rejected shapes may be reported as a running proof.
 
     /// <summary>
     /// Negative guard for the PROOF check: the guard must reject a named proof that does not
@@ -511,7 +540,6 @@ public sealed class StepConfigParityTests
     {
         var fixturePath = SyntheticProofFixturePath();
 
-        // A real, running proof is the one and only accepted shape.
         var running = BehavioralProofInspector.InspectFile(
             fixturePath, "Saga_ShipOrder_CompletesOnRealHost");
         await Assert.That(running.Status)
@@ -521,56 +549,48 @@ public sealed class StepConfigParityTests
             .IsTrue()
             .Because("the accepted status must be the one the parity guard keys on");
 
-        // A skipped test: present in the file text, but it can never fail.
         var skipped = BehavioralProofInspector.InspectFile(
             fixturePath, "Saga_RefundOrder_ReleasesPayment");
         await Assert.That(skipped.Status)
             .IsEqualTo(BehavioralProofStatus.Suppressed)
             .Because("a skipped test never runs, so it cannot prove a lowering");
 
-        // An opt-in-only test is excluded from a default run for the same reason.
         var explicitOnly = BehavioralProofInspector.InspectFile(
             fixturePath, "Saga_CancelOrder_RestocksInventory");
         await Assert.That(explicitOnly.Status)
             .IsEqualTo(BehavioralProofStatus.Suppressed)
             .Because("an opt-in-only test is not executed by a default run, so it cannot prove a lowering");
 
-        // A class-level suppression suppresses every test the class declares.
         var suppressedByClass = BehavioralProofInspector.InspectFile(
             fixturePath, "Saga_SettleOrder_PostsLedgerEntry");
         await Assert.That(suppressedByClass.Status)
             .IsEqualTo(BehavioralProofStatus.Suppressed)
             .Because("a suppressed declaring class suppresses every test inside it");
 
-        // A name that exists only inside a doc-comment reference.
         var docCommentOnly = BehavioralProofInspector.InspectFile(
             fixturePath, "Saga_ChargePayment_EmitsReceipt");
         await Assert.That(docCommentOnly.Status)
             .IsEqualTo(BehavioralProofStatus.ReferencedButNotDeclared)
             .Because("a name that appears only in a <see cref> is a reference, not a proof");
 
-        // A commented-out test is likewise text without a declaration.
         var commentedOut = BehavioralProofInspector.InspectFile(
             fixturePath, "Saga_ValidateOrder_RejectsUnknownSku");
         await Assert.That(commentedOut.Status)
             .IsEqualTo(BehavioralProofStatus.ReferencedButNotDeclared)
             .Because("a commented-out test is text, not a declaration, and never runs");
 
-        // A declared method with no test attribute is not a test at all.
         var notATest = BehavioralProofInspector.InspectFile(
             fixturePath, "Saga_ArchiveOrder_PurgesState");
         await Assert.That(notATest.Status)
             .IsEqualTo(BehavioralProofStatus.NotAnExecutableTest)
             .Because("a declared method with no test attribute is never executed by a runner");
 
-        // A name that is not in the file at all — the stale/typo'd reference case.
         var absent = BehavioralProofInspector.InspectFile(
             fixturePath, "Saga_DispatchOrder_NotifiesCarrier");
         await Assert.That(absent.Status)
             .IsEqualTo(BehavioralProofStatus.Absent)
             .Because("a proof name absent from the file it names is a stale reference");
 
-        // None of the rejected shapes may be reported as a running proof.
         foreach (var rejected in new[]
                  {
                      skipped, explicitOnly, suppressedByClass, docCommentOnly,
@@ -772,6 +792,10 @@ public sealed class StepConfigParityTests
         return (unclassified, doubleClassified);
     }
 
+    // The solution file sits at the repository root. Every path below names its
+    // tree ("src" or "tests") explicitly, so moving a project fails on a missing
+    // directory instead of resolving somewhere plausible and scanning nothing.
+
     /// <summary>
     /// Walks up from the running test assembly's directory to the repository root — the
     /// directory that contains <c>bifrost.slnx</c> — so the relative
@@ -787,9 +811,6 @@ public sealed class StepConfigParityTests
         {
             if (File.Exists(Path.Combine(dir.FullName, "bifrost.slnx")))
             {
-                // The solution file sits at the repository root. Every path below names its
-                // tree ("src" or "tests") explicitly, so moving a project fails on a missing
-                // directory instead of resolving somewhere plausible and scanning nothing.
                 return dir.FullName;
             }
 
@@ -832,6 +853,11 @@ public sealed class StepConfigParityTests
             registeredSet.Where(m => !reflectedSet.Contains(m)).OrderBy(m => m, StringComparer.Ordinal).ToList());
     }
 
+    // Occurrence-metadata members author StepDefinition.Action identity, not
+    // StepConfigurationDefinition tuning. Only a REGISTERED occurrence member leaves
+    // this surface; StepConfigParity_OccurrenceMetadata_MatchesReflectedSurface pins
+    // the registry to the reflected WorkflowActionReference-taking members.
+
     /// <summary>
     /// Enumerates the declared step-configuration surface: the public instance methods of
     /// <see cref="IStepConfiguration{TState}"/> and the public instance properties of
@@ -845,10 +871,6 @@ public sealed class StepConfigParityTests
         var builderMethods = typeof(IStepConfiguration<>)
             .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
             .Where(m => !m.IsSpecialName)
-            // Occurrence-metadata members author StepDefinition.Action identity, not
-            // StepConfigurationDefinition tuning. Only a REGISTERED occurrence member leaves
-            // this surface; StepConfigParity_OccurrenceMetadata_MatchesReflectedSurface pins
-            // the registry to the reflected WorkflowActionReference-taking members.
             .Where(m => !OccurrenceMetadata.ContainsKey(m.Name))
             .Select(m => m.Name);
 

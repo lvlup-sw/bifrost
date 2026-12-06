@@ -91,11 +91,15 @@ internal static class AnalyzerTestHelper
         }
     }
 
+    // Get references from the Strategos.Ontology assembly
+    //
+    // Add System.Runtime and other needed assemblies
+    //
+    // Add Microsoft.Extensions.DependencyInjection.Abstractions if available
     private static CSharpCompilation CreateCompilation(string source)
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
 
-        // Get references from the Strategos.Ontology assembly
         var ontologyAssembly = typeof(Strategos.Ontology.OntologyGraph).Assembly;
         var references = new List<MetadataReference>
         {
@@ -107,7 +111,6 @@ internal static class AnalyzerTestHelper
             MetadataReference.CreateFromFile(ontologyAssembly.Location),
         };
 
-        // Add System.Runtime and other needed assemblies
         var runtimeDir = System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location)!;
         references.Add(MetadataReference.CreateFromFile(
             System.IO.Path.Combine(runtimeDir, "System.Runtime.dll")));
@@ -116,7 +119,6 @@ internal static class AnalyzerTestHelper
         references.Add(MetadataReference.CreateFromFile(
             System.IO.Path.Combine(runtimeDir, "System.Linq.Expressions.dll")));
 
-        // Add Microsoft.Extensions.DependencyInjection.Abstractions if available
         var diAbstractionsAssembly = AppDomain.CurrentDomain.GetAssemblies()
             .FirstOrDefault(a => a.GetName().Name == "Microsoft.Extensions.DependencyInjection.Abstractions");
         if (diAbstractionsAssembly != null)

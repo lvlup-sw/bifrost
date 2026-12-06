@@ -25,11 +25,11 @@ public sealed class AbstentionUnionTests
 
     // ---- RecordRef: polyglot STRING identity pair, never a CLR type (INV-8) ----
 
+    // INV-8: identity is a descriptor NAME + projected id, both strings — never a
+    // System.Type surfaces anywhere in the record's public shape.
     [Test]
     public async Task RecordRef_IsAStringIdentityPair_NeverAClrType()
     {
-        // INV-8: identity is a descriptor NAME + projected id, both strings — never a
-        // System.Type surfaces anywhere in the record's public shape.
         var props = typeof(RecordRef).GetProperties(BindingFlags.Public | BindingFlags.Instance);
 
         await Assert.That(props.Select(p => p.Name)).Contains("Descriptor");
@@ -49,14 +49,15 @@ public sealed class AbstentionUnionTests
 
     // ---- Sealed-record posture + discriminated-union base (mirrors QueryResultUnion) ----
 
+    // The union base is the inheritance seam: abstract, never sealed.
+    //
+    // Its leaves are sealed concrete records (INV-6 sealed-by-default).
     [Test]
     public async Task OntologyAnswerUnion_BranchPosture_Holds()
     {
-        // The union base is the inheritance seam: abstract, never sealed.
         await Assert.That(typeof(OntologyAnswerUnion).IsAbstract).IsTrue();
         await Assert.That(typeof(OntologyAnswerUnion).IsSealed).IsFalse();
 
-        // Its leaves are sealed concrete records (INV-6 sealed-by-default).
         await Assert.That(typeof(Answer).IsSealed).IsTrue();
         await Assert.That(typeof(NoAnswerRecorded).IsSealed).IsTrue();
         await Assert.That(typeof(Answer).BaseType).IsEqualTo(typeof(OntologyAnswerUnion));
@@ -66,18 +67,19 @@ public sealed class AbstentionUnionTests
 
     // ---- Union leaf constructors are INTERNAL (composer is the sole producer) ----
 
+    // A free-text uncited answer is unrepresentable in part because external code
+    // cannot construct either branch: no public constructor exists on the leaves.
+    //
+    // The only producing constructor is internal.
     [Test]
     public async Task UnionLeaves_HaveNoPublicConstructor()
     {
-        // A free-text uncited answer is unrepresentable in part because external code
-        // cannot construct either branch: no public constructor exists on the leaves.
         var answerPublicCtors = typeof(Answer).GetConstructors(BindingFlags.Public | BindingFlags.Instance);
         var abstainPublicCtors = typeof(NoAnswerRecorded).GetConstructors(BindingFlags.Public | BindingFlags.Instance);
 
         await Assert.That(answerPublicCtors).IsEmpty();
         await Assert.That(abstainPublicCtors).IsEmpty();
 
-        // The only producing constructor is internal.
         var answerInternalCtor = typeof(Answer)
             .GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
             .SingleOrDefault(c => c.GetParameters().Length == 3);
@@ -116,12 +118,12 @@ public sealed class AbstentionUnionTests
         await Assert.That(abstention.Meta.OntologyVersion).IsEqualTo("sha256:testgraph");
     }
 
+    // "No code path yields NoAnswerRecorded while hiding results": whenever matched
+    // records exist, the composer MUST cite them — even if nearest records are also
+    // supplied. Abstention is reserved for the empty-match case only.
     [Test]
     public async Task Compose_NeverAbstainsWhileHidingResults()
     {
-        // "No code path yields NoAnswerRecorded while hiding results": whenever matched
-        // records exist, the composer MUST cite them — even if nearest records are also
-        // supplied. Abstention is reserved for the empty-match case only.
         var composer = new OntologyAnswerComposer();
         var matched = new[] { RecordA };
         var nearest = new[] { RecordB };
@@ -145,11 +147,11 @@ public sealed class AbstentionUnionTests
 
     // ---- Guard clause: composer refuses an Answer with empty citations ----
 
+    // The composer is the sole caller of this internal constructor; the guard
+    // clause is what makes a free-text uncited answer unrepresentable at runtime.
     [Test]
     public async Task Answer_RefusesEmptyCitations()
     {
-        // The composer is the sole caller of this internal constructor; the guard
-        // clause is what makes a free-text uncited answer unrepresentable at runtime.
         await Assert.That(() => new Answer("uncited free text", citations: [], Meta))
             .Throws<ArgumentException>();
     }
@@ -185,14 +187,16 @@ public sealed class AbstentionUnionTests
 
     // ---- Advertised output schema carries minItems: 1 on citations only ----
 
+    // Discriminated-union shape mirroring QueryResultUnion: a top-level oneOf that
+    // dispatches on answerKind.
+    //
+    // Answer.citations is pinned non-empty; NoAnswerRecorded.nearestRecords is not.
     [Test]
     public async Task AdvertisedOutputSchema_IsAOneOfUnionWithMinItemsOnCitations()
     {
         var schema = OntologyAnswerComposer.AdvertisedOutputSchema();
         var raw = schema.GetRawText();
 
-        // Discriminated-union shape mirroring QueryResultUnion: a top-level oneOf that
-        // dispatches on answerKind.
         await Assert.That(raw).Contains("oneOf");
         await Assert.That(raw).Contains("answerKind");
 
@@ -202,7 +206,6 @@ public sealed class AbstentionUnionTests
         var citationsMinItems = FindArrayPropertyMinItems(branches, "citations");
         var nearestMinItems = FindArrayPropertyMinItems(branches, "nearestRecords");
 
-        // Answer.citations is pinned non-empty; NoAnswerRecorded.nearestRecords is not.
         await Assert.That(citationsMinItems).IsEqualTo(1);
         await Assert.That(nearestMinItems).IsNull();
     }
@@ -232,11 +235,11 @@ public sealed class AbstentionUnionTests
 
     // ---- Dependency set unchanged: no Contracts reference leaked in (DR-11 independence) ----
 
+    // DR-11 lands independently of the Contracts twin (DR-16): the ontology layer
+    // must NOT take a dependency on Strategos.Contracts.
     [Test]
     public async Task CoreMcpAssembly_DoesNotReferenceContracts()
     {
-        // DR-11 lands independently of the Contracts twin (DR-16): the ontology layer
-        // must NOT take a dependency on Strategos.Contracts.
         var referenced = typeof(OntologyAnswerComposer).Assembly.GetReferencedAssemblies();
 
         foreach (var refName in referenced)

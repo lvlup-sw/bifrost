@@ -60,6 +60,15 @@ public class SagaSnapshotInspectionTests
         await AssertAdditiveOnly(SourceTexts.WorkflowWithEnumBranch, "ProcessClaimSaga.g.cs");
     }
 
+    // Additive emit
+    //
+    // The contract is "exactly once" — duplicate emits (e.g., a regression where
+    // SagaPropertiesEmitter ran twice) would silently slip past a plain Contains check.
+    //
+    // Concurrency: the IRevisioned interface (not a [Version] shadow) is what
+    // MartenPersistenceFrameProvider.DetermineUpdateFrame tests for.
+    //
+    // DR-7 negations: no Option-C state leaked into emit
     private static async Task AssertAdditiveOnly(string source, string sagaHintNameSuffix)
     {
         var result = GeneratorTestHelper.RunGenerator(source);
@@ -67,12 +76,9 @@ public class SagaSnapshotInspectionTests
 
         await Assert.That(sagaSource).IsNotNull().And.IsNotEmpty();
 
-        // Additive emit
         await Assert.That(sagaSource).Contains(": Saga, IPhaseAwareSaga, JasperFx.IRevisioned");
         await Assert.That(sagaSource).Contains("public string CurrentPhaseName => Phase.ToString();");
 
-        // The contract is "exactly once" — duplicate emits (e.g., a regression where
-        // SagaPropertiesEmitter ran twice) would silently slip past a plain Contains check.
         var currentPhaseNameOccurrences = System.Text.RegularExpressions.Regex.Matches(
             sagaSource,
             @"public string CurrentPhaseName => Phase\.ToString\(\);").Count;
@@ -80,14 +86,11 @@ public class SagaSnapshotInspectionTests
 
         await Assert.That(sagaSource).Contains("using Strategos.Identity.Abstractions;");
 
-        // Concurrency: the IRevisioned interface (not a [Version] shadow) is what
-        // MartenPersistenceFrameProvider.DetermineUpdateFrame tests for.
         await Assert.That(sagaSource).DoesNotContain("new long Version");
         await Assert.That(sagaSource).DoesNotContain("[Version]");
         await Assert.That(sagaSource)
             .Contains("chain.OnException<JasperFx.ConcurrencyException>().RetryTimes(3);");
 
-        // DR-7 negations: no Option-C state leaked into emit
         await Assert.That(sagaSource).DoesNotContain("CurrentAgentIdentity");
         await Assert.That(sagaSource).DoesNotContain("InitializeIdentity");
         await Assert.That(sagaSource).DoesNotContain("_workflowIdentity");

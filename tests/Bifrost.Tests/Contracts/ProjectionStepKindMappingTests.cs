@@ -70,6 +70,8 @@ public class ProjectionStepKindMappingTests
         await Assert.That(((DelegateStep)wire).Lambda).IsTrue();
     }
 
+    // And both mapped arms are actually exercised by the mixed workflow.
+
     /// <summary>
     /// T-KM3 — the 2-of-5 subset is an asserted decision: across a mixed
     /// workflow, the projection produces <b>only</b> skill and delegate arms and
@@ -99,10 +101,18 @@ public class ProjectionStepKindMappingTests
                     "would require a builder kind discriminator that does not exist in 0.2.0.");
         }
 
-        // And both mapped arms are actually exercised by the mixed workflow.
         await Assert.That(v1.Steps.OfType<SkillStep>().Any()).IsTrue();
         await Assert.That(v1.Steps.OfType<DelegateStep>().Any()).IsTrue();
     }
+
+    // Reflect the private BuilderStepKind enum and confirm exactly the two
+    // mapped values exist today — so this guard stays meaningful: if a third
+    // kind is added, ProjectKind must gain an arm or this enum check changes.
+    //
+    // Drive the switch with an out-of-range enum value (a hypothetical future
+    // kind that was added to the enum but never wired). The default arm must
+    // throw NotSupportedException naming the kind — proving the path is live
+    // and the projection never silently defaults an unrecognized kind.
 
     /// <summary>
     /// T-KM4 — the throw path is reachable and non-silent. The projection routes
@@ -116,9 +126,6 @@ public class ProjectionStepKindMappingTests
     [Test]
     public async Task UnmappedKind_ThrowsNotSupported_NotSilentSkillDefault()
     {
-        // Reflect the private BuilderStepKind enum and confirm exactly the two
-        // mapped values exist today — so this guard stays meaningful: if a third
-        // kind is added, ProjectKind must gain an arm or this enum check changes.
         var kindType = typeof(WorkflowDefinitionProjection)
             .GetNestedType("BuilderStepKind", BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("BuilderStepKind classification enum not found.");
@@ -127,10 +134,6 @@ public class ProjectionStepKindMappingTests
         await Assert.That(kindNames).Contains("Skill");
         await Assert.That(kindNames).Contains("Delegate");
 
-        // Drive the switch with an out-of-range enum value (a hypothetical future
-        // kind that was added to the enum but never wired). The default arm must
-        // throw NotSupportedException naming the kind — proving the path is live
-        // and the projection never silently defaults an unrecognized kind.
         var hypotheticalUnmapped = Enum.ToObject(kindType, 9999);
         var thrown = await ProjectMappedKindThrows(hypotheticalUnmapped);
 
@@ -140,6 +143,10 @@ public class ProjectionStepKindMappingTests
         await Assert.That(thrown.Message).Contains("9999")
             .Because("the throw must name the unmapped kind for diagnosability.");
     }
+
+    // The fork edge is projected onto its own slot — not the step union.
+    //
+    // The step arms remain the asserted 2-of-5 subset; the fork edge added none.
 
     /// <summary>
     /// T-KM5 — a diagnostic-fork edge (DR-10, #151) is orthogonal to the step-kind
@@ -165,12 +172,10 @@ public class ProjectionStepKindMappingTests
 
         var v1 = workflow.ToContract();
 
-        // The fork edge is projected onto its own slot — not the step union.
         await Assert.That(v1.DiagnosticForks).IsNotNull()
             .Because("the fork edge must land on the diagnosticForks slot.");
         await Assert.That(v1.DiagnosticForks!.Count).IsEqualTo(1);
 
-        // The step arms remain the asserted 2-of-5 subset; the fork edge added none.
         await Assert.That(v1.Steps.Count).IsGreaterThan(0);
         foreach (var step in v1.Steps)
         {

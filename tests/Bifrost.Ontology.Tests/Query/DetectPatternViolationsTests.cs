@@ -114,6 +114,8 @@ public sealed class PvCreatesLinkedNoHasOneOntology : DomainOntology
 {
     public override string DomainName => "trading";
 
+    // In the lambda passed to Object:
+    // NOTE: no o.HasOne<PvLinkTarget>("Out") here — only the postcondition.
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Interface<IPvAuditable>("Auditable", iface =>
@@ -124,7 +126,6 @@ public sealed class PvCreatesLinkedNoHasOneOntology : DomainOntology
         builder.Object<PvLinkSource>(o =>
         {
             o.Key(s => s.Id);
-            // NOTE: no o.HasOne<PvLinkTarget>("Out") here — only the postcondition.
             o.Action("CreateLink")
                 .Description("Create a link to a target")
                 .CreatesLinked<PvLinkTarget>("Out");
@@ -149,14 +150,15 @@ public sealed class PvPreconditionPresentOntology : DomainOntology
 {
     public override string DomainName => "trading";
 
+    // In the lambda passed to Object:
+    // Precondition expression references "Quantity", which exists on PvTradeRequest.
+    // Note: the lambda parameter is on PvTradeRequest, not PvTrade.
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<PvTrade>(o =>
         {
             o.Key(t => t.Id);
             o.Property(t => t.Quantity);
-            // Precondition expression references "Quantity", which exists on PvTradeRequest.
-            // Note: the lambda parameter is on PvTradeRequest, not PvTrade.
             o.Action("Submit")
                 .Description("Submit a trade")
                 .Accepts<PvTradeRequest>()
@@ -171,6 +173,8 @@ public sealed class PvUnreachableInitialOntology : DomainOntology
 {
     public override string DomainName => "lifecycle";
 
+    // In the lambda passed to Object > lambda 4:
+    // Notice: NO transition lands on Draft. Active->Closed only.
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<PvLifecycleEntity>(o =>
@@ -185,7 +189,6 @@ public sealed class PvUnreachableInitialOntology : DomainOntology
                 lifecycle.State(PvLifecycleStatus.Active);
                 lifecycle.State(PvLifecycleStatus.Closed).Terminal();
 
-                // Notice: NO transition lands on Draft. Active->Closed only.
                 lifecycle.Transition(PvLifecycleStatus.Draft, PvLifecycleStatus.Active)
                     .TriggeredByAction("Activate");
                 lifecycle.Transition(PvLifecycleStatus.Active, PvLifecycleStatus.Closed)
@@ -200,6 +203,8 @@ public sealed class PvReachableInitialOntology : DomainOntology
 {
     public override string DomainName => "lifecycle";
 
+    // In the lambda passed to Object > lambda 4:
+    // Self-loop into Initial via Reset action makes Draft reachable.
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<PvLifecycleEntity>(o =>
@@ -215,7 +220,6 @@ public sealed class PvReachableInitialOntology : DomainOntology
                 lifecycle.State(PvLifecycleStatus.Active);
                 lifecycle.State(PvLifecycleStatus.Closed).Terminal();
 
-                // Self-loop into Initial via Reset action makes Draft reachable.
                 lifecycle.Transition(PvLifecycleStatus.Active, PvLifecycleStatus.Draft)
                     .TriggeredByAction("Reset");
                 lifecycle.Transition(PvLifecycleStatus.Draft, PvLifecycleStatus.Active)
@@ -316,11 +320,11 @@ public class DetectPatternViolationsTests
         await Assert.That(violation!.Severity).IsEqualTo(ViolationSeverity.Error);
     }
 
+    // Use the clean ontology where the action does not create a link to a
+    // type with extension-point constraints.
     [Test]
     public async Task DetectPatternViolations_LinkTargetWithoutExtensionPointConstraint_ReturnsNoViolation()
     {
-        // Use the clean ontology where the action does not create a link to a
-        // type with extension-point constraints.
         var query = CreateQuery(new PvCleanOntology());
         var subject = new OntologyNodeRef("trading", "PvTrade", "trade-1");
         var action = new ProposedAction("Submit", subject, null);
@@ -331,13 +335,13 @@ public class DetectPatternViolationsTests
         await Assert.That(violations.Any(v => v.PatternName == "Link.MissingExtensionPoint")).IsFalse();
     }
 
+    // Regression: the detector previously skipped silently when the source
+    // type's Links collection lacked a matching LinkDescriptor. The DSL
+    // .CreatesLinked<TTarget>(name) records TargetTypeName on the postcondition,
+    // so the detector resolves the target without a sibling .HasOne<TTarget>().
     [Test]
     public async Task DetectPatternViolations_CreatesLinkedWithoutSiblingHasOne_StillFlagsMissingExtensionPoint()
     {
-        // Regression: the detector previously skipped silently when the source
-        // type's Links collection lacked a matching LinkDescriptor. The DSL
-        // .CreatesLinked<TTarget>(name) records TargetTypeName on the postcondition,
-        // so the detector resolves the target without a sibling .HasOne<TTarget>().
         var query = CreateQuery(new PvCreatesLinkedNoHasOneOntology());
         var subject = new OntologyNodeRef("trading", "PvLinkSource", "src-1");
         var action = new ProposedAction(
@@ -442,14 +446,15 @@ public sealed class PvPreconditionMissingFixture : DomainOntology
 {
     public override string DomainName => "trading";
 
+    // In the lambda passed to Object:
+    // Precondition expression references PvTrade.Quantity but AcceptsType
+    // is PvAuditOnlyRequest which does NOT have Quantity.
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<PvTrade>(o =>
         {
             o.Key(t => t.Id);
             o.Property(t => t.Quantity);
-            // Precondition expression references PvTrade.Quantity but AcceptsType
-            // is PvAuditOnlyRequest which does NOT have Quantity.
             o.Action("Submit")
                 .Description("Submit")
                 .Accepts<PvAuditOnlyRequest>()

@@ -33,6 +33,14 @@ public sealed class NestedLambdaLeakageTests
     // F1a — parent-step resilience must NOT absorb a nested lambda's resilience.
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - outer step keeps its own retry
+    //
+    // Assert - the inner handler's WithTimeout must NOT leak onto the outer step
+
     /// <summary>
     /// The outer step declares <c>WithRetry(2)</c> and an <c>OnLowConfidence</c> whose
     /// handler step declares <c>WithTimeout(...)</c> via its own configure lambda. The
@@ -41,19 +49,21 @@ public sealed class NestedLambdaLeakageTests
     [Test]
     public async Task ExtractResilience_NestedOnLowConfidenceTimeout_DoesNotLeakToOuterStep()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(NestedConfidenceTimeoutWorkflow);
 
-        // Act
         var outerStep = stepModels.Single(s => s.StepName == "AssessClaim");
 
-        // Assert - outer step keeps its own retry
         await Assert.That(outerStep.Retry).IsNotNull();
         await Assert.That(outerStep.Retry!.MaxAttempts).IsEqualTo(2);
 
-        // Assert - the inner handler's WithTimeout must NOT leak onto the outer step
         await Assert.That(outerStep.Timeout).IsNull();
     }
+
+    // Arrange
+    //
+    // Act - the confidence model + handler step are carried on the outer step
+    //
+    // Assert - the threshold and low-confidence handler survive the boundary fix
 
     /// <summary>
     /// The legitimately-nested <c>OnLowConfidence(alt =&gt; alt.Then&lt;HumanReview&gt;(...))</c>
@@ -65,15 +75,12 @@ public sealed class NestedLambdaLeakageTests
     [Test]
     public async Task ExtractResilience_NestedOnLowConfidenceTimeout_HandlerStepStillIdentified()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(NestedConfidenceTimeoutWorkflow);
         var outerStep = stepModels.Single(s => s.StepName == "AssessClaim");
 
-        // Act - the confidence model + handler step are carried on the outer step
         var confidence = outerStep.Confidence;
         var handlerStep = confidence?.OnLowConfidenceHandlerStep;
 
-        // Assert - the threshold and low-confidence handler survive the boundary fix
         await Assert.That(confidence).IsNotNull();
         await Assert.That(confidence!.Threshold).IsEqualTo(0.85);
         await Assert.That(confidence.OnLowConfidenceHandlerId).IsEqualTo("HumanReview");
@@ -85,6 +92,14 @@ public sealed class NestedLambdaLeakageTests
     // F1b — branch-path step discovery must NOT pick up nested Then<> calls.
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - the outer branch step is discovered once
+    //
+    // Assert - the nested Then<InnerHandler> is NOT discovered as a branch-path step
+
     /// <summary>
     /// A branch case path step declares an <c>OnLowConfidence(alt =&gt; alt.Then&lt;Inner&gt;())</c>.
     /// The branch-path step discovery must yield only the outer <c>Then&lt;Outer&gt;</c> step,
@@ -94,23 +109,28 @@ public sealed class NestedLambdaLeakageTests
     [Test]
     public async Task BranchPath_NestedThenInOnLowConfidence_NotPickedUpAsBranchStep()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(BranchNestedThenWorkflow);
 
-        // Act
         var innerOccurrences = stepModels.Count(s => s.StepName == "InnerHandler");
         var outerOccurrences = stepModels.Count(s => s.StepName == "ProcessAuto");
 
-        // Assert - the outer branch step is discovered once
         await Assert.That(outerOccurrences).IsEqualTo(1);
 
-        // Assert - the nested Then<InnerHandler> is NOT discovered as a branch-path step
         await Assert.That(innerOccurrences).IsEqualTo(0);
     }
 
     // =========================================================================
     // F1c — failure-handler step discovery must NOT pick up nested Then<> calls.
     // =========================================================================
+
+    // Arrange — build the context from the workflow-attributed class so the
+    // OnFailure invocation is in scope (the first type declaration is a record state).
+    //
+    // Act
+    //
+    // Assert - the outer failure-handler step is present
+    //
+    // Assert - the nested Then<NestedRecovery> is NOT a failure-handler step
 
     /// <summary>
     /// A workflow failure handler declares a step whose configure lambda nests an
@@ -120,19 +140,14 @@ public sealed class NestedLambdaLeakageTests
     [Test]
     public async Task FailureHandler_NestedThenInConfigLambda_NotPickedUpAsHandlerStep()
     {
-        // Arrange — build the context from the workflow-attributed class so the
-        // OnFailure invocation is in scope (the first type declaration is a record state).
         var context = CreateWorkflowParseContext(FailureHandlerNestedThenWorkflow, "nested-failure");
 
-        // Act
         var handlers = FailureHandlerExtractor.Extract(context);
         var handler = handlers.Single();
         var stepNames = (handler.Steps ?? []).Select(s => s.StepName).ToList();
 
-        // Assert - the outer failure-handler step is present
         await Assert.That(stepNames).Contains("LogFailure");
 
-        // Assert - the nested Then<NestedRecovery> is NOT a failure-handler step
         await Assert.That(stepNames.Contains("NestedRecovery")).IsFalse();
     }
 
@@ -145,6 +160,12 @@ public sealed class NestedLambdaLeakageTests
     // wrongly absorb the inner handler's guard.
     // =========================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - the inner handler's ValidateState must NOT leak onto the outer step
+
     /// <summary>
     /// The top-level <c>AssessClaim</c> step declares NO direct <c>ValidateState</c>, only an
     /// <c>OnLowConfidence</c> whose handler step declares <c>ValidateState</c> via its own configure
@@ -153,16 +174,19 @@ public sealed class NestedLambdaLeakageTests
     [Test]
     public async Task ExtractValidation_NestedOnLowConfidenceValidateState_DoesNotLeakToOuterStep()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(NestedConfidenceValidationWorkflow);
 
-        // Act
         var outerStep = stepModels.Single(s => s.StepName == "AssessClaim");
 
-        // Assert - the inner handler's ValidateState must NOT leak onto the outer step
         await Assert.That(outerStep.HasValidation).IsFalse();
         await Assert.That(outerStep.ValidationPredicate).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - the threshold and low-confidence handler survive the boundary fix
 
     /// <summary>
     /// The legitimately-nested <c>OnLowConfidence(alt =&gt; alt.Then&lt;HumanReview&gt;(...))</c>
@@ -174,15 +198,12 @@ public sealed class NestedLambdaLeakageTests
     [Test]
     public async Task ExtractValidation_NestedOnLowConfidenceValidateState_HandlerStepStillIdentified()
     {
-        // Arrange
         var stepModels = ParserTestHelper.ExtractStepModels(NestedConfidenceValidationWorkflow);
         var outerStep = stepModels.Single(s => s.StepName == "AssessClaim");
 
-        // Act
         var confidence = outerStep.Confidence;
         var handlerStep = confidence?.OnLowConfidenceHandlerStep;
 
-        // Assert - the threshold and low-confidence handler survive the boundary fix
         await Assert.That(confidence).IsNotNull();
         await Assert.That(confidence!.Threshold).IsEqualTo(0.85);
         await Assert.That(confidence.OnLowConfidenceHandlerId).IsEqualTo("HumanReview");

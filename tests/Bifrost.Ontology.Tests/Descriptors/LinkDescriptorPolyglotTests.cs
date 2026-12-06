@@ -20,13 +20,13 @@ public class LinkDescriptorPolyglotTests
         await Assert.That(descriptor.Source).IsEqualTo(DescriptorSource.HandAuthored);
     }
 
+    // A link descriptor with a SymbolKey target (ingestion path).
+    // TargetTypeName remains required (used by hand-authored paths and as
+    // a string-keyed display); TargetSymbolKey rides alongside for SCIP
+    // identity per DR-1.
     [Test]
     public async Task Ctor_SymbolKeyTargetOnly_TargetTypeNameStillPresent()
     {
-        // A link descriptor with a SymbolKey target (ingestion path).
-        // TargetTypeName remains required (used by hand-authored paths and as
-        // a string-keyed display); TargetSymbolKey rides alongside for SCIP
-        // identity per DR-1.
         var descriptor = new LinkDescriptor("Authors", "User", LinkCardinality.OneToMany)
         {
             TargetSymbolKey = "scip-typescript . ./src/user.ts#User",

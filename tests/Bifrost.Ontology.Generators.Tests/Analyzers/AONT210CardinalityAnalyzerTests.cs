@@ -22,11 +22,11 @@ namespace Strategos.Ontology.Generators.Tests.Analyzers;
 /// </remarks>
 public class AONT210CardinalityAnalyzerTests
 {
+    // INV-5: the id is stable and documented in the diagnostic vocabulary;
+    // this pins the id/severity so a later edit can't silently renumber it.
     [Test]
     public async Task Diagnostic_AONT210_IsRegistered()
     {
-        // INV-5: the id is stable and documented in the diagnostic vocabulary;
-        // this pins the id/severity so a later edit can't silently renumber it.
         await Assert.That(OntologyDiagnosticIds.AssociationEndpointCardinalityInvalid)
             .IsEqualTo("AONT210");
 
@@ -71,14 +71,14 @@ public class TestDomain : DomainOntology
         await Assert.That(diagnostics.Length).IsEqualTo(1);
     }
 
+    // Two many-to-one endpoints INTO the association object is the valid
+    // reified-relation shape: it realizes a many-to-many relationship
+    // between the two endpoints via the junction object. Whether the
+    // ManyToOne cardinality is explicit or left to the default, AONT210
+    // must stay silent.
     [Test]
     public async Task Analyze_ConformantManyToManyAssociation_DoesNotFireAONT210()
     {
-        // Two many-to-one endpoints INTO the association object is the valid
-        // reified-relation shape: it realizes a many-to-many relationship
-        // between the two endpoints via the junction object. Whether the
-        // ManyToOne cardinality is explicit or left to the default, AONT210
-        // must stay silent.
         var source = @"
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;

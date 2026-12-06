@@ -53,6 +53,11 @@ public sealed class TimeoutHostFixture : IAsyncInitializer, IAsyncDisposable
     /// </summary>
     public WorkflowInvocationLog Invocations { get; } = new();
 
+    // In the lambda passed to UseWolverine:
+    // Both generated timeout workflows: the slow scenario (deadline
+    // exceeded → route to failure) and the fast scenario (completes
+    // first → timeout is a no-op).
+
     /// <summary>
     /// Starts the shared Postgres container, then builds and starts the Wolverine
     /// host with Marten-backed saga storage and the generated timeout-workflow
@@ -75,9 +80,6 @@ public sealed class TimeoutHostFixture : IAsyncInitializer, IAsyncDisposable
                     .IntegrateWithWolverine()
                     .ApplyAllDatabaseChangesOnStartup();
 
-                // Both generated timeout workflows: the slow scenario (deadline
-                // exceeded → route to failure) and the fast scenario (completes
-                // first → timeout is a no-op).
                 opts.Services.AddTimeoutSlowWorkflow();
                 opts.Services.AddTimeoutFastWorkflow();
 
@@ -86,6 +88,13 @@ public sealed class TimeoutHostFixture : IAsyncInitializer, IAsyncDisposable
             })
             .StartAsync();
     }
+
+    // Publish + await the synchronously-cascaded chain (saga start → step start
+    // → worker → step completed → ...). The scheduled timeout message is
+    // released later by the durability agent and is polled for below.
+    //
+    // MarkCompleted() removed the saga document: terminal reached
+    // (Completed for the fast path, or Failed for the timed-out path).
 
     /// <summary>
     /// Publishes a generated start command, awaits all synchronously-tracked
@@ -125,9 +134,6 @@ public sealed class TimeoutHostFixture : IAsyncInitializer, IAsyncDisposable
         var runtime = this.RequireHost();
         var budget = terminalBudget ?? TimeSpan.FromSeconds(30);
 
-        // Publish + await the synchronously-cascaded chain (saga start → step start
-        // → worker → step completed → ...). The scheduled timeout message is
-        // released later by the durability agent and is polled for below.
         await runtime
             .TrackActivity()
             .Timeout(budget)
@@ -142,8 +148,6 @@ public sealed class TimeoutHostFixture : IAsyncInitializer, IAsyncDisposable
             var saga = await query.LoadAsync<TSaga>(workflowId);
             if (saga is null)
             {
-                // MarkCompleted() removed the saga document: terminal reached
-                // (Completed for the fast path, or Failed for the timed-out path).
                 return true;
             }
 

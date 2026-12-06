@@ -27,6 +27,12 @@ public sealed class BudgetGuardAllocationTests
     // A. Stackalloc Optimization Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Success means no insufficient resources were found
+
     /// <summary>
     /// Verifies that CanAffordReservation succeeds when all resources are sufficient.
     /// </summary>
@@ -37,18 +43,21 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_AllSufficient_ReturnsSuccess()
     {
-        // Arrange
         var budget = CreateSufficientBudget();
         var reservation = CreateSmallReservation();
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, reservation);
 
-        // Assert - Success means no insufficient resources were found
         await Assert.That(result.CanContinue).IsTrue();
         await Assert.That(result.Reason).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should be blocked with reason mentioning insufficient resources
 
     /// <summary>
     /// Verifies that when resources are insufficient, the result correctly identifies them.
@@ -62,19 +71,22 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_SomeInsufficient_ReportsInsufficientResources()
     {
-        // Arrange
         var budget = CreateInsufficientBudget();
         var reservation = CreateLargeReservation();
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, reservation);
 
-        // Assert - Should be blocked with reason mentioning insufficient resources
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Insufficient resources");
     }
+
+    // Arrange - Create budget with minimal resources
+    //
+    // Act
+    //
+    // Assert - Should report multiple insufficient resources
 
     /// <summary>
     /// Verifies that the guard can handle all five resource types being insufficient.
@@ -89,20 +101,23 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_AllInsufficient_ReportsAllResourceTypes()
     {
-        // Arrange - Create budget with minimal resources
         var budget = CreateMinimalBudget();
         var reservation = CreateMaxReservation();
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, reservation);
 
-        // Assert - Should report multiple insufficient resources
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Steps");
         await Assert.That(result.Reason!).Contains("Tokens");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that null budget always allows the reservation.
@@ -110,16 +125,21 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_NullBudget_ReturnsSuccess()
     {
-        // Arrange
         var reservation = CreateSmallReservation();
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(null, reservation);
 
-        // Assert
         await Assert.That(result.CanContinue).IsTrue();
     }
+
+    // Arrange - Budget with only Steps being insufficient
+    //
+    // Only request Steps and Tokens to match the budget's defined resources
+    //
+    // Act
+    //
+    // Assert - Should report only Steps as insufficient
 
     /// <summary>
     /// Verifies that checking a single insufficient resource type works correctly.
@@ -127,7 +147,6 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_SingleInsufficient_ReportsSingleResource()
     {
-        // Arrange - Budget with only Steps being insufficient
         var stepsBudget = Substitute.For<IResourceBudget>();
         stepsBudget.HasSufficient(Arg.Any<double>()).Returns(false);
         stepsBudget.Scarcity.Returns(ScarcityLevel.Normal);
@@ -147,7 +166,6 @@ public sealed class BudgetGuardAllocationTests
             }
         };
 
-        // Only request Steps and Tokens to match the budget's defined resources
         var reservation = new TestReservation(
             Steps: 1,
             Tokens: 100,
@@ -156,10 +174,8 @@ public sealed class BudgetGuardAllocationTests
             WallTime: TimeSpan.Zero);
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, reservation);
 
-        // Assert - Should report only Steps as insufficient
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Steps");
@@ -169,6 +185,12 @@ public sealed class BudgetGuardAllocationTests
     // =============================================================================
     // B. All Five Resource Types Insufficient Tests
     // =============================================================================
+
+    // Arrange - Budget where all resources are insufficient
+    //
+    // Act
+    //
+    // Assert - All five resource types should be reported
 
     /// <summary>
     /// Verifies that when all five resource types are insufficient, all are reported.
@@ -181,15 +203,12 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_AllFiveInsufficient_ReportsAllFiveResourceTypes()
     {
-        // Arrange - Budget where all resources are insufficient
         var budget = CreateBudgetWithAllResourcesInsufficient();
         var reservation = CreateMaxReservation();
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, reservation);
 
-        // Assert - All five resource types should be reported
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Steps");
@@ -198,6 +217,12 @@ public sealed class BudgetGuardAllocationTests
         await Assert.That(result.Reason!).Contains("ToolCalls");
         await Assert.That(result.Reason!).Contains("WallTime");
     }
+
+    // Arrange - Budget with only WallTime insufficient
+    //
+    // Act
+    //
+    // Assert - Only WallTime should be reported
 
     /// <summary>
     /// Verifies that WallTime insufficiency is correctly detected using TimeSpan.
@@ -208,7 +233,6 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_OnlyWallTimeInsufficient_ReportsWallTime()
     {
-        // Arrange - Budget with only WallTime insufficient
         var stepsBudget = Substitute.For<IResourceBudget>();
         stepsBudget.HasSufficient(Arg.Any<double>()).Returns(true);
         stepsBudget.Scarcity.Returns(ScarcityLevel.Normal);
@@ -246,10 +270,8 @@ public sealed class BudgetGuardAllocationTests
         var reservation = CreateSmallReservation();
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, reservation);
 
-        // Assert - Only WallTime should be reported
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("WallTime");
@@ -261,6 +283,12 @@ public sealed class BudgetGuardAllocationTests
     // C. Zero Budget and Boundary Tests
     // =============================================================================
 
+    // Arrange - Budget with all resources insufficient, but zero reservation
+    //
+    // Act
+    //
+    // Assert - Zero reservation means nothing to check, should succeed
+
     /// <summary>
     /// Verifies that zero reservation values are not checked against budget.
     /// </summary>
@@ -271,7 +299,6 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_ZeroReservationValues_DoesNotCheckThoseResources()
     {
-        // Arrange - Budget with all resources insufficient, but zero reservation
         var budget = CreateBudgetWithAllResourcesInsufficient();
         var zeroReservation = new TestReservation(
             Steps: 0,
@@ -281,13 +308,19 @@ public sealed class BudgetGuardAllocationTests
             WallTime: TimeSpan.Zero);
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, zeroReservation);
 
-        // Assert - Zero reservation means nothing to check, should succeed
         await Assert.That(result.CanContinue).IsTrue();
         await Assert.That(result.Reason).IsNull();
     }
+
+    // Arrange - Budget where Steps is insufficient, but Steps reservation is zero
+    //
+    // Steps is 0, so it shouldn't be checked even though budget is insufficient
+    //
+    // Act
+    //
+    // Assert - Steps is not checked (zero), Tokens is sufficient
 
     /// <summary>
     /// Verifies that partial zero reservation only checks non-zero resources.
@@ -295,7 +328,6 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_PartialZeroReservation_ChecksOnlyNonZeroResources()
     {
-        // Arrange - Budget where Steps is insufficient, but Steps reservation is zero
         var stepsBudget = Substitute.For<IResourceBudget>();
         stepsBudget.HasSufficient(Arg.Any<double>()).Returns(false);
         stepsBudget.Scarcity.Returns(ScarcityLevel.Normal);
@@ -315,7 +347,6 @@ public sealed class BudgetGuardAllocationTests
             }
         };
 
-        // Steps is 0, so it shouldn't be checked even though budget is insufficient
         var partialReservation = new TestReservation(
             Steps: 0,
             Tokens: 100,
@@ -324,12 +355,18 @@ public sealed class BudgetGuardAllocationTests
             WallTime: TimeSpan.Zero);
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, partialReservation);
 
-        // Assert - Steps is not checked (zero), Tokens is sufficient
         await Assert.That(result.CanContinue).IsTrue();
     }
+
+    // Arrange - Create budget and consume all resources
+    //
+    // Consume all resources
+    //
+    // Act
+    //
+    // Assert - Any non-zero reservation should fail
 
     /// <summary>
     /// Verifies behavior when budget is fully consumed (boundary condition).
@@ -337,7 +374,6 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_FullyConsumedBudget_ReportsInsufficient()
     {
-        // Arrange - Create budget and consume all resources
         var budget = WorkflowBudget.Create(
             workflowId: "consumed-workflow",
             steps: 10,
@@ -346,7 +382,6 @@ public sealed class BudgetGuardAllocationTests
             toolCalls: 10,
             wallTimeSeconds: 60);
 
-        // Consume all resources
         var consumedBudget = budget
             .WithConsumption(ResourceType.Steps, 10)
             .WithConsumption(ResourceType.Tokens, 1000)
@@ -357,14 +392,18 @@ public sealed class BudgetGuardAllocationTests
         var reservation = CreateSmallReservation();
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(consumedBudget, reservation);
 
-        // Assert - Any non-zero reservation should fail
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Insufficient resources");
     }
+
+    // Arrange - Steps and Executions insufficient, others sufficient
+    //
+    // Act
+    //
+    // Assert - Only Steps and Executions should be reported
 
     /// <summary>
     /// Verifies that mixed sufficient/insufficient resources reports only insufficient ones.
@@ -372,7 +411,6 @@ public sealed class BudgetGuardAllocationTests
     [Test]
     public async Task CanAffordReservation_MixedSufficiency_ReportsOnlyInsufficient()
     {
-        // Arrange - Steps and Executions insufficient, others sufficient
         var stepsBudget = Substitute.For<IResourceBudget>();
         stepsBudget.HasSufficient(Arg.Any<double>()).Returns(false);
         stepsBudget.Scarcity.Returns(ScarcityLevel.Normal);
@@ -410,10 +448,8 @@ public sealed class BudgetGuardAllocationTests
         var reservation = CreateSmallReservation();
         var guard = new BudgetGuard();
 
-        // Act
         var result = guard.CanAffordReservation(budget, reservation);
 
-        // Assert - Only Steps and Executions should be reported
         await Assert.That(result.CanContinue).IsFalse();
         await Assert.That(result.Reason).IsNotNull();
         await Assert.That(result.Reason!).Contains("Steps");
@@ -441,12 +477,15 @@ public sealed class BudgetGuardAllocationTests
             wallTimeSeconds: 3600);
     }
 
+    // Create budget and consume most resources
+    //
+    // Consume most steps to make them insufficient
+
     /// <summary>
     /// Creates a budget where some resources are insufficient.
     /// </summary>
     private static IWorkflowBudget CreateInsufficientBudget()
     {
-        // Create budget and consume most resources
         var budget = WorkflowBudget.Create(
             workflowId: "insufficient-workflow",
             steps: 10,
@@ -455,7 +494,6 @@ public sealed class BudgetGuardAllocationTests
             toolCalls: 10,
             wallTimeSeconds: 60);
 
-        // Consume most steps to make them insufficient
         return budget.WithConsumption(ResourceType.Steps, 9);
     }
 

@@ -22,22 +22,31 @@ public class PhaseEnumEmitterUnitTests
     // A. Basic Emission Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the emitter returns valid, non-empty source code.
     /// </summary>
     [Test]
     public async Task Emit_WithValidModel_ReturnsNonEmptySource()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).IsNotNull();
         await Assert.That(source.Length).IsGreaterThan(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the emitter generates the correct enum name.
@@ -45,15 +54,18 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_GeneratesCorrectEnumName()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public enum ProcessOrderPhase");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the emitter uses the correct namespace.
@@ -61,13 +73,10 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_UsesCorrectNamespace()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("namespace TestNamespace;");
     }
 
@@ -75,21 +84,30 @@ public class PhaseEnumEmitterUnitTests
     // B. Standard Phases Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that NotStarted phase is always included.
     /// </summary>
     [Test]
     public async Task Emit_WithValidModel_IncludesNotStarted()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("NotStarted,");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Completed phase is always included.
@@ -97,15 +115,18 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_IncludesCompleted()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Completed,");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Failed phase is always included.
@@ -113,13 +134,10 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_IncludesFailed()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Failed,");
     }
 
@@ -127,23 +145,32 @@ public class PhaseEnumEmitterUnitTests
     // C. Step Phases Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that step names are included as enum values.
     /// </summary>
     [Test]
     public async Task Emit_WithSteps_IncludesStepPhases()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ValidateOrder,");
         await Assert.That(source).Contains("ProcessPayment,");
         await Assert.That(source).Contains("SendConfirmation,");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that loop-prefixed step names are preserved.
@@ -151,17 +178,14 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithLoopSteps_PreservesLoopPrefix()
     {
-        // Arrange
         var model = new WorkflowModel(
             WorkflowName: "iterative-refinement",
             PascalName: "IterativeRefinement",
             Namespace: "TestNamespace",
             StepNames: ["ValidateInput", "Refinement_CritiqueStep", "Refinement_RefineStep", "PublishResult"]);
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Refinement_CritiqueStep,");
         await Assert.That(source).Contains("Refinement_RefineStep,");
     }
@@ -170,21 +194,30 @@ public class PhaseEnumEmitterUnitTests
     // D. Attributes and Header Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the auto-generated header is included.
     /// </summary>
     [Test]
     public async Task Emit_WithValidModel_IncludesAutoGeneratedHeader()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("// <auto-generated/>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that nullable enable directive is included.
@@ -192,15 +225,18 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_IncludesNullableEnable()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("#nullable enable");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that JsonConverter attribute is included.
@@ -208,15 +244,18 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_IncludesJsonConverterAttribute()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("[JsonConverter(typeof(JsonStringEnumConverter))]");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that XML documentation is included.
@@ -224,13 +263,10 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_IncludesXmlDocumentation()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("/// <summary>");
         await Assert.That(source).Contains("Phase enumeration for the process-order workflow");
     }
@@ -239,13 +275,14 @@ public class PhaseEnumEmitterUnitTests
     // E. Guard Clause Tests
     // =============================================================================
 
+    // Arrange & Act & Assert
+
     /// <summary>
     /// Verifies that null model throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Emit_WithNullModel_ThrowsArgumentNullException()
     {
-        // Arrange & Act & Assert
         await Assert.That(() => PhaseEnumEmitter.Emit(null!))
             .Throws<ArgumentNullException>();
     }
@@ -254,13 +291,18 @@ public class PhaseEnumEmitterUnitTests
     // F. ValidationFailed Phase Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that ValidationFailed phase is included when workflow has validation.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithValidation_IncludesValidationFailedPhase()
     {
-        // Arrange
         var steps = new List<StepModel>
         {
             new("ValidateOrder", "TestNamespace.ValidateOrder"),
@@ -274,12 +316,16 @@ public class PhaseEnumEmitterUnitTests
             StepNames: ["ValidateOrder", "ProcessPayment"],
             Steps: steps);
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ValidationFailed,");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ValidationFailed phase is NOT included when workflow has no validation.
@@ -287,7 +333,6 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WorkflowWithoutValidation_DoesNotIncludeValidationFailedPhase()
     {
-        // Arrange
         var steps = new List<StepModel>
         {
             new("ValidateOrder", "TestNamespace.ValidateOrder"),
@@ -301,10 +346,8 @@ public class PhaseEnumEmitterUnitTests
             StepNames: ["ValidateOrder", "ProcessPayment"],
             Steps: steps);
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).DoesNotContain("ValidationFailed");
     }
 
@@ -312,13 +355,18 @@ public class PhaseEnumEmitterUnitTests
     // G. Approval Phase Tests (Phase 2 - Rejection/Escalation Step Phases)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that rejection step phases are generated when approval has rejection path.
     /// </summary>
     [Test]
     public async Task Emit_WithRejectionSteps_GeneratesRejectionStepPhases()
     {
-        // Arrange
         var rejectionSteps = new List<StepModel>
         {
             StepModel.Create("LogRejection", "TestNamespace.LogRejection"),
@@ -331,13 +379,17 @@ public class PhaseEnumEmitterUnitTests
             rejectionSteps: rejectionSteps);
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("LogRejection,");
         await Assert.That(source).Contains("NotifyStakeholders,");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that escalation step phases are generated when approval has timeout escalation.
@@ -345,7 +397,6 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithEscalationSteps_GeneratesEscalationStepPhases()
     {
-        // Arrange
         var escalationSteps = new List<StepModel>
         {
             StepModel.Create("NotifyEscalation", "TestNamespace.NotifyEscalation"),
@@ -357,12 +408,16 @@ public class PhaseEnumEmitterUnitTests
             escalationSteps: escalationSteps);
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("NotifyEscalation,");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that nested approval phases are generated for escalation chains.
@@ -370,7 +425,6 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithNestedApproval_GeneratesEscalationApprovalPhase()
     {
-        // Arrange
         var nestedApproval = ApprovalModel.Create(
             approvalPointName: "DirectorReview",
             approverTypeName: "TestNamespace.DirectorApprover",
@@ -382,10 +436,8 @@ public class PhaseEnumEmitterUnitTests
             nestedEscalationApprovals: [nestedApproval]);
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("AwaitApproval_ManagerReview,");
         await Assert.That(source).Contains("AwaitApproval_DirectorReview,");
     }
@@ -394,21 +446,30 @@ public class PhaseEnumEmitterUnitTests
     // H. Fork Phase Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that fork phase is generated when workflow has forks.
     /// </summary>
     [Test]
     public async Task Emit_WithFork_GeneratesForkingPhase()
     {
-        // Arrange
         var model = CreateTestModelWithFork();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Forking_");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that join phase is generated when workflow has forks.
@@ -416,15 +477,18 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithFork_GeneratesJoiningPhase()
     {
-        // Arrange
         var model = CreateTestModelWithFork();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Joining_");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that path-specific phases are generated for each fork path.
@@ -432,13 +496,10 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithFork_GeneratesPathPhases()
     {
-        // Arrange
         var model = CreateTestModelWithFork();
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Fork0_Path0_");
         await Assert.That(source).Contains("Fork0_Path1_");
     }
@@ -447,6 +508,14 @@ public class PhaseEnumEmitterUnitTests
     // I. Instance Name Tests (Phase 2 - Step Reuse Support)
     // =============================================================================
 
+    // Arrange - Two uses of AnalyzeStep with different instance names
+    //
+    // Act
+    //
+    // Assert - Should use instance names (Technical, Fundamental), not step type name (AnalyzeStep)
+    //
+    // Should NOT contain duplicate AnalyzeStep phases
+
     /// <summary>
     /// Verifies that phases use instance names (EffectiveName) when provided.
     /// Same step type with different instance names should generate distinct phases.
@@ -454,7 +523,6 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithInstanceNames_GeneratesInstanceNamePhases()
     {
-        // Arrange - Two uses of AnalyzeStep with different instance names
         var steps = new List<StepModel>
         {
             StepModel.Create("PrepareData", "TestNamespace.PrepareData"),
@@ -471,15 +539,18 @@ public class PhaseEnumEmitterUnitTests
             StateTypeName: "AnalysisState",
             Steps: steps);
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert - Should use instance names (Technical, Fundamental), not step type name (AnalyzeStep)
         await Assert.That(source).Contains("Technical,");
         await Assert.That(source).Contains("Fundamental,");
-        // Should NOT contain duplicate AnalyzeStep phases
         await Assert.That(source).DoesNotContain("AnalyzeStep,");
     }
+
+    // Arrange - Steps without instance names
+    //
+    // Act
+    //
+    // Assert - Should use step names directly
 
     /// <summary>
     /// Verifies that steps without instance names use their step name in the phase.
@@ -487,7 +558,6 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithoutInstanceNames_UsesStepName()
     {
-        // Arrange - Steps without instance names
         var steps = new List<StepModel>
         {
             StepModel.Create("ValidateInput", "TestNamespace.ValidateInput"),
@@ -502,13 +572,17 @@ public class PhaseEnumEmitterUnitTests
             StateTypeName: "SimpleState",
             Steps: steps);
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert - Should use step names directly
         await Assert.That(source).Contains("ValidateInput,");
         await Assert.That(source).Contains("ProcessData,");
     }
+
+    // Arrange - Instance-named steps inside a loop
+    //
+    // Act
+    //
+    // Assert - Should combine loop prefix with instance name
 
     /// <summary>
     /// Verifies that steps with instance names inside loops combine loop prefix with instance name.
@@ -516,7 +590,6 @@ public class PhaseEnumEmitterUnitTests
     [Test]
     public async Task Emit_WithInstanceNamesInLoop_CombinesLoopPrefixWithInstanceName()
     {
-        // Arrange - Instance-named steps inside a loop
         var steps = new List<StepModel>
         {
             StepModel.Create("AnalyzeStep", "TestNamespace.AnalyzeStep", instanceName: "Technical", loopName: "Refinement"),
@@ -531,10 +604,8 @@ public class PhaseEnumEmitterUnitTests
             StateTypeName: "LoopState",
             Steps: steps);
 
-        // Act
         var source = PhaseEnumEmitter.Emit(model);
 
-        // Assert - Should combine loop prefix with instance name
         await Assert.That(source).Contains("Refinement_Technical,");
         await Assert.That(source).Contains("Refinement_Fundamental,");
     }

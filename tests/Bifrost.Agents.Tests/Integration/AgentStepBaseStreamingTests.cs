@@ -94,10 +94,12 @@ public sealed class AgentStepBaseStreamingTests
         await Assert.That(result.UpdatedState.Answer).IsEqualTo("four");
     }
 
+    // Three text chunks that concatenate into valid JSON for TestDto.
+    //
+    // Tokens delivered in order, then exactly one completion last.
     [Test]
     public async Task Streaming_Tokens_DeliveredInOrderThenCompletion()
     {
-        // Three text chunks that concatenate into valid JSON for TestDto.
         var updates = new[]
         {
             new ChatResponseUpdate(ChatRole.Assistant, "{\"answer\":\"fo"),
@@ -110,7 +112,6 @@ public sealed class AgentStepBaseStreamingTests
 
         _ = await orchestrator.ExecuteAsync(state, context, CancellationToken.None);
 
-        // Tokens delivered in order, then exactly one completion last.
         await Assert.That(handler.Tokens.Count).IsEqualTo(3);
         await Assert.That(handler.Tokens[0]).IsEqualTo("{\"answer\":\"fo");
         await Assert.That(handler.Tokens[1]).IsEqualTo("ur\",\"confi");
@@ -149,6 +150,7 @@ public sealed class AgentStepBaseStreamingTests
         await Assert.That(asException is AgentException).IsFalse();
     }
 
+    // DR-4: input TState reference is preserved (apply-result never ran).
     [Test]
     public async Task Streaming_HandlerThrows_RaisesAGAG009StatePreserved()
     {
@@ -176,7 +178,6 @@ public sealed class AgentStepBaseStreamingTests
 
         await Assert.That(thrown!.Diagnostic).IsEqualTo("AGAG009");
 
-        // DR-4: input TState reference is preserved (apply-result never ran).
         await Assert.That(state.UserQuery).IsEqualTo("q");
         await Assert.That(state.Answer).IsEqualTo(string.Empty);
     }

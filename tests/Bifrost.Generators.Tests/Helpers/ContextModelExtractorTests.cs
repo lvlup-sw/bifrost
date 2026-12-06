@@ -19,13 +19,18 @@ public class ContextModelExtractorTests
     // A. Basic Extraction Tests (Task B1)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract returns null when the step has no context configuration.
     /// </summary>
     [Test]
     public async Task Extract_StepWithNoContext_ReturnsNull()
     {
-        // Arrange
         var context = CreateParseContext(@"
             public class TestWorkflow : WorkflowDefinition<TestState>
             {
@@ -39,12 +44,16 @@ public class ContextModelExtractorTests
             public class CompleteStep { }
         ");
 
-        // Act
         var stepContexts = ContextModelExtractor.Extract(context);
 
-        // Assert
         await Assert.That(stepContexts).HasCount(0);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract returns a LiteralSource when the step has literal context.
@@ -52,7 +61,6 @@ public class ContextModelExtractorTests
     [Test]
     public async Task Extract_StepWithLiteralContext_ReturnsLiteralSource()
     {
-        // Arrange
         var context = CreateParseContext(@"
             public class TestWorkflow : WorkflowDefinition<TestState>
             {
@@ -67,10 +75,8 @@ public class ContextModelExtractorTests
             public class CompleteStep { }
         ");
 
-        // Act
         var stepContexts = ContextModelExtractor.Extract(context);
 
-        // Assert
         await Assert.That(stepContexts).HasCount(1);
         var (stepName, contextModel) = stepContexts.First();
         await Assert.That(stepName).IsEqualTo("ValidateStep");
@@ -84,13 +90,18 @@ public class ContextModelExtractorTests
     // B. State Context Extraction Tests (Task B2)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract returns a StateSource when the step has state context.
     /// </summary>
     [Test]
     public async Task Extract_StepWithStateContext_ReturnsStateSource()
     {
-        // Arrange
         var context = CreateParseContext(@"
             public class TestWorkflow : WorkflowDefinition<TestState>
             {
@@ -105,10 +116,8 @@ public class ContextModelExtractorTests
             public class CompleteStep { }
         ");
 
-        // Act
         var stepContexts = ContextModelExtractor.Extract(context);
 
-        // Assert
         await Assert.That(stepContexts).HasCount(1);
         var (stepName, contextModel) = stepContexts.First();
         await Assert.That(contextModel.Sources).HasCount(1);
@@ -117,13 +126,18 @@ public class ContextModelExtractorTests
         await Assert.That(stateSource.PropertyPath).IsEqualTo("CustomerName");
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract handles nested property paths.
     /// </summary>
     [Test]
     public async Task Extract_StateContextWithNestedProperty_ExtractsFullPath()
     {
-        // Arrange
         var context = CreateParseContext(@"
             public class TestWorkflow : WorkflowDefinition<TestState>
             {
@@ -139,10 +153,8 @@ public class ContextModelExtractorTests
             public class CompleteStep { }
         ");
 
-        // Act
         var stepContexts = ContextModelExtractor.Extract(context);
 
-        // Assert
         await Assert.That(stepContexts).HasCount(1);
         var (_, contextModel) = stepContexts.First();
         var stateSource = (StateContextSourceModel)contextModel.Sources[0];
@@ -153,13 +165,18 @@ public class ContextModelExtractorTests
     // C. Retrieval Context Extraction Tests (Task B3)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract returns a RetrievalSource when the step has retrieval context.
     /// </summary>
     [Test]
     public async Task Extract_StepWithRetrievalContext_ReturnsRetrievalSource()
     {
-        // Arrange
         var context = CreateParseContext(@"
             public class TestWorkflow : WorkflowDefinition<TestState>
             {
@@ -175,10 +192,8 @@ public class ContextModelExtractorTests
             public class ProductCatalog { }
         ");
 
-        // Act
         var stepContexts = ContextModelExtractor.Extract(context);
 
-        // Assert
         await Assert.That(stepContexts).HasCount(1);
         var (_, contextModel) = stepContexts.First();
         await Assert.That(contextModel.Sources).HasCount(1);
@@ -188,13 +203,18 @@ public class ContextModelExtractorTests
         await Assert.That(retrieval.TopK).IsEqualTo(5);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract extracts all filters from retrieval context.
     /// </summary>
     [Test]
     public async Task Extract_RetrievalWithFilters_ExtractsAllFilters()
     {
-        // Arrange
         var context = CreateParseContext(@"
             public class TestWorkflow : WorkflowDefinition<TestState>
             {
@@ -212,10 +232,8 @@ public class ContextModelExtractorTests
             public class ProductCatalog { }
         ");
 
-        // Act
         var stepContexts = ContextModelExtractor.Extract(context);
 
-        // Assert
         await Assert.That(stepContexts).HasCount(1);
         var (_, contextModel) = stepContexts.First();
         var retrieval = (RetrievalContextSourceModel)contextModel.Sources[0];
@@ -224,13 +242,18 @@ public class ContextModelExtractorTests
         await Assert.That(retrieval.Filters[0].IsStatic).IsTrue();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract extracts dynamic query expressions.
     /// </summary>
     [Test]
     public async Task Extract_RetrievalWithDynamicQuery_ExtractsQueryExpression()
     {
-        // Arrange
         var context = CreateParseContext(@"
             public class TestWorkflow : WorkflowDefinition<TestState>
             {
@@ -246,10 +269,8 @@ public class ContextModelExtractorTests
             public class ProductCatalog { }
         ");
 
-        // Act
         var stepContexts = ContextModelExtractor.Extract(context);
 
-        // Assert
         await Assert.That(stepContexts).HasCount(1);
         var (_, contextModel) = stepContexts.First();
         var retrieval = (RetrievalContextSourceModel)contextModel.Sources[0];
@@ -261,10 +282,10 @@ public class ContextModelExtractorTests
     // Helper Methods
     // =============================================================================
 
+    // Note: This is a simplified helper that creates a parse context for testing.
+    // A full implementation would use the actual Roslyn compilation setup.
     private static FluentDslParseContext CreateParseContext(string source)
     {
-        // Note: This is a simplified helper that creates a parse context for testing.
-        // A full implementation would use the actual Roslyn compilation setup.
         return Fixtures.ParserTestHelper.CreateParseContext(source);
     }
 }

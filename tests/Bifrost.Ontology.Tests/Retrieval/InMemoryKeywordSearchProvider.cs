@@ -30,13 +30,17 @@ internal sealed class InMemoryKeywordSearchProvider : IKeywordSearchProvider
         _metadata = metadata ?? new Dictionary<string, IReadOnlyDictionary<string, string>>();
     }
 
+    // TopK==0: short-circuit before touching the backend.
+    //
+    // AND-semantics filter: keep only docs whose synthetic metadata matches every k/v pair.
+    //
+    // Sort by Score desc, tie-break by DocumentId ordinal asc for stable 1-indexed rank.
     public Task<IReadOnlyList<KeywordSearchResult>> SearchAsync(
         KeywordSearchRequest request,
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
 
-        // TopK==0: short-circuit before touching the backend.
         if (request.TopK <= 0)
         {
             return Task.FromResult<IReadOnlyList<KeywordSearchResult>>(Array.Empty<KeywordSearchResult>());
@@ -50,14 +54,12 @@ internal sealed class InMemoryKeywordSearchProvider : IKeywordSearchProvider
 
         Interlocked.Increment(ref _backendInvokedCount);
 
-        // AND-semantics filter: keep only docs whose synthetic metadata matches every k/v pair.
         IEnumerable<(string DocId, double Score)> filtered = docs;
         if (request.MetadataFilters is { Count: > 0 } filters)
         {
             filtered = docs.Where(d => MatchesAllFilters(d.DocId, filters));
         }
 
-        // Sort by Score desc, tie-break by DocumentId ordinal asc for stable 1-indexed rank.
         var sorted = filtered
             .OrderByDescending(d => d.Score)
             .ThenBy(d => d.DocId, StringComparer.Ordinal)

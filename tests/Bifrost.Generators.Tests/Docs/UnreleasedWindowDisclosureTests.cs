@@ -75,12 +75,14 @@ public sealed class UnreleasedWindowDisclosureTests
                 + "compensated occurrence");
     }
 
+    // Carve between "## [3.0.0]" and the next "## [" heading.
+    //
+    // An unfilled placeholder is a note to another author, not disclosure.
     private static async Task<string> ReadReleaseSectionAsync()
     {
         var path = Path.Combine(RepoRoot(), "CHANGELOG.md");
         var content = await File.ReadAllTextAsync(path);
 
-        // Carve between "## [3.0.0]" and the next "## [" heading.
         var match = Regex.Match(
             content,
             @"^##\s+\[3\.0\.0\](?<body>.*?)(?=^##\s+\[)",
@@ -91,7 +93,6 @@ public sealed class UnreleasedWindowDisclosureTests
                 "CHANGELOG.md has no '## [3.0.0]' section followed by a later release heading.");
         }
 
-        // An unfilled placeholder is a note to another author, not disclosure.
         return Regex.Replace(match.Groups["body"].Value, "<!--.*?-->", string.Empty, RegexOptions.Singleline);
     }
 

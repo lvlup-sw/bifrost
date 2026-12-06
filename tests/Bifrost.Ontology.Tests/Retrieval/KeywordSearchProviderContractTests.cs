@@ -48,6 +48,7 @@ public class KeywordSearchProviderContractTests
         await Assert.That(results).IsEmpty();
     }
 
+    // Provider must short-circuit before invoking the backend — assert via tracking flag.
     [Test]
     public async Task SearchAsync_TopKZero_ReturnsEmptyList_NoBackendInvoked()
     {
@@ -59,7 +60,6 @@ public class KeywordSearchProviderContractTests
         var results = await provider.SearchAsync(new KeywordSearchRequest("q", Collection, TopK: 0));
 
         await Assert.That(results).IsEmpty();
-        // Provider must short-circuit before invoking the backend — assert via tracking flag.
         await Assert.That(provider.BackendInvokedCount).IsEqualTo(0);
     }
 
@@ -111,6 +111,7 @@ public class KeywordSearchProviderContractTests
         await Assert.That(results.Select(r => r.DocumentId)).Contains("doc-b");
     }
 
+    // doc-b mismatches kind=spec — must be excluded under AND semantics.
     [Test]
     public async Task SearchAsync_MetadataFiltersOneMismatch_ExcludesDoc()
     {
@@ -128,7 +129,6 @@ public class KeywordSearchProviderContractTests
             new() { [Collection] = docs },
             metadata);
 
-        // doc-b mismatches kind=spec — must be excluded under AND semantics.
         var filter = new Dictionary<string, string> { ["lang"] = "en", ["kind"] = "spec" };
         var results = await provider.SearchAsync(new KeywordSearchRequest("q", Collection, TopK: 10, filter));
 

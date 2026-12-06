@@ -129,6 +129,8 @@ public sealed class AbstentionSchemaConformanceTests
 
     // ---- The @minItems(1) floor is the SAME invariant on both sides ----
 
+    // The C# guard refuses to construct the same shape.
+
     /// <summary>
     /// The C# guard (an <see cref="Answer"/> refuses empty citations) and the schema
     /// (<c>@minItems(1)</c>) enforce the SAME "no free-text uncited answer" invariant.
@@ -144,7 +146,6 @@ public sealed class AbstentionSchemaConformanceTests
         await Assert.That(uncitedErrors.Count).IsGreaterThan(0)
             .Because("@minItems(1) must reject an empty-citations answer, mirroring the C# guard.");
 
-        // The C# guard refuses to construct the same shape.
         await Assert.That(() => new Answer("42", citations: [], Meta)).Throws<ArgumentException>();
     }
 

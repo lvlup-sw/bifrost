@@ -95,11 +95,11 @@ public sealed class TraversalToolHostingTests
         return (client, [client, server, serverTransport, sp]);
     }
 
+    // 2026-07-28: servers MUST emit resultType. Absent field is the
+    // pre-2026-07-28 shape. Round-trip through the SDK serializer so the
+    // wire form (not just the in-memory default) carries "complete".
     private static async Task AssertResultTypeComplete(CallToolResult result)
     {
-        // 2026-07-28: servers MUST emit resultType. Absent field is the
-        // pre-2026-07-28 shape. Round-trip through the SDK serializer so the
-        // wire form (not just the in-memory default) carries "complete".
         await Assert.That(result.ResultType)
             .IsEqualTo(OntologyServerToolFactory.CompletedResultType);
 
@@ -112,6 +112,7 @@ public sealed class TraversalToolHostingTests
             .IsEqualTo(OntologyServerToolFactory.CompletedResultType);
     }
 
+    // _meta is present (INV-3).
     [Test]
     public async Task TraversalTool_InstanceToAssociationToFarEndpoint_Succeeds()
     {
@@ -133,7 +134,6 @@ public sealed class TraversalToolHostingTests
             await Assert.That(result.IsError ?? false).IsFalse();
             await AssertResultTypeComplete(result);
             var structured = result.StructuredContent!.Value;
-            // _meta is present (INV-3).
             await Assert.That(structured.TryGetProperty("_meta", out _)).IsTrue();
             var raw = structured.GetRawText();
             await Assert.That(raw).Contains("y0");
@@ -148,6 +148,9 @@ public sealed class TraversalToolHostingTests
         }
     }
 
+    // A free-text link name not in the closed vocabulary. This must come back
+    // as a CallToolResult with isError:true — NOT a thrown JSON-RPC protocol
+    // error (the call itself succeeds at the protocol layer).
     [Test]
     public async Task TraversalTool_MalformedArgs_ReturnsIsErrorTrue_NotProtocolError()
     {
@@ -155,9 +158,6 @@ public sealed class TraversalToolHostingTests
         var (client, disposables) = await ConnectAsync(graph, provider);
         try
         {
-            // A free-text link name not in the closed vocabulary. This must come back
-            // as a CallToolResult with isError:true — NOT a thrown JSON-RPC protocol
-            // error (the call itself succeeds at the protocol layer).
             var result = await client.CallToolAsync(
                 "ontology_traverse",
                 new Dictionary<string, object?>
@@ -183,6 +183,9 @@ public sealed class TraversalToolHostingTests
         }
     }
 
+    // A numeric direction token ("1") must be rejected: Enum.TryParse would
+    // otherwise accept it and silently select an out-of-vocabulary direction.
+    // It comes back as isError:true (NOT a thrown protocol error).
     [Test]
     public async Task TraversalTool_NumericDirectionToken_ReturnsIsErrorTrue()
     {
@@ -190,9 +193,6 @@ public sealed class TraversalToolHostingTests
         var (client, disposables) = await ConnectAsync(graph, provider);
         try
         {
-            // A numeric direction token ("1") must be rejected: Enum.TryParse would
-            // otherwise accept it and silently select an out-of-vocabulary direction.
-            // It comes back as isError:true (NOT a thrown protocol error).
             var result = await client.CallToolAsync(
                 "ontology_traverse",
                 new Dictionary<string, object?>
@@ -218,11 +218,16 @@ public sealed class TraversalToolHostingTests
         }
     }
 
+    // Far-endpoint count exceeds the tool's row budget, so the host emits a
+    // resource_link content block plus an opaque continuation cursor.
+    //
+    // A resource_link content block is present.
+    //
+    // The opaque cursor rides in the structured content (its own schema slot),
+    // not as a far-endpoint row.
     [Test]
     public async Task TraversalTool_LargeResult_ReturnsResourceLink_WithCursor()
     {
-        // Far-endpoint count exceeds the tool's row budget, so the host emits a
-        // resource_link content block plus an opaque continuation cursor.
         var (graph, provider) = BuildSeeded(farCount: Strategos.Ontology.MCP.OntologyTraverseTool.RowBudget + 5);
         var (client, disposables) = await ConnectAsync(graph, provider);
         try
@@ -241,12 +246,9 @@ public sealed class TraversalToolHostingTests
             await Assert.That(result.IsError ?? false).IsFalse();
             await AssertResultTypeComplete(result);
 
-            // A resource_link content block is present.
             var resourceLinks = result.Content.OfType<ResourceLinkBlock>().ToList();
             await Assert.That(resourceLinks.Count).IsGreaterThanOrEqualTo(1);
 
-            // The opaque cursor rides in the structured content (its own schema slot),
-            // not as a far-endpoint row.
             var structured = result.StructuredContent!.Value;
             await Assert.That(structured.TryGetProperty("nextCursor", out var cursor)).IsTrue();
             await Assert.That(string.IsNullOrEmpty(cursor.GetString())).IsFalse();

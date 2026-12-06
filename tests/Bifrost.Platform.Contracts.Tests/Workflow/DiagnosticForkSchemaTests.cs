@@ -54,6 +54,24 @@ public sealed class DiagnosticForkSchemaTests
         "runtimetype",
     ];
 
+    // Anchor step ref(s) — an array of plain string monikers.
+    //
+    // The maxForks bound — an integer, not a string or a type handle.
+    //
+    // The compensation seed — a plain string moniker.
+    //
+    // Permitted triggers — an array whose items $ref the PermittedForkTrigger child.
+    //
+    // No property NAME on either schema betrays a CLR type handle (structural
+    // keys only — never the descriptions, which legitimately say "never a CLR type").
+    //
+    // Every $ref reachable from the shape stays inside the moniker-only closure:
+    // the PermittedForkTrigger child and the closed ForkTrigger vocabulary — no
+    // ref to a Type-shaped model.
+    //
+    // The one typed reference is the closed ForkTrigger enum — a STRING wire
+    // vocabulary, not a CLR Type handle.
+
     /// <summary>
     /// INV-8 (critical): every step/type reference on <c>DiagnosticForkDefinition</c>
     /// is a plain string moniker — the anchor step ids and the compensation seed are
@@ -74,24 +92,20 @@ public sealed class DiagnosticForkSchemaTests
         var forkDef = await EventSchemas.LoadAsync(ForkDefSchema);
         await Assert.That(forkDef.TryGetProperty("properties", out var props)).IsTrue();
 
-        // Anchor step ref(s) — an array of plain string monikers.
         var anchors = props.GetProperty("anchorStepIds");
         await Assert.That(anchors.GetProperty("type").GetString()).IsEqualTo("array")
             .Because("anchor step refs are a collection of step monikers.");
         await Assert.That(anchors.GetProperty("items").GetProperty("type").GetString()).IsEqualTo("string")
             .Because("INV-8: each anchor step ref is a plain string moniker, never a CLR type.");
 
-        // The maxForks bound — an integer, not a string or a type handle.
         var maxForks = props.GetProperty("maxForks");
         await Assert.That(maxForks.GetProperty("type").GetString()).IsEqualTo("integer")
             .Because("maxForks is an integer bound the generated guard enforces (DR-9).");
 
-        // The compensation seed — a plain string moniker.
         var seed = props.GetProperty("compensationSeed");
         await Assert.That(seed.GetProperty("type").GetString()).IsEqualTo("string")
             .Because("INV-8: the compensation seed is a plain string moniker, never a CLR type.");
 
-        // Permitted triggers — an array whose items $ref the PermittedForkTrigger child.
         var permitted = props.GetProperty("permittedTriggers");
         await Assert.That(permitted.GetProperty("type").GetString()).IsEqualTo("array");
         await Assert.That(Path.GetFileNameWithoutExtension(
@@ -99,8 +113,6 @@ public sealed class DiagnosticForkSchemaTests
             .IsEqualTo(PermittedSchema)
             .Because("permitted triggers pair a trigger with its evidence-ref schema (PermittedForkTrigger).");
 
-        // No property NAME on either schema betrays a CLR type handle (structural
-        // keys only — never the descriptions, which legitimately say "never a CLR type").
         foreach (var name in PropertyNames(forkDef).Concat(PropertyNames(await EventSchemas.LoadAsync(PermittedSchema))))
         {
             foreach (var fragment in ForbiddenTypeHandleFragments)
@@ -110,9 +122,6 @@ public sealed class DiagnosticForkSchemaTests
             }
         }
 
-        // Every $ref reachable from the shape stays inside the moniker-only closure:
-        // the PermittedForkTrigger child and the closed ForkTrigger vocabulary — no
-        // ref to a Type-shaped model.
         var refTargets = new HashSet<string>();
         CollectRefTargets(forkDef, refTargets);
         CollectRefTargets(await EventSchemas.LoadAsync(PermittedSchema), refTargets);
@@ -122,12 +131,15 @@ public sealed class DiagnosticForkSchemaTests
                 .Because($"INV-8: the shape may only reference moniker/vocabulary models, not `{target}`.");
         }
 
-        // The one typed reference is the closed ForkTrigger enum — a STRING wire
-        // vocabulary, not a CLR Type handle.
         var trigger = await EventSchemas.LoadAsync(TriggerSchema);
         await Assert.That(trigger.GetProperty("type").GetString()).IsEqualTo("string")
             .Because("INV-8: even the typed reference (ForkTrigger) is a string enum, not a CLR type.");
     }
+
+    // trigger $refs the shared closed ForkTrigger identity (DR-8).
+    //
+    // requiredEvidenceFields — the DECLARATION side: field NAMES, a non-empty
+    // array of plain strings.
 
     /// <summary>
     /// The declaration-side pairing: <c>PermittedForkTrigger</c> binds one closed
@@ -144,14 +156,11 @@ public sealed class DiagnosticForkSchemaTests
         var permitted = await EventSchemas.LoadAsync(PermittedSchema);
         await Assert.That(permitted.TryGetProperty("properties", out var props)).IsTrue();
 
-        // trigger $refs the shared closed ForkTrigger identity (DR-8).
         var trigger = props.GetProperty("trigger");
         await Assert.That(Path.GetFileNameWithoutExtension(trigger.GetProperty("$ref").GetString()))
             .IsEqualTo(TriggerSchema)
             .Because("a permitted trigger names one closed ForkTrigger (the shared identity).");
 
-        // requiredEvidenceFields — the DECLARATION side: field NAMES, a non-empty
-        // array of plain strings.
         var evidence = props.GetProperty("requiredEvidenceFields");
         await Assert.That(evidence.GetProperty("type").GetString()).IsEqualTo("array");
         await Assert.That(evidence.GetProperty("items").GetProperty("type").GetString()).IsEqualTo("string")
@@ -164,6 +173,16 @@ public sealed class DiagnosticForkSchemaTests
         await Assert.That(RequiredNames(permitted)).Contains("requiredEvidenceFields")
             .Because("the evidence-ref schema is REQUIRED — a permitted trigger declares what a fork must carry.");
     }
+
+    // A complete, well-formed definition — must validate ($ref resolution).
+    //
+    // Missing the maxForks bound — REQUIRED.
+    //
+    // Missing the permitted-triggers evidence-ref schema entirely — REQUIRED.
+    //
+    // A maxForks bound of zero — forbids the fork the edge exists to permit.
+    //
+    // A permitted trigger with an EMPTY evidence-ref set — no declared floor.
 
     /// <summary>
     /// The <c>maxForks</c> bound and the per-trigger evidence-ref schema are PRESENT
@@ -193,7 +212,6 @@ public sealed class DiagnosticForkSchemaTests
         var schema = await JsonSchema.FromFileAsync(
             Path.Combine(EventSchemas.SchemaDir, ForkDefSchema + ".json"));
 
-        // A complete, well-formed definition — must validate ($ref resolution).
         const string complete =
             """
             {
@@ -213,7 +231,6 @@ public sealed class DiagnosticForkSchemaTests
             .Because("a complete diagnostic fork definition must validate:\n"
                 + string.Join("\n", okErrors.Select(e => e.ToString())));
 
-        // Missing the maxForks bound — REQUIRED.
         const string missingMaxForks =
             """
             {
@@ -229,7 +246,6 @@ public sealed class DiagnosticForkSchemaTests
             .IsTrue()
             .Because("a definition missing its REQUIRED maxForks bound must fail schema validation.");
 
-        // Missing the permitted-triggers evidence-ref schema entirely — REQUIRED.
         const string missingTriggers =
             """
             {
@@ -243,7 +259,6 @@ public sealed class DiagnosticForkSchemaTests
             .IsTrue()
             .Because("a definition missing its REQUIRED permitted-triggers evidence-ref schema must fail.");
 
-        // A maxForks bound of zero — forbids the fork the edge exists to permit.
         const string zeroMaxForks =
             """
             {
@@ -258,7 +273,6 @@ public sealed class DiagnosticForkSchemaTests
         await Assert.That(schema.Validate(zeroMaxForks).Count).IsGreaterThan(0)
             .Because("maxForks must be at least 1 (@minValue 1) — a zero bound is rejected.");
 
-        // A permitted trigger with an EMPTY evidence-ref set — no declared floor.
         const string emptyEvidence =
             """
             {
@@ -302,6 +316,8 @@ public sealed class DiagnosticForkSchemaTests
             .Because("`diagnosticForks` is additive and OPTIONAL — a fork-less workflow omits it (DR-10).");
     }
 
+    // The pre-DR-10 root: the emitted root with the diagnosticForks slot removed.
+
     /// <summary>
     /// The DR-10 versioning posture: adding the OPTIONAL <c>diagnosticForks</c> slot
     /// is a purely additive, NON-BREAKING wire change. Diffs the ACTUAL emitted
@@ -318,7 +334,6 @@ public sealed class DiagnosticForkSchemaTests
         var emitted = await File.ReadAllTextAsync(
             Path.Combine(EventSchemas.SchemaDir, WorkflowRootSchema + ".json"));
 
-        // The pre-DR-10 root: the emitted root with the diagnosticForks slot removed.
         var beforeNode = JsonNode.Parse(emitted)!;
         var removed = beforeNode["properties"]!.AsObject().Remove("diagnosticForks");
         await Assert.That(removed).IsTrue()
@@ -336,6 +351,15 @@ public sealed class DiagnosticForkSchemaTests
                 && c.Description.Contains("diagnosticForks", StringComparison.Ordinal))
             .Because("the differ must report the added optional `diagnosticForks` property.");
     }
+
+    // WorkflowDefinitionV1.DiagnosticForks — optional collection of the shape.
+    //
+    // Monikers-only shape (INV-8): the step/type refs are strings.
+    //
+    // The per-trigger evidence-ref schema is field NAMES (strings); the trigger
+    // is the shared typed identity (the ONLY non-string reference).
+    //
+    // INV-8 on the CLR side: NO property on either record is a runtime System.Type.
 
     /// <summary>
     /// INV-8 + INV-6/INV-7 mirror on the emitted C# surface. The
@@ -371,7 +395,6 @@ public sealed class DiagnosticForkSchemaTests
         await Assert.That(permittedType!.IsSealed).IsTrue()
             .Because("PermittedForkTrigger must be a sealed record (INV-6).");
 
-        // WorkflowDefinitionV1.DiagnosticForks — optional collection of the shape.
         var forksProp = rootType!.GetProperty("DiagnosticForks");
         await Assert.That(forksProp).IsNotNull()
             .Because("WorkflowDefinitionV1 must expose the DR-10 DiagnosticForks slot.");
@@ -383,7 +406,6 @@ public sealed class DiagnosticForkSchemaTests
         await Assert.That(IsNullable(forksProp)).IsTrue()
             .Because("DiagnosticForks is OPTIONAL — nullable (DR-10).");
 
-        // Monikers-only shape (INV-8): the step/type refs are strings.
         await Assert.That(forkDefType.GetProperty("AnchorStepIds")!.PropertyType)
             .IsEqualTo(typeof(IReadOnlyList<string>))
             .Because("INV-8: anchor step refs are string monikers.");
@@ -397,8 +419,6 @@ public sealed class DiagnosticForkSchemaTests
             .IsEqualTo(typeof(IReadOnlyList<>).MakeGenericType(permittedType!))
             .Because("permitted triggers are the PermittedForkTrigger declaration entries.");
 
-        // The per-trigger evidence-ref schema is field NAMES (strings); the trigger
-        // is the shared typed identity (the ONLY non-string reference).
         await Assert.That(permittedType.GetProperty("RequiredEvidenceFields")!.PropertyType)
             .IsEqualTo(typeof(IReadOnlyList<string>))
             .Because("INV-8: the evidence-ref schema names FIELD NAMES (strings), not runtime values.");
@@ -406,7 +426,6 @@ public sealed class DiagnosticForkSchemaTests
             .IsEqualTo(triggerType)
             .Because("the trigger is the typed ForkTrigger enum — a string wire vocabulary, not a CLR type.");
 
-        // INV-8 on the CLR side: NO property on either record is a runtime System.Type.
         foreach (var prop in forkDefType.GetProperties().Concat(permittedType.GetProperties()))
         {
             await Assert.That(IsTypeHandle(prop.PropertyType)).IsFalse()

@@ -22,21 +22,30 @@ public class CommandsEmitterUnitTests
     // A. Start Command Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the emitter generates a Start command record.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_GeneratesStartCommand()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public sealed partial record StartProcessOrderCommand");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the Start command has a WorkflowId parameter.
@@ -44,15 +53,18 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_StartCommand_HasWorkflowIdParameter()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Guid WorkflowId");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the Start command has an InitialState parameter with the state type.
@@ -60,15 +72,19 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_StartCommand_HasInitialStateParameter()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("OrderState InitialState");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Verify SagaIdentity is not on StartProcessOrderCommand (workflow start)
+    // Only step commands get SagaIdentity for saga routing
 
     /// <summary>
     /// Verifies that the Start workflow command does NOT have SagaIdentity attribute.
@@ -78,17 +94,19 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_StartCommand_NoSagaIdentityAttribute()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert - Verify SagaIdentity is not on StartProcessOrderCommand (workflow start)
-        // Only step commands get SagaIdentity for saga routing
         await Assert.That(source).Contains("StartProcessOrderCommand(");
         await Assert.That(source).Contains($"StartProcessOrderCommand({Environment.NewLine}    Guid WorkflowId,");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the emitter uses the correct namespace.
@@ -96,13 +114,10 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_Commands_UsesCorrectNamespace()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("namespace TestNamespace;");
     }
 
@@ -110,23 +125,33 @@ public class CommandsEmitterUnitTests
     // B. Execute Command Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the emitter generates Execute commands for each step.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_GeneratesExecuteCommandPerStep()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public sealed partial record ExecuteValidateOrderCommand");
         await Assert.That(source).Contains("public sealed partial record ExecuteProcessPaymentCommand");
         await Assert.That(source).Contains("public sealed partial record ExecuteSendConfirmationCommand");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Check that the Execute command pattern contains both required parameters
+    // Each Execute command should have (Guid WorkflowId, Guid StepExecutionId)
 
     /// <summary>
     /// Verifies that Execute commands have WorkflowId and StepExecutionId parameters.
@@ -134,17 +159,19 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_ExecuteCommand_HasRequiredParameters()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert - Check that the Execute command pattern contains both required parameters
-        // Each Execute command should have (Guid WorkflowId, Guid StepExecutionId)
         await Assert.That(source).Contains("ExecuteValidateOrderCommand(");
         await Assert.That(source).Contains("Guid StepExecutionId");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Step commands should have [property: Wolverine.Persistence.Sagas.SagaIdentity]
 
     /// <summary>
     /// Verifies that step commands HAVE SagaIdentity attribute for saga routing.
@@ -154,16 +181,19 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_StepCommands_HaveSagaIdentityAttribute()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert - Step commands should have [property: Wolverine.Persistence.Sagas.SagaIdentity]
         await Assert.That(source).Contains("[property: Wolverine.Persistence.Sagas.SagaIdentity] Guid WorkflowId);");
         await Assert.That(source).Contains("[property: Wolverine.Persistence.Sagas.SagaIdentity] Guid WorkflowId,");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that loop-prefixed step names generate properly named Execute commands.
@@ -171,7 +201,6 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_LoopWorkflow_GeneratesPrefixedCommands()
     {
-        // Arrange
         var model = new WorkflowModel(
             WorkflowName: "iterative-refinement",
             PascalName: "IterativeRefinement",
@@ -179,10 +208,8 @@ public class CommandsEmitterUnitTests
             StepNames: ["ValidateInput", "Refinement_CritiqueStep", "Refinement_RefineStep", "PublishResult"],
             StateTypeName: "RefinementState");
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ExecuteRefinement_CritiqueStepCommand");
         await Assert.That(source).Contains("ExecuteRefinement_RefineStepCommand");
     }
@@ -191,21 +218,30 @@ public class CommandsEmitterUnitTests
     // C. Header and Attributes Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the auto-generated header is included.
     /// </summary>
     [Test]
     public async Task Emit_WithValidModel_IncludesAutoGeneratedHeader()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("// <auto-generated/>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that nullable enable directive is included.
@@ -213,15 +249,18 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_WithValidModel_IncludesNullableEnable()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("#nullable enable");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that XML documentation is included for the Start command.
@@ -229,13 +268,10 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_StartCommand_IncludesXmlDocumentation()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("/// <summary>");
         await Assert.That(source).Contains("Start the process-order workflow");
     }
@@ -244,13 +280,14 @@ public class CommandsEmitterUnitTests
     // C. Guard Clause Tests
     // =============================================================================
 
+    // Arrange & Act & Assert
+
     /// <summary>
     /// Verifies that null model throws ArgumentNullException.
     /// </summary>
     [Test]
     public async Task Emit_WithNullModel_ThrowsArgumentNullException()
     {
-        // Arrange & Act & Assert
         await Assert.That(() => CommandsEmitter.Emit(null!))
             .Throws<ArgumentNullException>();
     }
@@ -259,6 +296,12 @@ public class CommandsEmitterUnitTests
     // D. Start Step Command Tests (Message Tripling - Milestone 8b)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the emitter generates a StartStep command for each step.
     /// This is the lightweight internal routing command (Saga → Saga).
@@ -266,17 +309,22 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_GeneratesStartStepCommand_PerStep()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public sealed partial record StartValidateOrderCommand");
         await Assert.That(source).Contains("public sealed partial record StartProcessPaymentCommand");
         await Assert.That(source).Contains("public sealed partial record StartSendConfirmationCommand");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - StartStepCommand should only have WorkflowId (with SagaIdentity), not State
+    //
+    // The line should end with just WorkflowId (with SagaIdentity attribute)
 
     /// <summary>
     /// Verifies that StartStep commands only have WorkflowId (lightweight) with SagaIdentity.
@@ -284,21 +332,23 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_StartStepCommand_HasWorkflowIdOnly()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert - StartStepCommand should only have WorkflowId (with SagaIdentity), not State
         await Assert.That(source).Contains("StartValidateOrderCommand(");
-        // The line should end with just WorkflowId (with SagaIdentity attribute)
         await Assert.That(source).Contains($"StartValidateOrderCommand({Environment.NewLine}    [property: Wolverine.Persistence.Sagas.SagaIdentity] Guid WorkflowId);");
     }
 
     // =============================================================================
     // E. Execute Worker Command Tests (Message Tripling - Milestone 8b)
     // =============================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the emitter generates an ExecuteWorker command for each step.
@@ -307,17 +357,20 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_GeneratesExecuteWorkerCommand_PerStep()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("public sealed partial record ExecuteValidateOrderWorkerCommand");
         await Assert.That(source).Contains("public sealed partial record ExecuteProcessPaymentWorkerCommand");
         await Assert.That(source).Contains("public sealed partial record ExecuteSendConfirmationWorkerCommand");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Worker command should have State parameter with correct type
 
     /// <summary>
     /// Verifies that ExecuteWorker commands include the State parameter.
@@ -325,16 +378,19 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_WorkerCommand_IncludesStateParameter()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert - Worker command should have State parameter with correct type
         await Assert.That(source).Contains("ExecuteValidateOrderWorkerCommand(");
         await Assert.That(source).Contains("OrderState State");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that ExecuteWorker commands have StepExecutionId.
@@ -342,13 +398,10 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_WorkerCommand_HasStepExecutionId()
     {
-        // Arrange
         var model = CreateTestModel();
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ExecuteValidateOrderWorkerCommand(");
         await Assert.That(source).Contains("Guid StepExecutionId");
     }
@@ -357,25 +410,34 @@ public class CommandsEmitterUnitTests
     // F. Approval Command Tests (Phase 2 - Enhanced Commands)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the Resume command uses ApprovalDecision enum instead of bool.
     /// </summary>
     [Test]
     public async Task EmitResumeApprovalCommand_IncludesApprovalDecision()
     {
-        // Arrange
         var approval = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "TestNamespace.ManagerApprover",
             precedingStepName: "ValidateOrder");
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("Strategos.Models.ApprovalDecision Decision");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the Resume command includes SelectedOptionId parameter.
@@ -383,19 +445,22 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task EmitResumeApprovalCommand_IncludesSelectedOptionId()
     {
-        // Arrange
         var approval = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "TestNamespace.ManagerApprover",
             precedingStepName: "ValidateOrder");
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("string? SelectedOptionId");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the Resume command includes Instructions parameter.
@@ -403,19 +468,22 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task EmitResumeApprovalCommand_IncludesInstructions()
     {
-        // Arrange
         var approval = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "TestNamespace.ManagerApprover",
             precedingStepName: "ValidateOrder");
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("string? Instructions");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that timeout command is generated when approval has escalation configured.
@@ -423,7 +491,6 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_WithEscalation_GeneratesTimeoutCommand()
     {
-        // Arrange
         var escalationSteps = new List<StepModel>
         {
             StepModel.Create("NotifyEscalation", "TestNamespace.Steps.NotifyEscalation")
@@ -435,13 +502,17 @@ public class CommandsEmitterUnitTests
             escalationSteps: escalationSteps);
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ManagerReviewApprovalTimeoutCommand");
         await Assert.That(source).Contains("string ApprovalRequestId");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Request event is generated for approval points.
@@ -449,19 +520,22 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_WithApproval_GeneratesRequestApprovalEvent()
     {
-        // Arrange
         var approval = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "TestNamespace.ManagerApprover",
             precedingStepName: "ValidateOrder");
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("RequestManagerReviewApprovalEvent");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that SetPendingApproval command is generated for approval points.
@@ -469,19 +543,22 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_WithApproval_GeneratesSetPendingApprovalCommand()
     {
-        // Arrange
         var approval = ApprovalModel.Create(
             approvalPointName: "ManagerReview",
             approverTypeName: "TestNamespace.ManagerApprover",
             precedingStepName: "ValidateOrder");
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("SetManagerReviewPendingApprovalCommand");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Both approval commands should be generated
 
     /// <summary>
     /// Verifies that nested approval commands are generated for escalation chains.
@@ -489,7 +566,6 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_WithNestedApproval_GeneratesEscalationResumeCommand()
     {
-        // Arrange
         var nestedApproval = ApprovalModel.Create(
             approvalPointName: "DirectorReview",
             approverTypeName: "TestNamespace.DirectorApprover",
@@ -501,13 +577,17 @@ public class CommandsEmitterUnitTests
             nestedEscalationApprovals: [nestedApproval]);
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert - Both approval commands should be generated
         await Assert.That(source).Contains("ResumeManagerReviewApprovalCommand");
         await Assert.That(source).Contains("ResumeDirectorReviewApprovalCommand");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Worker command is generated for approval rejection steps.
@@ -515,7 +595,6 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_WithRejectionSteps_GeneratesWorkerCommand()
     {
-        // Arrange
         var rejectionSteps = new List<StepModel>
         {
             StepModel.Create("TerminateStep", "TestNamespace.Steps.TerminateStep"),
@@ -527,12 +606,16 @@ public class CommandsEmitterUnitTests
             rejectionSteps: rejectionSteps);
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ExecuteTerminateStepWorkerCommand");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Worker command is generated for approval escalation steps.
@@ -540,7 +623,6 @@ public class CommandsEmitterUnitTests
     [Test]
     public async Task Emit_WithEscalationSteps_GeneratesWorkerCommand()
     {
-        // Arrange
         var escalationSteps = new List<StepModel>
         {
             StepModel.Create("AutoFailStep", "TestNamespace.Steps.AutoFailStep"),
@@ -552,10 +634,8 @@ public class CommandsEmitterUnitTests
             escalationSteps: escalationSteps);
         var model = CreateTestModelWithApproval(approval);
 
-        // Act
         var source = CommandsEmitter.Emit(model);
 
-        // Assert
         await Assert.That(source).Contains("ExecuteAutoFailStepWorkerCommand");
     }
 

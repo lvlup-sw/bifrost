@@ -11,11 +11,11 @@ namespace Strategos.Agents.Mcp.Tests;
 [Property("Category", "Unit")]
 public sealed class PackageMetadataTests
 {
+    // The core Strategos.Agents package must stay free of MCP dependencies
+    // (port/adapter separation).
     [Test]
     public async Task StrategosAgents_CoreAssembly_DoesNotReferenceModelContextProtocol()
     {
-        // The core Strategos.Agents package must stay free of MCP dependencies
-        // (port/adapter separation).
         var coreAssembly = typeof(Strategos.Agents.Abstractions.IAgentStep<,>).Assembly;
         var referenced = coreAssembly.GetReferencedAssemblies();
         foreach (var refName in referenced)

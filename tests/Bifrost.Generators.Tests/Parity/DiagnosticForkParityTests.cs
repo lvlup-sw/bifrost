@@ -165,6 +165,10 @@ public sealed class DiagnosticForkParityTests
         }
     }
 
+    // classified (Lowered)
+    //
+    // unclassified -> must be flagged
+
     /// <summary>
     /// Negative guard for the forcing function: a synthetic surface with an UNCLASSIFIED
     /// member is flagged, and a member placed in BOTH sets is flagged as
@@ -177,8 +181,8 @@ public sealed class DiagnosticForkParityTests
     {
         var syntheticSurface = new[]
         {
-            nameof(DiagnosticForkDefinition.AnchorStepIds), // classified (Lowered)
-            "SomeBrandNewForkKnob",                         // unclassified -> must be flagged
+            nameof(DiagnosticForkDefinition.AnchorStepIds),
+            "SomeBrandNewForkKnob",
         };
 
         var (unclassified, _) = Classify(syntheticSurface);

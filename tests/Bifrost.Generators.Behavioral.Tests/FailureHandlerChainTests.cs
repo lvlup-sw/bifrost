@@ -52,6 +52,13 @@ public sealed class FailureHandlerChainTests
         this.host = host;
     }
 
+    // The OnFailure handler step ran exactly once: this is the proof the
+    // previously-dead chain now executes.
+    //
+    // The deterministic prepare step ran once; the failing step ran (at least
+    // once); the terminal step never ran because the failure routed the saga to
+    // the OnFailure chain before the happy path.
+
     // The saga reached its terminal phase: the saga document is deleted by
     // MarkCompleted() on the terminal failure-handler completed handler, so its
     // absence is the terminal-Failed signal.
@@ -79,13 +86,8 @@ public sealed class FailureHandlerChainTests
 
         await Assert.That(reachedTerminal).IsTrue();
 
-        // The OnFailure handler step ran exactly once: this is the proof the
-        // previously-dead chain now executes.
         await Assert.That(this.host.Invocations.CountFor(nameof(NotifyFailure))).IsEqualTo(1);
 
-        // The deterministic prepare step ran once; the failing step ran (at least
-        // once); the terminal step never ran because the failure routed the saga to
-        // the OnFailure chain before the happy path.
         await Assert.That(this.host.Invocations.CountFor(nameof(FailureHandlerPrepareStep))).IsEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(FailureHandlerFailingStep))).IsGreaterThanOrEqualTo(1);
         await Assert.That(this.host.Invocations.CountFor(nameof(FailureHandlerNeverReachedStep))).IsEqualTo(0);

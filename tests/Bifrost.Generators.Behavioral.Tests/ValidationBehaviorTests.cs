@@ -60,6 +60,18 @@ public sealed class ValidationBehaviorTests
         this.host = host;
     }
 
+    // The deterministic prepare step ran exactly once and folded state (leaving
+    // IsAuthorized false), so the saga actually started and reached the guard.
+    //
+    // Guard proof: the lowered Guard-Then-Dispatch short-circuited the dispatch, so
+    // the guarded step's ExecuteAsync NEVER ran. This is the runtime lowering proof
+    // a shape/golden test cannot give.
+    //
+    // The terminal step was never reached because the guard yield-broke the flow.
+    //
+    // Phase proof: the persisted saga reached ValidationFailed (it is NOT completed,
+    // so the document persists carrying the failed phase).
+
     /// <summary>
     /// Starts the generated validation-proof workflow saga whose middle step declares
     /// <c>.ValidateState(s =&gt; s.IsAuthorized, "...")</c> with the predicate false at
@@ -79,20 +91,12 @@ public sealed class ValidationBehaviorTests
 
         var phaseName = await this.host.RunAndGetPhaseAsync<ValidationProofSaga>(workflowId, startCommand);
 
-        // The deterministic prepare step ran exactly once and folded state (leaving
-        // IsAuthorized false), so the saga actually started and reached the guard.
         await Assert.That(this.host.Invocations.CountFor(nameof(ValidationPrepareStep))).IsEqualTo(1);
 
-        // Guard proof: the lowered Guard-Then-Dispatch short-circuited the dispatch, so
-        // the guarded step's ExecuteAsync NEVER ran. This is the runtime lowering proof
-        // a shape/golden test cannot give.
         await Assert.That(this.host.Invocations.CountFor(nameof(ValidationGuardedStep))).IsEqualTo(0);
 
-        // The terminal step was never reached because the guard yield-broke the flow.
         await Assert.That(this.host.Invocations.CountFor(nameof(ValidationNeverReachedStep))).IsEqualTo(0);
 
-        // Phase proof: the persisted saga reached ValidationFailed (it is NOT completed,
-        // so the document persists carrying the failed phase).
         await Assert.That(phaseName).IsEqualTo("ValidationFailed");
     }
 }

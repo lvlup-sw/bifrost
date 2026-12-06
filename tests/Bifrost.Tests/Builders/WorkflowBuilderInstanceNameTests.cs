@@ -18,22 +18,28 @@ public class WorkflowBuilderInstanceNameTests
     // A. Then Instance Name Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Then with instance name stores the name in the step definition.
     /// </summary>
     [Test]
     public async Task Then_WithInstanceName_StoresNameInDefinition()
     {
-        // Arrange & Act
         var definition = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>("CustomProcessing")
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = definition.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.InstanceName).IsEqualTo("CustomProcessing");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Then without instance name leaves InstanceName as null.
@@ -41,16 +47,20 @@ public class WorkflowBuilderInstanceNameTests
     [Test]
     public async Task Then_WithoutInstanceName_InstanceNameIsNull()
     {
-        // Arrange & Act
         var definition = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = definition.Steps.First(s => s.StepType == typeof(ProcessStep));
         await Assert.That(processStep.InstanceName).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Then with instance name returns builder for fluent chaining.
@@ -58,17 +68,18 @@ public class WorkflowBuilderInstanceNameTests
     [Test]
     public async Task Then_WithInstanceName_ReturnsBuilder()
     {
-        // Arrange
         var builder = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>();
 
-        // Act
         var result = builder.Then<ProcessStep>("Named");
 
-        // Assert
         await Assert.That(result).IsNotNull();
         await Assert.That(result).IsTypeOf<IWorkflowBuilder<TestWorkflowState>>();
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that multiple Then calls can use different instance names.
@@ -76,14 +87,12 @@ public class WorkflowBuilderInstanceNameTests
     [Test]
     public async Task Then_MultipleInstanceNames_StoresDistinctNames()
     {
-        // Arrange & Act
         var definition = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>()
             .Then<ProcessStep>("FirstProcess")
             .Then<NotifyStep>("NotifyAdmin")
             .Finally<CompleteStep>();
 
-        // Assert
         var processStep = definition.Steps.First(s => s.StepType == typeof(ProcessStep));
         var notifyStep = definition.Steps.First(s => s.StepType == typeof(NotifyStep));
 
@@ -95,21 +104,27 @@ public class WorkflowBuilderInstanceNameTests
     // B. StartWith Instance Name Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StartWith with instance name stores the name in the step definition.
     /// </summary>
     [Test]
     public async Task StartWith_WithInstanceName_StoresNameInDefinition()
     {
-        // Arrange & Act
         var definition = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>("InitialValidation")
             .Finally<CompleteStep>();
 
-        // Assert
         var validateStep = definition.Steps.First(s => s.StepType == typeof(ValidateStep));
         await Assert.That(validateStep.InstanceName).IsEqualTo("InitialValidation");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that StartWith without instance name leaves InstanceName as null.
@@ -117,12 +132,10 @@ public class WorkflowBuilderInstanceNameTests
     [Test]
     public async Task StartWith_WithoutInstanceName_InstanceNameIsNull()
     {
-        // Arrange & Act
         var definition = Workflow<TestWorkflowState>.Create("test-workflow")
             .StartWith<ValidateStep>()
             .Finally<CompleteStep>();
 
-        // Assert
         var validateStep = definition.Steps.First(s => s.StepType == typeof(ValidateStep));
         await Assert.That(validateStep.InstanceName).IsNull();
     }
@@ -131,19 +144,27 @@ public class WorkflowBuilderInstanceNameTests
     // C. StepDefinition.Create Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+    //
+    // Still derives from type
+
     /// <summary>
     /// Verifies that StepDefinition.Create with instance name sets the property.
     /// </summary>
     [Test]
     public async Task StepDefinitionCreate_WithInstanceName_SetsProperty()
     {
-        // Arrange & Act
         var stepDef = StepDefinition.Create(typeof(ValidateStep), instanceName: "CustomInstance");
 
-        // Assert
         await Assert.That(stepDef.InstanceName).IsEqualTo("CustomInstance");
-        await Assert.That(stepDef.StepName).IsEqualTo("Validate"); // Still derives from type
+        await Assert.That(stepDef.StepName).IsEqualTo("Validate");
     }
+
+    // Arrange & Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that StepDefinition.Create without instance name leaves it null.
@@ -151,10 +172,8 @@ public class WorkflowBuilderInstanceNameTests
     [Test]
     public async Task StepDefinitionCreate_WithoutInstanceName_PropertyIsNull()
     {
-        // Arrange & Act
         var stepDef = StepDefinition.Create(typeof(ValidateStep));
 
-        // Assert
         await Assert.That(stepDef.InstanceName).IsNull();
     }
 }

@@ -21,22 +21,28 @@ public class SagaApprovalHandlersEmitterTests
     // A. Guard Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that EmitResumeHandler throws for null StringBuilder.
     /// </summary>
     [Test]
     public async Task EmitResumeHandler_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitResumeHandler(null!, model, approval, context))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler throws for null model.
@@ -44,16 +50,18 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitResumeHandler(sb, null!, approval, context))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler throws for null approval.
@@ -61,16 +69,18 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_NullApproval_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var context = CreateContext("ProcessOrder");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitResumeHandler(sb, model, null!, context))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler throws for null context.
@@ -78,13 +88,11 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_NullContext_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitResumeHandler(sb, model, approval, null!))
             .Throws<ArgumentNullException>();
     }
@@ -93,26 +101,35 @@ public class SagaApprovalHandlersEmitterTests
     // B. Handler Signature Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitResumeHandler generates method with correct command type.
     /// </summary>
     [Test]
     public async Task EmitResumeHandler_GeneratesCorrectCommandType()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("ResumePostValidationApprovalCommand cmd");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Return type is object? to allow returning different command types
 
     /// <summary>
     /// Verifies that EmitResumeHandler generates method returning nullable object (for multiple command types).
@@ -120,20 +137,23 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_GeneratesReturnType()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert - Return type is object? to allow returning different command types
         await Assert.That(result).Contains("public object? Handle(");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler generates guard clause.
@@ -141,18 +161,15 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_GeneratesGuardClause()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
     }
 
@@ -160,26 +177,35 @@ public class SagaApprovalHandlersEmitterTests
     // C. Approval Flow Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Phase 2 uses switch on Decision enum instead of bool
+
     /// <summary>
     /// Verifies that EmitResumeHandler uses switch on Decision property (Phase 2 upgrade).
     /// </summary>
     [Test]
     public async Task EmitResumeHandler_ChecksDecisionProperty()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert - Phase 2 uses switch on Decision enum instead of bool
         await Assert.That(result).Contains("switch (cmd.Decision)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler sets Failed phase on rejection.
@@ -187,20 +213,23 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_RejectedPath_SetsFailedPhase()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("Phase = TestWorkflowPhase.Failed;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler calls MarkCompleted on rejection.
@@ -208,20 +237,23 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_RejectedPath_CallsMarkCompleted()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("MarkCompleted();");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler returns null on rejection.
@@ -229,20 +261,23 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_RejectedPath_ReturnsNull()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("return null;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler returns next step command on approval.
@@ -250,18 +285,15 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_ApprovedPath_ReturnsNextStepCommand()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("return RecordStepStart(new StartProcessOrderCommand(WorkflowId));");
     }
 
@@ -269,28 +301,37 @@ public class SagaApprovalHandlersEmitterTests
     // D. XML Documentation Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitResumeHandler generates XML documentation.
     /// </summary>
     [Test]
     public async Task EmitResumeHandler_GeneratesXmlDocumentation()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("/// <summary>");
         await Assert.That(result).Contains("/// Handles the approval resume command");
         await Assert.That(result).Contains("/// </summary>");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler includes param documentation.
@@ -298,18 +339,15 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_IncludesParamDocumentation()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("/// <param name=\"cmd\">");
     }
 
@@ -317,26 +355,35 @@ public class SagaApprovalHandlersEmitterTests
     // E. Final Step Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitResumeHandler handles final step approval correctly.
     /// </summary>
     [Test]
     public async Task EmitResumeHandler_FinalStep_SetsCompletedPhase()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("FinalReview", "Manager", "FinalizeOrder");
         var context = CreateFinalStepContext();
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("Phase = TestWorkflowPhase.Completed;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler for final step returns void.
@@ -344,18 +391,15 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_FinalStep_ReturnsVoid()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("FinalReview", "Manager", "FinalizeOrder");
         var context = CreateFinalStepContext();
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public void Handle(");
     }
 
@@ -402,26 +446,35 @@ public class SagaApprovalHandlersEmitterTests
     // F. Phase 2 - ApprovalDecision Enum Handling Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitResumeHandler uses switch on ApprovalDecision.
     /// </summary>
     [Test]
     public async Task EmitResumeHandler_UsesSwitchOnDecision()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("switch (cmd.Decision)");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler handles Approved decision.
@@ -429,20 +482,23 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_HandlesApprovalDecisionApproved()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("case Strategos.Models.ApprovalDecision.Approved:");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler handles Rejected decision.
@@ -450,20 +506,23 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_HandlesApprovalDecisionRejected()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("case Strategos.Models.ApprovalDecision.Rejected:");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler handles Deferred decision.
@@ -471,20 +530,23 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_HandlesApprovalDecisionDeferred()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("case Strategos.Models.ApprovalDecision.Deferred:");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler clears PendingApprovalRequestId.
@@ -492,20 +554,23 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_ClearsPendingApprovalRequestId()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("PendingApprovalRequestId = null;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitResumeHandler stores instructions when provided.
@@ -513,21 +578,24 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_StoresInstructions_WhenProvided()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("PostValidation", "LegalReviewer", "ValidateOrder");
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("cmd.Instructions");
         await Assert.That(result).Contains("ApprovalInstructions = cmd.Instructions;");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should transition to first rejection step, not directly to Failed
 
     /// <summary>
     /// Verifies that EmitResumeHandler transitions to first rejection step when configured.
@@ -535,7 +603,6 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitResumeHandler_WithRejectionSteps_TransitionsToFirstRejectionStep()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
@@ -551,11 +618,9 @@ public class SagaApprovalHandlersEmitterTests
             rejectionSteps: rejectionSteps);
         var context = CreateContext("ProcessOrder");
 
-        // Act
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        // Assert - Should transition to first rejection step, not directly to Failed
         await Assert.That(result).Contains("StartLogRejectionCommand");
     }
 
@@ -563,25 +628,34 @@ public class SagaApprovalHandlersEmitterTests
     // G. SetPendingApproval Handler Tests (Phase 2)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that EmitSetPendingHandler generates handler for SetPendingApprovalCommand.
     /// </summary>
     [Test]
     public async Task EmitSetPendingHandler_GeneratesCorrectCommandType()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("ManagerReview", "ManagerApprover", "ValidateOrder");
 
-        // Act
         emitter.EmitSetPendingHandler(sb, model, approval);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("SetManagerReviewPendingApprovalCommand cmd");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the legacy handler preserves the saga-issued request ID.
@@ -589,19 +663,22 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitSetPendingHandler_PreservesSagaIssuedRequestId()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("ManagerReview", "ManagerApprover", "ValidateOrder");
 
-        // Act
         emitter.EmitSetPendingHandler(sb, model, approval);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).DoesNotContain("PendingApprovalRequestId =");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitSetPendingHandler generates void handler.
@@ -609,19 +686,22 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitSetPendingHandler_GeneratesVoidReturn()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("ManagerReview", "ManagerApprover", "ValidateOrder");
 
-        // Act
         emitter.EmitSetPendingHandler(sb, model, approval);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("public void Handle(");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that EmitSetPendingHandler generates guard clause.
@@ -629,19 +709,20 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitSetPendingHandler_GeneratesGuardClause()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
         var approval = CreateApproval("ManagerReview", "ManagerApprover", "ValidateOrder");
 
-        // Act
         emitter.EmitSetPendingHandler(sb, model, approval);
         var result = sb.ToString();
 
-        // Assert
         await Assert.That(result).Contains("ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitSetPendingHandler throws for null StringBuilder.
@@ -649,15 +730,17 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitSetPendingHandler_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var model = CreateMinimalModel();
         var approval = CreateApproval("ManagerReview", "ManagerApprover", "ValidateOrder");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitSetPendingHandler(null!, model, approval))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitSetPendingHandler throws for null model.
@@ -665,15 +748,17 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitSetPendingHandler_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var approval = CreateApproval("ManagerReview", "ManagerApprover", "ValidateOrder");
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitSetPendingHandler(sb, null!, approval))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that EmitSetPendingHandler throws for null approval.
@@ -681,12 +766,10 @@ public class SagaApprovalHandlersEmitterTests
     [Test]
     public async Task EmitSetPendingHandler_NullApproval_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act & Assert
         await Assert.That(() => emitter.EmitSetPendingHandler(sb, model, null!))
             .Throws<ArgumentNullException>();
     }

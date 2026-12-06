@@ -18,16 +18,18 @@ public class MergeAttributeTests
     // A. Construction Tests
     // =============================================================================
 
+    // Arrange & Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the attribute can be created with default constructor.
     /// </summary>
     [Test]
     public async Task MergeAttribute_CanBeCreatedWithDefaultConstructor()
     {
-        // Arrange & Act
         var attribute = new MergeAttribute();
 
-        // Assert
         await Assert.That(attribute).IsNotNull();
     }
 
@@ -35,23 +37,29 @@ public class MergeAttributeTests
     // B. AttributeUsage Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the attribute can only be applied to properties.
     /// </summary>
     [Test]
     public async Task MergeAttribute_CanApplyToProperty()
     {
-        // Arrange
         var attributeType = typeof(MergeAttribute);
         var usageAttribute = attributeType
             .GetCustomAttributes(typeof(AttributeUsageAttribute), false)
             .Cast<AttributeUsageAttribute>()
             .FirstOrDefault();
 
-        // Assert
         await Assert.That(usageAttribute).IsNotNull();
         await Assert.That((usageAttribute!.ValidOn & AttributeTargets.Property) != 0).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the attribute cannot be applied to classes.
@@ -59,17 +67,19 @@ public class MergeAttributeTests
     [Test]
     public async Task MergeAttribute_CannotApplyToClass()
     {
-        // Arrange
         var attributeType = typeof(MergeAttribute);
         var usageAttribute = attributeType
             .GetCustomAttributes(typeof(AttributeUsageAttribute), false)
             .Cast<AttributeUsageAttribute>()
             .FirstOrDefault();
 
-        // Assert
         await Assert.That(usageAttribute).IsNotNull();
         await Assert.That((usageAttribute!.ValidOn & AttributeTargets.Class) == 0).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that the attribute is not inheritable.
@@ -77,17 +87,19 @@ public class MergeAttributeTests
     [Test]
     public async Task MergeAttribute_IsNotInherited()
     {
-        // Arrange
         var attributeType = typeof(MergeAttribute);
         var usageAttribute = attributeType
             .GetCustomAttributes(typeof(AttributeUsageAttribute), false)
             .Cast<AttributeUsageAttribute>()
             .FirstOrDefault();
 
-        // Assert
         await Assert.That(usageAttribute).IsNotNull();
         await Assert.That(usageAttribute!.Inherited).IsFalse();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that only one attribute can be applied per property.
@@ -95,14 +107,12 @@ public class MergeAttributeTests
     [Test]
     public async Task MergeAttribute_DoesNotAllowMultiple()
     {
-        // Arrange
         var attributeType = typeof(MergeAttribute);
         var usageAttribute = attributeType
             .GetCustomAttributes(typeof(AttributeUsageAttribute), false)
             .Cast<AttributeUsageAttribute>()
             .FirstOrDefault();
 
-        // Assert
         await Assert.That(usageAttribute).IsNotNull();
         await Assert.That(usageAttribute!.AllowMultiple).IsFalse();
     }

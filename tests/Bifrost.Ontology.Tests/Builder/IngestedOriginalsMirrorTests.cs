@@ -173,10 +173,10 @@ public class IngestedOriginalsMirrorTests
         await Assert.That(snapshot.Links.Any(l => l.Name == "Payments")).IsFalse();
     }
 
+    // No ingested baseline → mirror must be a no-op, not a fabrication.
     [Test]
     public async Task PropertyDelta_OnHandOnlyKey_DoesNotCreateSnapshot()
     {
-        // No ingested baseline → mirror must be a no-op, not a fabrication.
         var builder = new OntologyBuilder("Trading");
         IOntologyBuilder b = builder;
 
@@ -202,13 +202,13 @@ public class IngestedOriginalsMirrorTests
         await Assert.That(builder.IngestedOriginals.ContainsKey(("Trading", "Position"))).IsFalse();
     }
 
+    // DR-7 cross-provenance fold: incoming hand update against
+    // existing ingested baseline must keep the snapshot so AONT201–
+    // AONT208 can still diff. Previously SyncIngestedOriginal ran
+    // before the merge decision and wiped the snapshot.
     [Test]
     public async Task UpdateObjectType_HandOverIngested_PreservesIngestedSnapshot()
     {
-        // DR-7 cross-provenance fold: incoming hand update against
-        // existing ingested baseline must keep the snapshot so AONT201–
-        // AONT208 can still diff. Previously SyncIngestedOriginal ran
-        // before the merge decision and wiped the snapshot.
         var builder = new OntologyBuilder("Trading");
         IOntologyBuilder b = builder;
 
@@ -266,12 +266,12 @@ public class IngestedOriginalsMirrorTests
         await Assert.That(builder.IngestedOriginals.ContainsKey(("Trading", "Position"))).IsFalse();
     }
 
+    // Consumers must not be able to down-cast the property's
+    // IReadOnlyDictionary to Dictionary and mutate it. Returning a
+    // fresh ReadOnlyDictionary each call prevents this.
     [Test]
     public async Task IngestedOriginals_ReturnsDefensiveReadOnlyWrapper()
     {
-        // Consumers must not be able to down-cast the property's
-        // IReadOnlyDictionary to Dictionary and mutate it. Returning a
-        // fresh ReadOnlyDictionary each call prevents this.
         var builder = new OntologyBuilder("Trading");
         IOntologyBuilder b = builder;
 

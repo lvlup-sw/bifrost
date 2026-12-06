@@ -22,14 +22,26 @@ public sealed class McpInvariantGuardTests
 {
     private static Assembly McpAssembly => typeof(TraversalResult).Assembly;
 
+    // Types that serve as a base for another type in this assembly are
+    // intentionally open for inheritance (e.g. QueryResult, extended by
+    // SemanticQueryResult). Exempt them — only the leaves must be sealed.
+    //
+    // Static classes surface as abstract+sealed; the C# compiler forbids the
+    // `sealed` modifier on them, so they are not candidates for this guard.
+    //
+    // Abstract base types (the QueryResultUnion discriminated base) are
+    // designed for inheritance by their derived branches; exempt them.
+    //
+    // A type extended by another type in the assembly is an inheritance base
+    // by design (QueryResult <- SemanticQueryResult); exempt it.
+    //
+    // Compiler-generated closures/iterators (display classes, async/iterator
+    // state machines) are not authored types.
     [Test]
     public async Task McpConcreteLeaves_AreSealed()
     {
         var types = McpAssembly.GetTypes();
 
-        // Types that serve as a base for another type in this assembly are
-        // intentionally open for inheritance (e.g. QueryResult, extended by
-        // SemanticQueryResult). Exempt them — only the leaves must be sealed.
         var baseTypes = types
             .Select(t => t.BaseType)
             .Where(b => b is not null && b.Assembly == McpAssembly)
@@ -37,17 +49,9 @@ public sealed class McpInvariantGuardTests
 
         var unsealed = types
             .Where(t => t.IsClass)
-            // Static classes surface as abstract+sealed; the C# compiler forbids the
-            // `sealed` modifier on them, so they are not candidates for this guard.
             .Where(t => !(t.IsAbstract && t.IsSealed))
-            // Abstract base types (the QueryResultUnion discriminated base) are
-            // designed for inheritance by their derived branches; exempt them.
             .Where(t => !t.IsAbstract)
-            // A type extended by another type in the assembly is an inheritance base
-            // by design (QueryResult <- SemanticQueryResult); exempt it.
             .Where(t => !baseTypes.Contains(t))
-            // Compiler-generated closures/iterators (display classes, async/iterator
-            // state machines) are not authored types.
             .Where(t => t.GetCustomAttribute<System.Runtime.CompilerServices.CompilerGeneratedAttribute>() is null)
             .Where(t => !t.IsSealed)
             .Select(t => t.FullName)
@@ -56,12 +60,12 @@ public sealed class McpInvariantGuardTests
         await Assert.That(unsealed).IsEmpty();
     }
 
+    // The DR-15 traversal/edge result shapes are explicitly named so a rename
+    // that drops one from the sweep above is still caught here. Each is a sealed
+    // concrete leaf.
     [Test]
     public async Task Dr15ResultShapes_AreSealed()
     {
-        // The DR-15 traversal/edge result shapes are explicitly named so a rename
-        // that drops one from the sweep above is still caught here. Each is a sealed
-        // concrete leaf.
         var sealedShapes = new[]
         {
             typeof(AssociationQueryResult),
@@ -77,13 +81,13 @@ public sealed class McpInvariantGuardTests
         }
     }
 
+    // DR-11: the abstention response union is a second discriminated base in this
+    // assembly. Its base is abstract+unsealed (the inheritance seam); its two
+    // branches are sealed concrete leaves, caught by the sweep above but named
+    // explicitly here so a rename that drops one is still caught.
     [Test]
     public async Task OntologyAnswerUnion_BranchPosture_Holds()
     {
-        // DR-11: the abstention response union is a second discriminated base in this
-        // assembly. Its base is abstract+unsealed (the inheritance seam); its two
-        // branches are sealed concrete leaves, caught by the sweep above but named
-        // explicitly here so a rename that drops one is still caught.
         await Assert.That(typeof(OntologyAnswerUnion).IsAbstract).IsTrue();
         await Assert.That(typeof(OntologyAnswerUnion).IsSealed).IsFalse();
 
@@ -93,19 +97,21 @@ public sealed class McpInvariantGuardTests
         await Assert.That(typeof(OntologyAnswerComposer).IsSealed).IsTrue();
     }
 
+    // The union base is the inheritance seam: abstract, never sealed.
+    //
+    // Its sealed leaf branches.
+    //
+    // QueryResult is itself extended by SemanticQueryResult, so it is the one
+    // intentionally-open branch — not sealed, by design.
     [Test]
     public async Task QueryResultUnion_BranchPosture_Holds()
     {
-        // The union base is the inheritance seam: abstract, never sealed.
         await Assert.That(typeof(QueryResultUnion).IsAbstract).IsTrue();
         await Assert.That(typeof(QueryResultUnion).IsSealed).IsFalse();
 
-        // Its sealed leaf branches.
         await Assert.That(typeof(AssociationQueryResult).IsSealed).IsTrue();
         await Assert.That(typeof(SemanticQueryResult).IsSealed).IsTrue();
 
-        // QueryResult is itself extended by SemanticQueryResult, so it is the one
-        // intentionally-open branch — not sealed, by design.
         await Assert.That(typeof(SemanticQueryResult).BaseType).IsEqualTo(typeof(QueryResult));
         await Assert.That(typeof(QueryResult).IsSealed).IsFalse();
     }

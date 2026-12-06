@@ -57,11 +57,11 @@ public sealed class DriftPayloadTests
         return (proc.ExitCode, stdout, stderr);
     }
 
+    // --dry-run prints the gh invocation it WOULD run instead of executing
+    // it, so no live token is needed.
     [Test]
     public async Task ShippedDiverges_ProducesIssuePayload_WithRepoLabelAndDiffLink()
     {
-        // --dry-run prints the gh invocation it WOULD run instead of executing
-        // it, so no live token is needed.
         var (exit, stdout, _) = await RunPayloadScriptAsync(
             env: null,
             "--dry-run",
@@ -76,10 +76,10 @@ public sealed class DriftPayloadTests
             .Contains("https://github.com/lvlup-sw/bifrost/compare/v2.7.0...abc1234");
     }
 
+    // No EXARCHOS_ISSUES_PAT in the environment → fail-soft: warn + exit 0.
     [Test]
     public async Task PatAbsent_WarnsAndSkips_NeverFails()
     {
-        // No EXARCHOS_ISSUES_PAT in the environment → fail-soft: warn + exit 0.
         var (exit, stdout, stderr) = await RunPayloadScriptAsync(
             env: new Dictionary<string, string> { ["EXARCHOS_ISSUES_PAT"] = string.Empty },
             "--diff-url",

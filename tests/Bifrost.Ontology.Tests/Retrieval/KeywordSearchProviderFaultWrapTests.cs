@@ -32,6 +32,8 @@ public class KeywordSearchProviderFaultWrapTests
         }
     }
 
+    // The caller sees one exception type (KeywordSearchException); diagnostics may
+    // walk InnerException to recover the real transport failure.
     [Test]
     public async Task SearchAsync_TransportFault_WrapsAsKeywordSearchException_InnerPreserved()
     {
@@ -40,8 +42,6 @@ public class KeywordSearchProviderFaultWrapTests
         var ex = await Assert.ThrowsAsync<KeywordSearchException>(async () =>
             await provider.SearchAsync(new KeywordSearchRequest("q", "docs", TopK: 10)));
 
-        // The caller sees one exception type (KeywordSearchException); diagnostics may
-        // walk InnerException to recover the real transport failure.
         await Assert.That(ex!.InnerException).IsNotNull();
         await Assert.That(ex.InnerException).IsTypeOf<IOException>();
         await Assert.That(ex.InnerException!.Message).IsEqualTo("simulated transport failure");

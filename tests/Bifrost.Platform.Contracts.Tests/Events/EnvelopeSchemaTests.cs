@@ -21,6 +21,18 @@ namespace Strategos.Contracts.Tests.Events;
 [NotInParallel("tsp-compile")]
 public class EnvelopeSchemaTests
 {
+    // Required fields per the ADR §4 envelope.
+    //
+    // sequence is int32, not int64 (spike finding — avoid string coercion).
+    //
+    // Optional correlation/causation/agent fields are present but not required.
+    //
+    // source is constrained to exactly remit | basileus (enum ref).
+    //
+    // data is the forward-compatible payload: an open object (unknown event
+    // shapes representable, never rejected). TypeSpec emits Record<unknown>
+    // as a $ref to an open-object document with no `required` constraint.
+
     /// <summary>
     /// Compiles the contracts <c>.tsp</c> and asserts the
     /// <c>SdlcEventEnvelope</c> JSON Schema shape against the ADR §4 envelope
@@ -37,7 +49,6 @@ public class EnvelopeSchemaTests
 
         await Assert.That(root.TryGetProperty("properties", out var props)).IsTrue();
 
-        // Required fields per the ADR §4 envelope.
         var required = root.GetProperty("required").EnumerateArray()
             .Select(e => e.GetString())
             .ToHashSet();
@@ -47,13 +58,11 @@ public class EnvelopeSchemaTests
                 .Because($"{name} must be a required envelope field.");
         }
 
-        // sequence is int32, not int64 (spike finding — avoid string coercion).
         var sequence = props.GetProperty("sequence");
         await Assert.That(sequence.GetProperty("type").GetString()).IsEqualTo("integer");
         await Assert.That(sequence.GetProperty("maximum").GetInt64()).IsEqualTo(2147483647L)
             .Because("sequence must be int32-bounded (not int64).");
 
-        // Optional correlation/causation/agent fields are present but not required.
         foreach (var name in new[] { "correlationId", "causationId", "agentId", "agentRole", "schemaVersion" })
         {
             await Assert.That(props.TryGetProperty(name, out _)).IsTrue()
@@ -62,7 +71,6 @@ public class EnvelopeSchemaTests
                 .Because($"{name} must be optional.");
         }
 
-        // source is constrained to exactly remit | basileus (enum ref).
         var source = props.GetProperty("source");
         var sourceValues = EventSchemas.EnumValues(source);
         await Assert.That(sourceValues).Contains("remit");
@@ -70,9 +78,6 @@ public class EnvelopeSchemaTests
         await Assert.That(sourceValues.Count).IsEqualTo(2)
             .Because("source must be exactly { remit, basileus }.");
 
-        // data is the forward-compatible payload: an open object (unknown event
-        // shapes representable, never rejected). TypeSpec emits Record<unknown>
-        // as a $ref to an open-object document with no `required` constraint.
         var data = props.GetProperty("data");
         await Assert.That(data.TryGetProperty("$ref", out var dataRef)).IsTrue()
             .Because("data must reference the open-object payload schema.");

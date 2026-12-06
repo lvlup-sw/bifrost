@@ -8,10 +8,14 @@ namespace Strategos.Ontology.Embeddings.Tests;
 
 public class EmbeddingServiceCollectionExtensionsTests
 {
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task AddOpenAiEmbeddings_RegistersIEmbeddingProvider()
     {
-        // Arrange
         var services = new ServiceCollection();
         services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
@@ -23,18 +27,20 @@ public class EmbeddingServiceCollectionExtensionsTests
 
         var provider = services.BuildServiceProvider();
 
-        // Act
         var embeddingProvider = provider.GetService<IEmbeddingProvider>();
 
-        // Assert
         await Assert.That(embeddingProvider).IsNotNull();
         await Assert.That(embeddingProvider).IsTypeOf<OpenAiCompatibleEmbeddingProvider>();
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task AddOpenAiEmbeddings_ConfiguresOptions()
     {
-        // Arrange
         var services = new ServiceCollection();
         services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
@@ -49,10 +55,8 @@ public class EmbeddingServiceCollectionExtensionsTests
 
         var provider = services.BuildServiceProvider();
 
-        // Act
         var options = provider.GetRequiredService<IOptions<OpenAiEmbeddingOptions>>().Value;
 
-        // Assert
         await Assert.That(options.Endpoint).IsEqualTo("https://custom.api.com/v1");
         await Assert.That(options.ApiKey).IsEqualTo("my-secret-key");
         await Assert.That(options.Model).IsEqualTo("text-embedding-ada-002");

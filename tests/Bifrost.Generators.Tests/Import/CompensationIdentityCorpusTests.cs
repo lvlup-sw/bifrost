@@ -73,6 +73,9 @@ public sealed class CompensationIdentityCorpusTests
             .Because($"the generated DTO must reject the '{testCase.Case}' compensation moniker.");
     }
 
+    // The missing case fails the "must be a string" arm; the blank cases fail the
+    // non-whitespace arm. Both are rejections, and both name the property.
+
     /// <summary>
     /// The vendored analyzer reader must reach the same verdict, and name the rule
     /// it applied. The reader is hand-written for netstandard2.0 and shares no code
@@ -99,13 +102,14 @@ public sealed class CompensationIdentityCorpusTests
             .Because($"the vendored reader must reject the '{testCase.Case}' compensation moniker.");
         await Assert.That(thrown!.Message).Contains("compensationStepType");
 
-        // The missing case fails the "must be a string" arm; the blank cases fail the
-        // non-whitespace arm. Both are rejections, and both name the property.
         var expected = testCase.Moniker is null
             ? "must be a string"
             : "must contain at least one non-whitespace character";
         await Assert.That(thrown.Message).Contains(expected);
     }
+
+    // The step union is an anyOf, so the top-level error is a rolled-up
+    // ArrayItemNotValid; the moniker rejection lives in the arm's child errors.
 
     /// <summary>
     /// The bundled JSON Schema — the document Exarchos and Basileus validate
@@ -133,8 +137,6 @@ public sealed class CompensationIdentityCorpusTests
         await Assert.That(errors).IsNotEmpty()
             .Because($"the bundled schema must reject the '{testCase.Case}' compensation moniker.");
 
-        // The step union is an anyOf, so the top-level error is a rolled-up
-        // ArrayItemNotValid; the moniker rejection lives in the arm's child errors.
         var flattened = Flatten(errors).ToList();
         await Assert.That(flattened.Any(error =>
                 error.Path?.Contains("compensationStepType", StringComparison.Ordinal) == true

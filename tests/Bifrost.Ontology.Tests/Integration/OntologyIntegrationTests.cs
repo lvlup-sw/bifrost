@@ -245,6 +245,7 @@ public sealed class IntegrationPositionFactResolver : IActionFactResolver
 
 public class OntologyIntegrationTests
 {
+    // Graph is frozen (singleton, immutable)
     [Test]
     public async Task Ontology_FullRegistration_GraphFreezes()
     {
@@ -263,7 +264,6 @@ public class OntologyIntegrationTests
         var graph1 = provider.GetRequiredService<OntologyGraph>();
         var graph2 = provider.GetRequiredService<OntologyGraph>();
 
-        // Graph is frozen (singleton, immutable)
         await Assert.That(graph1).IsSameReferenceAs(graph2);
         await Assert.That(graph1.Domains).IsNotNull();
         await Assert.That(graph1.ObjectTypes).IsNotNull();
@@ -320,6 +320,9 @@ public class OntologyIntegrationTests
         await Assert.That(names[1]).IsEqualTo("Position");
     }
 
+    // Verify we can construct an ObjectSet with the resolved providers
+    //
+    // Verify the graph has the Position type
     [Test]
     public async Task Ontology_FullRegistration_ObjectSetQueriesWork()
     {
@@ -340,7 +343,6 @@ public class OntologyIntegrationTests
         var actionDispatcher = provider.GetRequiredService<IActionDispatcher>();
         var eventStreamProvider = provider.GetRequiredService<IEventStreamProvider>();
 
-        // Verify we can construct an ObjectSet with the resolved providers
         var positionSet = new ObjectSet<Position>(
             new ActionSubject("trading", nameof(Position)),
             objectSetProvider,
@@ -351,7 +353,6 @@ public class OntologyIntegrationTests
         await Assert.That(result).IsNotNull();
         await Assert.That(result.Items).HasCount().EqualTo(0);
 
-        // Verify the graph has the Position type
         var positionType = graph.GetObjectType("trading", "Position");
         await Assert.That(positionType).IsNotNull();
         await Assert.That(positionType!.Actions).HasCount().EqualTo(1);

@@ -94,11 +94,11 @@ public class OntologyDeltaTests
         await Assert.That(delta.ToName).IsEqualTo("Symbol");
     }
 
+    // DR-4 invariant: rename preserves identity through the matcher,
+    // so it is expressed as a single delta rather than Remove+Add.
     [Test]
     public async Task RenameProperty_IsSingleDelta_NotRemoveThenAdd()
     {
-        // DR-4 invariant: rename preserves identity through the matcher,
-        // so it is expressed as a single delta rather than Remove+Add.
         OntologyDelta delta = new OntologyDelta.RenameProperty(
             "Trading", "Position", "Sym", "Symbol")
         {

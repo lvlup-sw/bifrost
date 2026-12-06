@@ -75,6 +75,8 @@ public class DispatcherDecoratorRegistrationTests
         await Assert.That(dispatcher).IsTypeOf<ObservableActionDispatcher>();
     }
 
+    // Verify the full chain so a regression that drops either enforcement
+    // layer is caught: Observable → ConstraintReporting → Authority → Relation → Stub.
     [Test]
     public async Task BothExtensions_ObservationOutermostConstraintReportingInner()
     {
@@ -92,8 +94,6 @@ public class DispatcherDecoratorRegistrationTests
         var outer = provider.GetRequiredService<IActionDispatcher>();
 
         await Assert.That(outer).IsTypeOf<ObservableActionDispatcher>();
-        // Verify the full chain so a regression that drops either enforcement
-        // layer is caught: Observable → ConstraintReporting → Authority → Relation → Stub.
         var observable = (ObservableActionDispatcher)outer;
         await Assert.That(observable.Inner).IsTypeOf<ConstraintReportingActionDispatcher>();
         var constraintReporting = (ConstraintReportingActionDispatcher)observable.Inner;
@@ -131,6 +131,7 @@ public class DispatcherDecoratorRegistrationTests
         await Assert.That(relation.Inner).IsTypeOf<StubActionDispatcher>();
     }
 
+    // Resolves successfully and routes Dispatch through the inner stub.
     [Test]
     public async Task AddConstraintReporting_BuildsChainResolvableFromDi()
     {
@@ -146,7 +147,6 @@ public class DispatcherDecoratorRegistrationTests
         var provider = services.BuildServiceProvider();
         var dispatcher = provider.GetRequiredService<IActionDispatcher>();
 
-        // Resolves successfully and routes Dispatch through the inner stub.
         var ctx = new ActionContext(
             new ActionPrincipal("User", "user-1"),
             "test-domain",

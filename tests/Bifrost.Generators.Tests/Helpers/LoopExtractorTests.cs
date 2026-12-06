@@ -21,13 +21,14 @@ public class LoopExtractorTests
     // A. Guard Clause Tests
     // =============================================================================
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Extract throws ArgumentNullException when context is null.
     /// </summary>
     [Test]
     public void Extract_NullContext_ThrowsArgumentNullException()
     {
-        // Act & Assert
         var exception = Assert.Throws<ArgumentNullException>(() =>
             LoopExtractor.Extract(null!));
     }
@@ -36,13 +37,18 @@ public class LoopExtractorTests
     // B. Loop Extraction Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Extract returns empty list when no Finally call exists.
     /// </summary>
     [Test]
     public async Task Extract_NoFinallyCall_ReturnsEmptyList()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -53,12 +59,16 @@ public class LoopExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = LoopExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract returns empty list when no loops exist.
@@ -66,7 +76,6 @@ public class LoopExtractorTests
     [Test]
     public async Task Extract_LinearWorkflow_ReturnsEmptyList()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -79,12 +88,16 @@ public class LoopExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = LoopExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result).IsEmpty();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract extracts loop name.
@@ -92,7 +105,6 @@ public class LoopExtractorTests
     [Test]
     public async Task Extract_WithLoop_ExtractsLoopName()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -108,13 +120,17 @@ public class LoopExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = LoopExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result.Count).IsEqualTo(1);
         await Assert.That(result[0].LoopName).IsEqualTo("Retry");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract generates correct condition ID.
@@ -122,7 +138,6 @@ public class LoopExtractorTests
     [Test]
     public async Task Extract_WithLoop_GeneratesConditionId()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -138,12 +153,16 @@ public class LoopExtractorTests
             }";
         var context = CreateContext(code, "OrderWorkflow");
 
-        // Act
         var result = LoopExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].ConditionId).IsEqualTo("OrderWorkflow-Retry");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract extracts max iterations.
@@ -151,7 +170,6 @@ public class LoopExtractorTests
     [Test]
     public async Task Extract_WithMaxIterations_ExtractsMaxIterations()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -168,12 +186,16 @@ public class LoopExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = LoopExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].MaxIterations).IsEqualTo(5);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Extract defaults max iterations to 10.
@@ -181,7 +203,6 @@ public class LoopExtractorTests
     [Test]
     public async Task Extract_WithoutMaxIterations_DefaultsTo10()
     {
-        // Arrange
         const string code = @"
             public class Workflow
             {
@@ -197,10 +218,8 @@ public class LoopExtractorTests
             }";
         var context = CreateContext(code, "TestWorkflow");
 
-        // Act
         var result = LoopExtractor.Extract(context);
 
-        // Assert
         await Assert.That(result[0].MaxIterations).IsEqualTo(10);
     }
 

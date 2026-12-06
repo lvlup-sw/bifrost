@@ -16,13 +16,18 @@ public class StreamingTokenReceivedTests
     // A. Record Construction Tests (2 tests)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that StreamingTokenReceived can be constructed with all required properties.
     /// </summary>
     [Test]
     public async Task Constructor_WithValidParameters_CreatesRecord()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         var taskId = "task-123";
         var specialistType = SpecialistType.Coder;
@@ -30,7 +35,6 @@ public class StreamingTokenReceivedTests
         var tokenIndex = 5;
         var timestamp = DateTimeOffset.UtcNow;
 
-        // Act
         var evt = new StreamingTokenReceived(
             workflowId,
             taskId,
@@ -39,7 +43,6 @@ public class StreamingTokenReceivedTests
             tokenIndex,
             timestamp);
 
-        // Assert
         await Assert.That(evt.WorkflowId).IsEqualTo(workflowId);
         await Assert.That(evt.TaskId).IsEqualTo(taskId);
         await Assert.That(evt.SpecialistType).IsEqualTo(specialistType);
@@ -48,13 +51,16 @@ public class StreamingTokenReceivedTests
         await Assert.That(evt.Timestamp).IsEqualTo(timestamp);
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that StreamingTokenReceived implements IProgressEvent.
     /// </summary>
     [Test]
     public async Task StreamingTokenReceived_ImplementsIProgressEvent()
     {
-        // Arrange
         var evt = new StreamingTokenReceived(
             Guid.NewGuid(),
             "task-1",
@@ -63,7 +69,6 @@ public class StreamingTokenReceivedTests
             0,
             DateTimeOffset.UtcNow);
 
-        // Act & Assert
         await Assert.That(evt).IsAssignableTo<IProgressEvent>();
     }
 
@@ -71,13 +76,16 @@ public class StreamingTokenReceivedTests
     // B. Record Equality Tests (2 tests)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that two records with same values are equal.
     /// </summary>
     [Test]
     public async Task Equals_WithSameValues_ReturnsTrue()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         var timestamp = DateTimeOffset.UtcNow;
 
@@ -97,10 +105,15 @@ public class StreamingTokenReceivedTests
             0,
             timestamp);
 
-        // Act & Assert
         await Assert.That(evt1).IsEqualTo(evt2);
         await Assert.That(evt1.GetHashCode()).IsEqualTo(evt2.GetHashCode());
     }
+
+    // Arrange
+    //
+    // Different index
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that two records with different values are not equal.
@@ -108,7 +121,6 @@ public class StreamingTokenReceivedTests
     [Test]
     public async Task Equals_WithDifferentTokenIndex_ReturnsFalse()
     {
-        // Arrange
         var workflowId = Guid.NewGuid();
         var timestamp = DateTimeOffset.UtcNow;
 
@@ -125,10 +137,9 @@ public class StreamingTokenReceivedTests
             "task-1",
             SpecialistType.Coder,
             "token",
-            1, // Different index
+            1,
             timestamp);
 
-        // Act & Assert
         await Assert.That(evt1).IsNotEqualTo(evt2);
     }
 
@@ -136,13 +147,18 @@ public class StreamingTokenReceivedTests
     // C. With Expression Tests (1 test)
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that with expression creates modified copy.
     /// </summary>
     [Test]
     public async Task With_ModifyingToken_CreatesModifiedCopy()
     {
-        // Arrange
         var original = new StreamingTokenReceived(
             Guid.NewGuid(),
             "task-1",
@@ -151,10 +167,8 @@ public class StreamingTokenReceivedTests
             0,
             DateTimeOffset.UtcNow);
 
-        // Act
         var modified = original with { Token = "modified" };
 
-        // Assert
         await Assert.That(original.Token).IsEqualTo("original");
         await Assert.That(modified.Token).IsEqualTo("modified");
         await Assert.That(modified.WorkflowId).IsEqualTo(original.WorkflowId);

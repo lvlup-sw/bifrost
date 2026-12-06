@@ -91,15 +91,16 @@ public class MergeTwoPropertyLinkTests
         await Assert.That(quantity.Source).IsEqualTo(DescriptorSource.HandAuthored);
     }
 
+    // Even if the caller hands us an ingested-only PropertyDescriptor
+    // whose Source defaulted to HandAuthored (e.g. raw constructor),
+    // MergeTwo must restamp it as Ingested so downstream diagnostics
+    // can distinguish origin.
+    //
+    // ^ Source defaults to HandAuthored
     [Test]
     public async Task MergeTwo_IngestedOnlyProperty_TaggedIngested()
     {
-        // Even if the caller hands us an ingested-only PropertyDescriptor
-        // whose Source defaulted to HandAuthored (e.g. raw constructor),
-        // MergeTwo must restamp it as Ingested so downstream diagnostics
-        // can distinguish origin.
         var ingestedRaw = new PropertyDescriptor("Notes", typeof(string));
-        // ^ Source defaults to HandAuthored
 
         var hand = BaseHand();
         var ingested = BaseIngested(ingestedRaw);
@@ -150,11 +151,11 @@ public class MergeTwoPropertyLinkTests
         await Assert.That(lines.Source).IsEqualTo(DescriptorSource.HandAuthored);
     }
 
+    // ^ Source defaults to HandAuthored
     [Test]
     public async Task MergeTwo_IngestedOnlyLink_TaggedIngested()
     {
         var ingestedRaw = new LinkDescriptor("Payments", "Payment", LinkCardinality.OneToMany);
-        // ^ Source defaults to HandAuthored
 
         var hand = BaseHandWithLinks();
         var ingested = BaseIngestedWithLinks(ingestedRaw);
@@ -165,13 +166,13 @@ public class MergeTwoPropertyLinkTests
         await Assert.That(payments.Source).IsEqualTo(DescriptorSource.Ingested);
     }
 
+    // Two ingested entries with the same Name — mechanical noise from
+    // a misbehaving ingester. The seen-set bookkeeping must collapse
+    // these to a single output so downstream callers don't observe
+    // a property twice.
     [Test]
     public async Task MergeTwo_DuplicateIngestedProperty_CollapsesToSingleEntry()
     {
-        // Two ingested entries with the same Name — mechanical noise from
-        // a misbehaving ingester. The seen-set bookkeeping must collapse
-        // these to a single output so downstream callers don't observe
-        // a property twice.
         var dup1 = new PropertyDescriptor("Notional", typeof(decimal))
         { Source = DescriptorSource.Ingested };
         var dup2 = new PropertyDescriptor("Notional", typeof(decimal))

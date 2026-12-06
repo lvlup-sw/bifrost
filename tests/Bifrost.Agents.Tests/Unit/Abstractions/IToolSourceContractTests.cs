@@ -20,10 +20,12 @@ namespace Strategos.Agents.Tests.Unit.Abstractions;
 [Property("Category", "Unit")]
 public sealed class IToolSourceContractTests
 {
+    // Port shape: single method GetToolsAsync(CancellationToken) → Task<IReadOnlyList<AIFunction>>
+    //
+    // Assembly-level invariant: Strategos.Agents must not reference ModelContextProtocol.*
     [Test]
     public async Task IToolSource_IsMcpFreePortWithSingleGetToolsAsync()
     {
-        // Port shape: single method GetToolsAsync(CancellationToken) → Task<IReadOnlyList<AIFunction>>
         var portType = typeof(IToolSource);
         await Assert.That(portType.IsInterface).IsTrue();
 
@@ -38,7 +40,6 @@ public sealed class IToolSourceContractTests
         await Assert.That(parameters.Length).IsEqualTo(1);
         await Assert.That(parameters[0].ParameterType).IsEqualTo(typeof(CancellationToken));
 
-        // Assembly-level invariant: Strategos.Agents must not reference ModelContextProtocol.*
         var agentsAssembly = portType.Assembly;
         var referenced = agentsAssembly.GetReferencedAssemblies();
         foreach (var refName in referenced)
@@ -47,10 +48,10 @@ public sealed class IToolSourceContractTests
         }
     }
 
+    // Clean break (DR-6): the old MCP-specific port must be gone — no [Obsolete] shim.
     [Test]
     public async Task IMcpToolSource_DoesNotExist()
     {
-        // Clean break (DR-6): the old MCP-specific port must be gone — no [Obsolete] shim.
         var agentsAssembly = typeof(IToolSource).Assembly;
         var legacy = agentsAssembly.GetType("Strategos.Agents.Abstractions.IMcpToolSource", throwOnError: false);
         await Assert.That(legacy).IsNull();

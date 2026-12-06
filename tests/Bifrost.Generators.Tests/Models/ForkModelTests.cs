@@ -21,29 +21,36 @@ public class ForkModelTests
     // A. Factory Method Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Create with valid params returns a model.
     /// </summary>
     [Test]
     public async Task Create_WithValidParams_ReturnsModel()
     {
-        // Arrange
         var path1 = ForkPathModel.Create(0, Steps("Step1"), false, false);
         var path2 = ForkPathModel.Create(1, Steps("Step2"), false, false);
 
-        // Act
         var model = ForkModel.Create(
             forkId: "fork1",
             previousStepName: "StartStep",
             paths: new List<ForkPathModel> { path1, path2 },
             joinStepName: "JoinStep");
 
-        // Assert
         await Assert.That(model.ForkId).IsEqualTo("fork1");
         await Assert.That(model.PreviousStepName).IsEqualTo("StartStep");
         await Assert.That(model.Paths.Count).IsEqualTo(2);
         await Assert.That(model.JoinStepName).IsEqualTo("JoinStep");
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Create throws for less than two paths.
@@ -51,10 +58,8 @@ public class ForkModelTests
     [Test]
     public async Task Create_WithLessThanTwoPaths_ThrowsArgumentException()
     {
-        // Arrange
         var path1 = ForkPathModel.Create(0, Steps("Step1"), false, false);
 
-        // Act & Assert
         await Assert.That(() => ForkModel.Create(
             forkId: "fork1",
             previousStepName: "StartStep",
@@ -63,13 +68,14 @@ public class ForkModelTests
             .Throws<ArgumentException>();
     }
 
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create throws for null paths.
     /// </summary>
     [Test]
     public async Task Create_WithNullPaths_ThrowsArgumentNullException()
     {
-        // Act & Assert
         await Assert.That(() => ForkModel.Create(
             forkId: "fork1",
             previousStepName: "StartStep",
@@ -78,16 +84,18 @@ public class ForkModelTests
             .Throws<ArgumentNullException>();
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Create throws for null fork ID.
     /// </summary>
     [Test]
     public async Task Create_WithNullForkId_ThrowsArgumentException()
     {
-        // Arrange
         var paths = CreateTwoPaths();
 
-        // Act & Assert
         await Assert.That(() => ForkModel.Create(
             forkId: null!,
             previousStepName: "StartStep",
@@ -100,21 +108,27 @@ public class ForkModelTests
     // B. Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that HasAnyFailureHandler returns true when any path has handler.
     /// </summary>
     [Test]
     public async Task HasAnyFailureHandler_WithHandler_ReturnsTrue()
     {
-        // Arrange
         var path1 = ForkPathModel.Create(0, Steps("Step1"), hasFailureHandler: true, isTerminalOnFailure: false);
         var path2 = ForkPathModel.Create(1, Steps("Step2"), hasFailureHandler: false, isTerminalOnFailure: false);
 
         var model = ForkModel.Create("fork1", "StartStep", new List<ForkPathModel> { path1, path2 }, "JoinStep");
 
-        // Assert
         await Assert.That(model.HasAnyFailureHandler).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that HasAnyFailureHandler returns false when no paths have handlers.
@@ -122,13 +136,15 @@ public class ForkModelTests
     [Test]
     public async Task HasAnyFailureHandler_WithNoHandlers_ReturnsFalse()
     {
-        // Arrange
         var paths = CreateTwoPaths();
         var model = ForkModel.Create("fork1", "StartStep", paths, "JoinStep");
 
-        // Assert
         await Assert.That(model.HasAnyFailureHandler).IsFalse();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that PathCount returns correct count.
@@ -136,11 +152,9 @@ public class ForkModelTests
     [Test]
     public async Task PathCount_ReturnsCorrectCount()
     {
-        // Arrange
         var paths = CreateTwoPaths();
         var model = ForkModel.Create("fork1", "StartStep", paths, "JoinStep");
 
-        // Assert
         await Assert.That(model.PathCount).IsEqualTo(2);
     }
 

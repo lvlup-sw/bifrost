@@ -23,20 +23,26 @@ public class SagaLoopConditionsEmitterTests
     // Section A: Guard Clause Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act & Assert
+
     /// <summary>
     /// Verifies that Emit throws ArgumentNullException when StringBuilder is null.
     /// </summary>
     [Test]
     public async Task Emit_NullStringBuilder_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaLoopConditionsEmitter();
         var model = CreateMinimalModel();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(null!, model))
             .Throws<ArgumentNullException>();
     }
+
+    // Arrange
+    //
+    // Act & Assert
 
     /// <summary>
     /// Verifies that Emit throws ArgumentNullException when model is null.
@@ -44,11 +50,9 @@ public class SagaLoopConditionsEmitterTests
     [Test]
     public async Task Emit_NullModel_ThrowsArgumentNullException()
     {
-        // Arrange
         var emitter = new SagaLoopConditionsEmitter();
         var sb = new StringBuilder();
 
-        // Act & Assert
         await Assert.That(() => emitter.Emit(sb, null!))
             .Throws<ArgumentNullException>();
     }
@@ -57,21 +61,24 @@ public class SagaLoopConditionsEmitterTests
     // Section B: Empty Loop Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit emits nothing when model has no loops.
     /// </summary>
     [Test]
     public async Task Emit_NoLoops_EmitsNothing()
     {
-        // Arrange
         var emitter = new SagaLoopConditionsEmitter();
         var sb = new StringBuilder();
         var model = CreateMinimalModel();
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         await Assert.That(sb.ToString()).IsEqualTo(string.Empty);
     }
 
@@ -79,27 +86,36 @@ public class SagaLoopConditionsEmitterTests
     // Section C: Single Loop Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit emits a condition method for a single loop.
     /// </summary>
     [Test]
     public async Task Emit_SingleLoop_EmitsConditionMethod()
     {
-        // Arrange
         var emitter = new SagaLoopConditionsEmitter();
         var sb = new StringBuilder();
         var loop = CreateLoop("Refinement");
         var model = CreateMinimalModel(loops: [loop]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).Contains("ShouldExitRefinementLoop");
         await Assert.That(output).Contains("protected virtual bool");
         await Assert.That(output).Contains("WorkflowConditionRegistry.Evaluate");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Emit includes XML documentation for the condition method.
@@ -107,16 +123,13 @@ public class SagaLoopConditionsEmitterTests
     [Test]
     public async Task Emit_SingleLoop_IncludesXmlDocumentation()
     {
-        // Arrange
         var emitter = new SagaLoopConditionsEmitter();
         var sb = new StringBuilder();
         var loop = CreateLoop("Refinement");
         var model = CreateMinimalModel(loops: [loop]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).Contains("<summary>");
         await Assert.That(output).Contains("Evaluates whether the Refinement loop should exit");
@@ -127,13 +140,18 @@ public class SagaLoopConditionsEmitterTests
     // Section D: Multiple Loops Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Emit emits condition methods for all loops.
     /// </summary>
     [Test]
     public async Task Emit_MultipleLoops_EmitsAllConditionMethods()
     {
-        // Arrange
         var emitter = new SagaLoopConditionsEmitter();
         var sb = new StringBuilder();
         var loop1 = CreateLoop("Refinement");
@@ -141,15 +159,21 @@ public class SagaLoopConditionsEmitterTests
         var loop3 = CreateLoop("Processing");
         var model = CreateMinimalModel(loops: [loop1, loop2, loop3]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
         await Assert.That(output).Contains("ShouldExitRefinementLoop");
         await Assert.That(output).Contains("ShouldExitValidationLoop");
         await Assert.That(output).Contains("ShouldExitProcessingLoop");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // Count the number of method definitions
 
     /// <summary>
     /// Verifies that each loop has a newline separator.
@@ -157,20 +181,16 @@ public class SagaLoopConditionsEmitterTests
     [Test]
     public async Task Emit_MultipleLoops_EachLoopHasNewlineSeparator()
     {
-        // Arrange
         var emitter = new SagaLoopConditionsEmitter();
         var sb = new StringBuilder();
         var loop1 = CreateLoop("First");
         var loop2 = CreateLoop("Second");
         var model = CreateMinimalModel(loops: [loop1, loop2]);
 
-        // Act
         emitter.Emit(sb, model);
 
-        // Assert
         var output = sb.ToString();
 
-        // Count the number of method definitions
         var firstMethodIndex = output.IndexOf("ShouldExitFirstLoop", StringComparison.Ordinal);
         var secondMethodIndex = output.IndexOf("ShouldExitSecondLoop", StringComparison.Ordinal);
 
@@ -182,16 +202,18 @@ public class SagaLoopConditionsEmitterTests
     // Section E: Interface Implementation Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that the class implements ISagaComponentEmitter.
     /// </summary>
     [Test]
     public async Task Class_ImplementsISagaComponentEmitter()
     {
-        // Arrange
         var emitter = new SagaLoopConditionsEmitter();
 
-        // Assert
         await Assert.That(emitter is ISagaComponentEmitter).IsTrue();
     }
 

@@ -4,13 +4,14 @@ namespace Strategos.Ontology.Tests.Descriptors;
 
 public class ObjectTypeDescriptorPolyglotTests
 {
+    // Arrange & Act — positional ctor preserved for backward compat
+    //
+    // Assert
     [Test]
     public async Task Ctor_HandAuthoredDefault_LanguageIdIsDotnet()
     {
-        // Arrange & Act — positional ctor preserved for backward compat
         var descriptor = new ObjectTypeDescriptor("Position", typeof(string), "Trading");
 
-        // Assert
         await Assert.That(descriptor.LanguageId).IsEqualTo("dotnet");
     }
 
@@ -33,10 +34,10 @@ public class ObjectTypeDescriptorPolyglotTests
         await Assert.That(descriptor.IngestedAt).IsNull();
     }
 
+    // Property-init form — ingested descriptor with no CLR type, only a SymbolKey
     [Test]
     public async Task Ctor_IngestedDescriptor_AcceptsNullClrTypeWithSymbolKey()
     {
-        // Property-init form — ingested descriptor with no CLR type, only a SymbolKey
         var descriptor = new ObjectTypeDescriptor
         {
             Name = "User",
@@ -59,10 +60,10 @@ public class ObjectTypeDescriptorPolyglotTests
         await Assert.That(descriptor.IngestedAt).IsNotNull();
     }
 
+    // Hand-authored polyglot escape: no CLR type and no SymbolKey violates DR-1
     [Test]
     public async Task Ctor_BothClrTypeAndSymbolKeyNull_ThrowsInvalidOperationException()
     {
-        // Hand-authored polyglot escape: no CLR type and no SymbolKey violates DR-1
         InvalidOperationException? caught = null;
         try
         {
@@ -84,10 +85,10 @@ public class ObjectTypeDescriptorPolyglotTests
         await Assert.That(caught.Message).Contains("SymbolKey");
     }
 
+    // Backward-compat: positional ctor always carries a non-null ClrType
     [Test]
     public async Task Ctor_PositionalForm_ProvidesClrType_DoesNotThrow()
     {
-        // Backward-compat: positional ctor always carries a non-null ClrType
         var descriptor = new ObjectTypeDescriptor("Position", typeof(string), "Trading");
 
         await Assert.That(descriptor.ClrType).IsEqualTo(typeof(string));

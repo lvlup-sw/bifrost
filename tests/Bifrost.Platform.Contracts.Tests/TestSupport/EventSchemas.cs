@@ -51,6 +51,8 @@ internal static class EventSchemas
                 .ToList()
             : Array.Empty<string>();
 
+    // anyOf of const values (alternate TypeSpec encoding for a union).
+
     /// <summary>
     /// Resolves the string enum values for a property element, whether the enum
     /// is inlined (<c>enum: [...]</c>) or referenced via <c>$ref</c> to a
@@ -76,7 +78,6 @@ internal static class EventSchemas
             }
         }
 
-        // anyOf of const values (alternate TypeSpec encoding for a union).
         if (property.TryGetProperty("anyOf", out var anyOf) && anyOf.ValueKind == JsonValueKind.Array)
         {
             var vals = new List<string>();

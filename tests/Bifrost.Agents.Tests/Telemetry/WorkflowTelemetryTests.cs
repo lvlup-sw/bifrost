@@ -14,15 +14,18 @@ namespace Strategos.Agents.Tests.Telemetry;
 [Property("Category", "Unit")]
 public class WorkflowTelemetryTests
 {
+    // Assert
+
     /// <summary>
     /// Verifies that SourceName constant has expected value.
     /// </summary>
     [Test]
     public async Task SourceName_HasExpectedValue()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.SourceName).IsEqualTo("Strategos.Steps");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that MeterName constant has expected value.
@@ -30,9 +33,10 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task MeterName_HasExpectedValue()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.MeterName).IsEqualTo("Strategos.Steps");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that StepSource is initialized.
@@ -40,10 +44,11 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task StepSource_IsInitialized()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.StepSource).IsNotNull();
         await Assert.That(WorkflowTelemetry.StepSource.Name).IsEqualTo("Strategos.Steps");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that StepMeter is initialized.
@@ -51,10 +56,11 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task StepMeter_IsInitialized()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.StepMeter).IsNotNull();
         await Assert.That(WorkflowTelemetry.StepMeter.Name).IsEqualTo("Strategos.Steps");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that StepCompletedCounter is initialized.
@@ -62,10 +68,11 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task StepCompletedCounter_IsInitialized()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.StepCompletedCounter).IsNotNull();
         await Assert.That(WorkflowTelemetry.StepCompletedCounter.Name).IsEqualTo("agentic.step.completed");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that StepDurationHistogram is initialized.
@@ -73,10 +80,11 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task StepDurationHistogram_IsInitialized()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.StepDurationHistogram).IsNotNull();
         await Assert.That(WorkflowTelemetry.StepDurationHistogram.Name).IsEqualTo("agentic.step.duration");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that StepFailureCounter is initialized.
@@ -84,10 +92,11 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task StepFailureCounter_IsInitialized()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.StepFailureCounter).IsNotNull();
         await Assert.That(WorkflowTelemetry.StepFailureCounter.Name).IsEqualTo("agentic.step.failures");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that Attributes class has correct WorkflowId constant.
@@ -95,9 +104,10 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task Attributes_WorkflowId_HasExpectedValue()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.Attributes.WorkflowId).IsEqualTo("workflow.id");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that Attributes class has correct StepName constant.
@@ -105,9 +115,10 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task Attributes_StepName_HasExpectedValue()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.Attributes.StepName).IsEqualTo("step.name");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that Attributes class has correct StepExecutionId constant.
@@ -115,9 +126,10 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task Attributes_StepExecutionId_HasExpectedValue()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.Attributes.StepExecutionId).IsEqualTo("step.execution_id");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that Attributes class has correct StepDurationMs constant.
@@ -125,9 +137,10 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task Attributes_StepDurationMs_HasExpectedValue()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.Attributes.StepDurationMs).IsEqualTo("step.duration_ms");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that Attributes class has correct StepConfidence constant.
@@ -135,9 +148,10 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task Attributes_StepConfidence_HasExpectedValue()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.Attributes.StepConfidence).IsEqualTo("step.confidence");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that Attributes class has correct ErrorType constant.
@@ -145,9 +159,10 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task Attributes_ErrorType_HasExpectedValue()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.Attributes.ErrorType).IsEqualTo("error.type");
     }
+
+    // Assert
 
     /// <summary>
     /// Verifies that Attributes class has correct ErrorMessage constant.
@@ -155,9 +170,13 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task Attributes_ErrorMessage_HasExpectedValue()
     {
-        // Assert
         await Assert.That(WorkflowTelemetry.Attributes.ErrorMessage).IsEqualTo("error.message");
     }
+
+    // Act
+    //
+    // Assert - result depends on whether listeners exist in test infrastructure
+    // When HasListeners is false, activity is null; when true, activity is non-null
 
     /// <summary>
     /// Verifies that StartStepSpan behavior depends on listener presence.
@@ -165,11 +184,8 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task StartStepSpan_BehaviorDependsOnListenerPresence()
     {
-        // Act
         var activity = WorkflowTelemetry.StartStepSpan("TestStep", Guid.NewGuid());
 
-        // Assert - result depends on whether listeners exist in test infrastructure
-        // When HasListeners is false, activity is null; when true, activity is non-null
         var hasListeners = WorkflowTelemetry.StepSource.HasListeners();
         if (hasListeners)
         {
@@ -182,16 +198,23 @@ public class WorkflowTelemetryTests
         }
     }
 
+    // Act & Assert - should not throw
+    //
+    // If we got here, no exception was thrown
+
     /// <summary>
     /// Verifies that RecordStepCompletion does not throw on success.
     /// </summary>
     [Test]
     public async Task RecordStepCompletion_Success_DoesNotThrow()
     {
-        // Act & Assert - should not throw
         WorkflowTelemetry.RecordStepCompletion("TestStep", success: true, durationMs: 100.0, confidence: 0.95);
-        await Assert.That(true).IsTrue(); // If we got here, no exception was thrown
+        await Assert.That(true).IsTrue();
     }
+
+    // Act & Assert - should not throw
+    //
+    // If we got here, no exception was thrown
 
     /// <summary>
     /// Verifies that RecordStepCompletion does not throw on failure.
@@ -199,10 +222,13 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task RecordStepCompletion_Failure_DoesNotThrow()
     {
-        // Act & Assert - should not throw
         WorkflowTelemetry.RecordStepCompletion("TestStep", success: false, durationMs: 50.0);
-        await Assert.That(true).IsTrue(); // If we got here, no exception was thrown
+        await Assert.That(true).IsTrue();
     }
+
+    // Act & Assert - should not throw
+    //
+    // If we got here, no exception was thrown
 
     /// <summary>
     /// Verifies that RecordStepFailure does not throw.
@@ -210,9 +236,8 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task RecordStepFailure_DoesNotThrow()
     {
-        // Act & Assert - should not throw
         WorkflowTelemetry.RecordStepFailure("TestStep", errorType: "TimeoutException", durationMs: 30000.0);
-        await Assert.That(true).IsTrue(); // If we got here, no exception was thrown
+        await Assert.That(true).IsTrue();
     }
 }
 

@@ -93,6 +93,9 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         }
     }
 
+    // Retain ALL partitions (incl. associations) so the attributed-relate
+    // replay can recover an association object's bag by its business id.
+
     /// <summary>
     /// Seeds the corpus's NODE partitions into their object tables (Id plus node
     /// attributes as <c>data jsonb</c>). ASSOCIATION partitions are NOT seeded as
@@ -104,8 +107,6 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
     public async Task SeedAsync(
         IReadOnlyDictionary<string, IReadOnlyList<RationaleNode>> instancesByDescriptor)
     {
-        // Retain ALL partitions (incl. associations) so the attributed-relate
-        // replay can recover an association object's bag by its business id.
         _seeded = instancesByDescriptor;
 
         foreach (var (descriptorName, nodes) in instancesByDescriptor)
@@ -161,6 +162,13 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         }
     }
 
+    // Association-object tables for the reified associations (id + data +
+    // role-named endpoint FK columns). These reference the node tables, so they
+    // must be created AFTER the node tables above.
+    //
+    // Junction tables for the plain (DR-2) links — those whose corpus relate
+    // rows carry NO association object id.
+
     // NODE object tables get a minimal (id + data jsonb) table. ASSOCIATION
     // descriptors are NOT plain object tables — they lower to association-OBJECT
     // tables (id + data + endpoint FK columns) created below, so creating a
@@ -178,17 +186,12 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
                 + "(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), data jsonb NOT NULL);");
         }
 
-        // Association-object tables for the reified associations (id + data +
-        // role-named endpoint FK columns). These reference the node tables, so they
-        // must be created AFTER the node tables above.
         foreach (var association in _graph.ObjectTypes.Where(d => d.Kind == ObjectKind.Association))
         {
             var ddl = SqlGenerator.BuildAssociationObjectTableDdl(_schema, association);
             await ExecuteAsync(ddl);
         }
 
-        // Junction tables for the plain (DR-2) links — those whose corpus relate
-        // rows carry NO association object id.
         foreach (var (sourceDescriptor, link, targetDescriptor) in PlainLinks())
         {
             var ddl = SqlGenerator.BuildJunctionTableDdl(
@@ -210,10 +213,10 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
             RationaleOntologyFixture.Decision);
     }
 
+    // Resolve the hop the SAME way the provider's traversal/relate path does,
+    // then emit the SAME junction-insert SQL the provider's RelateAsync emits.
     private async Task ReplayPlainRelateAsync(RationaleOntologyFixture.RelateRow row)
     {
-        // Resolve the hop the SAME way the provider's traversal/relate path does,
-        // then emit the SAME junction-insert SQL the provider's RelateAsync emits.
         var hop = PgVectorObjectSetProvider.ResolveTraversalHop(
             _graph, row.SourceDescriptor, row.LinkName, targetDescriptorOverride: null);
 
@@ -228,6 +231,9 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         await ExecuteAsync(sql, ("srcId", row.SourceId), ("tgtId", row.TargetId));
     }
 
+    // The corpus's edge-view relate rows do not name the far node; the parity
+    // oracle only reads the association object's edge attributes, so any
+    // existing far-endpoint row satisfies the FK.
     private async Task ReplayAttributedRelateAsync(
         RationaleOntologyFixture.RelateRow row, string associationId)
     {
@@ -250,9 +256,6 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
             plan.TargetTable,
             plan.TargetKeyProperty);
 
-        // The corpus's edge-view relate rows do not name the far node; the parity
-        // oracle only reads the association object's edge attributes, so any
-        // existing far-endpoint row satisfies the FK.
         var farId = ResolveFarEndpointId(row.SourceId, sourceEndpoint, targetEndpoint);
         var data = AssociationJson(association.Name, associationId);
 
@@ -264,17 +267,18 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
             ("tgtId", farId));
     }
 
+    // Escape single quotes so a key carrying an apostrophe cannot break (or
+    // inject into) the JSON-path string literals embedded in the SQL below.
+    //
+    // For a self-association pick a far row distinct from the source; otherwise
+    // any far-endpoint row.
     private string ResolveFarEndpointId(
         string sourceId, AssociationEndpoint sourceEndpoint, AssociationEndpoint targetEndpoint)
     {
         var farTable = TypeMapper.ToSnakeCase(targetEndpoint.DescriptorName);
-        // Escape single quotes so a key carrying an apostrophe cannot break (or
-        // inject into) the JSON-path string literals embedded in the SQL below.
         var farKey = ResolveKey(targetEndpoint.DescriptorName).Replace("'", "''");
         var selfAssociation = sourceEndpoint.DescriptorName == targetEndpoint.DescriptorName;
 
-        // For a self-association pick a far row distinct from the source; otherwise
-        // any far-endpoint row.
         var sql =
             $"SELECT data->>'{farKey}' FROM \"{_schema}\".\"{farTable}\" "
             + (selfAssociation ? $"WHERE data->>'{farKey}' <> @srcId " : string.Empty)

@@ -25,13 +25,17 @@ namespace Strategos.Agents.Tests.Integration;
 // metadata gate is forbidden so it cannot be silently skipped.
 public sealed class AgentStepBaseExecuteTests
 {
+    // Arrange — fake IChatClient.GetResponseAsync (untyped) returns a ChatResponse whose
+    // .Text is a JSON serialization of TestDto. The MEAI typed extension
+    // ChatClientStructuredOutputExtensions.GetResponseAsync<T> wraps that into a
+    // ChatResponse<TestDto>; its TryGetResult will JSON-deserialize successfully.
+    //
+    // Act
+    //
+    // Assert
     [Test]
     public async Task ExecuteAsync_TypedResponse_InvokesApplyResultWithTypedPayload()
     {
-        // Arrange — fake IChatClient.GetResponseAsync (untyped) returns a ChatResponse whose
-        // .Text is a JSON serialization of TestDto. The MEAI typed extension
-        // ChatClientStructuredOutputExtensions.GetResponseAsync<T> wraps that into a
-        // ChatResponse<TestDto>; its TryGetResult will JSON-deserialize successfully.
         var expectedDto = new TestDto(Answer: "four", Confidence: 0.9);
         var jsonPayload = JsonSerializer.Serialize(expectedDto);
         var chatMessage = new ChatMessage(ChatRole.Assistant, jsonPayload);
@@ -75,24 +79,26 @@ public sealed class AgentStepBaseExecuteTests
             CurrentPhase = "Testing",
         };
 
-        // Act
         var result = await orchestrator.ExecuteAsync(initialState, context, CancellationToken.None);
 
-        // Assert
         await Assert.That(applyResultInvocations).IsEqualTo(1);
         await Assert.That(capturedResult).IsNotNull();
         await Assert.That(capturedResult!.Answer).IsEqualTo("four");
         await Assert.That(result.UpdatedState.Answer).IsEqualTo("four");
     }
 
+    // Arrange — fake IChatClient.GetResponseAsync (untyped) returns a ChatResponse whose
+    // .Text is malformed JSON for TestDto. The MEAI typed extension
+    // ChatClientStructuredOutputExtensions.GetResponseAsync<T> wraps that into a
+    // ChatResponse<TestDto>; its TryGetResult will return false because deserialization
+    // of "{bad}" against TestDto fails (DR-3, DR-10 no-silent-fallback path).
+    //
+    // Act + Assert
+    //
+    // apply-result hook MUST NEVER be invoked on the failure path (DR-10).
     [Test]
     public async Task ExecuteAsync_TryGetResultFalse_ThrowsAgentStructuredOutputExceptionWithAGAG002()
     {
-        // Arrange — fake IChatClient.GetResponseAsync (untyped) returns a ChatResponse whose
-        // .Text is malformed JSON for TestDto. The MEAI typed extension
-        // ChatClientStructuredOutputExtensions.GetResponseAsync<T> wraps that into a
-        // ChatResponse<TestDto>; its TryGetResult will return false because deserialization
-        // of "{bad}" against TestDto fails (DR-3, DR-10 no-silent-fallback path).
         const string rawText = "{bad}";
         var chatMessage = new ChatMessage(ChatRole.Assistant, rawText);
         var chatResponse = new ChatResponse(chatMessage);
@@ -132,7 +138,6 @@ public sealed class AgentStepBaseExecuteTests
             CurrentPhase = "Testing",
         };
 
-        // Act + Assert
         var thrown = await Assert
             .That(async () => await orchestrator.ExecuteAsync(initialState, context, CancellationToken.None))
             .Throws<AgentStructuredOutputException>();
@@ -141,20 +146,26 @@ public sealed class AgentStepBaseExecuteTests
         await Assert.That(thrown.RawPayload).IsNotNull();
         await Assert.That(thrown.RawPayload!.Length).IsLessThanOrEqualTo(4096);
 
-        // apply-result hook MUST NEVER be invoked on the failure path (DR-10).
         _ = applyResult.DidNotReceive().Invoke(
             Arg.Any<TestState>(),
             Arg.Any<TestDto>(),
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange — IChatClient.GetResponseAsync (untyped) returns null. The MEAI typed
+    // extension ChatClientStructuredOutputExtensions.GetResponseAsync<TestDto> then
+    // produces a ChatResponse<TestDto> whose underlying text is empty and whose
+    // TryGetResult returns false → DR-10 boundary: AGAG006 must be thrown.
+    //
+    // Act + Assert
+    //
+    // DR-10 no-partial-mutation: the caller's state fields are untouched on the
+    // failure path (apply-result never runs to produce a new state).
+    //
+    // apply-result hook MUST NEVER be invoked on the failure path.
     [Test]
     public async Task ExecuteAsync_NullChatResponse_ThrowsAgentChatResponseExceptionWithAGAG006()
     {
-        // Arrange — IChatClient.GetResponseAsync (untyped) returns null. The MEAI typed
-        // extension ChatClientStructuredOutputExtensions.GetResponseAsync<TestDto> then
-        // produces a ChatResponse<TestDto> whose underlying text is empty and whose
-        // TryGetResult returns false → DR-10 boundary: AGAG006 must be thrown.
         var chatClient = Substitute.For<IChatClient>();
         chatClient
             .GetResponseAsync(
@@ -190,31 +201,35 @@ public sealed class AgentStepBaseExecuteTests
             CurrentPhase = "Testing",
         };
 
-        // Act + Assert
         var thrown = await Assert
             .That(async () => await orchestrator.ExecuteAsync(initialState, context, CancellationToken.None))
             .Throws<AgentChatResponseException>();
 
         await Assert.That(thrown!.Diagnostic).IsEqualTo("AGAG006");
 
-        // DR-10 no-partial-mutation: the caller's state fields are untouched on the
-        // failure path (apply-result never runs to produce a new state).
         await Assert.That(initialState.UserQuery).IsEqualTo("what's 2+2?");
         await Assert.That(initialState.Answer).IsEqualTo(string.Empty);
 
-        // apply-result hook MUST NEVER be invoked on the failure path.
         _ = applyResult.DidNotReceive().Invoke(
             Arg.Any<TestState>(),
             Arg.Any<TestDto>(),
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange — IChatClient.GetResponseAsync returns a ChatResponse whose text is
+    // empty AND whose Result cannot be derived. The MEAI typed extension wraps this
+    // into a ChatResponse<TestDto> whose TryGetResult is false → DR-10 AGAG006.
+    //
+    // Pre-execution value copy: a distinct instance with equal field values, so the
+    // post-throw equality check actually verifies no mutation (not reference identity).
+    //
+    // Act + Assert
+    //
+    // DR-10 no-partial-mutation: the caller's state is unchanged by value
+    // (stateSnapshot is a pre-execution copy taken before the throw).
     [Test]
     public async Task ExecuteAsync_EmptyChatResponse_ThrowsAgentChatResponseExceptionWithAGAG006()
     {
-        // Arrange — IChatClient.GetResponseAsync returns a ChatResponse whose text is
-        // empty AND whose Result cannot be derived. The MEAI typed extension wraps this
-        // into a ChatResponse<TestDto> whose TryGetResult is false → DR-10 AGAG006.
         var chatMessage = new ChatMessage(ChatRole.Assistant, string.Empty);
         var chatResponse = new ChatResponse(chatMessage);
 
@@ -227,8 +242,6 @@ public sealed class AgentStepBaseExecuteTests
             .Returns(chatResponse);
 
         var initialState = new TestState { UserQuery = "what's 2+2?" };
-        // Pre-execution value copy: a distinct instance with equal field values, so the
-        // post-throw equality check actually verifies no mutation (not reference identity).
         var stateSnapshot = initialState with { };
 
         var applyResult = Substitute.For<Func<TestState, TestDto, CancellationToken, Task<StepResult<TestState>>>>();
@@ -256,15 +269,12 @@ public sealed class AgentStepBaseExecuteTests
             CurrentPhase = "Testing",
         };
 
-        // Act + Assert
         var thrown = await Assert
             .That(async () => await orchestrator.ExecuteAsync(initialState, context, CancellationToken.None))
             .Throws<AgentChatResponseException>();
 
         await Assert.That(thrown!.Diagnostic).IsEqualTo("AGAG006");
 
-        // DR-10 no-partial-mutation: the caller's state is unchanged by value
-        // (stateSnapshot is a pre-execution copy taken before the throw).
         await Assert.That(initialState).IsEqualTo(stateSnapshot);
 
         _ = applyResult.DidNotReceive().Invoke(
@@ -273,12 +283,14 @@ public sealed class AgentStepBaseExecuteTests
             Arg.Any<CancellationToken>());
     }
 
+    // Arrange — IChatClient throws OperationCanceledException. Cancellation is NOT
+    // a domain failure; the orchestrator must let it propagate as-is (NOT wrapped
+    // in an AgentException). DR-10 negative case.
+    //
+    // Act + Assert — assert OCE escapes; explicitly assert NOT AgentException.
     [Test]
     public async Task ExecuteAsync_ChatClientThrowsOperationCanceled_PropagatesUnwrapped()
     {
-        // Arrange — IChatClient throws OperationCanceledException. Cancellation is NOT
-        // a domain failure; the orchestrator must let it propagate as-is (NOT wrapped
-        // in an AgentException). DR-10 negative case.
         var chatClient = Substitute.For<IChatClient>();
         chatClient
             .GetResponseAsync(
@@ -309,7 +321,6 @@ public sealed class AgentStepBaseExecuteTests
             CurrentPhase = "Testing",
         };
 
-        // Act + Assert — assert OCE escapes; explicitly assert NOT AgentException.
         var thrown = await Assert
             .That(async () => await orchestrator.ExecuteAsync(initialState, context, CancellationToken.None))
             .Throws<OperationCanceledException>();

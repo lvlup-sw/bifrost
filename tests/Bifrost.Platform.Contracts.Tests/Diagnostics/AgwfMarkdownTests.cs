@@ -33,6 +33,13 @@ public sealed partial class AgwfMarkdownTests
         "AGWF051", "AGWF052",
     ];
 
+    // The header row carries the five columns.
+    //
+    // The data rows: every emitted row, matched structurally rather than by
+    // membership — a membership filter cannot see a row for a code this test
+    // does not already know, so an id added to the catalog and not to the
+    // ground truth would pass vacuously.
+
     /// <summary>
     /// Asserts the generated reference page exists, declares the five-column
     /// header, and has one data row per code in ascending ID order.
@@ -48,7 +55,6 @@ public sealed partial class AgwfMarkdownTests
 
         var lines = await File.ReadAllLinesAsync(docPath);
 
-        // The header row carries the five columns.
         var header = lines.FirstOrDefault(l =>
             l.Contains("| id ", StringComparison.OrdinalIgnoreCase)
             || l.TrimStart().StartsWith("| id", StringComparison.OrdinalIgnoreCase));
@@ -61,10 +67,6 @@ public sealed partial class AgwfMarkdownTests
                 .Because($"the table header must declare a '{col}' column.");
         }
 
-        // The data rows: every emitted row, matched structurally rather than by
-        // membership — a membership filter cannot see a row for a code this test
-        // does not already know, so an id added to the catalog and not to the
-        // ground truth would pass vacuously.
         var dataRows = lines
             .Where(l => DataRow().IsMatch(l))
             .ToList();

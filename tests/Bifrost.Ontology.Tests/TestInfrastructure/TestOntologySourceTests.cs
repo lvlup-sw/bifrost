@@ -87,6 +87,7 @@ public class TestOntologySourceTests
         await Assert.That(source.SourceId).IsEqualTo("test");
     }
 
+    // expected to throw before yielding
     [Test]
     public async Task TestOntologySource_LoadAsync_HonorsCancellation()
     {
@@ -109,7 +110,6 @@ public class TestOntologySourceTests
         {
             await foreach (var _ in source.LoadAsync(cts.Token))
             {
-                // expected to throw before yielding
             }
         }
         catch (OperationCanceledException ex)
@@ -120,13 +120,13 @@ public class TestOntologySourceTests
         await Assert.That(caught).IsNotNull();
     }
 
+    // Regression: a pre-cancelled token must fail fast even when the
+    // delta list is empty. Previously the per-iteration check was the
+    // only guard, so a no-deltas Load would complete normally on an
+    // already-cancelled token.
     [Test]
     public async Task TestOntologySource_LoadAsync_PreCancelled_EmptyDeltas_StillThrows()
     {
-        // Regression: a pre-cancelled token must fail fast even when the
-        // delta list is empty. Previously the per-iteration check was the
-        // only guard, so a no-deltas Load would complete normally on an
-        // already-cancelled token.
         var source = new TestOntologySource
         {
             SourceId = "test",

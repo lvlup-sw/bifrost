@@ -21,12 +21,19 @@ namespace Strategos.Ontology.Npgsql.Tests.Vector;
 /// </remarks>
 public class IterativeScanOptionTests
 {
+    // A similarity query with iterative-scan options must:
+    //  1. emit SET LOCAL for each supplied GUC (transaction-scoped),
+    //  2. shape the ANN search as a CTE the outer query joins against.
+    //
+    // Each knob is applied via SET LOCAL with the pgvector 0.8 GUC names.
+    //
+    // ANN-CTE-then-join shape: the vector search is a CTE (so the planner uses
+    // the HNSW index for the ordered top-K), and the outer query selects from it.
+    //
+    // INV-2: raw Npgsql/pgvector only.
     [Test]
     public async Task ComposedQuery_AppliesIterativeScanKnobs_ViaSetLocal()
     {
-        // A similarity query with iterative-scan options must:
-        //  1. emit SET LOCAL for each supplied GUC (transaction-scoped),
-        //  2. shape the ANN search as a CTE the outer query joins against.
         var options = new IterativeScanOptions
         {
             Mode = IterativeScanMode.RelaxedOrder,
@@ -41,28 +48,24 @@ public class IterativeScanOptionTests
             options: options,
             whereClause: null);
 
-        // Each knob is applied via SET LOCAL with the pgvector 0.8 GUC names.
         await Assert.That(sql).Contains("SET LOCAL hnsw.iterative_scan = 'relaxed_order';");
         await Assert.That(sql).Contains("SET LOCAL hnsw.max_scan_tuples = 40000;");
         await Assert.That(sql).Contains("SET LOCAL hnsw.ef_search = 100;");
 
-        // ANN-CTE-then-join shape: the vector search is a CTE (so the planner uses
-        // the HNSW index for the ordered top-K), and the outer query selects from it.
         await Assert.That(sql).Contains("WITH ann AS (");
         await Assert.That(sql).Contains("embedding <=> @query");
         await Assert.That(sql).Contains("ORDER BY");
         await Assert.That(sql).Contains("LIMIT @topK");
 
-        // INV-2: raw Npgsql/pgvector only.
         await Assert.That(sql).DoesNotContain("Marten");
         await Assert.That(sql).DoesNotContain("Wolverine");
     }
 
+    // Only the supplied knobs are emitted — an option left null contributes no
+    // SET LOCAL, so the session default stands.
     [Test]
     public async Task ComposedQuery_OmitsUnsetKnobs()
     {
-        // Only the supplied knobs are emitted — an option left null contributes no
-        // SET LOCAL, so the session default stands.
         var options = new IterativeScanOptions
         {
             Mode = IterativeScanMode.StrictOrder,
@@ -92,11 +95,11 @@ public class IterativeScanOptionTests
         await Assert.That(sql).Contains("WHERE data->>'category' = @category ORDER BY distance LIMIT @topK)");
     }
 
+    // The explicit "off" mode disables iterative scans — the GUC literal is
+    // 'off', the pgvector default.
     [Test]
     public async Task IterativeScanMode_Off_EmitsOffLiteral()
     {
-        // The explicit "off" mode disables iterative scans — the GUC literal is
-        // 'off', the pgvector default.
         var options = new IterativeScanOptions { Mode = IterativeScanMode.Off };
 
         var sql = SqlGenerator.BuildIterativeScanSimilarityQuery(

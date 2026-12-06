@@ -77,6 +77,12 @@ public sealed class SlowTimedStep(WorkflowInvocationLog log) : IWorkflowStep<Tim
 {
     private readonly WorkflowInvocationLog log = log;
 
+    // Exceed the configured 50 ms deadline. This is an honest deadline race,
+    // not hard cancellation: the step runs to completion; what matters is the
+    // timeout message reaches the saga first. Do NOT honour the cancellation
+    // token here — the saga-level deadline race does not cancel the in-flight
+    // handler, and the test must observe the step running to completion.
+
     /// <inheritdoc />
     public async Task<StepResult<TimeoutState>> ExecuteAsync(
         TimeoutState state,
@@ -85,11 +91,6 @@ public sealed class SlowTimedStep(WorkflowInvocationLog log) : IWorkflowStep<Tim
     {
         this.log.Record(nameof(SlowTimedStep));
 
-        // Exceed the configured 50 ms deadline. This is an honest deadline race,
-        // not hard cancellation: the step runs to completion; what matters is the
-        // timeout message reaches the saga first. Do NOT honour the cancellation
-        // token here — the saga-level deadline race does not cancel the in-flight
-        // handler, and the test must observe the step running to completion.
         await Task.Delay(TimeSpan.FromMilliseconds(500), CancellationToken.None);
 
         var updated = state with { StepCount = state.StepCount + 1 };

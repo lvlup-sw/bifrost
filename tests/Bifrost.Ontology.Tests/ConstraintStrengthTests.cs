@@ -32,6 +32,12 @@ public class ConstraintStrengthOntology : DomainOntology
 {
     public override string DomainName => "test";
 
+    // In the lambda passed to Object:
+    // Hard constraint: must be Active
+    //
+    // Soft constraint: prefer Quantity > 0 but don't block
+    //
+    // Mixed: hard Status check, soft Quantity check
     protected override void Define(IOntologyBuilder builder)
     {
         builder.Object<ConstraintTarget>(obj =>
@@ -48,19 +54,16 @@ public class ConstraintStrengthOntology : DomainOntology
             obj.Property(o => o.Status);
             obj.HasMany<ConstraintTarget>("Targets");
 
-            // Hard constraint: must be Active
             obj.Action("Execute")
                 .Description("Execute the order")
                 .Requires(o => o.Status == ConstraintTestStatus.Active)
                 .RequiresLink("Targets");
 
-            // Soft constraint: prefer Quantity > 0 but don't block
             obj.Action("Review")
                 .Description("Review the order")
                 .RequiresSoft(o => o.Quantity > 0)
                 .RequiresLinkSoft("Targets");
 
-            // Mixed: hard Status check, soft Quantity check
             obj.Action("Modify")
                 .Description("Modify the order")
                 .Requires(o => o.Status == ConstraintTestStatus.Active)
@@ -108,6 +111,11 @@ public class ConstraintStrengthTests
         await Assert.That(descriptor.Preconditions[0].Strength).IsEqualTo(ConstraintStrength.Soft);
     }
 
+    // Quantity = 0, no Targets -- soft constraints unsatisfied
+    //
+    // No "Targets" -- soft link constraint also unsatisfied
+    //
+    // Review should still be included because its constraints are all soft
     [Test]
     public async Task GetValidActions_SoftConstraintUnsatisfied_StillIncludesAction()
     {
@@ -116,20 +124,20 @@ public class ConstraintStrengthTests
         var graph = graphBuilder.Build();
         var query = new OntologyQueryService(graph);
 
-        // Quantity = 0, no Targets -- soft constraints unsatisfied
         var knownProps = new ActionFacts(new Dictionary<string, PredicateLiteral>
         {
             ["Quantity"] = PredicateLiteral.Decimal(0m),
-            // No "Targets" -- soft link constraint also unsatisfied
         });
 
         var actions = query.GetValidActions("ConstraintOrder", knownProps);
         var names = actions.Select(a => a.Name).ToList();
 
-        // Review should still be included because its constraints are all soft
         await Assert.That(names).Contains("Review");
     }
 
+    // Status is Pending, no Targets -- hard constraints unsatisfied
+    //
+    // Execute requires hard Status==Active, which is not satisfied
     [Test]
     public async Task GetValidActions_HardConstraintUnsatisfied_FiltersAction()
     {
@@ -138,7 +146,6 @@ public class ConstraintStrengthTests
         var graph = graphBuilder.Build();
         var query = new OntologyQueryService(graph);
 
-        // Status is Pending, no Targets -- hard constraints unsatisfied
         var knownProps = new ActionFacts(new Dictionary<string, PredicateLiteral>
         {
             ["Status"] = PredicateLiteral.Enum(
@@ -149,10 +156,12 @@ public class ConstraintStrengthTests
         var actions = query.GetValidActions("ConstraintOrder", knownProps);
         var names = actions.Select(a => a.Name).ToList();
 
-        // Execute requires hard Status==Active, which is not satisfied
         await Assert.That(names).DoesNotContain("Execute");
     }
 
+    // Status Active (hard satisfied), Quantity = 0 (soft unsatisfied)
+    //
+    // Modify: hard Status==Active (satisfied), soft Quantity>0 (unsatisfied but ignored)
     [Test]
     public async Task GetValidActions_MixedConstraints_OnlyHardFilters()
     {
@@ -161,7 +170,6 @@ public class ConstraintStrengthTests
         var graph = graphBuilder.Build();
         var query = new OntologyQueryService(graph);
 
-        // Status Active (hard satisfied), Quantity = 0 (soft unsatisfied)
         var knownProps = new ActionFacts(new Dictionary<string, PredicateLiteral>
         {
             ["Status"] = PredicateLiteral.Enum(
@@ -173,7 +181,6 @@ public class ConstraintStrengthTests
         var actions = query.GetValidActions("ConstraintOrder", knownProps);
         var names = actions.Select(a => a.Name).ToList();
 
-        // Modify: hard Status==Active (satisfied), soft Quantity>0 (unsatisfied but ignored)
         await Assert.That(names).Contains("Modify");
     }
 }

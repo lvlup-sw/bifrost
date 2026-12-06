@@ -47,6 +47,14 @@ namespace Strategos.Generators.Tests.Import;
 [Property("Category", "WorkflowIr")]
 public sealed class RoundTripIrFidelityTests
 {
+    // Steps: one model step per wire step, same monikers, same order.
+    //
+    // Ordering: the phase-name list preserves document order.
+    //
+    // LB-2: the model carries a namespaced descriptor whose leaf is the wire moniker.
+    //
+    // No construct is invented for a plain linear chain.
+
     /// <summary>
     /// A linear chain of distinct step types maps step-for-step and in document order: the model's
     /// step monikers, phase names, and (namespaced) type names correspond to the wire skill steps,
@@ -72,19 +80,16 @@ public sealed class RoundTripIrFidelityTests
             ["FidValidateStep", "FidProcessStep", "FidNotifyStep", "FidCompleteStep"],
             "the exported wire steps preserve document order.");
 
-        // Steps: one model step per wire step, same monikers, same order.
         await AssertOrderedEqual(
             model.Steps!.Select(s => s.StepName),
             wireMonikers,
             "the model's steps must correspond to the wire skill steps in document order.");
 
-        // Ordering: the phase-name list preserves document order.
         await AssertOrderedEqual(
             model.StepNames,
             wireMonikers,
             "the model's phase-name ordering must match the wire step order.");
 
-        // LB-2: the model carries a namespaced descriptor whose leaf is the wire moniker.
         foreach (var step in model.Steps!)
         {
             await Assert.That(step.StepTypeName.EndsWith("." + step.StepName, StringComparison.Ordinal)).IsTrue()
@@ -94,13 +99,16 @@ public sealed class RoundTripIrFidelityTests
             await Assert.That(step.ActionResolution).IsEqualTo(WorkflowActionReferenceResolution.Missing);
         }
 
-        // No construct is invented for a plain linear chain.
         await Assert.That(model.Forks).IsNull();
         await Assert.That(model.Loops).IsNull();
         await Assert.That(model.Branches).IsNull();
         await Assert.That(model.ApprovalPoints).IsNull();
         await Assert.That(model.FailureHandlers).IsNull();
     }
+
+    // Instance names round-trip onto the model steps.
+    //
+    // The effective phase names (instanceName ?? stepName) drive the ordered StepNames list.
 
     /// <summary>
     /// Instance names carried on wire steps become the model's phase names (LB-2 identity): a
@@ -117,14 +125,12 @@ public sealed class RoundTripIrFidelityTests
                 .Finally<FidCompleteStep>(),
             "rt-named");
 
-        // Instance names round-trip onto the model steps.
         var wireInstanceNames = dto.Steps.Select(s => s.InstanceName);
         await AssertOrderedEqual(
             model.Steps!.Select(s => s.InstanceName),
             wireInstanceNames,
             "each wire step's instanceName must land on the model step in order.");
 
-        // The effective phase names (instanceName ?? stepName) drive the ordered StepNames list.
         await AssertOrderedEqual(
             model.StepNames,
             ["Entry", "Work", "FidCompleteStep"],
@@ -186,6 +192,9 @@ public sealed class RoundTripIrFidelityTests
             "each named occurrence must retain its own action identity.");
     }
 
+    // The delay-shaping sub-fields are exported (defaults from RetryConfiguration.Create): assert
+    // the wire actually carries each so the round-trip below is a real comparison, not vacuous.
+
     /// <summary>
     /// A step's retry policy round-trips value-for-value across ALL five sub-fields: the model step's
     /// <c>Retry</c> carries <c>MaxAttempts</c>, <c>InitialDelay</c> and <c>MaxDelay</c> (parsed back
@@ -209,8 +218,6 @@ public sealed class RoundTripIrFidelityTests
             .Because("the exported JSON must carry the retry configuration.");
         await Assert.That(wireRetry!.MaxAttempts).IsEqualTo(4);
 
-        // The delay-shaping sub-fields are exported (defaults from RetryConfiguration.Create): assert
-        // the wire actually carries each so the round-trip below is a real comparison, not vacuous.
         await Assert.That(wireRetry.InitialDelay).IsNotNull();
         await Assert.That(wireRetry.MaxDelay).IsNotNull();
         await Assert.That(wireRetry.BackoffMultiplier).IsNotNull();
@@ -323,6 +330,15 @@ public sealed class RoundTripIrFidelityTests
         await Assert.That(modelStep.Timeout.Timeout).IsEqualTo(TimeSpan.FromSeconds(45));
     }
 
+    // The inverse deadline is AUTHORED through the DSL overload, not stitched onto the
+    // definition afterwards: this test used to reach into StepDefinition.Configuration and
+    // call WithTimeout by hand because no authoring path could set it, which meant the
+    // whole C# -> export -> import -> saga chain was never exercised for that field.
+    //
+    // The compensation step type is folded into the model's step MODELS (for its worker command /
+    // handler / DI registration) but NOT onto the linear phase-name chain (it is reached only via
+    // the saga compensation handler, never the happy path).
+
     /// <summary>
     /// M3: a step's compensation (rollback) policy round-trips field-for-field. The model step's
     /// <c>Compensation</c> carries the resolved compensation step type (its namespaced descriptor,
@@ -337,10 +353,6 @@ public sealed class RoundTripIrFidelityTests
     [Test]
     public async Task CompensationConfig_MatchesJsonFieldForField_AndFoldsCompensationStep()
     {
-        // The inverse deadline is AUTHORED through the DSL overload, not stitched onto the
-        // definition afterwards: this test used to reach into StepDefinition.Configuration and
-        // call WithTimeout by hand because no authoring path could set it, which meant the
-        // whole C# -> export -> import -> saga chain was never exercised for that field.
         var inverse = new WorkflowActionReference("orders", "Order", "undo-process");
         var authored = Workflow<FidState>.Create("rt-comp")
             .StartWith<FidValidateStep>()
@@ -386,9 +398,6 @@ public sealed class RoundTripIrFidelityTests
             "yield return new CompensationRollbackTimeout(WorkflowId, entry.RollbackId, entry.Sequence, entry.InverseTimeoutTicks);")
             .Because("the scheduled rollback deadline must use the exact journaled inverse timeout");
 
-        // The compensation step type is folded into the model's step MODELS (for its worker command /
-        // handler / DI registration) but NOT onto the linear phase-name chain (it is reached only via
-        // the saga compensation handler, never the happy path).
         var foldedComp = model.Steps!.SingleOrDefault(s => s.StepName == "FidCompensateStep");
         await Assert.That(foldedComp).IsNotNull()
             .Because("FoldCompensationSteps must add the compensation step type to the model step list.");
@@ -399,6 +408,14 @@ public sealed class RoundTripIrFidelityTests
         await Assert.That(model.StepNames).DoesNotContain("FidCompensateStep")
             .Because("the compensation step stays off the linear phase-name chain (compensation-handler-only).");
     }
+
+    // Path step monikers correspond edge-for-edge, in fork-path order.
+    //
+    // The pre-fork and join steps resolve to their step names.
+    //
+    // The generated fork identity is deterministic: {PascalName}-Fork{index}.
+    //
+    // Fork path steps are woven into the model step list (off the top-level phase chain).
 
     /// <summary>
     /// A two-path fork/join maps edge-for-edge: the model fork's path step monikers, the join step,
@@ -429,7 +446,6 @@ public sealed class RoundTripIrFidelityTests
         await Assert.That(fork.Paths.Count).IsEqualTo(wireFork.Paths.Count)
             .Because("the model fork must carry one path per wire fork path.");
 
-        // Path step monikers correspond edge-for-edge, in fork-path order.
         var wirePathMonikers = wireFork.Paths
             .Select(p => ((SkillStep)p.Steps[0]).StepType!)
             .ToList();
@@ -442,16 +458,13 @@ public sealed class RoundTripIrFidelityTests
             ["FidAutoStep", "FidManualStep"],
             "the exported fork paths preserve their declared order.");
 
-        // The pre-fork and join steps resolve to their step names.
         await Assert.That(fork.PreviousStepName).IsEqualTo("FidValidateStep")
             .Because("the fork's fromStepId must resolve to the pre-fork step name.");
         await Assert.That(fork.JoinStepName).IsEqualTo("FidNotifyStep")
             .Because("the fork's joinStepId must resolve to the join step name.");
 
-        // The generated fork identity is deterministic: {PascalName}-Fork{index}.
         await Assert.That(fork.ForkId).IsEqualTo("RtFork-Fork0");
 
-        // Fork path steps are woven into the model step list (off the top-level phase chain).
         var modelStepNames = model.Steps!.Select(s => s.StepName).ToList();
         await Assert.That(modelStepNames).Contains("FidAutoStep");
         await Assert.That(modelStepNames).Contains("FidManualStep");
@@ -491,6 +504,20 @@ public sealed class RoundTripIrFidelityTests
         await Assert.That(fork.JoinStepName).IsEqualTo("FidRefineStep");
     }
 
+    // The export carried the failure-handler routing construct AND appended its step to the
+    // top-level wire steps.
+    //
+    // Field-for-field: the model's step monikers equal the wire's top-level skill monikers,
+    // in order — the handler step is carried as a top-level step.
+    //
+    // Failure routing is outside the current import subset, so the recovery step remains in
+    // the legacy top-level lowering. Its authored role is nevertheless explicit and excluded
+    // from forward-worker provenance. If imported failure routing is added later, the recovery
+    // worker therefore cannot inherit the recursive OnFailure trigger policy through a null
+    // fallback.
+    //
+    // The failure-ROUTING construct is not lowered by the import subset (documented follow-on).
+
     /// <summary>
     /// An importable workflow declaring a workflow-scoped <c>OnFailure</c> handler imports its
     /// top-level step list field-for-field. The builder appends the handler's steps to the top-level
@@ -512,13 +539,9 @@ public sealed class RoundTripIrFidelityTests
                 .Finally<FidCompleteStep>(),
             "rt-onfailure");
 
-        // The export carried the failure-handler routing construct AND appended its step to the
-        // top-level wire steps.
         await Assert.That(dto.FailureHandlers.Count).IsGreaterThan(0)
             .Because("the exported JSON must carry the workflow-scoped failure-handler routing.");
 
-        // Field-for-field: the model's step monikers equal the wire's top-level skill monikers,
-        // in order — the handler step is carried as a top-level step.
         var wireMonikers = TopLevelSkillMonikers(dto);
         await Assert.That(wireMonikers).Contains("FidLogStep")
             .Because("the builder appends the OnFailure handler step to the top-level wire steps.");
@@ -527,21 +550,17 @@ public sealed class RoundTripIrFidelityTests
             wireMonikers,
             "every top-level wire step maps to a model step, field-for-field and in order.");
 
-        // Failure routing is outside the current import subset, so the recovery step remains in
-        // the legacy top-level lowering. Its authored role is nevertheless explicit and excluded
-        // from forward-worker provenance. If imported failure routing is added later, the recovery
-        // worker therefore cannot inherit the recursive OnFailure trigger policy through a null
-        // fallback.
         await Assert.That(model.MainFlowStepPhaseNames!).DoesNotContain("FidLogStep");
         await Assert.That(model.ForwardStepTypeNames!).DoesNotContain("FidLogStep");
         await Assert.That(model.ForwardStepTypeNames!).Contains("FidValidateStep");
         await Assert.That(model.ForwardStepTypeNames!).Contains("FidProcessStep");
         await Assert.That(model.ForwardStepTypeNames!).Contains("FidCompleteStep");
 
-        // The failure-ROUTING construct is not lowered by the import subset (documented follow-on).
         await Assert.That(model.FailureHandlers).IsNull()
             .Because("the import subset does not lower the failure-routing construct onto the model.");
     }
+
+    // Every wire skill step's effective phase name appears in the model's ordered step names.
 
     /// <summary>
     /// Breadth check across the importable shape space: linear chains of varying length all import
@@ -565,7 +584,6 @@ public sealed class RoundTripIrFidelityTests
                 .Because($"chain of length {length} must import to a model.");
             await Assert.That(model.WorkflowName).IsEqualTo(dto.Name);
 
-            // Every wire skill step's effective phase name appears in the model's ordered step names.
             var wirePhaseNames = dto.Steps
                 .Select(s => string.IsNullOrEmpty(s.InstanceName) ? ((SkillStep)s).StepType! : s.InstanceName!)
                 .ToList();
@@ -627,6 +645,10 @@ public sealed class RoundTripIrFidelityTests
     private static SkillStep FindSkill(WorkflowDefinitionV1 dto, string moniker) =>
         dto.Steps.OfType<SkillStep>().Single(s => s.StepType == moniker);
 
+    // The running test assembly (carrying the public Fid* step types below) is in the AppDomain,
+    // so the bridge resolves the wire monikers against these real IWorkflowStep<FidState> types.
+    //
+    // Ignore assemblies that can't be loaded as references.
     private static List<MetadataReference> GetReferences()
     {
         var references = new List<MetadataReference>();
@@ -641,8 +663,6 @@ public sealed class RoundTripIrFidelityTests
             }
         }
 
-        // The running test assembly (carrying the public Fid* step types below) is in the AppDomain,
-        // so the bridge resolves the wire monikers against these real IWorkflowStep<FidState> types.
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
             if (!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location))
@@ -653,7 +673,6 @@ public sealed class RoundTripIrFidelityTests
                 }
                 catch
                 {
-                    // Ignore assemblies that can't be loaded as references.
                 }
             }
         }

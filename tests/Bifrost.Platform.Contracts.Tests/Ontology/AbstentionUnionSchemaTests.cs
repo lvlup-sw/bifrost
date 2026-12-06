@@ -50,6 +50,8 @@ public sealed class AbstentionUnionSchemaTests
     // DR-16 — the discriminated-union emission shape (schema side).
     // ---------------------------------------------------------------------
 
+    // Each arm pins the answerKind discriminator const (the shape STJ dispatches on).
+
     /// <summary>
     /// The union emits via the discriminated-union path: <c>AbstentionResponse.json</c>
     /// is an <c>anyOf</c> over exactly the two arms (<c>Answer</c>, <c>NoAnswerRecorded</c>),
@@ -73,7 +75,6 @@ public sealed class AbstentionUnionSchemaTests
         await Assert.That(armNames).IsEquivalentTo(new[] { "Answer", "NoAnswerRecorded" })
             .Because("the union is closed over exactly the Answer and NoAnswerRecorded arms.");
 
-        // Each arm pins the answerKind discriminator const (the shape STJ dispatches on).
         var answer = await EventSchemas.LoadAsync("Answer");
         await Assert.That(answer.GetProperty("properties").GetProperty(DiscriminatorWireName)
                 .GetProperty("const").GetString())
@@ -86,6 +87,17 @@ public sealed class AbstentionUnionSchemaTests
             .IsEqualTo(NoAnswerDiscriminator)
             .Because("the NoAnswerRecorded arm pins answerKind: \"no_answer_recorded\" (mirrors the C# union).");
     }
+
+    // The base is an ABSTRACT record (discriminated-union base), not a sealed leaf.
+    //
+    // [JsonPolymorphic(TypeDiscriminatorPropertyName = "answerKind")].
+    //
+    // Exactly two [JsonDerivedType] arms, mapping discriminator → arm type.
+    //
+    // The arms are sealed records deriving from the base.
+    //
+    // The arms do NOT re-declare the discriminator (STJ owns `answerKind`) —
+    // exactly as the MCP arm records omit it.
 
     /// <summary>
     /// The generated C# surface is a <c>[JsonPolymorphic]</c> ABSTRACT RECORD whose
@@ -110,20 +122,17 @@ public sealed class AbstentionUnionSchemaTests
         await Assert.That(noAnswerType).IsNotNull()
             .Because("the codegen must emit the NoAnswerRecorded arm.");
 
-        // The base is an ABSTRACT record (discriminated-union base), not a sealed leaf.
         await Assert.That(unionType!.IsAbstract).IsTrue()
             .Because("the union base must be an abstract record (the [JsonPolymorphic] discriminated-union shape).");
         await Assert.That(IsRecord(unionType)).IsTrue()
             .Because("AbstentionResponse must be a record, not a plain class.");
 
-        // [JsonPolymorphic(TypeDiscriminatorPropertyName = "answerKind")].
         var polymorphic = unionType.GetCustomAttribute<JsonPolymorphicAttribute>();
         await Assert.That(polymorphic).IsNotNull()
             .Because("the union base must carry [JsonPolymorphic] (the discriminated-union emission shape).");
         await Assert.That(polymorphic!.TypeDiscriminatorPropertyName).IsEqualTo(DiscriminatorWireName)
             .Because("the discriminator property must be `answerKind`, matching the C# OntologyAnswerUnion.");
 
-        // Exactly two [JsonDerivedType] arms, mapping discriminator → arm type.
         var derived = unionType.GetCustomAttributes<JsonDerivedTypeAttribute>()
             .ToDictionary(a => a.TypeDiscriminator?.ToString()!, a => a.DerivedType, StringComparer.Ordinal);
         await Assert.That(derived.Count).IsEqualTo(2)
@@ -135,7 +144,6 @@ public sealed class AbstentionUnionSchemaTests
                 && derived[NoAnswerDiscriminator] == noAnswerType).IsTrue()
             .Because("[JsonDerivedType(typeof(NoAnswerRecorded), \"no_answer_recorded\")] must bind the abstention arm.");
 
-        // The arms are sealed records deriving from the base.
         await Assert.That(answerType!.IsSealed).IsTrue()
             .Because("the Answer arm must be a sealed record (INV-6).");
         await Assert.That(answerType.BaseType).IsEqualTo(unionType)
@@ -145,13 +153,18 @@ public sealed class AbstentionUnionSchemaTests
         await Assert.That(noAnswerType.BaseType).IsEqualTo(unionType)
             .Because("NoAnswerRecorded must derive from the AbstentionResponse base.");
 
-        // The arms do NOT re-declare the discriminator (STJ owns `answerKind`) —
-        // exactly as the MCP arm records omit it.
         await Assert.That(answerType.GetProperty("AnswerKind")).IsNull()
             .Because("the Answer arm must not re-declare the answerKind discriminator (STJ owns it).");
         await Assert.That(noAnswerType.GetProperty("AnswerKind")).IsNull()
             .Because("the NoAnswerRecorded arm must not re-declare the answerKind discriminator (STJ owns it).");
     }
+
+    // Strict snake_case: lowercase words joined by single underscores — no
+    // uppercase letter can slip back in (the "noAnswerRecorded" regression).
+    //
+    // The emitted schema const IS the snake_case wire value.
+    //
+    // The generated [JsonDerivedType] binds the snake_case discriminator to the arm.
 
     /// <summary>
     /// DR-1 (casing) — the abstention discriminator WIRE VALUE is snake_case, the
@@ -165,8 +178,6 @@ public sealed class AbstentionUnionSchemaTests
     [Test]
     public async Task AbstentionDiscriminator_WireValueIsSnakeCase_NotCamelCase()
     {
-        // Strict snake_case: lowercase words joined by single underscores — no
-        // uppercase letter can slip back in (the "noAnswerRecorded" regression).
         await Assert.That(NoAnswerDiscriminator).IsEqualTo("no_answer_recorded")
             .Because("the abstention arm's wire value is snake_case (DR-1), never camelCase.");
         await Assert.That(Regex.IsMatch(NoAnswerDiscriminator, "^[a-z0-9]+(_[a-z0-9]+)*$")).IsTrue()
@@ -174,14 +185,12 @@ public sealed class AbstentionUnionSchemaTests
         await Assert.That(NoAnswerDiscriminator.Any(char.IsUpper)).IsFalse()
             .Because("no uppercase letter may appear in the snake_case wire value.");
 
-        // The emitted schema const IS the snake_case wire value.
         var noAnswer = await EventSchemas.LoadAsync("NoAnswerRecorded");
         var schemaConst = noAnswer.GetProperty("properties").GetProperty(DiscriminatorWireName)
             .GetProperty("const").GetString();
         await Assert.That(schemaConst).IsEqualTo(NoAnswerDiscriminator)
             .Because("the emitted NoAnswerRecorded.json const must be the snake_case wire value.");
 
-        // The generated [JsonDerivedType] binds the snake_case discriminator to the arm.
         var asm = typeof(ContractsMarker).Assembly;
         var unionType = asm.GetType($"{GeneratedNs}.AbstentionResponse");
         var noAnswerType = asm.GetType($"{GeneratedNs}.NoAnswerRecorded");
@@ -194,6 +203,10 @@ public sealed class AbstentionUnionSchemaTests
                 && derived[NoAnswerDiscriminator] == noAnswerType).IsTrue()
             .Because("the generated [JsonDerivedType] must bind the snake_case \"no_answer_recorded\" to the abstention arm.");
     }
+
+    // RecordRef is the string identity pair.
+    //
+    // Behavioral: the @minItems(1) floor actually rejects an empty-citations answer.
 
     /// <summary>
     /// The <c>Answer</c> arm carries a NON-EMPTY <c>citations</c> array of
@@ -227,7 +240,6 @@ public sealed class AbstentionUnionSchemaTests
         await Assert.That(citations.GetProperty("minItems").GetInt32()).IsEqualTo(1)
             .Because("citations is NON-EMPTY (@minItems 1) — a free-text uncited answer is unrepresentable.");
 
-        // RecordRef is the string identity pair.
         var recordRef = await EventSchemas.LoadAsync("RecordRef");
         var refProps = recordRef.GetProperty("properties");
         await Assert.That(refProps.GetProperty("descriptor").GetProperty("type").GetString()).IsEqualTo("string")
@@ -235,7 +247,6 @@ public sealed class AbstentionUnionSchemaTests
         await Assert.That(refProps.GetProperty("recordId").GetProperty("type").GetString()).IsEqualTo("string")
             .Because("the recordId is a projected id string.");
 
-        // Behavioral: the @minItems(1) floor actually rejects an empty-citations answer.
         var schema = await JsonSchema.FromFileAsync(
             Path.Combine(EventSchemas.SchemaDir, "Answer.json"));
 
@@ -264,6 +275,16 @@ public sealed class AbstentionUnionSchemaTests
     // DR-17 — the ontology.abstained event: COUNTS, not contents.
     // ---------------------------------------------------------------------
 
+    // Envelope-compatible discriminator.
+    //
+    // The payload is a COUNT — an integer with a non-negative floor.
+    //
+    // No CONTENTS leak: no property is an array or a $ref, and no key names a
+    // record-content field. The audit stream sees a count, never a moniker.
+    //
+    // The generated record mirrors it: a scalar int count + the type discriminator,
+    // and NOTHING that carries a RecordRef (no exfiltration on the CLR side either).
+
     /// <summary>
     /// The <c>ontology.abstained</c> event is envelope-compatible (pins
     /// <c>type: "ontology.abstained"</c>) and its payload carries the nearest-record
@@ -281,20 +302,16 @@ public sealed class AbstentionUnionSchemaTests
         var evt = await EventSchemas.LoadAsync("OntologyAbstained");
         var props = evt.GetProperty("properties");
 
-        // Envelope-compatible discriminator.
         await Assert.That(props.GetProperty("type").GetProperty("const").GetString())
             .IsEqualTo("ontology.abstained")
             .Because("the event pins type: \"ontology.abstained\" (SdlcEventEnvelope-compatible).");
 
-        // The payload is a COUNT — an integer with a non-negative floor.
         var count = props.GetProperty("nearestRecordsCount");
         await Assert.That(count.GetProperty("type").GetString()).IsEqualTo("integer")
             .Because("the payload carries a nearestRecords COUNT (integer), not the records.");
         await Assert.That(count.GetProperty("minimum").GetInt32()).IsEqualTo(0)
             .Because("a count is non-negative (@minValue 0).");
 
-        // No CONTENTS leak: no property is an array or a $ref, and no key names a
-        // record-content field. The audit stream sees a count, never a moniker.
         foreach (var prop in props.EnumerateObject())
         {
             await Assert.That(prop.Value.TryGetProperty("$ref", out _)).IsFalse()
@@ -313,8 +330,6 @@ public sealed class AbstentionUnionSchemaTests
                 .Because($"the audit event must NOT carry record contents (`{forbidden}`) — counts only.");
         }
 
-        // The generated record mirrors it: a scalar int count + the type discriminator,
-        // and NOTHING that carries a RecordRef (no exfiltration on the CLR side either).
         var asm = typeof(ContractsMarker).Assembly;
         var evtType = asm.GetType($"{GeneratedNs}.OntologyAbstained");
         await Assert.That(evtType).IsNotNull()
@@ -381,6 +396,8 @@ public sealed class AbstentionUnionSchemaTests
         }
     }
 
+    // A hypothetical additive minor: add an OPTIONAL field (not in `required`).
+
     /// <summary>
     /// The DR-17 versioning posture: the abstained event evolves additively. Diffs the
     /// ACTUAL emitted <c>OntologyAbstained.json</c> against a copy of itself carrying an
@@ -398,7 +415,6 @@ public sealed class AbstentionUnionSchemaTests
         var before = await File.ReadAllTextAsync(
             Path.Combine(EventSchemas.SchemaDir, "OntologyAbstained.json"));
 
-        // A hypothetical additive minor: add an OPTIONAL field (not in `required`).
         var afterNode = JsonNode.Parse(before)!;
         afterNode["properties"]!.AsObject()["degraded"] = new JsonObject
         {

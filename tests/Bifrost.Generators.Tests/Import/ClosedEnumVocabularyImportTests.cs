@@ -272,6 +272,8 @@ public sealed class ClosedEnumVocabularyImportTests
             .Because("a well-declared import must still lower a saga.");
     }
 
+    // The descriptor renders the whole vocabulary as the message's closing clause.
+
     /// <summary>
     /// The anti-drift pin: the vocabulary the SHIPPED check enforces — recovered from the
     /// diagnostic message itself — is exactly the emitted JSON Schema's <c>enum</c> array,
@@ -294,7 +296,6 @@ public sealed class ClosedEnumVocabularyImportTests
 
         var message = result.Diagnostics.Single(d => d.Id == ClosedEnumCode).GetMessage();
 
-        // The descriptor renders the whole vocabulary as the message's closing clause.
         const string Marker = "vocabulary is exactly: ";
         var start = message.LastIndexOf(Marker, StringComparison.Ordinal);
         await Assert.That(start).IsGreaterThanOrEqualTo(0)

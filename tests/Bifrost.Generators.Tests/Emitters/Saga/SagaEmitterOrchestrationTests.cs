@@ -26,20 +26,23 @@ public class SagaEmitterOrchestrationTests
     // Section A: Component Order Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    // Properties section should contain WorkflowId and State
+
     /// <summary>
     /// Verifies that properties are emitted first in the saga class body.
     /// </summary>
     [Test]
     public async Task Emit_LinearWorkflow_PropertiesEmittedFirst()
     {
-        // Arrange
         var model = CreateMinimalModel();
 
-        // Act
         var output = SagaEmitter.Emit(model);
 
-        // Assert
-        // Properties section should contain WorkflowId and State
         var classBodyStart = output.IndexOf("{", output.IndexOf("class", StringComparison.Ordinal));
         var workflowIdIndex = output.IndexOf("WorkflowId", classBodyStart);
         var stateIndex = output.IndexOf("State", classBodyStart);
@@ -48,29 +51,44 @@ public class SagaEmitterOrchestrationTests
         await Assert.That(stateIndex).IsGreaterThan(classBodyStart);
     }
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    //
+    // The Start method is a static factory method with tuple return type
+
     /// <summary>
     /// Verifies that loop conditions are emitted after properties but before handlers.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithLoop_LoopConditionsEmittedAfterProperties()
     {
-        // Arrange
         var loop = CreateLoop("Refinement");
         var model = CreateMinimalModel(loops: [loop]);
 
-        // Act
         var output = SagaEmitter.Emit(model);
 
-        // Assert
         var phasePropertyIndex = output.IndexOf("Phase", StringComparison.Ordinal);
         var loopConditionIndex = output.IndexOf("ShouldExitRefinementLoop", StringComparison.Ordinal);
 
-        // The Start method is a static factory method with tuple return type
         var startMethodIndex = output.IndexOf("public static (", StringComparison.Ordinal);
 
         await Assert.That(loopConditionIndex).IsGreaterThan(phasePropertyIndex);
         await Assert.That(loopConditionIndex).IsLessThan(startMethodIndex);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    // The Start method is a static factory method with tuple return type
+    //
+    // Find the StartAnalyzeCommand that appears INSIDE a handler (Handle method)
+    // Skip the first one that appears in the Start method return type
+    // Handler signature now includes ILogger method injection with line breaks
 
     /// <summary>
     /// Verifies that Start method is emitted before step handlers.
@@ -78,24 +96,23 @@ public class SagaEmitterOrchestrationTests
     [Test]
     public async Task Emit_LinearWorkflow_StartMethodEmittedBeforeStepHandlers()
     {
-        // Arrange
         var model = CreateMinimalModel(stepNames: ["Analyze", "Process"]);
 
-        // Act
         var output = SagaEmitter.Emit(model);
 
-        // Assert
-        // The Start method is a static factory method with tuple return type
         var startMethodIndex = output.IndexOf("public static (", StringComparison.Ordinal);
 
-        // Find the StartAnalyzeCommand that appears INSIDE a handler (Handle method)
-        // Skip the first one that appears in the Start method return type
-        // Handler signature now includes ILogger method injection with line breaks
         var handleMethodIndex = output.IndexOf("public ExecuteAnalyzeWorkerCommand? Handle(", StringComparison.Ordinal);
 
         await Assert.That(startMethodIndex).IsGreaterThan(0);
         await Assert.That(handleMethodIndex).IsGreaterThan(startMethodIndex);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that step handlers are emitted before NotFound handlers.
@@ -103,18 +120,21 @@ public class SagaEmitterOrchestrationTests
     [Test]
     public async Task Emit_LinearWorkflow_StepHandlersEmittedBeforeNotFound()
     {
-        // Arrange
         var model = CreateMinimalModel(stepNames: ["First", "Last"]);
 
-        // Act
         var output = SagaEmitter.Emit(model);
 
-        // Assert
         var lastStepHandlerIndex = output.IndexOf("LastCompleted", StringComparison.Ordinal);
         var notFoundIndex = output.IndexOf("NotFound", StringComparison.Ordinal);
 
         await Assert.That(lastStepHandlerIndex).IsLessThan(notFoundIndex);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that NotFound handlers are emitted last.
@@ -122,13 +142,10 @@ public class SagaEmitterOrchestrationTests
     [Test]
     public async Task Emit_LinearWorkflow_NotFoundHandlersEmittedLast()
     {
-        // Arrange
         var model = CreateMinimalModel();
 
-        // Act
         var output = SagaEmitter.Emit(model);
 
-        // Assert
         var notFoundIndex = output.IndexOf("NotFound", StringComparison.Ordinal);
         var closingBraceIndex = output.LastIndexOf("}", StringComparison.Ordinal);
 
@@ -140,42 +157,62 @@ public class SagaEmitterOrchestrationTests
     // Section B: Complex Workflow Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    // Properties
+    //
+    // Loop condition
+    //
+    // Start method (static factory with tuple return)
+    //
+    // Step handlers
+    //
+    // NotFound handlers
+
     /// <summary>
     /// Verifies that all components are emitted for workflows with loops.
     /// </summary>
     [Test]
     public async Task Emit_WorkflowWithLoops_AllComponentsEmitted()
     {
-        // Arrange
         var loop = CreateLoop("Refinement", lastBodyStepName: "Refine");
         var model = CreateMinimalModel(
             stepNames: ["Analyze", "Refine", "Complete"],
             loops: [loop]);
 
-        // Act
         var output = SagaEmitter.Emit(model);
 
-        // Assert
-        // Properties
         await Assert.That(output).Contains("WorkflowId");
         await Assert.That(output).Contains("State");
         await Assert.That(output).Contains("Phase");
 
-        // Loop condition
         await Assert.That(output).Contains("ShouldExitRefinementLoop");
         await Assert.That(output).Contains("RefinementIterationCount");
 
-        // Start method (static factory with tuple return)
         await Assert.That(output).Contains("public static (");
 
-        // Step handlers
         await Assert.That(output).Contains("StartAnalyzeCommand");
         await Assert.That(output).Contains("StartRefineCommand");
         await Assert.That(output).Contains("StartCompleteCommand");
 
-        // NotFound handlers
         await Assert.That(output).Contains("NotFound");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+    // Properties
+    //
+    // Start method (static factory with tuple return)
+    //
+    // Branch routing
+    //
+    // NotFound handlers
 
     /// <summary>
     /// Verifies that all components are emitted for workflows with branches.
@@ -183,7 +220,6 @@ public class SagaEmitterOrchestrationTests
     [Test]
     public async Task Emit_WorkflowWithBranches_AllComponentsEmitted()
     {
-        // Arrange
         var branchCase = BranchCaseModel.Create(
             caseValueLiteral: "OrderStatus.Approved",
             branchPathPrefix: "Approved",
@@ -202,22 +238,16 @@ public class SagaEmitterOrchestrationTests
             stepNames: ["Validate", "Approved_Process", "Complete"],
             branches: [branch]);
 
-        // Act
         var output = SagaEmitter.Emit(model);
 
-        // Assert
-        // Properties
         await Assert.That(output).Contains("WorkflowId");
         await Assert.That(output).Contains("State");
 
-        // Start method (static factory with tuple return)
         await Assert.That(output).Contains("public static (");
 
-        // Branch routing
         await Assert.That(output).Contains("State.Status switch");
         await Assert.That(output).Contains("OrderStatus.Approved");
 
-        // NotFound handlers
         await Assert.That(output).Contains("NotFound");
     }
 
@@ -225,18 +255,24 @@ public class SagaEmitterOrchestrationTests
     // Section C: Interface Verification Tests
     // ====================================================================
 
+    // Arrange
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that SagaPropertiesEmitter implements ISagaComponentEmitter.
     /// </summary>
     [Test]
     public async Task SagaPropertiesEmitter_ImplementsISagaComponentEmitter()
     {
-        // Arrange
         var emitter = new SagaPropertiesEmitter();
 
-        // Assert
         await Assert.That(emitter is ISagaComponentEmitter).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that SagaLoopConditionsEmitter implements ISagaComponentEmitter.
@@ -244,12 +280,14 @@ public class SagaEmitterOrchestrationTests
     [Test]
     public async Task SagaLoopConditionsEmitter_ImplementsISagaComponentEmitter()
     {
-        // Arrange
         var emitter = new SagaLoopConditionsEmitter();
 
-        // Assert
         await Assert.That(emitter is ISagaComponentEmitter).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that SagaStartMethodEmitter implements ISagaComponentEmitter.
@@ -257,12 +295,14 @@ public class SagaEmitterOrchestrationTests
     [Test]
     public async Task SagaStartMethodEmitter_ImplementsISagaComponentEmitter()
     {
-        // Arrange
         var emitter = new SagaStartMethodEmitter();
 
-        // Assert
         await Assert.That(emitter is ISagaComponentEmitter).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that SagaStepHandlersEmitter implements ISagaComponentEmitter.
@@ -270,12 +310,14 @@ public class SagaEmitterOrchestrationTests
     [Test]
     public async Task SagaStepHandlersEmitter_ImplementsISagaComponentEmitter()
     {
-        // Arrange
         var emitter = new SagaStepHandlersEmitter();
 
-        // Assert
         await Assert.That(emitter is ISagaComponentEmitter).IsTrue();
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that SagaNotFoundHandlersEmitter implements ISagaComponentEmitter.
@@ -283,10 +325,8 @@ public class SagaEmitterOrchestrationTests
     [Test]
     public async Task SagaNotFoundHandlersEmitter_ImplementsISagaComponentEmitter()
     {
-        // Arrange
         var emitter = new SagaNotFoundHandlersEmitter();
 
-        // Assert
         await Assert.That(emitter is ISagaComponentEmitter).IsTrue();
     }
 

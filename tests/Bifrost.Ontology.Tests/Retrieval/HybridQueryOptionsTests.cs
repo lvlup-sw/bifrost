@@ -36,13 +36,13 @@ public sealed class HybridQueryOptionsTests
         await Assert.That(options.BmSaturationThreshold).IsEqualTo(18.0);
     }
 
+    // every other property keeps its default
     [Test]
     public async Task With_OverrideFusionMethod_PreservesOthers()
     {
         var options = new HybridQueryOptions { FusionMethod = FusionMethod.DistributionBased };
 
         await Assert.That(options.FusionMethod).IsEqualTo(FusionMethod.DistributionBased);
-        // every other property keeps its default
         await Assert.That(options.EnableKeyword).IsTrue();
         await Assert.That(options.RrfK).IsEqualTo(60);
         await Assert.That(options.SparseTopK).IsEqualTo(50);
@@ -107,10 +107,10 @@ public sealed class HybridQueryOptionsTests
             .Throws<ArgumentException>();
     }
 
+    // Sanity: every default must validate.
     [Test]
     public async Task Validate_HappyPath_DoesNotThrow()
     {
-        // Sanity: every default must validate.
         var options = new HybridQueryOptions();
 
         await Assert.That(() => options.Validate()).ThrowsNothing();

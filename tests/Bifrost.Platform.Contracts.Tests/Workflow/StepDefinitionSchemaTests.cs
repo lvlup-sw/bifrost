@@ -24,6 +24,12 @@ public class StepDefinitionSchemaTests
     private static readonly string[] ExpectedKinds =
         ["skill", "handler", "gate", "delegate", "approval"];
 
+    // The union root is an anyOf over the five kind arms.
+    //
+    // Each arm pins its kind const and carries the reserved runtime slot.
+    //
+    // runtime is reserved (present, optional, enum of three).
+
     /// <summary>
     /// Asserts <c>StepDefinition</c> emits an <c>anyOf</c> union over the five
     /// kind arms, each pinning <c>kind</c> to its const and reserving
@@ -37,7 +43,6 @@ public class StepDefinitionSchemaTests
 
         var root = await EventSchemas.LoadAsync("StepDefinition");
 
-        // The union root is an anyOf over the five kind arms.
         await Assert.That(root.TryGetProperty("anyOf", out var anyOf)).IsTrue()
             .Because("StepDefinition must be a discriminated union (anyOf of arms).");
 
@@ -48,7 +53,6 @@ public class StepDefinitionSchemaTests
         await Assert.That(armNames.Count).IsEqualTo(5)
             .Because("there must be exactly five step kinds.");
 
-        // Each arm pins its kind const and carries the reserved runtime slot.
         var seenKinds = new List<string>();
         foreach (var armName in armNames)
         {
@@ -58,7 +62,6 @@ public class StepDefinitionSchemaTests
             var kindConst = props.GetProperty("kind").GetProperty("const").GetString();
             seenKinds.Add(kindConst!);
 
-            // runtime is reserved (present, optional, enum of three).
             await Assert.That(props.TryGetProperty("runtime", out var runtime)).IsTrue()
                 .Because($"arm {armName} must reserve the runtime federation slot.");
             var runtimeValues = EventSchemas.EnumValues(runtime);

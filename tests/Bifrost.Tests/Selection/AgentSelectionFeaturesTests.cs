@@ -19,13 +19,18 @@ public class AgentSelectionFeaturesTests
     // A. Features Property Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that AgentSelection can store Features.
     /// </summary>
     [Test]
     public async Task Features_CanBeSet()
     {
-        // Arrange
         var features = new TaskFeatures
         {
             Category = TaskCategory.CodeGeneration,
@@ -33,7 +38,6 @@ public class AgentSelectionFeaturesTests
             MatchedKeywords = ["implement", "function"],
         };
 
-        // Act
         var selection = new AgentSelection
         {
             SelectedAgentId = "agent-1",
@@ -41,11 +45,14 @@ public class AgentSelectionFeaturesTests
             Features = features,
         };
 
-        // Assert
         await Assert.That(selection.Features).IsNotNull();
         await Assert.That(selection.Features!.Category).IsEqualTo(TaskCategory.CodeGeneration);
         await Assert.That(selection.Features.Complexity).IsEqualTo(0.7);
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that AgentSelection Features defaults to null.
@@ -53,16 +60,18 @@ public class AgentSelectionFeaturesTests
     [Test]
     public async Task Features_DefaultsToNull()
     {
-        // Act
         var selection = new AgentSelection
         {
             SelectedAgentId = "agent-1",
             TaskCategory = TaskCategory.General,
         };
 
-        // Assert
         await Assert.That(selection.Features).IsNull();
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that Features can be explicitly set to null.
@@ -70,7 +79,6 @@ public class AgentSelectionFeaturesTests
     [Test]
     public async Task Features_CanBeExplicitlyNull()
     {
-        // Act
         var selection = new AgentSelection
         {
             SelectedAgentId = "agent-1",
@@ -78,7 +86,6 @@ public class AgentSelectionFeaturesTests
             Features = null,
         };
 
-        // Assert
         await Assert.That(selection.Features).IsNull();
     }
 
@@ -86,16 +93,20 @@ public class AgentSelectionFeaturesTests
     // B. Features Consistency Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Features.Category matches TaskCategory.
     /// </summary>
     [Test]
     public async Task Features_CategoryMatchesTaskCategory()
     {
-        // Arrange
         var features = TaskFeatures.CreateForCategory(TaskCategory.DataAnalysis);
 
-        // Act
         var selection = new AgentSelection
         {
             SelectedAgentId = "agent-1",
@@ -103,7 +114,6 @@ public class AgentSelectionFeaturesTests
             Features = features,
         };
 
-        // Assert
         await Assert.That(selection.Features!.Category).IsEqualTo(selection.TaskCategory);
     }
 
@@ -111,20 +121,24 @@ public class AgentSelectionFeaturesTests
     // C. Features with Matched Keywords Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Features preserves matched keywords.
     /// </summary>
     [Test]
     public async Task Features_PreservesMatchedKeywords()
     {
-        // Arrange
         var features = new TaskFeatures
         {
             Category = TaskCategory.WebSearch,
             MatchedKeywords = ["search", "web", "lookup"],
         };
 
-        // Act
         var selection = new AgentSelection
         {
             SelectedAgentId = "agent-1",
@@ -132,7 +146,6 @@ public class AgentSelectionFeaturesTests
             Features = features,
         };
 
-        // Assert
         await Assert.That(selection.Features!.MatchedKeywords).HasCount(3);
         await Assert.That(selection.Features.MatchedKeywords).Contains("search");
     }
@@ -141,20 +154,24 @@ public class AgentSelectionFeaturesTests
     // D. Features with Complexity Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that Features preserves complexity score.
     /// </summary>
     [Test]
     public async Task Features_PreservesComplexity()
     {
-        // Arrange
         var features = new TaskFeatures
         {
             Category = TaskCategory.Reasoning,
             Complexity = 0.85,
         };
 
-        // Act
         var selection = new AgentSelection
         {
             SelectedAgentId = "agent-1",
@@ -162,10 +179,15 @@ public class AgentSelectionFeaturesTests
             Features = features,
         };
 
-        // Assert
         await Assert.That(selection.Features!.Complexity).IsEqualTo(0.85);
         await Assert.That(selection.Features.IsComplex).IsTrue();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that simple task features are preserved.
@@ -173,14 +195,12 @@ public class AgentSelectionFeaturesTests
     [Test]
     public async Task Features_PreservesSimpleTask()
     {
-        // Arrange
         var features = new TaskFeatures
         {
             Category = TaskCategory.TextGeneration,
             Complexity = 0.1,
         };
 
-        // Act
         var selection = new AgentSelection
         {
             SelectedAgentId = "agent-1",
@@ -188,7 +208,6 @@ public class AgentSelectionFeaturesTests
             Features = features,
         };
 
-        // Assert
         await Assert.That(selection.Features!.IsSimple).IsTrue();
         await Assert.That(selection.Features.IsComplex).IsFalse();
     }
@@ -197,13 +216,18 @@ public class AgentSelectionFeaturesTests
     // E. Record Immutability Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Original unchanged
+
     /// <summary>
     /// Verifies that Features is immutable with 'with' expression.
     /// </summary>
     [Test]
     public async Task Features_ImmutableWithExpression()
     {
-        // Arrange
         var originalFeatures = new TaskFeatures { Complexity = 0.3 };
         var selection = new AgentSelection
         {
@@ -214,10 +238,8 @@ public class AgentSelectionFeaturesTests
 
         var newFeatures = new TaskFeatures { Complexity = 0.8 };
 
-        // Act
         var modified = selection with { Features = newFeatures };
 
-        // Assert - Original unchanged
         await Assert.That(selection.Features!.Complexity).IsEqualTo(0.3);
         await Assert.That(modified.Features!.Complexity).IsEqualTo(0.8);
     }
@@ -225,6 +247,12 @@ public class AgentSelectionFeaturesTests
     // =============================================================================
     // F. All Categories with Features Tests
     // =============================================================================
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that all TaskCategory values work with Features.
@@ -239,10 +267,8 @@ public class AgentSelectionFeaturesTests
     [Arguments(TaskCategory.TextGeneration)]
     public async Task Features_WorksWithAllCategories(TaskCategory category)
     {
-        // Arrange
         var features = TaskFeatures.CreateForCategory(category);
 
-        // Act
         var selection = new AgentSelection
         {
             SelectedAgentId = "agent-1",
@@ -250,7 +276,6 @@ public class AgentSelectionFeaturesTests
             Features = features,
         };
 
-        // Assert
         await Assert.That(selection.Features!.Category).IsEqualTo(category);
         await Assert.That(selection.TaskCategory).IsEqualTo(category);
     }

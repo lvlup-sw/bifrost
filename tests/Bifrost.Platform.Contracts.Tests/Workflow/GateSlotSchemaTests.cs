@@ -32,6 +32,10 @@ public sealed class GateSlotSchemaTests
     private const string WorkflowRootSchema = "WorkflowDefinitionV1";
     private const string GateStepSchema = "GateStep";
 
+    // gates is an array of GateDeclaration $refs (the shared DR-2 identity).
+    //
+    // OPTIONAL — not in required (additive, non-breaking).
+
     /// <summary>
     /// <c>WorkflowDefinitionV1</c> carries an OPTIONAL <c>gates</c> array whose
     /// items <c>$ref</c> the shared <c>GateDeclaration</c> (DR-3). The slot is
@@ -50,14 +54,12 @@ public sealed class GateSlotSchemaTests
         await Assert.That(props.TryGetProperty("gates", out var gates)).IsTrue()
             .Because("the workflow root must carry the DR-3 `gates` slot.");
 
-        // gates is an array of GateDeclaration $refs (the shared DR-2 identity).
         await Assert.That(gates.GetProperty("type").GetString()).IsEqualTo("array")
             .Because("`gates` is a collection of gate declarations.");
         var itemsRef = gates.GetProperty("items").GetProperty("$ref").GetString();
         await Assert.That(Path.GetFileNameWithoutExtension(itemsRef)).IsEqualTo("GateDeclaration")
             .Because("`gates` items must $ref the shared GateDeclaration, not a loose object.");
 
-        // OPTIONAL — not in required (additive, non-breaking).
         await Assert.That(RequiredNames(root)).DoesNotContain("gates")
             .Because("`gates` is additive and OPTIONAL — a gate-less workflow omits it (DR-3).");
     }
@@ -162,6 +164,10 @@ public sealed class GateSlotSchemaTests
             .Because("the comparison isolates gateId from every pre-existing nested constraint.");
     }
 
+    // WorkflowDefinitionV1.Gates — optional collection of the shared identity.
+    //
+    // GateStep.GateId — optional string back-reference.
+
     /// <summary>
     /// INV-6/INV-7 mirror for the DR-3 slots on the emitted C# surface: the
     /// <c>gates</c> slot lands as a nullable <c>IReadOnlyList&lt;GateDeclaration&gt;?</c>
@@ -185,7 +191,6 @@ public sealed class GateSlotSchemaTests
         await Assert.That(declType).IsNotNull()
             .Because("the DR-2 GateDeclaration must exist (the item type of the gates slot).");
 
-        // WorkflowDefinitionV1.Gates — optional collection of the shared identity.
         var gatesProp = rootType!.GetProperty("Gates");
         await Assert.That(gatesProp).IsNotNull()
             .Because("WorkflowDefinitionV1 must expose the DR-3 Gates slot.");
@@ -197,7 +202,6 @@ public sealed class GateSlotSchemaTests
         await Assert.That(IsNullable(gatesProp)).IsTrue()
             .Because("Gates is OPTIONAL — nullable (DR-3).");
 
-        // GateStep.GateId — optional string back-reference.
         var gateIdProp = gateStepType!.GetProperty("GateId");
         await Assert.That(gateIdProp).IsNotNull()
             .Because("GateStep must expose the DR-3 GateId back-reference.");

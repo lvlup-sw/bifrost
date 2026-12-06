@@ -95,6 +95,7 @@ public sealed class StrategosFunctionsChatClientInjectionTests
         await Assert.That(capturedOptions.Tools).Contains((AITool)strategosTool);
     }
 
+    // Caller's ChatOptions and Tools list must be untouched (per-request clone).
     [Test]
     public async Task GetResponseAsync_DoesNotMutateCallerSuppliedChatOptions()
     {
@@ -119,7 +120,6 @@ public sealed class StrategosFunctionsChatClientInjectionTests
             options: hostSupplied,
             cancellationToken: CancellationToken.None);
 
-        // Caller's ChatOptions and Tools list must be untouched (per-request clone).
         await Assert.That(hostSupplied.Tools).IsSameReferenceAs(hostTools);
         await Assert.That(hostTools.Count).IsEqualTo(1);
         await Assert.That(hostTools[0]).IsSameReferenceAs((AITool)hostTool);

@@ -19,6 +19,14 @@ public sealed class WorkflowBudgetTests
     // A. OverallScarcity Caching Tests
     // =============================================================================
 
+    // Arrange
+    //
+    // Act - Access OverallScarcity multiple times
+    //
+    // Assert - All accesses should return the same value
+    //
+    // Assert - Scarcity should only be computed once (mock accessed once per resource)
+
     /// <summary>
     /// Verifies that OverallScarcity is computed once and cached for subsequent accesses.
     /// </summary>
@@ -30,7 +38,6 @@ public sealed class WorkflowBudgetTests
     [Test]
     public async Task OverallScarcity_AccessedMultipleTimes_ComputesOnce()
     {
-        // Arrange
         var accessCount = 0;
         var mockBudget = Substitute.For<IResourceBudget>();
         mockBudget.Scarcity.Returns(_ =>
@@ -49,19 +56,22 @@ public sealed class WorkflowBudgetTests
             }
         };
 
-        // Act - Access OverallScarcity multiple times
         var scarcity1 = budget.OverallScarcity;
         var scarcity2 = budget.OverallScarcity;
         var scarcity3 = budget.OverallScarcity;
 
-        // Assert - All accesses should return the same value
         await Assert.That(scarcity1).IsEqualTo(ScarcityLevel.Normal);
         await Assert.That(scarcity2).IsEqualTo(ScarcityLevel.Normal);
         await Assert.That(scarcity3).IsEqualTo(ScarcityLevel.Normal);
 
-        // Assert - Scarcity should only be computed once (mock accessed once per resource)
         await Assert.That(accessCount).IsEqualTo(1);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Should return Critical (highest ordinal)
 
     /// <summary>
     /// Verifies that OverallScarcity returns the maximum scarcity level from all resources.
@@ -69,7 +79,6 @@ public sealed class WorkflowBudgetTests
     [Test]
     public async Task OverallScarcity_WithMultipleResources_ReturnsMaxScarcity()
     {
-        // Arrange
         var abundantBudget = Substitute.For<IResourceBudget>();
         abundantBudget.Scarcity.Returns(ScarcityLevel.Abundant);
 
@@ -91,12 +100,16 @@ public sealed class WorkflowBudgetTests
             }
         };
 
-        // Act
         var scarcity = budget.OverallScarcity;
 
-        // Assert - Should return Critical (highest ordinal)
         await Assert.That(scarcity).IsEqualTo(ScarcityLevel.Critical);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that OverallScarcity returns Abundant when no resources are defined.
@@ -104,7 +117,6 @@ public sealed class WorkflowBudgetTests
     [Test]
     public async Task OverallScarcity_WithNoResources_ReturnsAbundant()
     {
-        // Arrange
         var budget = new WorkflowBudget
         {
             BudgetId = "test-budget",
@@ -112,12 +124,16 @@ public sealed class WorkflowBudgetTests
             Resources = new Dictionary<ResourceType, IResourceBudget>()
         };
 
-        // Act
         var scarcity = budget.OverallScarcity;
 
-        // Assert
         await Assert.That(scarcity).IsEqualTo(ScarcityLevel.Abundant);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert - Scarce level should have multiplier of 3.0
 
     /// <summary>
     /// Verifies that ScarcityMultiplier is correctly calculated based on cached OverallScarcity.
@@ -125,7 +141,6 @@ public sealed class WorkflowBudgetTests
     [Test]
     public async Task ScarcityMultiplier_WithCachedOverallScarcity_ReturnsCorrectValue()
     {
-        // Arrange
         var scarceBudget = Substitute.For<IResourceBudget>();
         scarceBudget.Scarcity.Returns(ScarcityLevel.Scarce);
 
@@ -139,16 +154,24 @@ public sealed class WorkflowBudgetTests
             }
         };
 
-        // Act
         var multiplier = budget.ScarcityMultiplier;
 
-        // Assert - Scarce level should have multiplier of 3.0
         await Assert.That(multiplier).IsEqualTo(3.0);
     }
 
     // =============================================================================
     // B. Cache Invalidation Tests (Record Copy Behavior)
     // =============================================================================
+
+    // Arrange - Create budget with Abundant resource
+    //
+    // Access scarcity to force caching on original
+    //
+    // Act - Add a Critical resource via WithResource
+    //
+    // Assert - New budget should compute Critical (not stale Abundant)
+    //
+    // Original should still be Abundant (immutability preserved)
 
     /// <summary>
     /// Verifies that OverallScarcity is recomputed after WithResource creates a copy.
@@ -161,7 +184,6 @@ public sealed class WorkflowBudgetTests
     [Test]
     public async Task OverallScarcity_AfterWithResource_RecomputesFromNewResources()
     {
-        // Arrange - Create budget with Abundant resource
         var abundantBudget = Substitute.For<IResourceBudget>();
         abundantBudget.Scarcity.Returns(ScarcityLevel.Abundant);
 
@@ -175,23 +197,31 @@ public sealed class WorkflowBudgetTests
             }
         };
 
-        // Access scarcity to force caching on original
         var originalScarcity = originalBudget.OverallScarcity;
         await Assert.That(originalScarcity).IsEqualTo(ScarcityLevel.Abundant);
 
-        // Act - Add a Critical resource via WithResource
         var criticalBudget = Substitute.For<IResourceBudget>();
         criticalBudget.Scarcity.Returns(ScarcityLevel.Critical);
 
         var updatedBudget = (WorkflowBudget)originalBudget.WithResource(ResourceType.Tokens, criticalBudget);
 
-        // Assert - New budget should compute Critical (not stale Abundant)
         var updatedScarcity = updatedBudget.OverallScarcity;
         await Assert.That(updatedScarcity).IsEqualTo(ScarcityLevel.Critical);
 
-        // Original should still be Abundant (immutability preserved)
         await Assert.That(originalBudget.OverallScarcity).IsEqualTo(ScarcityLevel.Abundant);
     }
+
+    // Arrange - Create budget with Normal scarcity resource
+    //
+    // When consumed, scarcity becomes Critical
+    //
+    // Access scarcity to force caching on original
+    //
+    // Act - Consume resources (causing scarcity change)
+    //
+    // Assert - New budget should compute Critical (not stale Normal)
+    //
+    // Original should still be Normal (immutability preserved)
 
     /// <summary>
     /// Verifies that OverallScarcity is recomputed after WithConsumption creates a copy.
@@ -203,12 +233,10 @@ public sealed class WorkflowBudgetTests
     [Test]
     public async Task OverallScarcity_AfterWithConsumption_RecomputesFromUpdatedResources()
     {
-        // Arrange - Create budget with Normal scarcity resource
         var normalBudget = Substitute.For<IResourceBudget>();
         normalBudget.Scarcity.Returns(ScarcityLevel.Normal);
         normalBudget.HasSufficient(Arg.Any<double>()).Returns(true);
 
-        // When consumed, scarcity becomes Critical
         var consumedBudget = Substitute.For<IResourceBudget>();
         consumedBudget.Scarcity.Returns(ScarcityLevel.Critical);
         normalBudget.WithConsumption(Arg.Any<double>()).Returns(consumedBudget);
@@ -223,18 +251,14 @@ public sealed class WorkflowBudgetTests
             }
         };
 
-        // Access scarcity to force caching on original
         var originalScarcity = originalBudget.OverallScarcity;
         await Assert.That(originalScarcity).IsEqualTo(ScarcityLevel.Normal);
 
-        // Act - Consume resources (causing scarcity change)
         var updatedBudget = (WorkflowBudget)originalBudget.WithConsumption(ResourceType.Steps, 100);
 
-        // Assert - New budget should compute Critical (not stale Normal)
         var updatedScarcity = updatedBudget.OverallScarcity;
         await Assert.That(updatedScarcity).IsEqualTo(ScarcityLevel.Critical);
 
-        // Original should still be Normal (immutability preserved)
         await Assert.That(originalBudget.OverallScarcity).IsEqualTo(ScarcityLevel.Normal);
     }
 }

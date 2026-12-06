@@ -16,25 +16,28 @@ namespace Strategos.Agents.Tests.Unit;
 [Property("Category", "Unit")]
 public sealed class AgentStepBaseTypeShapeTests
 {
+    // Resolve the new 2-arity orchestrator (NOT the old single-arity AgentStepBase<TState>)
+    //
+    // Implements IAgentStep<TState, TResult>
+    //
+    // Constructor is internal — only the builder may construct
+    //
+    // Constructor signature: (IChatClient, AgentStepConfiguration<TState, TResult>)
     [Test]
     public async Task AgentStepBase_TypeShape_IsSealedAndImplementsGenericInterface()
     {
-        // Resolve the new 2-arity orchestrator (NOT the old single-arity AgentStepBase<TState>)
         var openGeneric = typeof(Strategos.Agents.AgentStepBase<,>);
         await Assert.That(openGeneric.IsSealed).IsTrue();
         await Assert.That(openGeneric.GetGenericArguments().Length).IsEqualTo(2);
 
-        // Implements IAgentStep<TState, TResult>
         var implemented = openGeneric.GetInterfaces();
         await Assert.That(implemented.Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IAgentStep<,>))).IsTrue();
 
-        // Constructor is internal — only the builder may construct
         var publicCtors = openGeneric.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
         await Assert.That(publicCtors.Length).IsEqualTo(0);
         var internalCtors = openGeneric.GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance);
         await Assert.That(internalCtors.Length).IsGreaterThan(0);
 
-        // Constructor signature: (IChatClient, AgentStepConfiguration<TState, TResult>)
         var ctor = internalCtors[0];
         var parameters = ctor.GetParameters();
         await Assert.That(parameters.Length).IsEqualTo(2);

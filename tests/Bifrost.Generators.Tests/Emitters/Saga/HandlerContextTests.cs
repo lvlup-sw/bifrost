@@ -15,13 +15,16 @@ namespace Strategos.Generators.Tests.Emitters.Saga;
 [Property("Category", "Unit")]
 public class HandlerContextTests
 {
+    // Act
+    //
+    // Assert
+
     /// <summary>
     /// Verifies that HandlerContext can be created with required properties.
     /// </summary>
     [Test]
     public async Task Create_WithRequiredProperties_Succeeds()
     {
-        // Act
         var context = new HandlerContext(
             StepIndex: 0,
             IsLastStep: false,
@@ -36,12 +39,17 @@ public class HandlerContextTests
             JoinForkAtStep: null,
             IsForkPathStep: false);
 
-        // Assert
         await Assert.That(context.StepIndex).IsEqualTo(0);
         await Assert.That(context.IsLastStep).IsFalse();
         await Assert.That(context.IsTerminalStep).IsFalse();
         await Assert.That(context.NextStepName).IsEqualTo("NextStep");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that HandlerContext stores StepModel correctly.
@@ -49,12 +57,10 @@ public class HandlerContextTests
     [Test]
     public async Task Create_WithStepModel_StoresStepModel()
     {
-        // Arrange
         var stepModel = StepModel.Create(
             stepName: "ValidateOrder",
             stepTypeName: "MyNamespace.ValidateOrder");
 
-        // Act
         var context = new HandlerContext(
             StepIndex: 1,
             IsLastStep: false,
@@ -69,10 +75,15 @@ public class HandlerContextTests
             JoinForkAtStep: null,
             IsForkPathStep: false);
 
-        // Assert
         await Assert.That(context.StepModel).IsNotNull();
         await Assert.That(context.StepModel!.StepName).IsEqualTo("ValidateOrder");
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that HandlerContext stores LoopsAtStep correctly.
@@ -80,7 +91,6 @@ public class HandlerContextTests
     [Test]
     public async Task Create_WithLoops_StoresLoops()
     {
-        // Arrange
         var loop = LoopModel.Create(
             loopName: "Refinement",
             conditionId: "TestWorkflow-Refinement",
@@ -93,7 +103,6 @@ public class HandlerContextTests
 
         var loops = new List<LoopModel> { loop };
 
-        // Act
         var context = new HandlerContext(
             StepIndex: 2,
             IsLastStep: false,
@@ -108,10 +117,15 @@ public class HandlerContextTests
             JoinForkAtStep: null,
             IsForkPathStep: false);
 
-        // Assert
         await Assert.That(context.LoopsAtStep).IsNotNull();
         await Assert.That(context.LoopsAtStep).HasCount(1);
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that HandlerContext stores BranchAtStep correctly.
@@ -119,7 +133,6 @@ public class HandlerContextTests
     [Test]
     public async Task Create_WithBranch_StoresBranch()
     {
-        // Arrange
         var branchCase = BranchCaseModel.Create(
             caseValueLiteral: "OrderStatus.Approved",
             branchPathPrefix: "Approved",
@@ -135,7 +148,6 @@ public class HandlerContextTests
             isMethodDiscriminator: false,
             cases: [branchCase]);
 
-        // Act
         var context = new HandlerContext(
             StepIndex: 0,
             IsLastStep: false,
@@ -150,10 +162,13 @@ public class HandlerContextTests
             JoinForkAtStep: null,
             IsForkPathStep: false);
 
-        // Assert
         await Assert.That(context.BranchAtStep).IsNotNull();
         await Assert.That(context.BranchAtStep!.BranchId).IsEqualTo("TestWorkflow-Status");
     }
+
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that HandlerContext for last step has IsLastStep true and null NextStepName.
@@ -161,7 +176,6 @@ public class HandlerContextTests
     [Test]
     public async Task Create_ForLastStep_HasCorrectFlags()
     {
-        // Act
         var context = new HandlerContext(
             StepIndex: 5,
             IsLastStep: true,
@@ -176,10 +190,15 @@ public class HandlerContextTests
             JoinForkAtStep: null,
             IsForkPathStep: false);
 
-        // Assert
         await Assert.That(context.IsLastStep).IsTrue();
         await Assert.That(context.NextStepName).IsNull();
     }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that HandlerContext stores ApprovalAtStep correctly.
@@ -187,13 +206,11 @@ public class HandlerContextTests
     [Test]
     public async Task Create_WithApproval_StoresApproval()
     {
-        // Arrange
         var approval = ApprovalModel.Create(
             approvalPointName: "PostValidation",
             approverTypeName: "LegalReviewer",
             precedingStepName: "ValidateOrder");
 
-        // Act
         var context = new HandlerContext(
             StepIndex: 0,
             IsLastStep: false,
@@ -208,11 +225,14 @@ public class HandlerContextTests
             JoinForkAtStep: null,
             IsForkPathStep: false);
 
-        // Assert
         await Assert.That(context.ApprovalAtStep).IsNotNull();
         await Assert.That(context.ApprovalAtStep!.ApprovalPointName).IsEqualTo("PostValidation");
         await Assert.That(context.ApprovalAtStep.ApproverTypeName).IsEqualTo("LegalReviewer");
     }
+
+    // Arrange
+    //
+    // Assert
 
     /// <summary>
     /// Verifies that HandlerContext is a record with value equality.
@@ -220,7 +240,6 @@ public class HandlerContextTests
     [Test]
     public async Task Equality_SameValues_AreEqual()
     {
-        // Arrange
         var context1 = new HandlerContext(
             StepIndex: 0,
             IsLastStep: false,
@@ -249,7 +268,6 @@ public class HandlerContextTests
             JoinForkAtStep: null,
             IsForkPathStep: false);
 
-        // Assert
         await Assert.That(context1).IsEqualTo(context2);
     }
 }

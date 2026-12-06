@@ -28,6 +28,8 @@ public class IOntologyBuilderInvariantTests
 
     private const string SourceId = "marten-typescript";
 
+    // Offending field is identified — the diagnostic message or its
+    // structured fields must name the violated intent field.
     [Test]
     public async Task ApplyDelta_AddIngestedDescriptorWithActions_ThrowsOntologyCompositionException()
     {
@@ -64,8 +66,6 @@ public class IOntologyBuilderInvariantTests
 
         await Assert.That(caught).IsNotNull();
         await Assert.That(caught!.Diagnostics.Any(d => d.Id == "AONT205")).IsTrue();
-        // Offending field is identified — the diagnostic message or its
-        // structured fields must name the violated intent field.
         var aont205 = caught.Diagnostics.First(d => d.Id == "AONT205");
         await Assert.That(aont205.Message).Contains("Actions");
     }
@@ -157,11 +157,11 @@ public class IOntologyBuilderInvariantTests
         await Assert.That(aont205!.Message).Contains("Events");
     }
 
+    // Negative: hand-authored descriptors are the home of Actions/
+    // Events/Lifecycle. AONT205 must only fire when Source == Ingested.
     [Test]
     public async Task ApplyDelta_AddHandAuthoredDescriptorWithActions_DoesNotThrow()
     {
-        // Negative: hand-authored descriptors are the home of Actions/
-        // Events/Lifecycle. AONT205 must only fire when Source == Ingested.
         IOntologyBuilder builder = new OntologyBuilder("Trading");
 
         var descriptor = new ObjectTypeDescriptor("Position", typeof(string), "Trading")
@@ -307,13 +307,13 @@ public class IOntologyBuilderInvariantTests
         await Assert.That(aont205!.Message).Contains("ExternalLinkExtensionPoints");
     }
 
+    // Covers the UpdateObjectType branch — same invariant must apply
+    // on update as on add. The builder is first seeded with a clean
+    // ingested descriptor; the update then introduces an Actions
+    // contribution, which must fail.
     [Test]
     public async Task ApplyDelta_UpdateIngestedDescriptorWithActions_ThrowsAONT205()
     {
-        // Covers the UpdateObjectType branch — same invariant must apply
-        // on update as on add. The builder is first seeded with a clean
-        // ingested descriptor; the update then introduces an Actions
-        // contribution, which must fail.
         IOntologyBuilder builder = new OntologyBuilder("Trading");
 
         var seed = new ObjectTypeDescriptor

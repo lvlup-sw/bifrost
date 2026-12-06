@@ -76,11 +76,11 @@ public class TypeMapperTests
         await Assert.That(result).IsEqualTo("a");
     }
 
+    // Consecutive acronyms are kept together: "xmlhttp_request"
     [Test]
     public async Task ToSnakeCase_ConsecutiveAcronyms_HandlesBoundary()
     {
         var result = TypeMapper.ToSnakeCase("XMLHTTPRequest");
-        // Consecutive acronyms are kept together: "xmlhttp_request"
         await Assert.That(result).IsEqualTo("xmlhttp_request");
     }
 

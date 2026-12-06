@@ -187,6 +187,12 @@ public sealed class WireMonikerResolverTests
         await Assert.That(result.Diagnostic!.Id).IsEqualTo(UnresolvableCode);
     }
 
+    // Determinism: candidates are ordinal-sorted, so "Alpha.*" precedes "Zeta.*"
+    // regardless of the source declaration order (Zeta is declared first above) or
+    // the symbol-table enumeration order.
+    //
+    // Stability: resolving again yields the identical message.
+
     /// <summary>An ambiguous moniker reports the stable diagnostic listing ALL candidates in deterministic (ordinal) order.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
@@ -209,19 +215,25 @@ public sealed class WireMonikerResolverTests
         await Assert.That(message).Contains("Zeta.SharedStepFixture")
             .Because("the ambiguity diagnostic lists every candidate.");
 
-        // Determinism: candidates are ordinal-sorted, so "Alpha.*" precedes "Zeta.*"
-        // regardless of the source declaration order (Zeta is declared first above) or
-        // the symbol-table enumeration order.
         var alphaIndex = message.IndexOf("Alpha.SharedStepFixture", StringComparison.Ordinal);
         var zetaIndex = message.IndexOf("Zeta.SharedStepFixture", StringComparison.Ordinal);
         await Assert.That(alphaIndex).IsLessThan(zetaIndex)
             .Because("candidates are listed in deterministic ordinal order (Alpha before Zeta).");
 
-        // Stability: resolving again yields the identical message.
         var again = WireMonikerResolver.Resolve(compilation, "SharedStepFixture", JsonPath);
         await Assert.That(again.Diagnostic!.GetMessage()).IsEqualTo(message)
             .Because("the deterministic listing is stable across resolutions.");
     }
+
+    // Contract state carries the moniker as a plain string.
+    //
+    // The moniker field is still the ORIGINAL string — nothing wrote a Type back onto the DTO.
+    //
+    // The resolution surface exposes a compile-time symbol, not a System.Type. The Roslyn
+    // symbol is the INTENDED output — only a CLR System.Type would be an INV-8 leak here.
+    //
+    // Structural INV-8: contract state (the wire-contract twins) must carry neither a CLR
+    // System.Type NOR a Roslyn symbol — every type reference on the wire is a plain string moniker.
 
     /// <summary>
     /// INV-8: resolving CONSUMES the moniker string. The wire DTO's moniker field is unchanged, the
@@ -234,21 +246,17 @@ public sealed class WireMonikerResolverTests
     {
         var compilation = BuildCompilation(SingleStepSource);
 
-        // Contract state carries the moniker as a plain string.
         var skill = new SkillStep { StepType = "IntakeStepFixture" };
 
         var result = WireMonikerResolver.Resolve(compilation, skill.StepType!, JsonPath);
 
         await Assert.That(result.IsResolved).IsTrue();
 
-        // The moniker field is still the ORIGINAL string — nothing wrote a Type back onto the DTO.
         await Assert.That(skill.StepType).IsEqualTo("IntakeStepFixture")
             .Because("resolution consumes the moniker; it does not overwrite the wire DTO's string field.");
         await Assert.That((object)skill.StepType!).IsTypeOf<string>()
             .Because("the moniker stays a string descriptor (INV-8).");
 
-        // The resolution surface exposes a compile-time symbol, not a System.Type. The Roslyn
-        // symbol is the INTENDED output — only a CLR System.Type would be an INV-8 leak here.
         await Assert.That(typeof(INamedTypeSymbol).IsAssignableFrom(result.Symbol!.GetType())).IsTrue()
             .Because("the resolved identity is a Roslyn INamedTypeSymbol, not a CLR System.Type.");
         foreach (var property in typeof(WireMonikerResolution).GetProperties())
@@ -257,8 +265,6 @@ public sealed class WireMonikerResolverTests
                 .Because($"WireMonikerResolution.{property.Name} must not expose a CLR System.Type (INV-8).");
         }
 
-        // Structural INV-8: contract state (the wire-contract twins) must carry neither a CLR
-        // System.Type NOR a Roslyn symbol — every type reference on the wire is a plain string moniker.
         var twinTypes = typeof(IWireContractDto).Assembly.GetTypes()
             .Where(t => typeof(IWireContractDto).IsAssignableFrom(t) && !t.IsInterface)
             .ToList();
