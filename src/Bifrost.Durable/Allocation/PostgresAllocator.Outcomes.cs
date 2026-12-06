@@ -410,23 +410,19 @@ public sealed partial class PostgresAllocator
         ValidateId(workId, nameof(workId));
         await using var scope = Command(
             transaction,
-            "SELECT scope, invocation_id FROM strategos_allocation.intent WHERE tenant = $1 AND work_id = $2",
+            """
+            SELECT g.generation, i.invocation_id
+            FROM strategos_allocation.intent AS i
+            JOIN strategos_allocation.generation AS g ON g.tenant = i.tenant AND g.scope = i.scope
+            WHERE i.tenant = $1 AND i.work_id = $2
+            FOR SHARE OF g
+            FOR NO KEY UPDATE OF i
+            """,
             tenant, workId);
-        string name;
-        Guid invocationId;
-        await using (var reader = await scope.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
-        {
-            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                return null;
-            }
-
-            name = reader.GetString(0);
-            invocationId = reader.GetGuid(1);
-        }
-
-        var generation = await LockGenerationAsync(transaction, tenant, name, cancellationToken).ConfigureAwait(false);
-        return generation is { } active ? new(active, invocationId) : null;
+        await using var reader = await scope.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            ? new WorkScope(reader.GetInt64(0), reader.GetGuid(1))
+            : null;
     }
 
     private sealed record WorkScope(long Generation, Guid InvocationId);

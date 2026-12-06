@@ -1,4 +1,5 @@
 using Npgsql;
+using NpgsqlTypes;
 
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
@@ -30,9 +31,37 @@ public sealed partial class PostgresAllocator
         return (long)(await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
 
-    internal async Task<IntentStatus> RecordWorkflowIntentAsync(
+    internal async Task<int> ReadBoundedPoolPendingAsync(
+        NpgsqlTransaction transaction, string pool, int limit, CancellationToken cancellationToken)
+    {
+        await using var query = ReadCommand(transaction, """
+            SELECT count(*)::integer
+            FROM (SELECT 1 FROM strategos_allocation.workflow_pending WHERE pool = $1 LIMIT $2) AS pending_rows
+            """, pool, limit);
+        return (int)(await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+    }
+
+    /// <summary>Records an immutable dispatch intent and reserves a bounded pending workflow slot in its physical pool.</summary>
+    /// <param name="transaction">The caller's active read-committed transaction.</param>
+    /// <param name="request">The immutable allocation request.</param>
+    /// <param name="pending">Pending backlog bounds for the pool and tenant.</param>
+    /// <param name="priority">Integer priority within a turn when virtual priority is not configured.</param>
+    /// <param name="limits">Configured pool limits and dispatch policy.</param>
+    /// <param name="cancellationToken">Cancellation for the reservation.</param>
+    /// <returns>Whether the intent and pending reservation were recorded, duplicated, conflicted, superseded or overloaded.</returns>
+    public Task<IntentStatus> RecordWorkflowIntentAsync(
         NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,
-        AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting = false)
+        AllocationLimits limits, CancellationToken cancellationToken = default) =>
+        this.RecordWorkflowIntentCoreAsync(transaction, request, pending, priority, limits, cancellationToken, adoptExisting: false);
+
+    internal Task<IntentStatus> RecordWorkflowIntentAsync(
+        NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,
+        AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting) =>
+        this.RecordWorkflowIntentCoreAsync(transaction, request, pending, priority, limits, cancellationToken, adoptExisting);
+
+    private async Task<IntentStatus> RecordWorkflowIntentCoreAsync(
+        NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,
+        AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.PerTenant);
@@ -59,31 +88,64 @@ public sealed partial class PostgresAllocator
             }
         }
 
-        await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
         var topology = limits.RelaxedPriority?.Bind();
         var fairness = limits.FairnessKey;
         var rank = limits.VirtualPriority;
-        await CheckFairnessPolicyAsync(transaction, request, fairness, cancellationToken).ConfigureAwait(false);
-        await using (var configure = Command(transaction, """
-            UPDATE strategos_allocation.pool
-            SET workflow_capacity = $2, workflow_tenant_capacity = $3,
-                relaxed_version = $4, relaxed_sizing_input = $5, relaxed_explicit = $6, relaxed_stripes = $7, virtual_policy = NULLIF($8, '')
-            WHERE pool = $1 AND (
-                (workflow_capacity IS NULL AND ($4 = 0 OR NOT EXISTS (
-                    SELECT 1 FROM strategos_allocation.intent AS i
-                    WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)))
-                OR (workflow_capacity = $2 AND workflow_tenant_capacity = $3 AND COALESCE(virtual_policy, '') = $8 AND
-                    (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($4, $5, $6, $7)))
-            """, request.Pool, pending.Pool, pending.PerTenant, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion,
-            topology?.SizingInput ?? 0, topology?.ExplicitSizing ?? false, topology?.StripeCount ?? 0, limits.OrderingIdentity))
+        if ((request.FairnessKey is null) != (fairness is null))
         {
-            if (await configure.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
-            {
-                throw new InvalidOperationException("The workflow pool has different pending limits or topology, or needs to drain direct work first.");
-            }
+            throw new ArgumentException("The request and its pool must agree on fairness keying.", nameof(request));
         }
 
-        await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, limits.OrderingIdentity, cancellationToken).ConfigureAwait(false);
+        if (fairness is { } keyed)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(keyed.Pending);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(keyed.Concurrency);
+        }
+
+        await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
+        int relaxedVersion = topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion;
+        int sizingInput = topology?.SizingInput ?? 0;
+        bool explicitSizing = topology?.ExplicitSizing ?? false;
+        int stripeCount = topology?.StripeCount ?? 0;
+        string orderingIdentity = limits.OrderingIdentity;
+        bool alreadyConfigured;
+        await using (var verify = Command(transaction, """
+            SELECT true
+            FROM strategos_allocation.pool
+            WHERE pool = $1 AND workflow_capacity = $2 AND workflow_tenant_capacity = $3
+                AND COALESCE(virtual_policy, '') = $8
+                AND (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($4, $5, $6, $7)
+                AND coalesce(fairness_pending, 0) = $9 AND coalesce(fairness_concurrency, 0) = $10
+            """, request.Pool, pending.Pool, pending.PerTenant, relaxedVersion, sizingInput, explicitSizing, stripeCount,
+            orderingIdentity, fairness?.Pending ?? 0, fairness?.Concurrency ?? 0))
+        {
+            alreadyConfigured = await verify.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+        }
+
+        if (!alreadyConfigured)
+        {
+            await CheckFairnessPolicyAsync(transaction, request, fairness, cancellationToken).ConfigureAwait(false);
+            await using (var configure = Command(transaction, """
+                UPDATE strategos_allocation.pool
+                SET workflow_capacity = $2, workflow_tenant_capacity = $3,
+                    relaxed_version = $4, relaxed_sizing_input = $5, relaxed_explicit = $6, relaxed_stripes = $7, virtual_policy = NULLIF($8, '')
+                WHERE pool = $1 AND (
+                    (workflow_capacity IS NULL AND ($4 = 0 OR NOT EXISTS (
+                        SELECT 1 FROM strategos_allocation.intent AS i
+                        WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)))
+                    OR (workflow_capacity = $2 AND workflow_tenant_capacity = $3 AND COALESCE(virtual_policy, '') = $8 AND
+                        (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($4, $5, $6, $7)))
+                """, request.Pool, pending.Pool, pending.PerTenant, relaxedVersion, sizingInput, explicitSizing, stripeCount, orderingIdentity))
+            {
+                if (await configure.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+                {
+                    throw new InvalidOperationException("The workflow pool has different pending limits or topology, or needs to drain direct work first.");
+                }
+            }
+
+            await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, orderingIdentity, cancellationToken).ConfigureAwait(false);
+        }
+
         await using (var find = Command(transaction, """
             SELECT EXISTS (SELECT 1 FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2)
             """, request.Tenant, request.InvocationId))
@@ -95,20 +157,28 @@ public sealed partial class PostgresAllocator
             }
         }
 
+        string laneKey = request.FairnessKey ?? string.Empty;
+        int initialStripe = stripeCount > 1 ? -stripeCount : 0;
         await using var reserve = Command(transaction, """
-            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority, virtual_time)
-            SELECT $1, $2, $3, $4, CASE WHEN $9 THEN
-                (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END
-            WHERE (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $3) < $5
-                AND (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $3 AND tenant = $1) < $6
-                AND ($7 IS NULL OR (SELECT count(*) FROM strategos_allocation.workflow_pending AS p
-                    JOIN strategos_allocation.intent AS i ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
-                    WHERE p.pool = $3 AND p.tenant = $1 AND i.fairness_key = $7) < $8)
+            INSERT INTO strategos_allocation.workflow_pending
+                (tenant, invocation_id, pool, priority, virtual_time, dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
+            SELECT $1, $2, $3, $4, v.vt, $11, $12, coalesce(v.vt, -$4::bigint), $13, $14, $15
+            FROM (SELECT CASE WHEN $9 THEN (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END AS vt) AS v
+            WHERE (SELECT count(*) FROM (SELECT 1 FROM strategos_allocation.workflow_pending WHERE pool = $3 LIMIT $5) AS c1) < $5
+                AND (SELECT count(*) FROM (SELECT 1 FROM strategos_allocation.workflow_pending WHERE pool = $3 AND tenant = $1 LIMIT $6) AS c2) < $6
+                AND ($7 IS NULL OR (SELECT count(*) FROM (
+                    SELECT 1 FROM strategos_allocation.workflow_pending AS p
+                    WHERE p.pool = $3 AND p.tenant = $1 AND p.dispatch_key = $11 LIMIT $8) AS c3) < $8)
             """, request.Tenant, request.InvocationId, request.Pool, priority, pending.Pool, pending.RoutePerTenant ?? pending.PerTenant);
         AddFairnessKey(reserve, request.FairnessKey);
         reserve.Parameters.AddWithValue(fairness?.Pending ?? 0);
         reserve.Parameters.AddWithValue(rank is not null);
         reserve.Parameters.AddWithValue(rank?.Offset(request.WorkClass) ?? 0L);
+        reserve.Parameters.AddWithValue(NpgsqlDbType.Text, laneKey);
+        reserve.Parameters.AddWithValue(initialStripe);
+        reserve.Parameters.AddWithValue(NpgsqlDbType.Text, request.Scope);
+        reserve.Parameters.AddWithValue(request.Generation);
+        reserve.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, request.Deadline.ToUniversalTime());
         if (await reserve.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
         {
             await transaction.RollbackAsync(savepoint, cancellationToken).ConfigureAwait(false);
@@ -122,12 +192,33 @@ public sealed partial class PostgresAllocator
         return recorded;
     }
 
-    private static async Task<long> CheckWorkflowTopologyAsync(
-        NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, string orderingIdentity, CancellationToken cancellationToken, bool lockPool = false,
-        DurableFairnessLimits? fairness = null)
+    private static async Task<bool> PrecheckPoolFullAsync(
+        NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, string orderingIdentity,
+        DurableFairnessLimits? fairness, int poolCeiling, CancellationToken cancellationToken)
+    {
+        await using var check = Command(transaction, """
+            SELECT (SELECT count(*) FROM (
+                SELECT 1 FROM strategos_allocation.intent AS i
+                WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL
+                LIMIT $9) AS open_rows) >= $9
+            FROM strategos_allocation.pool AS p
+            WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
+                AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
+                AND coalesce(p.fairness_pending, 0) = $7 AND coalesce(p.fairness_concurrency, 0) = $8
+            """, pool, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion,
+            topology?.SizingInput ?? 0, topology?.ExplicitSizing ?? false, topology?.StripeCount ?? 0, orderingIdentity,
+            fairness?.Pending ?? 0, fairness?.Concurrency ?? 0, poolCeiling);
+        return await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is bool full
+            ? full
+            : throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
+    }
+
+    private static async Task<PoolRotationCursor> CheckWorkflowTopologyAsync(
+        NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, string orderingIdentity,
+        CancellationToken cancellationToken, bool lockPool = false, DurableFairnessLimits? fairness = null)
     {
         await using var check = Command(transaction, $"""
-            SELECT last_workflow_position
+            SELECT last_workflow_tenant, last_workflow_position
             FROM strategos_allocation.pool
             WHERE pool = $1 AND COALESCE(virtual_policy, '') = $6 AND
                 (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($2, $3, $4, $5)
@@ -140,9 +231,14 @@ public sealed partial class PostgresAllocator
             check.Parameters.AddWithValue(fairness?.Concurrency ?? 0);
         }
 
-        return await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long position
-            ? position
-            : throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
+        await using var reader = await check.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
+        }
+
+        string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(0);
+        return new(lastTenant, reader.GetInt64(1));
     }
 
     internal static async ValueTask<bool> MatchesPendingRequestAsync(
@@ -164,13 +260,21 @@ public sealed partial class PostgresAllocator
     // Routes can share ordering while retaining their own caps and receipt retention.
     internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
-        Func<DispatchAddress, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize, CancellationToken cancellationToken)
+        Func<DispatchAddress, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize, CancellationToken cancellationToken,
+        int? poolCeiling = null)
     {
         ValidateLimits(limits);
         var topology = limits.RelaxedPriority?.Bind();
-        long position = await CheckWorkflowTopologyAsync(transaction, pool, topology, limits.OrderingIdentity,
+        int ceiling = Math.Max(limits.Pool, poolCeiling ?? limits.Pool);
+        if (await PrecheckPoolFullAsync(transaction, pool, topology, limits.OrderingIdentity, limits.FairnessKey, ceiling, cancellationToken)
+            .ConfigureAwait(false))
+        {
+            return (null, new(AdmissionStatus.Full));
+        }
+
+        var cursor = await CheckWorkflowTopologyAsync(transaction, pool, topology, limits.OrderingIdentity,
             cancellationToken, lockPool: true, limits.FairnessKey).ConfigureAwait(false);
-        var winner = await SelectNextWorkflowAsync(transaction, pool, limits, topology, position, cancellationToken).ConfigureAwait(false);
+        var winner = await SelectNextWorkflowAsync(transaction, pool, limits, topology, cursor, cancellationToken).ConfigureAwait(false);
         if (winner is null) return (null, new(AdmissionStatus.Full));
 
         await using var fence = Command(transaction, """
@@ -179,7 +283,8 @@ public sealed partial class PostgresAllocator
             JOIN strategos_allocation.intent AS i ON i.tenant = g.tenant AND i.scope = g.scope AND i.generation = g.generation
             JOIN strategos_allocation.workflow_pending AS p ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
             WHERE g.tenant = $1 AND g.scope = $2 AND g.generation = $3 AND i.invocation_id = $4 AND p.pool = $5
-            FOR UPDATE OF g, p SKIP LOCKED
+            FOR SHARE OF g SKIP LOCKED
+            FOR UPDATE OF i, p SKIP LOCKED
             """, winner.Tenant, winner.Scope, winner.Generation, winner.InvocationId, pool);
         DateTimeOffset deadline;
         string? key;
@@ -198,58 +303,361 @@ public sealed partial class PostgresAllocator
             if (owner.Limits.OrderingIdentity != limits.OrderingIdentity || owner.Limits.RelaxedPriority != limits.RelaxedPriority ||
                 owner.Limits.FairnessKey != limits.FairnessKey) return (winner, new(AdmissionStatus.Full));
             if (owner.Limits.PerTenant != limits.PerTenant &&
-                await SelectNextWorkflowAsync(transaction, pool, owner.Limits, topology, position, cancellationToken).ConfigureAwait(false) != winner)
+                await SelectNextWorkflowAsync(transaction, pool, owner.Limits, topology, cursor, cancellationToken).ConfigureAwait(false) != winner)
                 return (winner, new(AdmissionStatus.Full));
         }
 
         var target = new GrantTarget(winner.Tenant, winner.InvocationId, pool, key, deadline, owner.Cutoff);
         var result = await this.GrantUnderLocksAsync(transaction, target, owner.Limits,
-            AdmissionTurn.SelectedWorkflow, allowNewAllocation: true, topology, position, cancellationToken).ConfigureAwait(false);
+            AdmissionTurn.SelectedWorkflow, allowNewAllocation: true, topology, cursor, cancellationToken).ConfigureAwait(false);
         return (winner, result);
     }
 
     // All dispatchers under the pool lock use the same samples until an admission advances the cursor.
     // A key starts at its oldest reservation and moves behind waiting keys after a grant. Exact ranking
-    // selects the best row. Relaxed ranking finds the best row in each sampled stripe of the winning
-    // turn. FIFO and pool-wide priority retain their global order.
-    private static async Task<DispatchAddress?> SelectNextWorkflowAsync(
+    // selects the best row. Relaxed ranking probes the two sampled stripe heads of the winning turn and
+    // wraps cyclically on miss. FIFO and pool-wide priority retain their global order.
+    private static Task<DispatchAddress?> SelectNextWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits, RelaxedDispatchTopology? topology,
-        long lastPosition, CancellationToken cancellationToken, GrantTarget? expected = null, bool checkBacklog = false)
+        PoolRotationCursor cursor, CancellationToken cancellationToken, GrantTarget? expected = null)
     {
-        const string tenantTurn = "CASE WHEN pool.last_workflow_tenant IS NULL OR p.tenant > pool.last_workflow_tenant THEN 0 ELSE 1 END, p.tenant";
-        bool rotateKeys = limits.RotatesFairnessKeys;
-        string orderBy = topology is not null ? tenantTurn : limits switch
+        if (limits.FirstInFirstOut || limits.VirtualPriority?.PoolWide == true)
         {
-            { FirstInFirstOut: true } => "p.position",
-            { VirtualPriority: null } => tenantTurn + ", p.priority DESC, p.position",
-            { VirtualPriority.PoolWide: true } => "p.virtual_time, p.position",
-            _ => tenantTurn + ", p.virtual_time, p.position",
-        };
-        string fetch = topology is null ? "FETCH FIRST 1 ROW ONLY" : "FETCH FIRST 1 ROW WITH TIES";
-        string defaultQuery = $"""
+            return SelectGlobalWorkflowAsync(transaction, pool, limits, cancellationToken, expected);
+        }
+
+        if (topology is { StripeCount: > 1 })
+        {
+            return SelectRotatedRelaxedWorkflowAsync(transaction, pool, limits, topology, cursor, cancellationToken, expected);
+        }
+
+        return SelectRotatedExactWorkflowAsync(transaction, pool, limits, cursor, cancellationToken, expected);
+    }
+
+    private static async Task<DispatchAddress?> SelectGlobalWorkflowAsync(
+        NpgsqlTransaction transaction, string pool, AllocationLimits limits, CancellationToken cancellationToken,
+        GrantTarget? expected)
+    {
+        string orderClause = limits.FirstInFirstOut ? "p.position" : "p.dispatch_rank, p.position";
+        await using var select = Command(transaction, $"""
             WITH activity AS MATERIALIZED (
-                SELECT tenant, fairness_key, count(*) AS key_active,
+                SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                        sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
                 FROM strategos_allocation.intent
                 WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
-                GROUP BY tenant, fairness_key
+                GROUP BY tenant, coalesce(fairness_key, '')
+            ), fast AS MATERIALIZED (
+                SELECT fq.tenant, fq.lane_key, fq.scope, fq.generation, fq.invocation_id
+                FROM (
+                    SELECT p.tenant, p.dispatch_key AS lane_key, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
+                    FROM strategos_allocation.workflow_pending AS p
+                    WHERE p.pool = $1
+                    ORDER BY {orderClause}
+                    LIMIT 1
+                ) AS fq
+                LEFT JOIN activity ON activity.tenant = fq.tenant AND activity.lane_key = fq.lane_key
+                WHERE fq.deadline > clock_timestamp()
+                    AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = fq.tenant AND busy.tenant_active >= $2)
+                    AND ($3 = 0 OR coalesce(activity.key_active, 0) < $3)
+                    AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                WHERE g.tenant = fq.tenant AND g.scope = fq.scope AND g.generation = fq.generation)
+                    AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                WHERE i.tenant = fq.tenant AND i.invocation_id = fq.invocation_id AND i.work_id IS NULL)
+            ), fallback AS (
+                SELECT p.tenant, p.dispatch_key AS lane_key, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
+                FROM strategos_allocation.workflow_pending AS p
+                LEFT JOIN activity ON activity.tenant = p.tenant AND activity.lane_key = p.dispatch_key
+                WHERE NOT EXISTS (SELECT 1 FROM fast)
+                    AND p.pool = $1
+                    AND p.dispatch_deadline > clock_timestamp()
+                    AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = p.tenant AND busy.tenant_active >= $2)
+                    AND ($3 = 0 OR coalesce(activity.key_active, 0) < $3)
+                    AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
+                    AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
+                ORDER BY {orderClause}
+                LIMIT 1
             )
-            SELECT p.tenant, p.invocation_id, COALESCE(p.virtual_time, -p.priority::bigint), p.position, i.fairness_key, i.scope, i.generation
-            FROM strategos_allocation.workflow_pending AS p
-            JOIN strategos_allocation.intent AS i ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
-            JOIN strategos_allocation.generation AS g
-                ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
-            JOIN strategos_allocation.pool AS pool ON pool.pool = p.pool
-            LEFT JOIN activity ON activity.tenant = p.tenant AND activity.fairness_key IS NOT DISTINCT FROM i.fairness_key
-            WHERE p.pool = $1 AND i.work_id IS NULL AND i.deadline > clock_timestamp()
-                AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = p.tenant AND busy.tenant_active >= $2)
-                AND (i.fairness_key IS NULL OR coalesce(activity.key_active, 0) < $3)
-            ORDER BY {orderBy}
-            {fetch}
-            """;
-        await using var select = Command(transaction, rotateKeys ? (checkBacklog ? IndexedHeads : IndexedFront) : defaultQuery,
-            pool, limits.PerTenant, limits.FairnessKey?.Concurrency ?? 0);
-        if (rotateKeys) select.Parameters.AddWithValue(topology?.StripeCount ?? 1);
+            SELECT tenant, lane_key, scope, generation, invocation_id FROM fast
+            UNION ALL
+            SELECT tenant, lane_key, scope, generation, invocation_id FROM fallback
+            LIMIT 1
+            """, pool, limits.PerTenant, limits.FairnessKey?.Concurrency ?? 0);
+        return await ReadSelectedAddressAsync(select, rotateKeys: false, expected, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<DispatchAddress?> SelectRotatedExactWorkflowAsync(
+        NpgsqlTransaction transaction, string pool, AllocationLimits limits, PoolRotationCursor cursor,
+        CancellationToken cancellationToken, GrantTarget? expected)
+    {
+        bool rotateKeys = limits.RotatesFairnessKeys;
+        await using var select = Command(transaction, """
+            WITH activity AS MATERIALIZED (
+                SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
+                       sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
+                FROM strategos_allocation.intent
+                WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
+                GROUP BY tenant, coalesce(fairness_key, '')
+            ), turn_fast AS MATERIALIZED (
+                SELECT t.tenant, t.key AS lane_key, h.deadline, h.scope, h.generation, h.invocation_id
+                FROM strategos_allocation.workflow_key_turn AS t
+                CROSS JOIN LATERAL (
+                    SELECT p.position, p.dispatch_deadline AS deadline, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
+                    FROM strategos_allocation.workflow_pending AS p
+                    WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
+                    ORDER BY p.position
+                    LIMIT 1
+                ) AS h
+                LEFT JOIN activity ON activity.tenant = t.tenant AND activity.lane_key = t.key
+                WHERE t.pool = $1
+                    AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = t.tenant AND busy.tenant_active >= $2)
+                    AND (NOT $4 OR coalesce(activity.key_active, 0) < $3)
+                ORDER BY CASE WHEN $5 IS NULL OR t.tenant > $5 THEN 0 ELSE 1 END,
+                         t.tenant,
+                         CASE WHEN $4 THEN greatest(h.position, t.last_turn) ELSE 0 END
+                LIMIT 1
+            ), fast AS MATERIALIZED (
+                SELECT c.tenant, tf.lane_key, c.scope, c.generation, c.invocation_id
+                FROM turn_fast AS tf
+                CROSS JOIN LATERAL (
+                    SELECT p.tenant, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
+                    FROM strategos_allocation.workflow_pending AS p
+                    WHERE p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe = 0
+                    ORDER BY p.dispatch_rank, p.position
+                    LIMIT 1
+                ) AS c
+                WHERE (NOT $4 OR (tf.deadline > clock_timestamp()
+                        AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                    WHERE g.tenant = tf.tenant AND g.scope = tf.scope AND g.generation = tf.generation)
+                        AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                    WHERE i.tenant = tf.tenant AND i.invocation_id = tf.invocation_id AND i.work_id IS NULL)))
+                    AND c.deadline > clock_timestamp()
+                    AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                WHERE g.tenant = c.tenant AND g.scope = c.scope AND g.generation = c.generation)
+                    AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                WHERE i.tenant = c.tenant AND i.invocation_id = c.invocation_id AND i.work_id IS NULL)
+            ), fallback AS (
+                SELECT c.tenant, te.lane_key, c.scope, c.generation, c.invocation_id
+                FROM (
+                    SELECT t.tenant, t.key AS lane_key
+                    FROM strategos_allocation.workflow_key_turn AS t
+                    CROSS JOIN LATERAL (
+                        SELECT p.position
+                        FROM strategos_allocation.workflow_pending AS p
+                        WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
+                            AND p.dispatch_deadline > clock_timestamp()
+                            AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                        WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
+                            AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                        WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
+                        ORDER BY p.position
+                        LIMIT 1
+                    ) AS h
+                    LEFT JOIN activity ON activity.tenant = t.tenant AND activity.lane_key = t.key
+                    WHERE EXISTS (SELECT 1 FROM turn_fast) AND NOT EXISTS (SELECT 1 FROM fast)
+                        AND t.pool = $1
+                        AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = t.tenant AND busy.tenant_active >= $2)
+                        AND (NOT $4 OR coalesce(activity.key_active, 0) < $3)
+                    ORDER BY CASE WHEN $5 IS NULL OR t.tenant > $5 THEN 0 ELSE 1 END,
+                             t.tenant,
+                             CASE WHEN $4 THEN greatest(h.position, t.last_turn) ELSE 0 END
+                    LIMIT 1
+                ) AS te
+                CROSS JOIN LATERAL (
+                    SELECT p.tenant, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
+                    FROM strategos_allocation.workflow_pending AS p
+                    WHERE p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe = 0
+                        AND p.dispatch_deadline > clock_timestamp()
+                        AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                    WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
+                        AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                    WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
+                    ORDER BY p.dispatch_rank, p.position
+                    LIMIT 1
+                ) AS c
+            )
+            SELECT tenant, lane_key, scope, generation, invocation_id FROM fast
+            UNION ALL
+            SELECT tenant, lane_key, scope, generation, invocation_id FROM fallback
+            LIMIT 1
+            """, pool, limits.PerTenant, limits.FairnessKey?.Concurrency ?? 0, rotateKeys);
+        select.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)cursor.LastTenant ?? DBNull.Value);
+        return await ReadSelectedAddressAsync(select, rotateKeys, expected, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<DispatchAddress?> SelectRotatedRelaxedWorkflowAsync(
+        NpgsqlTransaction transaction, string pool, AllocationLimits limits, RelaxedDispatchTopology topology,
+        PoolRotationCursor cursor, CancellationToken cancellationToken, GrantTarget? expected)
+    {
+        bool rotateKeys = limits.RotatesFairnessKeys;
+        var draw = new Random(unchecked((int)(cursor.LastPosition ^ (cursor.LastPosition >> 32))));
+        int firstStripe = draw.Next(topology.StripeCount);
+        int secondStripe = draw.Next(topology.StripeCount);
+        int origin = draw.Next(topology.StripeCount);
+        await using var select = Command(transaction, """
+            WITH activity AS MATERIALIZED (
+                SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
+                       sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
+                FROM strategos_allocation.intent
+                WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
+                GROUP BY tenant, coalesce(fairness_key, '')
+            ), turn_fast AS MATERIALIZED (
+                SELECT t.tenant, t.key AS lane_key, h.deadline, h.scope, h.generation, h.invocation_id
+                FROM strategos_allocation.workflow_key_turn AS t
+                CROSS JOIN LATERAL (
+                    SELECT p.position, p.dispatch_deadline AS deadline, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
+                    FROM strategos_allocation.workflow_pending AS p
+                    WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
+                    ORDER BY p.position
+                    LIMIT 1
+                ) AS h
+                LEFT JOIN activity ON activity.tenant = t.tenant AND activity.lane_key = t.key
+                WHERE t.pool = $1
+                    AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = t.tenant AND busy.tenant_active >= $2)
+                    AND (NOT $4 OR coalesce(activity.key_active, 0) < $3)
+                ORDER BY CASE WHEN $5 IS NULL OR t.tenant > $5 THEN 0 ELSE 1 END,
+                         t.tenant,
+                         CASE WHEN $4 THEN greatest(h.position, t.last_turn) ELSE 0 END
+                LIMIT 1
+            ), fast AS MATERIALIZED (
+                SELECT tf.tenant, tf.lane_key, c.scope, c.generation, c.invocation_id
+                FROM turn_fast AS tf
+                CROSS JOIN LATERAL (
+                    (SELECT s.scope, s.generation, s.invocation_id, s.deadline
+                     FROM (
+                         (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline, p.dispatch_rank AS rank, p.position
+                          FROM strategos_allocation.workflow_pending AS p
+                          WHERE p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe = $6
+                          ORDER BY p.dispatch_rank, p.position
+                          LIMIT 1)
+                         UNION ALL
+                         (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline, p.dispatch_rank AS rank, p.position
+                          FROM strategos_allocation.workflow_pending AS p
+                          WHERE $7 <> $6 AND p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe = $7
+                          ORDER BY p.dispatch_rank, p.position
+                          LIMIT 1)
+                     ) AS s
+                     ORDER BY s.rank, s.position
+                     LIMIT 1)
+                    UNION ALL
+                    (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
+                     FROM strategos_allocation.workflow_pending AS p
+                     WHERE p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe >= $8
+                     ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
+                     LIMIT 1)
+                    UNION ALL
+                    (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
+                     FROM strategos_allocation.workflow_pending AS p
+                     WHERE $8 > 0 AND p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe < $8
+                     ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
+                     LIMIT 1)
+                    LIMIT 1
+                ) AS c
+                WHERE (NOT $4 OR (tf.deadline > clock_timestamp()
+                        AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                    WHERE g.tenant = tf.tenant AND g.scope = tf.scope AND g.generation = tf.generation)
+                        AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                    WHERE i.tenant = tf.tenant AND i.invocation_id = tf.invocation_id AND i.work_id IS NULL)))
+                    AND c.deadline > clock_timestamp()
+                    AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                WHERE g.tenant = tf.tenant AND g.scope = c.scope AND g.generation = c.generation)
+                    AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                WHERE i.tenant = tf.tenant AND i.invocation_id = c.invocation_id AND i.work_id IS NULL)
+            ), fallback AS (
+                SELECT te.tenant, te.lane_key, c.scope, c.generation, c.invocation_id
+                FROM (
+                    SELECT t.tenant, t.key AS lane_key
+                    FROM strategos_allocation.workflow_key_turn AS t
+                    CROSS JOIN LATERAL (
+                        SELECT p.position
+                        FROM strategos_allocation.workflow_pending AS p
+                        WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
+                            AND p.dispatch_deadline > clock_timestamp()
+                            AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                        WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
+                            AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                        WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
+                        ORDER BY p.position
+                        LIMIT 1
+                    ) AS h
+                    LEFT JOIN activity ON activity.tenant = t.tenant AND activity.lane_key = t.key
+                    WHERE EXISTS (SELECT 1 FROM turn_fast) AND NOT EXISTS (SELECT 1 FROM fast)
+                        AND t.pool = $1
+                        AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = t.tenant AND busy.tenant_active >= $2)
+                        AND (NOT $4 OR coalesce(activity.key_active, 0) < $3)
+                    ORDER BY CASE WHEN $5 IS NULL OR t.tenant > $5 THEN 0 ELSE 1 END,
+                             t.tenant,
+                             CASE WHEN $4 THEN greatest(h.position, t.last_turn) ELSE 0 END
+                    LIMIT 1
+                ) AS te
+                CROSS JOIN LATERAL (
+                    (SELECT s.scope, s.generation, s.invocation_id
+                     FROM (
+                         (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_rank AS rank, p.position
+                          FROM strategos_allocation.workflow_pending AS p
+                          WHERE p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe = $6
+                              AND p.dispatch_deadline > clock_timestamp()
+                              AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                          WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
+                              AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                          WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
+                          ORDER BY p.dispatch_rank, p.position
+                          LIMIT 1)
+                         UNION ALL
+                         (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_rank AS rank, p.position
+                          FROM strategos_allocation.workflow_pending AS p
+                          WHERE $7 <> $6 AND p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe = $7
+                              AND p.dispatch_deadline > clock_timestamp()
+                              AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                          WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
+                              AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                          WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
+                          ORDER BY p.dispatch_rank, p.position
+                          LIMIT 1)
+                     ) AS s
+                     ORDER BY s.rank, s.position
+                     LIMIT 1)
+                    UNION ALL
+                    (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
+                     FROM strategos_allocation.workflow_pending AS p
+                     WHERE p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe >= $8
+                         AND p.dispatch_deadline > clock_timestamp()
+                         AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                     WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
+                         AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                     WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
+                     ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
+                     LIMIT 1)
+                    UNION ALL
+                    (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
+                     FROM strategos_allocation.workflow_pending AS p
+                     WHERE $8 > 0 AND p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe < $8
+                         AND p.dispatch_deadline > clock_timestamp()
+                         AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                                     WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
+                         AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                                     WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
+                     ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
+                     LIMIT 1)
+                    LIMIT 1
+                ) AS c
+            )
+            SELECT tenant, lane_key, scope, generation, invocation_id FROM fast
+            UNION ALL
+            SELECT tenant, lane_key, scope, generation, invocation_id FROM fallback
+            LIMIT 1
+            """, pool, limits.PerTenant, limits.FairnessKey?.Concurrency ?? 0, rotateKeys);
+        select.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)cursor.LastTenant ?? DBNull.Value);
+        select.Parameters.AddWithValue(firstStripe);
+        select.Parameters.AddWithValue(secondStripe);
+        select.Parameters.AddWithValue(origin);
+        return await ReadSelectedAddressAsync(select, rotateKeys, expected, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<DispatchAddress?> ReadSelectedAddressAsync(
+        NpgsqlCommand select, bool rotateKeys, GrantTarget? expected, CancellationToken cancellationToken)
+    {
         await using var selected = await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await selected.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -257,119 +665,14 @@ public sealed partial class PostgresAllocator
         }
 
         string tenant = selected.GetString(0);
-        string? key = rotateKeys ? selected.GetString(4) : null;
-        if (!rotateKeys && expected is { } named && tenant != named.Tenant)
+        string laneKey = selected.GetString(1);
+        if (expected is { } named && (tenant != named.Tenant || (rotateKeys && laneKey != named.FairnessKey)))
         {
             return null;
         }
 
-        DispatchAddress Address() => new(tenant, selected.GetString(5), selected.GetInt64(6), selected.GetGuid(1));
-        if (topology is null && !rotateKeys) return Address();
-
-        var heads = new PendingHead?[topology?.StripeCount ?? 1];
-        do
-        {
-            if (rotateKeys && !checkBacklog && !selected.GetBoolean(7))
-            {
-                await selected.DisposeAsync().ConfigureAwait(false);
-                return await SelectNextWorkflowAsync(transaction, pool, limits, topology, lastPosition,
-                    cancellationToken, expected, checkBacklog: true).ConfigureAwait(false);
-            }
-
-            long position = selected.GetInt64(3);
-            int stripe = topology?.GetStripe(position) ?? 0;
-            var rank = new DispatchRank(selected.GetInt64(2), position);
-            if (heads[stripe] is not { } head || rank < head.Rank)
-            {
-                heads[stripe] = new(Address(), rank);
-            }
-        }
-        while (await selected.ReadAsync(cancellationToken).ConfigureAwait(false) && selected.GetString(0) == tenant
-            && (!rotateKeys || selected.GetString(4) == key));
-
-        if (rotateKeys && expected is { } candidate && (tenant != candidate.Tenant || key != candidate.FairnessKey)) return null;
-        if (topology is null) return heads[0]?.Address;
-        var draw = new Random(unchecked((int)(lastPosition ^ (lastPosition >> 32))));
-        return topology.SelectEligible(stripe => heads[stripe], head => head.Rank, draw)?.Address;
+        return new(tenant, selected.GetString(2), selected.GetInt64(3), selected.GetGuid(4));
     }
-
-    // Inspect an ordered head before joining its visit and generation. If any head is stale,
-    // repeat the indexed search with eligibility inside LIMIT, in the same locked transaction.
-    private const string IndexedFront = """
-        WITH activity AS MATERIALIZED (
-            SELECT tenant, fairness_key, count(*) AS key_active, sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-            FROM strategos_allocation.intent WHERE pool=$1 AND work_id IS NOT NULL AND outcome_kind IS NULL
-            GROUP BY tenant, fairness_key
-        ), winner AS MATERIALIZED (
-            SELECT t.*, head.invocation_id FROM strategos_allocation.workflow_key_turn t
-            JOIN strategos_allocation.pool pool ON pool.pool=t.pool
-            CROSS JOIN LATERAL (
-                SELECT p.position,p.invocation_id FROM strategos_allocation.workflow_pending p
-                WHERE (p.pool,p.tenant,p.dispatch_key)=(t.pool,t.tenant,t.key)
-                ORDER BY p.position LIMIT 1
-            ) head
-            WHERE t.pool=$1
-                AND NOT EXISTS (SELECT 1 FROM activity a WHERE a.tenant=t.tenant AND a.tenant_active >= $2)
-                AND NOT EXISTS (SELECT 1 FROM activity a WHERE (a.tenant,a.fairness_key)=(t.tenant,t.key) AND a.key_active >= $3)
-            ORDER BY CASE WHEN pool.last_workflow_tenant IS NULL OR t.tenant>pool.last_workflow_tenant THEN 0 ELSE 1 END,
-                t.tenant, greatest(head.position,t.last_turn) LIMIT 1
-        )
-        SELECT w.tenant,h.invocation_id,h.rank,h.position,w.key,h.dispatch_scope,h.dispatch_generation,
-            (EXISTS (SELECT 1 FROM strategos_allocation.intent i JOIN strategos_allocation.generation g
-                ON (i.tenant,i.scope,i.generation)=(g.tenant,g.scope,g.generation)
-                WHERE (i.tenant,i.invocation_id)=(w.tenant,w.invocation_id) AND i.work_id IS NULL AND i.deadline>clock_timestamp())
-             AND EXISTS (SELECT 1 FROM strategos_allocation.intent i JOIN strategos_allocation.generation g
-                ON (i.tenant,i.scope,i.generation)=(g.tenant,g.scope,g.generation)
-                WHERE (i.tenant,i.invocation_id)=(w.tenant,h.invocation_id) AND i.work_id IS NULL AND i.deadline>clock_timestamp()))
-        FROM winner w CROSS JOIN generate_series(0,$4-1) stripe
-        CROSS JOIN LATERAL (
-            SELECT p.invocation_id,coalesce(p.virtual_time,-p.priority::bigint) AS rank,p.position,p.dispatch_scope,p.dispatch_generation
-            FROM strategos_allocation.workflow_pending p
-            WHERE (p.pool,p.tenant,p.dispatch_key,p.dispatch_stripe)=(w.pool,w.tenant,w.key,stripe)
-            ORDER BY coalesce(p.virtual_time,-p.priority::bigint),p.position LIMIT 1
-        ) h
-        """;
-
-    private const string IndexedHeads = """
-        WITH activity AS MATERIALIZED (
-            SELECT tenant, fairness_key, count(*) AS key_active, sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-            FROM strategos_allocation.intent WHERE pool=$1 AND work_id IS NOT NULL AND outcome_kind IS NULL
-            GROUP BY tenant, fairness_key
-        ), winner AS MATERIALIZED (
-            SELECT t.* FROM strategos_allocation.workflow_key_turn t
-            JOIN strategos_allocation.pool pool ON pool.pool=t.pool
-            CROSS JOIN LATERAL (
-                SELECT p.position FROM strategos_allocation.workflow_pending p
-                WHERE (p.pool,p.tenant,p.dispatch_key)=(t.pool,t.tenant,t.key)
-                    AND p.dispatch_deadline>clock_timestamp()
-                    AND p.dispatch_generation=(SELECT g.generation FROM strategos_allocation.generation g
-                        WHERE (g.tenant,g.scope)=(p.tenant,p.dispatch_scope))
-                    AND (SELECT i.work_id IS NULL FROM strategos_allocation.intent i
-                        WHERE (i.tenant,i.invocation_id)=(p.tenant,p.invocation_id))
-                ORDER BY p.position LIMIT 1
-            ) head
-            WHERE t.pool=$1
-                AND NOT EXISTS (SELECT 1 FROM activity a WHERE a.tenant=t.tenant AND a.tenant_active >= $2)
-                AND NOT EXISTS (SELECT 1 FROM activity a WHERE (a.tenant,a.fairness_key)=(t.tenant,t.key) AND a.key_active >= $3)
-            ORDER BY CASE WHEN pool.last_workflow_tenant IS NULL OR t.tenant>pool.last_workflow_tenant THEN 0 ELSE 1 END,
-                t.tenant, greatest(head.position,t.last_turn) LIMIT 1
-        )
-        SELECT w.tenant, h.invocation_id,h.rank,h.position,w.key,h.scope,h.generation
-        FROM winner w CROSS JOIN generate_series(0,$4-1) stripe
-        CROSS JOIN LATERAL (
-            SELECT p.invocation_id, coalesce(p.virtual_time,-p.priority::bigint) AS rank,p.position,p.dispatch_scope AS scope,p.dispatch_generation AS generation
-            FROM strategos_allocation.workflow_pending p
-            WHERE (p.pool,p.tenant,p.dispatch_key,p.dispatch_stripe)=(w.pool,w.tenant,w.key,stripe)
-                AND p.dispatch_deadline>clock_timestamp()
-                    AND p.dispatch_generation=(SELECT g.generation FROM strategos_allocation.generation g
-                        WHERE (g.tenant,g.scope)=(p.tenant,p.dispatch_scope))
-                    AND (SELECT i.work_id IS NULL FROM strategos_allocation.intent i
-                        WHERE (i.tenant,i.invocation_id)=(p.tenant,p.invocation_id))
-            ORDER BY coalesce(p.virtual_time,-p.priority::bigint),p.position LIMIT 1
-        ) h
-        """;
-
-    private sealed record PendingHead(DispatchAddress Address, DispatchRank Rank);
 
     internal async Task CloseWorkflowPendingAsync(
         NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken)
@@ -414,8 +717,9 @@ public sealed partial class PostgresAllocator
             if (limits.RotatesFairnessKeys && request.FairnessKey is { } key)
             {
                 await using var rotate = Command(transaction, """
-                    UPDATE strategos_allocation.workflow_key_turn SET last_turn=nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending','position'))
-                    WHERE pool=$1 AND tenant=$2 AND key=$3
+                    UPDATE strategos_allocation.workflow_key_turn
+                    SET last_turn = nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+                    WHERE pool = $1 AND tenant = $2 AND key = $3
                     """, request.Pool, request.Tenant, key);
                 await rotate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }

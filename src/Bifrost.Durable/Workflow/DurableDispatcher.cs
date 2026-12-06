@@ -132,10 +132,14 @@ public sealed class DurableDispatcher(
     {
         DispatchAddress source;
         await using (var query = transactions.DataSource.CreateCommand("""
-            SELECT i.tenant,i.scope,i.generation,i.invocation_id FROM strategos_allocation.workflow_pending p
-            JOIN strategos_allocation.intent i USING (tenant,invocation_id)
-            JOIN strategos_allocation.generation g USING (tenant,scope,generation)
-            WHERE p.pool=$1 AND i.deadline>clock_timestamp() ORDER BY p.position LIMIT 1
+            SELECT p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
+            FROM strategos_allocation.workflow_pending AS p
+            JOIN strategos_allocation.generation AS g
+                ON g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation
+            JOIN strategos_allocation.intent AS i
+                ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
+            WHERE p.pool = $1 AND p.dispatch_deadline > clock_timestamp() AND i.work_id IS NULL AND i.deadline > clock_timestamp()
+            ORDER BY p.position LIMIT 1
             """))
         {
             query.Parameters.AddWithValue(pool);
@@ -170,8 +174,9 @@ public sealed class DurableDispatcher(
         var address = source.Visit.Intent.Address;
         WorkflowVisitDocument? owner = null;
         IRecoveryMutationPermit? ownerPermit = null;
+        int poolCeiling = Math.Max(source.Route.Limits.Pool, transactions.DispatchRoutes?.GetPoolCeiling(source.Route.Pool) ?? source.Route.Limits.Pool);
         var next = await allocator.GrantAuthorizedWorkflowAsync(context.Transaction, source.Route.Pool, source.Route.Limits,
-            AuthorizeAsync, cancellationToken).ConfigureAwait(false);
+            AuthorizeAsync, cancellationToken, poolCeiling).ConfigureAwait(false);
         if (next.Result.Status is AdmissionStatus.Full or AdmissionStatus.ReplayWindowTooLong)
         {
             await context.ReleaseRolledBackChildScopeAsync(ownerPermit).ConfigureAwait(false);
@@ -242,7 +247,8 @@ public sealed class DurableDispatcher(
 
         if (result.Status == AdmissionStatus.Full)
         {
-            await this.DeferAsync(context, document, message, pausedRetry ?? Deferral, cancellationToken, capacityRetry).ConfigureAwait(false);
+            var delay = pausedRetry ?? await this.ResolveCapacityRetryDelayAsync(context, document, capacityRetry, cancellationToken).ConfigureAwait(false);
+            await this.DeferAsync(context, document, message, delay, cancellationToken, capacityRetry).ConfigureAwait(false);
         }
         else
         {
@@ -262,6 +268,26 @@ public sealed class DurableDispatcher(
         }
 
         return result;
+    }
+
+    private async Task<TimeSpan> ResolveCapacityRetryDelayAsync(
+        WorkflowTransactionContext context, WorkflowVisitDocument document, bool capacityRetry, CancellationToken cancellationToken)
+    {
+        if (!capacityRetry || transactions.CapacityWakes is null)
+        {
+            return Deferral;
+        }
+
+        int backlog = await allocator.ReadBoundedPoolPendingAsync(context.Transaction, document.Route.Pool, 2048, cancellationToken)
+            .ConfigureAwait(false);
+        if (backlog <= 8)
+        {
+            return Deferral;
+        }
+
+        int baseMilliseconds = Math.Min(30_000, 1_000 + (backlog * 15));
+        int jitterMilliseconds = Random.Shared.Next(0, 1_000);
+        return TimeSpan.FromMilliseconds(baseMilliseconds + jitterMilliseconds);
     }
 
     private async Task DeferAsync(

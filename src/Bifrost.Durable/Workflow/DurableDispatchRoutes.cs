@@ -67,6 +67,7 @@ public sealed class DurableDispatchRoutes
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableExternalWorkBinding> externalWork;
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableDependencyBinding> dependencies;
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableSubmissionBinding> submissions;
+    private readonly FrozenDictionary<string, int> poolCeilings;
 
     /// <summary>Registers routes that satisfy the compiled jobs in the active and retained graphs.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes)
@@ -285,7 +286,13 @@ public sealed class DurableDispatchRoutes
         }
 
         this.fairness = resolved.ToFrozenDictionary();
+        this.poolCeilings = this.routes.Values
+            .GroupBy(route => route.Pool, StringComparer.Ordinal)
+            .ToFrozenDictionary(group => group.Key, group => group.Max(route => route.Limits.Pool), StringComparer.Ordinal);
     }
+
+    internal int? GetPoolCeiling(string physicalPool) =>
+        this.poolCeilings.TryGetValue(physicalPool, out int ceiling) ? ceiling : null;
 
     /// <summary>Reports the configured topology for a physical pool with a registered relaxed route.</summary>
     public RelaxedDispatchTopology? GetRelaxedTopology(string physicalPool)

@@ -124,7 +124,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken = default)
     {
         var fingerprint = Fingerprint(request);
-        var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken)
+        var generation = await LockGenerationSharedAsync(transaction, request.Tenant, request.Scope, cancellationToken)
             .ConfigureAwait(false);
         var existing = await FindIntentAsync(transaction, request, fingerprint, cancellationToken).ConfigureAwait(false);
         if (existing is not null)
@@ -182,9 +182,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     {
         ValidateLimits(limits);
         var fingerprint = Fingerprint(request);
-        var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken)
+        var generation = await LockGenerationSharedAsync(transaction, request.Tenant, request.Scope, cancellationToken)
             .ConfigureAwait(false);
-        var existing = await FindIntentAsync(transaction, request, fingerprint, cancellationToken).ConfigureAwait(false);
+        var existing = await FindIntentAsync(transaction, request, fingerprint, cancellationToken, lockRow: true).ConfigureAwait(false);
         if (existing is { Matches: false })
         {
             return new(AdmissionStatus.Conflict);
@@ -210,18 +210,121 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(AdmissionStatus.UnknownInvocation);
         }
 
-        await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
-        await CheckFairnessPolicyAsync(transaction, request, limits.FairnessKey, cancellationToken).ConfigureAwait(false);
         var topology = limits.RelaxedPriority?.Bind();
         if (!workflow && (topology is not null || limits.VirtualPriority is not null || limits.FirstInFirstOut))
         {
             throw new ArgumentException("Configured queue ordering requires a recorded workflow reservation.", nameof(limits));
         }
 
-        long lastPosition = await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, limits.OrderingIdentity, cancellationToken)
-            .ConfigureAwait(false);
+        if (await TryDeferWithoutPoolLockAsync(transaction, request, limits, topology, allowNewAllocation, cancellationToken)
+            .ConfigureAwait(false) is { } deferred)
+        {
+            return deferred;
+        }
+
+        PoolRotationCursor cursor;
+        if (await TryLockConfiguredPoolAsync(transaction, request, limits, topology, cancellationToken).ConfigureAwait(false) is { } lockedCursor)
+        {
+            cursor = lockedCursor;
+        }
+        else
+        {
+            await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
+            await CheckFairnessPolicyAsync(transaction, request, limits.FairnessKey, cancellationToken).ConfigureAwait(false);
+            cursor = await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, limits.OrderingIdentity, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         return await this.GrantUnderLocksAsync(transaction, new GrantTarget(request), limits,
-            workflow ? AdmissionTurn.NamedWorkflow : AdmissionTurn.Direct, allowNewAllocation, topology, lastPosition, cancellationToken).ConfigureAwait(false);
+            workflow ? AdmissionTurn.NamedWorkflow : AdmissionTurn.Direct, allowNewAllocation, topology, cursor, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<PoolRotationCursor?> TryLockConfiguredPoolAsync(
+        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, RelaxedDispatchTopology? topology,
+        CancellationToken cancellationToken)
+    {
+        await using var check = Command(
+            transaction,
+            """
+            SELECT last_workflow_tenant, last_workflow_position
+            FROM strategos_allocation.pool AS p
+            WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
+                AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
+                AND coalesce(p.fairness_pending, 0) = $7 AND coalesce(p.fairness_concurrency, 0) = $8
+            FOR UPDATE
+            """,
+            request.Pool, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion,
+            topology?.SizingInput ?? 0, topology?.ExplicitSizing ?? false, topology?.StripeCount ?? 0, limits.OrderingIdentity,
+            limits.FairnessKey?.Pending ?? 0, limits.FairnessKey?.Concurrency ?? 0);
+        await using var reader = await check.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(0);
+        return new PoolRotationCursor(lastTenant, reader.GetInt64(1));
+    }
+
+    private static async Task<AdmissionResult?> TryDeferWithoutPoolLockAsync(
+        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, RelaxedDispatchTopology? topology,
+        bool allowNewAllocation, CancellationToken cancellationToken)
+    {
+        if ((request.FairnessKey is null) != (limits.FairnessKey is null))
+        {
+            throw new ArgumentException("The request and its pool must agree on fairness keying.", nameof(request));
+        }
+
+        if (limits.FairnessKey is { } keyed)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(keyed.Pending);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(keyed.Concurrency);
+        }
+
+        await using var check = Command(
+            transaction,
+            """
+            SELECT clock_timestamp() >= $9,
+                   clock_timestamp() > $10,
+                   $11 IS NOT NULL AND ($9 - clock_timestamp()) > $11,
+                   NOT $12 OR (
+                       SELECT count(*) >= $13
+                           OR count(*) FILTER (WHERE i.tenant = $14) >= $15
+                           OR ($16 IS NOT NULL AND count(*) FILTER (WHERE i.tenant = $14 AND i.fairness_key = $16) >= $8)
+                       FROM strategos_allocation.intent AS i
+                       WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)
+            FROM strategos_allocation.pool AS p
+            WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
+                AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
+                AND coalesce(p.fairness_pending, 0) = $7 AND coalesce(p.fairness_concurrency, 0) = $8
+            """,
+            request.Pool, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion,
+            topology?.SizingInput ?? 0, topology?.ExplicitSizing ?? false, topology?.StripeCount ?? 0, limits.OrderingIdentity,
+            limits.FairnessKey?.Pending ?? 0, limits.FairnessKey?.Concurrency ?? 0,
+            request.Deadline.ToUniversalTime(), request.LatestExternalAdmission);
+        check.Parameters.AddWithValue(NpgsqlDbType.Interval, (object?)limits.MaximumAdmissionWindow ?? DBNull.Value);
+        check.Parameters.AddWithValue(allowNewAllocation);
+        check.Parameters.AddWithValue(limits.Pool);
+        check.Parameters.AddWithValue(NpgsqlDbType.Text, request.Tenant);
+        check.Parameters.AddWithValue(limits.PerTenant);
+        AddFairnessKey(check, request.FairnessKey);
+        await using var reader = await check.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        if (reader.GetBoolean(2))
+        {
+            return new(AdmissionStatus.ReplayWindowTooLong);
+        }
+
+        if (reader.GetBoolean(0) || reader.GetBoolean(1))
+        {
+            return null;
+        }
+
+        return reader.GetBoolean(3) ? new(AdmissionStatus.Full) : null;
     }
 
     private static void ValidateLimits(AllocationLimits limits)
@@ -252,8 +355,10 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         SelectedWorkflow,
     }
 
+    private readonly record struct PoolRotationCursor(string? LastTenant, long LastPosition);
+
     private async Task<AdmissionResult> GrantUnderLocksAsync(NpgsqlTransaction transaction, GrantTarget request,
-        AllocationLimits limits, AdmissionTurn turn, bool allowNewAllocation, RelaxedDispatchTopology? topology, long lastPosition,
+        AllocationLimits limits, AdmissionTurn turn, bool allowNewAllocation, RelaxedDispatchTopology? topology, PoolRotationCursor cursor,
         CancellationToken cancellationToken)
     {
         await using var capacity = Command(
@@ -298,7 +403,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         if (!allowNewAllocation || !available ||
             (turn == AdmissionTurn.NamedWorkflow && (await SelectNextWorkflowAsync(transaction, request.Pool, limits, topology,
-                lastPosition, cancellationToken, request).ConfigureAwait(false))?.InvocationId != request.InvocationId))
+                cursor, cancellationToken, request).ConfigureAwait(false))?.InvocationId != request.InvocationId))
         {
             return new(AdmissionStatus.Full);
         }
@@ -307,15 +412,37 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         await using var allocate = Command(
             transaction,
             """
-            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now), allocated AS (
-            UPDATE strategos_allocation.intent i SET work_id = $3, admitted_at = timing.now, supervisor_waiting = false,
-                receipt_replay_until = CASE WHEN $4 > interval '0' THEN timing.now + $4 END
-            FROM timing
-            WHERE i.tenant = $1 AND i.invocation_id = $2 AND i.work_id IS NULL AND deadline > timing.now AND timing.now <= $5
-            RETURNING admitted_at)
-            SELECT allocated.admitted_at, timing.now > $5 FROM timing LEFT JOIN allocated ON true
+            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
+            allocated AS (
+                UPDATE strategos_allocation.intent AS i
+                SET work_id = $3, admitted_at = timing.now, supervisor_waiting = false,
+                    receipt_replay_until = CASE WHEN $4 > interval '0' THEN timing.now + $4 END
+                FROM timing
+                WHERE i.tenant = $1 AND i.invocation_id = $2 AND i.work_id IS NULL AND deadline > timing.now AND timing.now <= $5
+                RETURNING admitted_at
+            ),
+            released AS (
+                DELETE FROM strategos_allocation.workflow_pending AS p
+                WHERE $6 AND p.tenant = $1 AND p.invocation_id = $2
+                RETURNING p.position, p.dispatch_key
+            ),
+            rotated AS (
+                UPDATE strategos_allocation.workflow_key_turn AS t
+                SET last_turn = nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+                FROM allocated, released AS r
+                WHERE $7 AND t.pool = $8 AND t.tenant = $1 AND t.key = r.dispatch_key
+            ),
+            advanced AS (
+                UPDATE strategos_allocation.pool AS pool
+                SET last_workflow_tenant = $1, last_workflow_position = r.position
+                FROM allocated, released AS r
+                WHERE pool.pool = $8
+            )
+            SELECT allocated.admitted_at, timing.now > $5
+            FROM timing LEFT JOIN allocated ON true
             """,
-            request.Tenant, request.InvocationId, workId, limits.ReceiptRetention ?? TimeSpan.Zero, request.LatestExternalAdmission);
+            request.Tenant, request.InvocationId, workId, limits.ReceiptRetention ?? TimeSpan.Zero, request.LatestExternalAdmission,
+            turn != AdmissionTurn.Direct, limits.RotatesFairnessKeys && request.FairnessKey is not null, request.Pool);
         DateTime? admissionTime;
         await using (var allocation = await allocate.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -326,17 +453,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         if (admissionTime is not { } admittedAt)
         {
-            if (turn != AdmissionTurn.Direct)
-            {
-                await ReleaseWorkflowPendingAsync(transaction, request, null, cancellationToken).ConfigureAwait(false);
-            }
-
             return new(invalidPolicy ? AdmissionStatus.InvalidPolicy : AdmissionStatus.Expired);
-        }
-
-        if (turn != AdmissionTurn.Direct)
-        {
-            await ReleaseWorkflowPendingAsync(transaction, request, limits, cancellationToken).ConfigureAwait(false);
         }
 
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId.ToString("N"), "receipt", cancellationToken)
@@ -385,9 +502,28 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?;
     }
 
+    private static async Task<long?> LockGenerationSharedAsync(
+        NpgsqlTransaction transaction, string tenant, string scope, CancellationToken cancellationToken)
+    {
+        await using var command = Command(
+            transaction,
+            "SELECT generation FROM strategos_allocation.generation WHERE tenant = $1 AND scope = $2 FOR SHARE",
+            tenant, scope);
+        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?;
+    }
+
     private async Task LockPoolAsync(
         NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken)
     {
+        await using (var existing = Command(
+            transaction, "SELECT pool FROM strategos_allocation.pool WHERE pool = $1 FOR UPDATE", request.Pool))
+        {
+            if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not null)
+            {
+                return;
+            }
+        }
+
         await using var create = Command(
             transaction, "INSERT INTO strategos_allocation.pool (pool) VALUES ($1) ON CONFLICT DO NOTHING", request.Pool);
         if (await create.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1)
@@ -402,11 +538,12 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     }
 
     private static async Task<IntentSnapshot?> FindIntentAsync(
-        NpgsqlTransaction transaction, AllocationRequest request, byte[] fingerprint, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, AllocationRequest request, byte[] fingerprint, CancellationToken cancellationToken,
+        bool lockRow = false)
     {
         await using var command = Command(
             transaction,
-            """
+            $"""
             SELECT invocation_id, work_id, admitted_at,
                    invocation_id = $2 AND scope = $3 AND generation = $4 AND pool = $5
                        AND operation_key = $6 AND request_fingerprint = $7 AND deadline = $8
@@ -416,6 +553,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             WHERE tenant = $1 AND (invocation_id = $2 OR (scope = $3 AND pool = $5 AND operation_key = $6))
             ORDER BY (invocation_id = $2) DESC
             LIMIT 1
+            {(lockRow ? "FOR NO KEY UPDATE" : string.Empty)}
             """,
             request.Tenant, request.InvocationId, request.Scope, request.Generation, request.Pool, request.OperationKey,
             fingerprint, request.Deadline.ToUniversalTime());

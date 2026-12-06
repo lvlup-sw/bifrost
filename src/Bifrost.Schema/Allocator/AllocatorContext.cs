@@ -308,7 +308,10 @@ internal partial class AllocatorContext : DbContext
 
         modelBuilder.Entity<WorkflowKeyTurn>(entity =>
         {
-            entity.ToTable("workflow_key_turn", "strategos_allocation");
+            entity.ToTable("workflow_key_turn", "strategos_allocation", table =>
+            {
+                table.HasCheckConstraint("workflow_key_turn_last_turn_check", "(last_turn >= 0)");
+            });
             entity.HasKey(e => new { e.Pool, e.Tenant, e.Key }).HasName("workflow_key_turn_pkey");
             entity.Property(e => e.Pool).HasColumnName("pool").UseCollation("C");
             entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
@@ -322,9 +325,10 @@ internal partial class AllocatorContext : DbContext
 
             entity.ToTable("workflow_pending", "strategos_allocation");
 
-            entity.HasIndex(e => new { e.Pool, e.Tenant, e.Priority, e.Position }, "workflow_pending_pool_order")
-                .IsDescending(false, false, true, false)
-                .UseCollation(new[] { "C", "C", null!, null! });
+            entity.HasIndex(e => new { e.Pool, e.Position }, "workflow_pending_fifo");
+            entity.HasIndex(e => new { e.Pool, e.DispatchRank, e.Position }, "workflow_pending_pool_rank");
+            entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.Position }, "dispatch_key_position");
+            entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.DispatchStripe, e.DispatchRank, e.Position }, "workflow_pending_lane_stripe_rank");
 
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
@@ -335,10 +339,10 @@ internal partial class AllocatorContext : DbContext
                 .HasColumnName("pool");
             entity.Property(e => e.DispatchKey).HasColumnName("dispatch_key").UseCollation("C");
             entity.Property(e => e.DispatchStripe).HasColumnName("dispatch_stripe");
+            entity.Property(e => e.DispatchRank).HasColumnName("dispatch_rank");
             entity.Property(e => e.DispatchScope).HasColumnName("dispatch_scope").UseCollation("C");
             entity.Property(e => e.DispatchGeneration).HasColumnName("dispatch_generation");
             entity.Property(e => e.DispatchDeadline).HasColumnName("dispatch_deadline");
-            entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.Position }, "dispatch_key_position");
             entity.Property(e => e.KeyTurn).HasColumnName("key_turn");
             entity.Property(e => e.Position)
                 .ValueGeneratedOnAdd()

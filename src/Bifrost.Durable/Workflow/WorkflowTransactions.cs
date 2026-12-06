@@ -29,6 +29,8 @@ public sealed partial class WorkflowTransactions
 
     internal DurableCapacityWakes? CapacityWakes => this.runtime.Services.GetService<DurableCapacityWakes>();
 
+    internal DurableDispatchRoutes? DispatchRoutes => this.runtime.Services.GetService<DurableDispatchRoutes>();
+
     internal DurableCompletionBatch? CompletionBatch => this.runtime.Services.GetService<DurableCompletionBatch>();
 
     internal Supervisor.SupervisorRefillSlot? RefillSlot { get; init; }
