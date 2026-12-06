@@ -385,10 +385,9 @@ public sealed class OntologyGraphBuilder
         ImmutableArray<OntologyDiagnostic>.Builder fatal,
         ImmutableArray<OntologyDiagnostic>.Builder nonFatal)
     {
-        ValidateAuthorityLattices(domains, fatal);
+        var validLattices = ValidateAuthorityLattices(domains, fatal);
         ValidateActionFrames(allObjectTypes, fatal);
-        ValidateActionInverses(domains, allObjectTypes, fatal);
-        ValidateActionContracts(allObjectTypes, fatal, nonFatal);
+        ValidateActionsAndInverses(validLattices, allObjectTypes, fatal, nonFatal);
 
         foreach (var descriptor in allObjectTypes)
         {
@@ -601,16 +600,18 @@ public sealed class OntologyGraphBuilder
         }
     }
 
-    private static void ValidateAuthorityLattices(
+    private static Dictionary<string, AuthorityLattice> ValidateAuthorityLattices(
         IReadOnlyList<DomainDescriptor> domains,
         ImmutableArray<OntologyDiagnostic>.Builder fatal)
     {
+        var validLattices = new Dictionary<string, AuthorityLattice>(domains.Count, StringComparer.Ordinal);
         foreach (var domain in domains)
         {
-            AuthorityLattice? lattice;
+            AuthorityLattice lattice;
             try
             {
                 lattice = new AuthorityLattice(domain.AuthorityAxes, domain.Authorities);
+                validLattices[domain.DomainName] = lattice;
             }
             catch (ArgumentException exception)
             {
@@ -672,6 +673,8 @@ public sealed class OntologyGraphBuilder
                 }
             }
         }
+
+        return validLattices;
     }
 
     // Contract-shape validation below owns malformed null entries and
@@ -721,51 +724,70 @@ public sealed class OntologyGraphBuilder
     // AONT221 owns an invalid forward contract. Do not duplicate that root
     // failure as an authored-inverse disagreement merely because the
     // invalid action also names compensation.
-    private static void ValidateActionInverses(
-        IReadOnlyList<DomainDescriptor> domains,
+    private void ValidateActionsAndInverses(
+        Dictionary<string, AuthorityLattice> lattices,
         IReadOnlyList<ObjectTypeDescriptor> objectTypes,
-        ImmutableArray<OntologyDiagnostic>.Builder fatal)
+        ImmutableArray<OntologyDiagnostic>.Builder fatal,
+        ImmutableArray<OntologyDiagnostic>.Builder nonFatal)
     {
-        var lattices = new Dictionary<string, AuthorityLattice>(StringComparer.Ordinal);
-        foreach (var domain in domains)
-        {
-            try
-            {
-                lattices[domain.DomainName] = new AuthorityLattice(
-                    domain.AuthorityAxes,
-                    domain.Authorities);
-            }
-            catch (ArgumentException)
-            {
-            }
-        }
+        var sessionsByObjectType = new Dictionary<ObjectTypeDescriptor, (ActionCalculusProofKernel.ProofSession Session, Dictionary<ActionDescriptor, ActionCalculusProofKernel.KernelActionProof> Proofs)>(ReferenceEqualityComparer.Instance);
 
         foreach (var objectType in objectTypes)
         {
-            if (!lattices.TryGetValue(objectType.DomainName, out var lattice))
+            if (objectType.Actions.Count == 0 || !lattices.TryGetValue(objectType.DomainName, out var lattice))
             {
                 continue;
             }
 
-            var actionsByName = objectType.Actions
-                .Where(action => action is not null)
-                .GroupBy(action => action.Name, StringComparer.Ordinal)
-                .ToDictionary(group => group.Key, group => group.Last(), StringComparer.Ordinal);
-            foreach (var action in objectType.Actions.Where(action =>
-                         action.CompensatingActionName is not null))
+            Dictionary<string, ActionDescriptor>? actionsByName = null;
+            for (var i = 0; i < objectType.Actions.Count; i++)
             {
-                if (ActionContractProofEngine.Analyze(action).Kind
-                    == ActionContractProofKind.Invalid)
+                var candidate = objectType.Actions[i];
+                if (candidate.CompensatingActionName is not null)
+                {
+                    actionsByName = new Dictionary<string, ActionDescriptor>(objectType.Actions.Count, StringComparer.Ordinal);
+                    for (var j = 0; j < objectType.Actions.Count; j++)
+                    {
+                        var act = objectType.Actions[j];
+                        if (act is not null)
+                        {
+                            actionsByName[act.Name] = act;
+                        }
+                    }
+
+                    break;
+                }
+            }
+
+            if (actionsByName is null)
+            {
+                continue;
+            }
+
+            var (session, proofs) = GetOrCreateProofCache(sessionsByObjectType, objectType);
+            for (var i = 0; i < objectType.Actions.Count; i++)
+            {
+                var action = objectType.Actions[i];
+                if (action.CompensatingActionName is null)
                 {
                     continue;
                 }
 
-                actionsByName.TryGetValue(
-                    action.CompensatingActionName!,
-                    out var authoredInverse);
-                var analysis = ActionCalculus.AnalyzeInverse(
-                    action,
+                var forwardProof = GetOrAnalyzeAction(session, proofs, action, materializePredicates: true);
+                if (forwardProof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
+                {
+                    continue;
+                }
+
+                actionsByName.TryGetValue(action.CompensatingActionName, out var authoredInverse);
+                ActionCalculusProofKernel.KernelActionProof? authoredProofOpt = authoredInverse is not null
+                    ? GetOrAnalyzeAction(session, proofs, authoredInverse, materializePredicates: authoredInverse.CompensatingActionName is not null)
+                    : null;
+                var analysis = ActionCalculus.AnalyzeInverseWithSession(
+                    session,
+                    in forwardProof,
                     authoredInverse,
+                    authoredProofOpt,
                     lattice);
                 if (analysis.Status == ActionInverseAnalysisStatus.Proven)
                 {
@@ -778,13 +800,7 @@ public sealed class OntologyGraphBuilder
                 fatal.Add(CompensationDiagnostic(objectType, action, detail));
             }
         }
-    }
 
-    private void ValidateActionContracts(
-        IReadOnlyList<ObjectTypeDescriptor> objectTypes,
-        ImmutableArray<OntologyDiagnostic>.Builder fatal,
-        ImmutableArray<OntologyDiagnostic>.Builder nonFatal)
-    {
         var total = 0;
         var composable = 0;
         var opaque = 0;
@@ -793,29 +809,49 @@ public sealed class OntologyGraphBuilder
 
         foreach (var objectType in objectTypes)
         {
-            var expectedSubject = new ActionSubject(objectType.DomainName, objectType.Name);
-            var duplicateActionGroups = objectType.Actions
-                .GroupBy(action => action.Name, StringComparer.Ordinal)
-                .Where(group => group.Skip(1).Any())
-                .OrderBy(group => group.Key, StringComparer.Ordinal)
-                .ToArray();
-            var duplicateActionNames = duplicateActionGroups
-                .Select(group => group.Key)
-                .ToHashSet(StringComparer.Ordinal);
-            foreach (var duplicateActionGroup in duplicateActionGroups)
+            if (objectType.Actions.Count == 0)
             {
-                fatal.Add(InvalidActionContractDiagnostic(
-                    objectType,
-                    duplicateActionGroup.First(),
-                    $"Action identity '{expectedSubject}.{duplicateActionGroup.Key}' is declared "
-                    + $"{duplicateActionGroup.Count().ToString(CultureInfo.InvariantCulture)} times; "
-                    + "action names must be unique within an ActionSubject."));
+                continue;
             }
 
-            foreach (var action in objectType.Actions)
+            var expectedSubject = new ActionSubject(objectType.DomainName, objectType.Name);
+            HashSet<string>? duplicateActionNames = null;
+            if (objectType.Actions.Count > 1)
             {
+                var seenNames = new HashSet<string>(objectType.Actions.Count, StringComparer.Ordinal);
+                for (var i = 0; i < objectType.Actions.Count; i++)
+                {
+                    if (!seenNames.Add(objectType.Actions[i].Name))
+                    {
+                        duplicateActionNames ??= new HashSet<string>(StringComparer.Ordinal);
+                        duplicateActionNames.Add(objectType.Actions[i].Name);
+                    }
+                }
+            }
+
+            if (duplicateActionNames is not null)
+            {
+                var duplicateActionGroups = objectType.Actions
+                    .Where(action => duplicateActionNames.Contains(action.Name))
+                    .GroupBy(action => action.Name, StringComparer.Ordinal)
+                    .OrderBy(group => group.Key, StringComparer.Ordinal);
+                foreach (var duplicateActionGroup in duplicateActionGroups)
+                {
+                    fatal.Add(InvalidActionContractDiagnostic(
+                        objectType,
+                        duplicateActionGroup.First(),
+                        $"Action identity '{expectedSubject}.{duplicateActionGroup.Key}' is declared "
+                        + $"{duplicateActionGroup.Count().ToString(CultureInfo.InvariantCulture)} times; "
+                        + "action names must be unique within an ActionSubject."));
+                }
+            }
+
+            var (session, proofs) = GetOrCreateProofCache(sessionsByObjectType, objectType);
+            for (var i = 0; i < objectType.Actions.Count; i++)
+            {
+                var action = objectType.Actions[i];
                 total++;
-                if (duplicateActionNames.Contains(action.Name))
+                if (duplicateActionNames is not null && duplicateActionNames.Contains(action.Name))
                 {
                     invalid++;
                     continue;
@@ -831,17 +867,17 @@ public sealed class OntologyGraphBuilder
                     continue;
                 }
 
-                var proof = ActionContractProofEngine.Analyze(action);
+                var proof = GetOrAnalyzeAction(session, proofs, action, materializePredicates: false);
                 switch (proof.Kind)
                 {
-                    case ActionContractProofKind.Invalid:
+                    case ActionCalculusProofKernel.KernelProofKind.Invalid:
                         invalid++;
                         fatal.Add(InvalidActionContractDiagnostic(
                             objectType,
                             action,
                             proof.Reason ?? "The action contract is invalid."));
                         break;
-                    case ActionContractProofKind.Opaque:
+                    case ActionCalculusProofKernel.KernelProofKind.Opaque:
                     {
                         opaque++;
                         var diagnostic = new OntologyDiagnostic(
@@ -859,10 +895,10 @@ public sealed class OntologyGraphBuilder
                         break;
                     }
 
-                    case ActionContractProofKind.Closed when proof.HasNontrivialEffectiveGuarantee:
+                    case ActionCalculusProofKernel.KernelProofKind.Closed when proof.HasNontrivialEffectiveGuarantee:
                         composable++;
                         break;
-                    case ActionContractProofKind.Closed:
+                    case ActionCalculusProofKernel.KernelProofKind.Closed:
                         vacuous++;
                         break;
                     default:
@@ -886,6 +922,46 @@ public sealed class OntologyGraphBuilder
             Severity: OntologyDiagnosticSeverity.Info);
         nonFatal.Add(coverage);
         LogNonFatal(coverage);
+    }
+
+    private static (ActionCalculusProofKernel.ProofSession Session, Dictionary<ActionDescriptor, ActionCalculusProofKernel.KernelActionProof> Proofs) GetOrCreateProofCache(
+        Dictionary<ObjectTypeDescriptor, (ActionCalculusProofKernel.ProofSession Session, Dictionary<ActionDescriptor, ActionCalculusProofKernel.KernelActionProof> Proofs)> map,
+        ObjectTypeDescriptor objectType)
+    {
+        if (!map.TryGetValue(objectType, out var entry))
+        {
+            entry = (
+                new ActionCalculusProofKernel.ProofSession(),
+                new Dictionary<ActionDescriptor, ActionCalculusProofKernel.KernelActionProof>(objectType.Actions.Count, ReferenceEqualityComparer.Instance));
+            map.Add(objectType, entry);
+        }
+
+        return entry;
+    }
+
+    private static ActionCalculusProofKernel.KernelActionProof GetOrAnalyzeAction(
+        ActionCalculusProofKernel.ProofSession session,
+        Dictionary<ActionDescriptor, ActionCalculusProofKernel.KernelActionProof> proofs,
+        ActionDescriptor action,
+        bool materializePredicates)
+    {
+        if (proofs.TryGetValue(action, out var existing))
+        {
+            if (!materializePredicates
+                || existing.Kind != ActionCalculusProofKernel.KernelProofKind.Closed
+                || (existing.Requirement is not null && existing.EffectiveGuarantee is not null))
+            {
+                return existing;
+            }
+        }
+
+        var analyzed = session.AnalyzeAction(
+            action,
+            materializeRequirement: materializePredicates,
+            materializeEffectiveGuarantee: materializePredicates,
+            CancellationToken.None);
+        proofs[action] = analyzed;
+        return analyzed;
     }
 
     private static ActionResource? ResourceFor(ActionPostcondition postcondition) =>

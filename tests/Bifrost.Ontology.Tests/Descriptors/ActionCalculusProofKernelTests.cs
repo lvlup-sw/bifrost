@@ -202,17 +202,11 @@ public sealed class ActionCalculusProofKernelTests
         await Assert.That(analysis.Errors[0]).Contains("search budget");
     }
 
-    private static IEnumerable<ActionResource> YieldWithNull(ActionResource first, ActionResource third)
-    {
-        yield return first;
-        yield return null!;
-        yield return third;
-    }
-
-    private static ActionPredicate BuildExpensiveUnsatisfiableFormula()
+    [Test]
+    public async Task CdclSolver_PrefixDisjunctionsWithDirectContradiction_ResolvesWithoutBudgetExhaustion()
     {
         var clauses = new List<ActionPredicate>();
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 16; i++)
         {
             var prefixVar = $"A{i}";
             clauses.Add(ActionPredicate.Any(
@@ -226,6 +220,197 @@ public sealed class ActionCalculusProofKernelTests
 
         clauses.Add(IntProp("Z", PredicateComparisonOperator.Equal, 0));
         clauses.Add(IntProp("Z", PredicateComparisonOperator.Equal, 1));
+        var contradiction = ActionPredicate.All(clauses);
+        var tautology = ActionPredicate.Not(contradiction);
+
+        var action = new ActionDescriptor(Subject, "cdcl-unit-contradiction", "cdcl-unit-contradiction")
+        {
+            Preconditions = [new ActionPrecondition(tautology, tautology.Expression)],
+            Ensures = [],
+            TouchedResources = [],
+        };
+
+        var analysis = ActionCalculus.AnalyzeSequential(EmptyLattice, action);
+
+        await Assert.That(analysis.Status).IsEqualTo(ActionCompositionAnalysisStatus.Proven);
+    }
+
+    [Test]
+    public async Task CdclSolver_CombinatorialDiamond32Branches_ProvesValidAndRefutesBrokenBranch()
+    {
+        const int branches = 32;
+        var upstreamClauses = new List<ActionPredicate>(branches + 4)
+        {
+            StringProp("Status", PredicateComparisonOperator.Equal, "Approved"),
+            ActionPredicate.LinkExists("Reviewer"),
+            IntProp("RiskTier", PredicateComparisonOperator.GreaterThanOrEqual, 1),
+            IntProp("RiskTier", PredicateComparisonOperator.LessThanOrEqual, 3),
+        };
+        var touched = new List<ActionResource>((branches * 2) + 3)
+        {
+            ActionResource.Property("Status"),
+            ActionResource.Link("Reviewer"),
+            ActionResource.Property("RiskTier"),
+        };
+
+        for (var b = 0; b < branches; b++)
+        {
+            touched.Add(ActionResource.Property($"Mode_{b:D2}"));
+            touched.Add(ActionResource.Property($"Limit_{b:D2}"));
+            upstreamClauses.Add(ActionPredicate.Any(
+                ActionPredicate.All(
+                    IntProp($"Mode_{b:D2}", PredicateComparisonOperator.Equal, 1),
+                    IntProp($"Limit_{b:D2}", PredicateComparisonOperator.GreaterThanOrEqual, 100),
+                    IntProp("RiskTier", PredicateComparisonOperator.LessThanOrEqual, 2)),
+                ActionPredicate.All(
+                    IntProp($"Mode_{b:D2}", PredicateComparisonOperator.Equal, 2),
+                    IntProp($"Limit_{b:D2}", PredicateComparisonOperator.GreaterThanOrEqual, 500),
+                    IntProp("RiskTier", PredicateComparisonOperator.Equal, 3))));
+        }
+
+        var upstream = new ActionDescriptor(Subject, "diamond-upstream", "diamond-upstream")
+        {
+            Ensures = [new ActionGuarantee(ActionPredicate.All(upstreamClauses))],
+            TouchedResources = touched,
+        };
+
+        var validDownstreamClauses = new List<ActionPredicate>(branches + 2)
+        {
+            StringProp("Status", PredicateComparisonOperator.Equal, "Approved"),
+            ActionPredicate.LinkExists("Reviewer"),
+        };
+        for (var b = 0; b < branches; b++)
+        {
+            validDownstreamClauses.Add(IntProp($"Limit_{b:D2}", PredicateComparisonOperator.GreaterThanOrEqual, 100));
+        }
+
+        var validDownstream = new ActionDescriptor(Subject, "diamond-valid", "diamond-valid")
+        {
+            Preconditions = [new ActionPrecondition(ActionPredicate.All(validDownstreamClauses), "all-limits-at-least-100")],
+        };
+
+        var brokenDownstreamClauses = new List<ActionPredicate>(validDownstreamClauses)
+        {
+            IntProp("Limit_31", PredicateComparisonOperator.GreaterThanOrEqual, 250),
+        };
+        var brokenDownstream = new ActionDescriptor(Subject, "diamond-broken", "diamond-broken")
+        {
+            Preconditions = [new ActionPrecondition(ActionPredicate.All(brokenDownstreamClauses), "branch-31-too-strict")],
+        };
+
+        var proven = ActionCalculus.AnalyzeSequential(EmptyLattice, upstream, validDownstream);
+        var refuted = ActionCalculus.AnalyzeSequential(EmptyLattice, upstream, brokenDownstream);
+
+        await Assert.That(proven.Status).IsEqualTo(ActionCompositionAnalysisStatus.Proven);
+        await Assert.That(refuted.Status).IsEqualTo(ActionCompositionAnalysisStatus.Refuted);
+        await Assert.That(refuted.Seams[0].Counterexample).IsNotEmpty();
+    }
+
+    [Test]
+    public async Task CdclSolver_TheoryPropagationAnd1UipBackjump_PrunesIrrelevantChoicesAndMinimizesWitness()
+    {
+        var noiseChoices = new List<ActionPredicate>(20);
+        var touched = new List<ActionResource>(24)
+        {
+            ActionResource.Property("Gate"),
+            ActionResource.Property("State"),
+            ActionResource.Property("Outcome"),
+        };
+
+        for (var i = 0; i < 20; i++)
+        {
+            touched.Add(ActionResource.Property($"Noise_{i:D2}"));
+            noiseChoices.Add(ActionPredicate.Any(
+                IntProp($"Noise_{i:D2}", PredicateComparisonOperator.Equal, 0),
+                IntProp($"Noise_{i:D2}", PredicateComparisonOperator.NotEqual, 0)));
+        }
+
+        var upstreamGuarantee = ActionPredicate.All(
+        [
+            ActionPredicate.Any(
+                ActionPredicate.All(
+                [
+                    IntProp("Gate", PredicateComparisonOperator.Equal, 1),
+                    .. noiseChoices,
+                ]),
+                IntProp("Gate", PredicateComparisonOperator.Equal, 2)),
+            ActionPredicate.Any(
+                IntProp("Gate", PredicateComparisonOperator.NotEqual, 1),
+                StringProp("State", PredicateComparisonOperator.Equal, "Alpha")),
+            ActionPredicate.Any(
+                IntProp("Gate", PredicateComparisonOperator.NotEqual, 2),
+                StringProp("State", PredicateComparisonOperator.Equal, "Beta")),
+            ActionPredicate.Any(
+                StringProp("State", PredicateComparisonOperator.NotEqual, "Alpha"),
+                IntProp("Outcome", PredicateComparisonOperator.Equal, 10)),
+            ActionPredicate.Any(
+                StringProp("State", PredicateComparisonOperator.NotEqual, "Beta"),
+                IntProp("Outcome", PredicateComparisonOperator.Equal, 10)),
+        ]);
+
+        var upstream = new ActionDescriptor(Subject, "theory-upstream", "theory-upstream")
+        {
+            Ensures = [new ActionGuarantee(upstreamGuarantee)],
+            TouchedResources = touched,
+        };
+
+        var validDownstream = new ActionDescriptor(Subject, "theory-valid", "theory-valid")
+        {
+            Preconditions = [new ActionPrecondition(IntProp("Outcome", PredicateComparisonOperator.Equal, 10), "outcome-10")],
+        };
+
+        var refutedDownstream = new ActionDescriptor(Subject, "theory-refuted", "theory-refuted")
+        {
+            Preconditions = [new ActionPrecondition(StringProp("State", PredicateComparisonOperator.Equal, "Alpha"), "must-be-alpha")],
+        };
+
+        var proven = ActionCalculus.AnalyzeSequential(EmptyLattice, upstream, validDownstream);
+        var refuted = ActionCalculus.AnalyzeSequential(EmptyLattice, upstream, refutedDownstream);
+
+        await Assert.That(proven.Status).IsEqualTo(ActionCompositionAnalysisStatus.Proven);
+        await Assert.That(refuted.Status).IsEqualTo(ActionCompositionAnalysisStatus.Refuted);
+        var counterexampleResources = refuted.Seams[0].Counterexample.Select(static f => f.Resource).ToArray();
+        await Assert.That(counterexampleResources).DoesNotContain("property|Noise_00");
+        await Assert.That(counterexampleResources).Contains("property|State");
+    }
+
+    private static IEnumerable<ActionResource> YieldWithNull(ActionResource first, ActionResource third)
+    {
+        yield return first;
+        yield return null!;
+        yield return third;
+    }
+
+    private static ActionPredicate BuildExpensiveUnsatisfiableFormula()
+    {
+        const int pigeons = 11;
+        const int holes = 10;
+        var clauses = new List<ActionPredicate>(pigeons + (pigeons * (pigeons - 1) / 2 * holes));
+
+        for (var p = 0; p < pigeons; p++)
+        {
+            var holeChoices = new ActionPredicate[holes];
+            for (var h = 0; h < holes; h++)
+            {
+                holeChoices[h] = IntProp($"P{p:D2}", PredicateComparisonOperator.Equal, h);
+            }
+
+            clauses.Add(ActionPredicate.Any(holeChoices));
+        }
+
+        for (var h = 0; h < holes; h++)
+        {
+            for (var p1 = 0; p1 < pigeons; p1++)
+            {
+                for (var p2 = p1 + 1; p2 < pigeons; p2++)
+                {
+                    clauses.Add(ActionPredicate.Any(
+                        IntProp($"P{p1:D2}", PredicateComparisonOperator.NotEqual, h),
+                        IntProp($"P{p2:D2}", PredicateComparisonOperator.NotEqual, h)));
+                }
+            }
+        }
+
         return ActionPredicate.All(clauses);
     }
 

@@ -46,6 +46,33 @@ public static class ActionCalculus
             materializeRequirement: true,
             materializeEffectiveGuarantee: true,
             cancellationToken);
+        return AnalyzeInverseCore(
+            session,
+            in forwardProof,
+            authoredInverse,
+            authoredProofOpt: null,
+            authorityLattice,
+            cancellationToken);
+    }
+
+    internal static ActionInverseAnalysis AnalyzeInverseWithSession(
+        ActionCalculusProofKernel.ProofSession session,
+        in ActionCalculusProofKernel.KernelActionProof forwardProof,
+        ActionDescriptor? authoredInverse,
+        ActionCalculusProofKernel.KernelActionProof? authoredProofOpt,
+        AuthorityLattice authorityLattice,
+        CancellationToken cancellationToken = default) =>
+        AnalyzeInverseCore(session, in forwardProof, authoredInverse, authoredProofOpt, authorityLattice, cancellationToken);
+
+    private static ActionInverseAnalysis AnalyzeInverseCore(
+        ActionCalculusProofKernel.ProofSession session,
+        in ActionCalculusProofKernel.KernelActionProof forwardProof,
+        ActionDescriptor? authoredInverse,
+        ActionCalculusProofKernel.KernelActionProof? authoredProofOpt,
+        AuthorityLattice authorityLattice,
+        CancellationToken cancellationToken)
+    {
+        var forwardAction = forwardProof.Action;
         if (forwardProof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
         {
             return InverseResult(
@@ -162,7 +189,7 @@ public static class ActionCalculus
             hasRefuted = true;
         }
 
-        var authoredProof = session.AnalyzeAction(
+        var authoredProof = authoredProofOpt ?? session.AnalyzeAction(
             authoredInverse,
             materializeRequirement: false,
             materializeEffectiveGuarantee: false,
