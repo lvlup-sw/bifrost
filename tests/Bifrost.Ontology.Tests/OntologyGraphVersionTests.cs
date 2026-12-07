@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Bifrost.Ontology.Builder;
 using Bifrost.Ontology.Descriptors;
@@ -959,6 +961,450 @@ public class OntologyGraphVersionTests
             interfaces: [],
             crossDomainLinks: [xdl],
             workflowChains: [chain]);
+    }
+
+    [Test]
+    public async Task ComputeVersion_StreamingMatchesLegacyBinaryWriterFraming()
+    {
+        string longAscii = new string('x', 900);
+        string longUtf8 = string.Concat(Enumerable.Repeat("領域-日本語-🚀-αβγ-", 60));
+
+        var iface = new InterfaceDescriptor(
+            "IAuditable_領域",
+            typeof(object),
+            [
+                new PropertyDescriptor("TraceId", typeof(string)),
+                new PropertyDescriptor("Embedding", typeof(float[])) { Kind = PropertyKind.Vector, VectorDimensions = 128 },
+            ])
+        {
+            Actions =
+            [
+                new InterfaceActionDescriptor { Name = "Audit_監査", Description = "Audit description", AcceptsTypeName = "RequestDto", ReturnsTypeName = "ResponseDto" },
+            ],
+        };
+
+        var symbolOnlySource = new ObjectTypeDescriptor
+        {
+            Name = "IngestedEntity_" + longUtf8,
+            DomainName = "polyglot-領域",
+            SymbolKey = "scip-typescript npm pkg 1.0 IngestedEntity#" + longAscii,
+        };
+
+        var symbolOnlyTarget = new ObjectTypeDescriptor
+        {
+            Name = "TargetEntity",
+            DomainName = "polyglot-領域",
+            SymbolKey = "scip-python pypi pkg 2.0 TargetEntity#",
+        };
+
+        var richType = new ObjectTypeDescriptor("Invoice_請求書", typeof(int), "billing-領域")
+        {
+            ParentTypeName = "BaseDoc_" + longAscii,
+            Kind = ObjectKind.Process,
+            KeyProperty = new PropertyDescriptor("InvoiceKey", typeof(string), IsRequired: true),
+            Properties =
+            [
+                new PropertyDescriptor("InvoiceKey", typeof(string), IsRequired: true),
+                new PropertyDescriptor("LongMemo_" + longUtf8, typeof(string), IsRequired: false),
+                new PropertyDescriptor("SummaryVec", typeof(float[])) { Kind = PropertyKind.Vector, VectorDimensions = 256 },
+            ],
+            Actions =
+            [
+                new ActionDescriptor(
+                    new ActionSubject("billing-領域", "Invoice_請求書"),
+                    "Approve_承認",
+                    "prose ignored")
+                {
+                    AcceptsType = typeof(string),
+                    ReturnsType = typeof(bool),
+                    BindingType = ActionBindingType.Tool,
+                    BoundToolName = "tool-" + longAscii,
+                    BoundToolMethod = "approve",
+                    IsReadOnly = false,
+                    Idempotent = true,
+                    RequiresConfirmation = true,
+                    RequiredAuthority = "finance.approver",
+                    CompensatingActionName = "Revert",
+                    AllowedClients = ["cli", "mcp-🚀"],
+                    TouchedResources = [ActionResource.Property("Status")],
+                    Preconditions = [new ActionPrecondition(IntegerPredicate("Amount", 10), "ignored", ConstraintStrength.Hard)],
+                    Ensures = [new ActionGuarantee(IntegerPredicate("Approved", 1), "ignored")],
+                    Postconditions = [new ActionPostcondition { Kind = PostconditionKind.ModifiesProperty, PropertyName = "Status" }],
+                },
+            ],
+            Links =
+            [
+                new LinkDescriptor("LineItems", "LineItem", LinkCardinality.OneToMany),
+            ],
+            Events =
+            [
+                new EventDescriptor(typeof(InvalidOperationException), "ignored")
+                {
+                    Severity = EventSeverity.Warning,
+                    MaterializedLinks = ["LineItems"],
+                    UpdatedProperties = ["Status"],
+                },
+            ],
+            Lifecycle = new LifecycleDescriptor
+            {
+                PropertyName = "Status",
+                StateEnumTypeName = "InvoiceStatus",
+                States =
+                [
+                    new LifecycleStateDescriptor { Name = "Draft", IsInitial = true, IsTerminal = false },
+                    new LifecycleStateDescriptor { Name = "Settled_完了", IsInitial = false, IsTerminal = true },
+                ],
+                Transitions =
+                [
+                    new LifecycleTransitionDescriptor { FromState = "Draft", ToState = "Settled_完了", TriggerActionName = "Approve_承認" },
+                ],
+            },
+            ImplementedInterfaces = [iface],
+            InterfacePropertyMappings =
+            [
+                new InterfacePropertyMapping("InvoiceKey", "TraceId", "IAuditable_領域"),
+            ],
+            InterfaceActionMappings =
+            [
+                new InterfaceActionMapping { InterfaceActionName = "Audit_監査", ConcreteActionName = "Approve_承認" },
+            ],
+        };
+
+        var billingDomain = new DomainDescriptor("billing-領域")
+        {
+            ObjectTypes = [richType],
+            AuthorityAxes = [new AuthorityAxisDescriptor("scope", ["read", "write", "admin_" + longAscii])],
+            Authorities =
+            [
+                new AuthorityDescriptor("finance.approver")
+                {
+                    Coordinates = System.Collections.Immutable.ImmutableDictionary.CreateRange(
+                        [new KeyValuePair<string, string>("scope", "write")]),
+                    ExplicitImplications = ["finance.reader"],
+                },
+            ],
+        };
+
+        var polyglotDomain = new DomainDescriptor("polyglot-領域")
+        {
+            ObjectTypes = [symbolOnlySource, symbolOnlyTarget],
+        };
+
+        var graph = new OntologyGraph(
+            [billingDomain, polyglotDomain],
+            [richType, symbolOnlySource, symbolOnlyTarget],
+            [iface],
+            [new ResolvedCrossDomainLink("Cross_連携", "billing-領域", richType, "polyglot-領域", symbolOnlyTarget, LinkCardinality.OneToMany)],
+            [new WorkflowChain("Flow_" + longUtf8, symbolOnlySource, symbolOnlyTarget)]);
+
+        string actual = OntologyGraphHasher.ComputeVersion(graph);
+        string expected = ComputeLegacyBinaryWriterHash(graph);
+
+        await Assert.That(actual).IsEqualTo(expected);
+    }
+
+    private static string ComputeLegacyBinaryWriterHash(OntologyGraph graph)
+    {
+        using var ms = new MemoryStream();
+        using (var writer = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write("DOMAINS|");
+            foreach (var name in graph.Domains.Select(d => d.DomainName).OrderBy(n => n, StringComparer.Ordinal))
+            {
+                WriteLegacyString(writer, name);
+            }
+
+            writer.Write("|END_DOMAINS");
+
+            writer.Write("AUTHORITIES|");
+            var domains = graph.Domains.OrderBy(domain => domain.DomainName, StringComparer.Ordinal).ToArray();
+            writer.Write(domains.Length);
+            foreach (var domain in domains)
+            {
+                WriteLegacyString(writer, domain.DomainName);
+                var axes = domain.AuthorityAxes.OrderBy(axis => axis.Name, StringComparer.Ordinal).ToArray();
+                writer.Write(axes.Length);
+                foreach (var axis in axes)
+                {
+                    WriteLegacyString(writer, axis.Name);
+                    writer.Write(axis.Levels.Length);
+                    foreach (var level in axis.Levels)
+                    {
+                        WriteLegacyString(writer, level);
+                    }
+                }
+
+                var authorities = domain.Authorities.OrderBy(authority => authority.Name, StringComparer.Ordinal).ToArray();
+                writer.Write(authorities.Length);
+                foreach (var authority in authorities)
+                {
+                    WriteLegacyString(writer, authority.Name);
+                    var coordinates = authority.Coordinates.OrderBy(coordinate => coordinate.Key, StringComparer.Ordinal).ToArray();
+                    writer.Write(coordinates.Length);
+                    foreach (var coordinate in coordinates)
+                    {
+                        WriteLegacyString(writer, coordinate.Key);
+                        WriteLegacyString(writer, coordinate.Value);
+                    }
+
+                    var implications = authority.ExplicitImplications.Order(StringComparer.Ordinal).ToArray();
+                    writer.Write(implications.Length);
+                    foreach (var implied in implications)
+                    {
+                        WriteLegacyString(writer, implied);
+                    }
+                }
+            }
+
+            writer.Write("|END_AUTHORITIES");
+
+            writer.Write("OBJECT_TYPES|");
+            foreach (var ot in graph.ObjectTypes.OrderBy(ot => ot.DomainName, StringComparer.Ordinal).ThenBy(ot => ot.Name, StringComparer.Ordinal))
+            {
+                writer.Write("OT|");
+                WriteLegacyString(writer, ot.DomainName);
+                WriteLegacyString(writer, ot.Name);
+                WriteLegacyString(writer, ot.ParentTypeName ?? string.Empty);
+                writer.Write((byte)ot.Kind);
+                WriteLegacyString(writer, ot.KeyProperty?.Name ?? string.Empty);
+
+                writer.Write("|PROPS|");
+                foreach (var p in ot.Properties.OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    writer.Write("P|");
+                    WriteLegacyString(writer, p.Name);
+                    WriteLegacyString(writer, p.Kind.ToString());
+                    WriteLegacyString(writer, p.PropertyType.FullName ?? string.Empty);
+                    writer.Write(p.IsRequired);
+                    writer.Write(p.VectorDimensions ?? 0);
+                }
+
+                writer.Write("|ACTIONS|");
+                foreach (var a in ot.Actions.OrderBy(a => a.Name, StringComparer.Ordinal))
+                {
+                    writer.Write("A|");
+                    WriteLegacyString(writer, a.Subject.DomainName);
+                    WriteLegacyString(writer, a.Subject.ObjectTypeName);
+                    WriteLegacyString(writer, a.Name);
+                    WriteLegacyString(writer, a.AcceptsType?.FullName ?? string.Empty);
+                    WriteLegacyString(writer, a.ReturnsType?.FullName ?? string.Empty);
+                    WriteLegacyString(writer, a.BindingType.ToString());
+                    WriteLegacyString(writer, a.BoundWorkflow?.WorkflowId ?? string.Empty);
+                    WriteLegacyString(writer, a.BoundToolName ?? string.Empty);
+                    WriteLegacyString(writer, a.BoundToolMethod ?? string.Empty);
+                    writer.Write(a.IsReadOnly);
+                    writer.Write(a.Idempotent);
+                    writer.Write(a.RequiresConfirmation);
+                    WriteLegacyString(writer, a.RequiredAuthority ?? string.Empty);
+                    WriteLegacyString(writer, a.CompensatingActionName ?? string.Empty);
+
+                    writer.Write("|CLIENTS|");
+                    var clients = a.AllowedClients.Order(StringComparer.Ordinal).ToArray();
+                    writer.Write(clients.Length);
+                    foreach (var client in clients)
+                    {
+                        WriteLegacyString(writer, client);
+                    }
+
+                    writer.Write("|TOUCHES|");
+                    var touchedResources = a.TouchedResources.OrderBy(resource => resource.Kind).ThenBy(resource => resource.Name, StringComparer.Ordinal).ToArray();
+                    writer.Write(touchedResources.Length);
+                    foreach (var resource in touchedResources)
+                    {
+                        WriteLegacyString(writer, resource.Kind.ToString());
+                        WriteLegacyString(writer, resource.Name);
+                    }
+
+                    writer.Write("|PRE|");
+                    var preconditions = a.Preconditions.OrderBy(precondition => precondition.Strength).ThenBy(precondition => precondition.Predicate.CanonicalToken, StringComparer.Ordinal).ToArray();
+                    writer.Write(preconditions.Length);
+                    foreach (var precondition in preconditions)
+                    {
+                        WriteLegacyString(writer, precondition.Predicate.CanonicalToken);
+                        WriteLegacyString(writer, precondition.Strength.ToString());
+                    }
+
+                    writer.Write("|ENSURES|");
+                    var guarantees = a.Ensures.OrderBy(guarantee => guarantee.Predicate.CanonicalToken, StringComparer.Ordinal).ToArray();
+                    writer.Write(guarantees.Length);
+                    foreach (var guarantee in guarantees)
+                    {
+                        WriteLegacyString(writer, guarantee.Predicate.CanonicalToken);
+                    }
+
+                    writer.Write("|POST|");
+                    var postconditions = a.Postconditions
+                        .OrderBy(x => x.Kind.ToString(), StringComparer.Ordinal)
+                        .ThenBy(x => x.PropertyName ?? string.Empty, StringComparer.Ordinal)
+                        .ThenBy(x => x.LinkName ?? string.Empty, StringComparer.Ordinal)
+                        .ThenBy(x => x.EventTypeName ?? string.Empty, StringComparer.Ordinal)
+                        .ThenBy(x => x.TargetTypeName ?? string.Empty, StringComparer.Ordinal)
+                        .ToArray();
+                    writer.Write(postconditions.Length);
+                    foreach (var pc in postconditions)
+                    {
+                        WriteLegacyString(writer, pc.Kind.ToString());
+                        WriteLegacyString(writer, pc.PropertyName ?? string.Empty);
+                        WriteLegacyString(writer, pc.LinkName ?? string.Empty);
+                        WriteLegacyString(writer, pc.EventTypeName ?? string.Empty);
+                        WriteLegacyString(writer, pc.TargetTypeName ?? string.Empty);
+                    }
+                }
+
+                writer.Write("|LINKS|");
+                foreach (var l in ot.Links.OrderBy(l => l.Name, StringComparer.Ordinal))
+                {
+                    writer.Write("L|");
+                    WriteLegacyString(writer, l.Name);
+                    WriteLegacyString(writer, l.TargetTypeName);
+                    WriteLegacyString(writer, l.Cardinality.ToString());
+                }
+
+                writer.Write("|EVENTS|");
+                foreach (var e in ot.Events.OrderBy(e => e.EventType.FullName ?? string.Empty, StringComparer.Ordinal))
+                {
+                    writer.Write("E|");
+                    WriteLegacyString(writer, e.EventType.FullName ?? string.Empty);
+                    WriteLegacyString(writer, e.Severity.ToString());
+                    writer.Write("|ML|");
+                    foreach (var ml in e.MaterializedLinks.OrderBy(x => x, StringComparer.Ordinal))
+                    {
+                        WriteLegacyString(writer, ml);
+                    }
+
+                    writer.Write("|UP|");
+                    foreach (var up in e.UpdatedProperties.OrderBy(x => x, StringComparer.Ordinal))
+                    {
+                        WriteLegacyString(writer, up);
+                    }
+                }
+
+                writer.Write("|LIFECYCLE|");
+                if (ot.Lifecycle is { } lc)
+                {
+                    writer.Write("LC|");
+                    WriteLegacyString(writer, lc.PropertyName);
+                    WriteLegacyString(writer, lc.StateEnumTypeName);
+                    writer.Write("|STATES|");
+                    foreach (var s in lc.States.OrderBy(s => s.Name, StringComparer.Ordinal))
+                    {
+                        WriteLegacyString(writer, s.Name);
+                        writer.Write(s.IsInitial);
+                        writer.Write(s.IsTerminal);
+                    }
+
+                    writer.Write("|TRANS|");
+                    foreach (var t in lc.Transitions
+                                          .OrderBy(t => t.FromState, StringComparer.Ordinal)
+                                          .ThenBy(t => t.ToState, StringComparer.Ordinal)
+                                          .ThenBy(t => t.TriggerActionName ?? string.Empty, StringComparer.Ordinal)
+                                          .ThenBy(t => t.TriggerEventTypeName ?? string.Empty, StringComparer.Ordinal))
+                    {
+                        WriteLegacyString(writer, t.FromState);
+                        WriteLegacyString(writer, t.ToState);
+                        WriteLegacyString(writer, t.TriggerActionName ?? string.Empty);
+                        WriteLegacyString(writer, t.TriggerEventTypeName ?? string.Empty);
+                    }
+                }
+
+                writer.Write("|IFACES|");
+                foreach (var i in ot.ImplementedInterfaces.OrderBy(i => i.Name, StringComparer.Ordinal))
+                {
+                    WriteLegacyString(writer, i.Name);
+                }
+
+                writer.Write("|IPM|");
+                foreach (var m in ot.InterfacePropertyMappings
+                                      .OrderBy(m => m.InterfaceName, StringComparer.Ordinal)
+                                      .ThenBy(m => m.TargetPropertyName, StringComparer.Ordinal)
+                                      .ThenBy(m => m.SourcePropertyName, StringComparer.Ordinal))
+                {
+                    WriteLegacyString(writer, m.InterfaceName);
+                    WriteLegacyString(writer, m.TargetPropertyName);
+                    WriteLegacyString(writer, m.SourcePropertyName);
+                }
+
+                writer.Write("|IAM|");
+                foreach (var m in ot.InterfaceActionMappings
+                                      .OrderBy(m => m.InterfaceActionName, StringComparer.Ordinal)
+                                      .ThenBy(m => m.ConcreteActionName, StringComparer.Ordinal))
+                {
+                    WriteLegacyString(writer, m.InterfaceActionName);
+                    WriteLegacyString(writer, m.ConcreteActionName);
+                }
+
+                writer.Write("|END_OT");
+            }
+
+            writer.Write("|END_OBJECT_TYPES");
+
+            writer.Write("INTERFACES|");
+            foreach (var i in graph.Interfaces.OrderBy(i => i.Name, StringComparer.Ordinal))
+            {
+                writer.Write("I|");
+                WriteLegacyString(writer, i.Name);
+                writer.Write("|PROPS|");
+                foreach (var p in i.Properties.OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    WriteLegacyString(writer, p.Name);
+                    WriteLegacyString(writer, p.Kind.ToString());
+                    WriteLegacyString(writer, p.PropertyType.FullName ?? string.Empty);
+                }
+
+                writer.Write("|IACTIONS|");
+                foreach (var a in i.Actions.OrderBy(a => a.Name, StringComparer.Ordinal))
+                {
+                    WriteLegacyString(writer, a.Name);
+                    WriteLegacyString(writer, a.AcceptsTypeName ?? string.Empty);
+                    WriteLegacyString(writer, a.ReturnsTypeName ?? string.Empty);
+                }
+            }
+
+            writer.Write("|END_INTERFACES");
+
+            writer.Write("XDL|");
+            foreach (var x in graph.CrossDomainLinks
+                                  .OrderBy(x => x.SourceDomain, StringComparer.Ordinal)
+                                  .ThenBy(x => x.SourceObjectType.Name, StringComparer.Ordinal)
+                                  .ThenBy(x => x.Name, StringComparer.Ordinal)
+                                  .ThenBy(x => x.TargetDomain, StringComparer.Ordinal)
+                                  .ThenBy(x => x.TargetObjectType.Name, StringComparer.Ordinal)
+                                  .ThenBy(x => x.Cardinality.ToString(), StringComparer.Ordinal))
+            {
+                writer.Write("X|");
+                WriteLegacyString(writer, x.SourceDomain);
+                WriteLegacyString(writer, x.SourceObjectType.Name);
+                WriteLegacyString(writer, x.Name);
+                WriteLegacyString(writer, x.TargetDomain);
+                WriteLegacyString(writer, x.TargetObjectType.Name);
+                WriteLegacyString(writer, x.Cardinality.ToString());
+            }
+
+            writer.Write("|END_XDL");
+
+            writer.Write("WF|");
+            foreach (var w in graph.WorkflowChains
+                                  .OrderBy(w => w.WorkflowName, StringComparer.Ordinal)
+                                  .ThenBy(w => w.ConsumedType.ClrType?.FullName ?? w.ConsumedType.SymbolKey ?? w.ConsumedType.Name, StringComparer.Ordinal)
+                                  .ThenBy(w => w.ProducedType.ClrType?.FullName ?? w.ProducedType.SymbolKey ?? w.ProducedType.Name, StringComparer.Ordinal))
+            {
+                writer.Write("W|");
+                WriteLegacyString(writer, w.WorkflowName);
+                WriteLegacyString(writer, w.ConsumedType.ClrType?.FullName ?? w.ConsumedType.SymbolKey ?? w.ConsumedType.Name);
+                WriteLegacyString(writer, w.ProducedType.ClrType?.FullName ?? w.ProducedType.SymbolKey ?? w.ProducedType.Name);
+            }
+
+            writer.Write("|END_WF");
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(ms.ToArray()));
+
+        static void WriteLegacyString(BinaryWriter writer, string value)
+        {
+            var bytes = Encoding.UTF8.GetBytes(value);
+            writer.Write(bytes.Length);
+            writer.Write(bytes);
+        }
     }
 
     private static ActionPredicate IntegerPredicate(string name, int value) =>

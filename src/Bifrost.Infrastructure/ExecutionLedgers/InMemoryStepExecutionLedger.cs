@@ -4,42 +4,63 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 
-using BitFaster.Caching.Lru;
+using BitFaster.Caching;
+using BitFaster.Caching.Lfu;
+using BitFaster.Caching.Scheduler;
 
 using CommunityToolkit.HighPerformance.Buffers;
 
 using MemoryPack;
 
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Caching.Hybrid;
 
 namespace Bifrost.Infrastructure.ExecutionLedgers;
 
 /// <summary>
-/// In-memory implementation of <see cref="IStepExecutionLedger"/> for testing and development.
+/// In-memory implementation of <see cref="IStepExecutionLedger"/> for testing and development,
+/// with an optional <see cref="HybridCache"/> L2 backing seam.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Stores cached step results in memory using either a
-/// <see cref="ConcurrentDictionary{TKey, TValue}"/> or BitFaster's <see cref="ConcurrentLru{K, V}"/>
-/// keyed by a value-tuple <c>(string StepName, string InputHash)</c> to avoid composite key allocations.
+/// Stores cached step results in memory using BitFaster's bounded <see cref="ConcurrentLfu{K, V}"/>
+/// (with optional write-expiration) by default, or an unbounded <see cref="ConcurrentDictionary{TKey, TValue}"/>
+/// when explicitly opted out, keyed by a value-tuple <c>(string StepName, string InputHash)</c> to avoid
+/// composite key allocations.
+/// </para>
+/// <para>
+/// When an optional <see cref="HybridCache"/> is supplied, L1 misses check the distributed/hybrid
+/// cache seam and writes propagate asynchronously to <see cref="HybridCache"/> while preserving
+/// zero-allocation synchronous <see cref="ValueTask{TResult}"/> hits from L1.
 /// </para>
 /// </remarks>
 public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 {
+    private const int HybridExpiryHeaderSize = sizeof(byte) + sizeof(long);
+
+    private static readonly HybridCacheEntryOptions ReadOnlyProbeOptions = new()
+    {
+        Flags = HybridCacheEntryFlags.DisableUnderlyingData
+            | HybridCacheEntryFlags.DisableLocalCacheWrite
+            | HybridCacheEntryFlags.DisableDistributedCacheWrite,
+    };
+
     private readonly ICacheStore _cacheStore;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<InMemoryStepExecutionLedger> _logger;
+    private readonly HybridCache? _hybridCache;
+    private readonly TimeSpan? _defaultHybridExpiration;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="InMemoryStepExecutionLedger"/> class
-    /// with default settings using <see cref="ConcurrentDictionary{TKey, TValue}"/>.
+    /// with default settings using BitFaster's bounded <see cref="ConcurrentLfu{K, V}"/>.
     /// </summary>
     /// <param name="timeProvider">The time provider for TTL calculations.</param>
     /// <param name="logger">The logger instance.</param>
     public InMemoryStepExecutionLedger(TimeProvider timeProvider, ILogger<InMemoryStepExecutionLedger> logger)
-        : this(timeProvider, null, logger)
+        : this(timeProvider, null, logger, null)
     {
     }
 
@@ -54,17 +75,39 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         TimeProvider timeProvider,
         IOptions<StepExecutionLedgerOptions>? options,
         ILogger<InMemoryStepExecutionLedger> logger)
+        : this(timeProvider, options, logger, null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="InMemoryStepExecutionLedger"/> class
+    /// with configurable cache options and an optional <see cref="HybridCache"/> L2 backing seam.
+    /// </summary>
+    /// <param name="timeProvider">The time provider for TTL calculations.</param>
+    /// <param name="options">Optional configuration options for cache behavior.</param>
+    /// <param name="logger">The logger instance.</param>
+    /// <param name="hybridCache">Optional <see cref="HybridCache"/> L2 backing seam.</param>
+    [ActivatorUtilitiesConstructor]
+    public InMemoryStepExecutionLedger(
+        TimeProvider timeProvider,
+        IOptions<StepExecutionLedgerOptions>? options,
+        ILogger<InMemoryStepExecutionLedger> logger,
+        HybridCache? hybridCache)
     {
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
         ArgumentNullException.ThrowIfNull(timeProvider, nameof(timeProvider));
         _timeProvider = timeProvider;
         _logger = logger;
+        _hybridCache = hybridCache;
 
         var ledgerOptions = options?.Value ?? new StepExecutionLedgerOptions();
+        _defaultHybridExpiration = ledgerOptions.ExpireAfterWrite;
         _cacheStore = ledgerOptions.UseBitFasterCache
-            ? new BitFasterCacheStore(ledgerOptions.CacheCapacity)
+            ? new BitFasterCacheStore(ledgerOptions.CacheCapacity, ledgerOptions.ExpireAfterWrite)
             : new DictionaryCacheStore();
     }
+
+    internal int CachedEntryCount => _cacheStore.Count;
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentException">
@@ -81,34 +124,41 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 
         var key = (stepName, inputHash);
 
-        if (!_cacheStore.TryGetValue(key, out var entry))
+        if (_cacheStore.TryGetValue(key, out var entry))
         {
-            if (_logger.IsEnabled(LogLevel.Debug))
+            if (entry.ExpiresAt.HasValue && _timeProvider.GetUtcNow() > entry.ExpiresAt.GetValueOrDefault())
             {
-                _logger.LogDebug("Cache miss for step {StepName} with hash {InputHash}", stepName, inputHash);
+                if (_logger.IsEnabled(LogLevel.Debug))
+                {
+                    _logger.LogDebug("Cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
+                }
+
+                _cacheStore.TryRemove(key);
+                return _hybridCache is null
+                    ? default
+                    : RemoveExpiredFromHybridAsync<TResult>(stepName, inputHash, cancellationToken);
             }
 
-            return default;
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("Cache hit for step {StepName} with hash {InputHash}", stepName, inputHash);
+            }
+
+            var result = MemoryPackSerializer.Deserialize<TResult>(entry.Data);
+            return new ValueTask<TResult?>(result);
         }
 
-        if (entry.ExpiresAt.HasValue && _timeProvider.GetUtcNow() > entry.ExpiresAt.GetValueOrDefault())
+        if (_hybridCache is not null)
         {
-            if (_logger.IsEnabled(LogLevel.Debug))
-            {
-                _logger.LogDebug("Cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
-            }
-
-            _cacheStore.TryRemove(key);
-            return default;
+            return TryGetFromHybridAsync<TResult>(stepName, inputHash, key, cancellationToken);
         }
 
         if (_logger.IsEnabled(LogLevel.Debug))
         {
-            _logger.LogDebug("Cache hit for step {StepName} with hash {InputHash}", stepName, inputHash);
+            _logger.LogDebug("Cache miss for step {StepName} with hash {InputHash}", stepName, inputHash);
         }
 
-        var result = MemoryPackSerializer.Deserialize<TResult>(entry.Data);
-        return new ValueTask<TResult?>(result);
+        return default;
     }
 
     /// <inheritdoc/>
@@ -140,7 +190,12 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         var entry = new CacheEntry(data, expiresAt);
         _cacheStore.AddOrUpdate(key, entry);
 
-        return Task.CompletedTask;
+        if (_hybridCache is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        return WriteToHybridAsync(stepName, inputHash, data, expiresAt, ttl, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -161,6 +216,119 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         return Convert.ToHexStringLower(hashBytes);
     }
 
+    private static string FormatHybridKey(string stepName, string inputHash) =>
+        $"step:{stepName.Length}:{stepName}:{inputHash}";
+
+    private static byte[] PackHybridPayload(byte[] data, DateTimeOffset? expiresAt)
+    {
+        var payload = new byte[HybridExpiryHeaderSize + data.Length];
+        if (expiresAt.HasValue)
+        {
+            payload[0] = 1;
+            BinaryPrimitives.WriteInt64LittleEndian(
+                payload.AsSpan(1, sizeof(long)),
+                expiresAt.GetValueOrDefault().UtcTicks);
+        }
+
+        data.CopyTo(payload.AsSpan(HybridExpiryHeaderSize));
+        return payload;
+    }
+
+    private static bool TryUnpackHybridPayload(
+        byte[] payload,
+        out byte[] data,
+        out DateTimeOffset? expiresAt)
+    {
+        if (payload.Length < HybridExpiryHeaderSize)
+        {
+            data = [];
+            expiresAt = null;
+            return false;
+        }
+
+        expiresAt = payload[0] == 1
+            ? new DateTimeOffset(BinaryPrimitives.ReadInt64LittleEndian(payload.AsSpan(1, sizeof(long))), TimeSpan.Zero)
+            : null;
+        data = payload[HybridExpiryHeaderSize..];
+        return true;
+    }
+
+    private async ValueTask<TResult?> RemoveExpiredFromHybridAsync<TResult>(
+        string stepName,
+        string inputHash,
+        CancellationToken cancellationToken)
+        where TResult : class
+    {
+        await _hybridCache!.RemoveAsync(FormatHybridKey(stepName, inputHash), cancellationToken);
+        return null;
+    }
+
+    private async ValueTask<TResult?> TryGetFromHybridAsync<TResult>(
+        string stepName,
+        string inputHash,
+        (string StepName, string InputHash) key,
+        CancellationToken cancellationToken)
+        where TResult : class
+    {
+        var hybridKey = FormatHybridKey(stepName, inputHash);
+        var payload = await _hybridCache!.GetOrCreateAsync<byte[]?>(
+            hybridKey,
+            static _ => ValueTask.FromResult<byte[]?>(null),
+            ReadOnlyProbeOptions,
+            cancellationToken: cancellationToken);
+
+        if (payload is null || !TryUnpackHybridPayload(payload, out var data, out var expiresAt))
+        {
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("Cache miss for step {StepName} with hash {InputHash}", stepName, inputHash);
+            }
+
+            return null;
+        }
+
+        if (expiresAt.HasValue && _timeProvider.GetUtcNow() > expiresAt.GetValueOrDefault())
+        {
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("L2 cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
+            }
+
+            await _hybridCache.RemoveAsync(hybridKey, cancellationToken);
+            return null;
+        }
+
+        _cacheStore.AddOrUpdate(key, new CacheEntry(data, expiresAt));
+
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug("L2 cache hit for step {StepName} with hash {InputHash}", stepName, inputHash);
+        }
+
+        return MemoryPackSerializer.Deserialize<TResult>(data);
+    }
+
+    private async Task WriteToHybridAsync(
+        string stepName,
+        string inputHash,
+        byte[] data,
+        DateTimeOffset? expiresAt,
+        TimeSpan? ttl,
+        CancellationToken cancellationToken)
+    {
+        var effectiveTtl = ttl ?? _defaultHybridExpiration;
+        HybridCacheEntryOptions? entryOptions = effectiveTtl is { } duration && duration > TimeSpan.Zero
+            ? new HybridCacheEntryOptions { Expiration = duration }
+            : null;
+
+        var payload = PackHybridPayload(data, expiresAt);
+        await _hybridCache!.SetAsync(
+            FormatHybridKey(stepName, inputHash),
+            payload,
+            entryOptions,
+            cancellationToken: cancellationToken);
+    }
+
     /// <summary>
     /// Cache entry containing serialized data and optional expiration time.
     /// </summary>
@@ -170,6 +338,8 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 
     private interface ICacheStore
     {
+        int Count { get; }
+
         bool TryGetValue((string StepName, string InputHash) key, out CacheEntry entry);
 
         void AddOrUpdate((string StepName, string InputHash) key, CacheEntry entry);
@@ -181,6 +351,8 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
     {
         private readonly ConcurrentDictionary<(string StepName, string InputHash), CacheEntry> _cache =
             new(StepCacheKeyComparer.Instance);
+
+        public int Count => _cache.Count;
 
         public bool TryGetValue((string StepName, string InputHash) key, out CacheEntry entry)
         {
@@ -200,15 +372,25 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 
     private sealed class BitFasterCacheStore : ICacheStore
     {
-        private readonly ConcurrentLru<(string StepName, string InputHash), CacheEntry> _cache;
+        private readonly ICache<(string StepName, string InputHash), CacheEntry> _cache;
 
-        public BitFasterCacheStore(int capacity)
+        public BitFasterCacheStore(int capacity, TimeSpan? expireAfterWrite)
         {
-            _cache = new ConcurrentLru<(string StepName, string InputHash), CacheEntry>(
-                Environment.ProcessorCount,
-                capacity,
-                StepCacheKeyComparer.Instance);
+            var builder = new ConcurrentLfuBuilder<(string StepName, string InputHash), CacheEntry>()
+                .WithConcurrencyLevel(Environment.ProcessorCount)
+                .WithCapacity(capacity)
+                .WithScheduler(new ForegroundScheduler())
+                .WithKeyComparer(StepCacheKeyComparer.Instance);
+
+            if (expireAfterWrite.HasValue)
+            {
+                builder = builder.WithExpireAfterWrite(expireAfterWrite.GetValueOrDefault());
+            }
+
+            _cache = builder.Build();
         }
+
+        public int Count => _cache.Count;
 
         public bool TryGetValue((string StepName, string InputHash) key, out CacheEntry entry)
         {

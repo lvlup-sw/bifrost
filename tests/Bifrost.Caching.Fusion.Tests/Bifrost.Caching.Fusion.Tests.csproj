@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.Logging" />
+    <PackageReference Include="NSubstitute" />
+    <PackageReference Include="TUnit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Bifrost.Caching.Fusion\Bifrost.Caching.Fusion.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.Infrastructure\Bifrost.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.Ontology.Embeddings\Bifrost.Ontology.Embeddings.csproj" />
+  </ItemGroup>
+
+</Project>

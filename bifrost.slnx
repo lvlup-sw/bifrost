@@ -45,6 +45,7 @@
   <Project Path="src/Bifrost.Agents.Mcp/Bifrost.Agents.Mcp.csproj" />
   <Project Path="src/Bifrost.Agents/Bifrost.Agents.csproj" />
   <Project Path="src/Bifrost.Benchmarks/Bifrost.Benchmarks.csproj" />
+  <Project Path="src/Bifrost.Caching.Fusion/Bifrost.Caching.Fusion.csproj" />
   <Project Path="src/Bifrost.Contracts.Codegen/Bifrost.Contracts.Codegen.csproj" />
   <Project Path="src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
   <Project Path="src/Bifrost.Durable/Bifrost.Durable.csproj" />
@@ -65,6 +66,7 @@
   <Project Path="tests/Bifrost.Agents.Tests/Bifrost.Agents.Tests.csproj" />
   <Project Path="tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj" />
   <Project Path="tests/Bifrost.Benchmarks.Tests/Bifrost.Benchmarks.Tests.csproj" />
+  <Project Path="tests/Bifrost.Caching.Fusion.Tests/Bifrost.Caching.Fusion.Tests.csproj" />
   <Project Path="tests/Bifrost.Contracts.Tests/Bifrost.Contracts.Tests.csproj" />
   <Project Path="tests/Bifrost.Platform.Contracts.Tests/Bifrost.Platform.Contracts.Tests.csproj" />
   <Project Path="tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj" />

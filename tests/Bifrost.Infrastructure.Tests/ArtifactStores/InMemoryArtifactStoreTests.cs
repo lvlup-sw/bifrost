@@ -700,6 +700,66 @@ public sealed class InMemoryArtifactStoreTests
         await Assert.That(result.Data).IsEqualTo(string.Empty);
     }
 
+    /// <summary>
+    /// Verifies that non-canonical, query-bearing, fragment-bearing, or malformed URIs are rejected.
+    /// </summary>
+    [Test]
+    [Arguments("memory://artifacts/category/01")]
+    [Arguments("memory://artifacts/category/0")]
+    [Arguments("memory://artifacts/category/-1")]
+    [Arguments("memory://artifacts/category/1/")]
+    [Arguments("memory://artifacts/category/1/extra")]
+    [Arguments("memory://artifacts/category/1?")]
+    [Arguments("memory://artifacts/category/1#")]
+    [Arguments("memory://artifacts/category/1?k=v")]
+    [Arguments("memory://artifacts/category/1#frag")]
+    [Arguments("memory://artifacts//1")]
+    [Arguments("memory://artifacts/category/")]
+    [Arguments("memory://artifacts/./1")]
+    public async Task RetrieveAsync_WithNonCanonicalOrMalformedUri_ThrowsKeyNotFoundException(string rawUri)
+    {
+        var store = new InMemoryArtifactStore();
+        _ = await store.StoreAsync(new TestArtifact { Data = "first" }, "category", CancellationToken.None);
+        var malformedUri = new Uri(rawUri);
+
+        await Assert.That(async () => await store.RetrieveAsync<TestArtifact>(malformedUri, CancellationToken.None))
+            .Throws<KeyNotFoundException>();
+    }
+
+    /// <summary>
+    /// Verifies that a relative URI does not match any stored artifact and deletes idempotently.
+    /// </summary>
+    [Test]
+    public async Task RetrieveAndDelete_WithRelativeUri_DoesNotMatchStoredArtifact()
+    {
+        var store = new InMemoryArtifactStore();
+        var validUri = await store.StoreAsync(new TestArtifact { Data = "keep" }, "category", CancellationToken.None);
+        var relativeUri = new Uri("/category/1", UriKind.Relative);
+
+        await Assert.That(async () => await store.RetrieveAsync<TestArtifact>(relativeUri, CancellationToken.None))
+            .Throws<KeyNotFoundException>();
+
+        await store.DeleteAsync(relativeUri, CancellationToken.None);
+        var kept = await store.RetrieveAsync<TestArtifact>(validUri, CancellationToken.None);
+        await Assert.That(kept.Data).IsEqualTo("keep");
+    }
+
+    /// <summary>
+    /// Verifies multi-byte UTF-8 JSON round-trip and unreserved category characters.
+    /// </summary>
+    [Test]
+    public async Task RoundTrip_WithMultiByteUtf8AndUnreservedCategory_PreservesExactData()
+    {
+        var store = new InMemoryArtifactStore();
+        var payload = "ASCII + \u4e2d\u6587 + \u0627\u0644\u0639\u0631\u0628\u064a\u0629 + \U0001F680\U0001F9EA";
+        var artifact = new TestArtifact { Data = payload };
+
+        var uri = await store.StoreAsync(artifact, "cat-1.2_~", CancellationToken.None);
+        var retrieved = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
+
+        await Assert.That(retrieved.Data).IsEqualTo(payload);
+    }
+
     // =========================================================================
     // Test Fixtures
     // =========================================================================

@@ -52,8 +52,8 @@ public sealed class LocalScheduleEventLog : IDisposable
     private readonly Queue<LocalScheduleNotice> entries = new();
     private readonly int capacity;
     private readonly Dictionary<ScheduleScope, (long Last, Guid Id)> scopeSequences = [];
+    private readonly List<ResettableWakeSignal> waiters = [];
     private long sequence;
-    private TaskCompletionSource? changed;
     private bool stopped;
 
     /// <summary>The maximum number of notices retained across this process.</summary>
@@ -93,8 +93,10 @@ public sealed class LocalScheduleEventLog : IDisposable
         lock (this.gate)
         {
             this.stopped = true;
-            this.changed?.TrySetResult();
-            this.changed = null;
+            foreach (var waiter in this.waiters)
+            {
+                waiter.Pulse();
+            }
         }
     }
 
@@ -120,8 +122,10 @@ public sealed class LocalScheduleEventLog : IDisposable
 
             this.entries.Enqueue(notice);
             ++this.sequence;
-            this.changed?.TrySetResult();
-            this.changed = null;
+            foreach (var waiter in this.waiters)
+            {
+                waiter.Pulse();
+            }
         }
     }
 
@@ -157,29 +161,50 @@ public sealed class LocalScheduleEventLog : IDisposable
     private async IAsyncEnumerable<LocalScheduleEventPage> ObserveCore(string service, ScheduleScope? scope, long after,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        while (true)
+        var wake = new ResettableWakeSignal();
+        lock (this.gate)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            LocalScheduleEventPage page;
-            Task? next;
+            this.waiters.Add(wake);
+        }
+
+        try
+        {
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                LocalScheduleEventPage page;
+                long ticket = 0;
+                bool isStopped;
+                lock (this.gate)
+                {
+                    page = this.Page(service, scope, after);
+                    isStopped = this.stopped;
+                    if (!isStopped)
+                    {
+                        ticket = wake.PrepareWait();
+                    }
+                }
+
+                after = page.Through;
+                if (page.LostHistory || page.Items.Count != 0)
+                {
+                    yield return page;
+                }
+
+                if (isStopped)
+                {
+                    yield break;
+                }
+
+                await wake.WaitAsync(ticket, cancellationToken);
+            }
+        }
+        finally
+        {
             lock (this.gate)
             {
-                page = this.Page(service, scope, after);
-                next = this.stopped ? null : (this.changed ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                this.waiters.Remove(wake);
             }
-
-            after = page.Through;
-            if (page.LostHistory || page.Items.Count != 0)
-            {
-                yield return page;
-            }
-
-            if (next is null)
-            {
-                yield break;
-            }
-
-            await next.WaitAsync(cancellationToken);
         }
     }
 }

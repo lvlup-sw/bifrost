@@ -1,5 +1,8 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
+
+using BitFaster.Caching;
+using BitFaster.Caching.Lfu;
+using BitFaster.Caching.Scheduler;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -25,16 +28,27 @@ public interface IWorkflowScheduleCadence
 /// <summary>Resolves versioned calendars within an independent dependency scope per calculation.</summary>
 public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
 {
+    internal const int MaxFaultedWakes = 16_384;
+
     // Like the portable registry, a callback failure belongs to this host and this exact wake.
     // A peer with a working binding must be able to advance the same durable calendar.
-    private readonly ConcurrentDictionary<ScheduleScope, ScheduleWake> failedWakes = new();
+    private readonly ICache<ScheduleScope, ScheduleWake> failedWakes =
+        new ConcurrentLfuBuilder<ScheduleScope, ScheduleWake>()
+            .WithConcurrencyLevel(Environment.ProcessorCount)
+            .WithCapacity(MaxFaultedWakes)
+            .WithScheduler(new ForegroundScheduler())
+            .Build();
+
+    private readonly Lock failedWakesGate = new();
+
+    internal int FaultedWakeCount => this.failedWakes.Count;
 
     /// <summary>Indicates whether this host observed a calendar calculation failure at the state's current wake.</summary>
     public bool IsFaulted(WorkflowScheduleState state)
     {
         ArgumentNullException.ThrowIfNull(state);
         var scope = state.Schedule.Scope;
-        if (!this.failedWakes.TryGetValue(scope, out var failed)) return false;
+        if (!this.failedWakes.TryGet(scope, out var failed)) return false;
         if (failed == state.Wake) return true;
         if (state.Schedule.Definition.Generation > failed.Generation ||
             (state.Schedule.Definition.Generation == failed.Generation && (state.Revision > failed.Revision ||
@@ -79,8 +93,15 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
             }
             catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
             {
-                this.failedWakes.AddOrUpdate(wake.Scope, wake, (_, prior) =>
-                    (prior.Generation, prior.Revision, prior.DueAt).CompareTo((wake.Generation, wake.Revision, wake.DueAt)) > 0 ? prior : wake);
+                lock (this.failedWakesGate)
+                {
+                    if (!this.failedWakes.TryGet(wake.Scope, out var prior) ||
+                        (prior.Generation, prior.Revision, prior.DueAt).CompareTo((wake.Generation, wake.Revision, wake.DueAt)) <= 0)
+                    {
+                        this.failedWakes.AddOrUpdate(wake.Scope, wake);
+                    }
+                }
+
                 throw;
             }
         });

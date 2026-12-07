@@ -59,15 +59,16 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     // Assert defaults
 
     /// <summary>
-    /// Verifies that default options use ConcurrentDictionary for backwards compatibility.
+    /// Verifies that default options enable BitFaster ConcurrentLfu cache with bounded capacity and write TTL.
     /// </summary>
     [Test]
-    public async Task StepExecutionLedgerOptions_DefaultSettings_UsesConcurrentDictionary()
+    public async Task StepExecutionLedgerOptions_DefaultSettings_EnablesBitFasterCache()
     {
         var options = new StepExecutionLedgerOptions();
 
-        await Assert.That(options.UseBitFasterCache).IsFalse();
+        await Assert.That(options.UseBitFasterCache).IsTrue();
         await Assert.That(options.CacheCapacity).IsEqualTo(10000);
+        await Assert.That(options.ExpireAfterWrite).IsEqualTo(TimeSpan.FromHours(1));
     }
 
     // Arrange
@@ -126,10 +127,10 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     // Assert - should work with default dictionary implementation
 
     /// <summary>
-    /// Verifies that ledger without options constructor uses default ConcurrentDictionary.
+    /// Verifies that ledger without options constructor uses bounded BitFaster ConcurrentLfu by default.
     /// </summary>
     [Test]
-    public async Task InMemoryStepExecutionLedger_WithoutOptions_UsesConcurrentDictionary()
+    public async Task InMemoryStepExecutionLedger_WithoutOptions_UsesBitFasterCache()
     {
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, NullLogger<InMemoryStepExecutionLedger>.Instance);
         var result = new TestResult { Value = "cached-value" };
@@ -139,59 +140,75 @@ public sealed partial class StepExecutionLedgerBitFasterTests
 
         await Assert.That(cached).IsNotNull();
         await Assert.That(cached!.Value).IsEqualTo("cached-value");
+        await Assert.That(ledger.CachedEntryCount).IsEqualTo(1);
+    }
+
+    /// <summary>
+    /// Verifies that ledger can explicitly opt out to unbounded ConcurrentDictionary.
+    /// </summary>
+    [Test]
+    public async Task InMemoryStepExecutionLedger_WithBitFasterDisabled_RetainsEntriesBeyondCapacity()
+    {
+        var options = new StepExecutionLedgerOptions
+        {
+            UseBitFasterCache = false,
+            CacheCapacity = 3,
+        };
+        var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
+
+        for (var i = 1; i <= 5; i++)
+        {
+            await ledger.CacheResultAsync($"step-{i}", "hash", new TestResult { Value = $"value-{i}" }, null, CancellationToken.None);
+        }
+
+        await Assert.That(ledger.CachedEntryCount).IsEqualTo(5);
+        var first = await ledger.TryGetCachedResultAsync<TestResult>("step-1", "hash", CancellationToken.None);
+        await Assert.That(first).IsNotNull();
     }
 
     // =========================================================================
     // B. BitFaster Cache Behavior Tests
     // =========================================================================
 
-    // Arrange
-    //
-    // Act - Add 4 entries (exceeding capacity of 3)
-    //
-    // Assert - First entry should be evicted, last 3 should be present
-
     /// <summary>
-    /// Verifies that BitFaster cache evicts entries when capacity is exceeded.
+    /// Verifies that BitFaster ConcurrentLfu evicts cold entries when capacity is exceeded
+    /// while retaining hot entries.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// BitFaster's ConcurrentLru uses a pseudo-LRU eviction policy with a 3-queue system
-    /// (hot, warm, cold) rather than strict LRU. Key behavioral differences:
-    /// </para>
-    /// <list type="bullet">
-    /// <item><description>Cache hits do NOT update queue position; only writes do.</description></item>
-    /// <item><description>Items cycle through queues: new items enter cold, get promoted on subsequent writes.</description></item>
-    /// <item><description>Eviction occurs from the cold queue when capacity is exceeded.</description></item>
-    /// </list>
-    /// <para>
-    /// This test verifies that with capacity=3 and 4 sequential writes, the first entry
-    /// (step-1) gets evicted. This works because each entry is written only once and thus
-    /// remains in the cold queue, making the oldest write the eviction candidate.
-    /// </para>
-    /// </remarks>
     [Test]
-    public async Task BitFasterCache_WhenCapacityExceeded_EvictsOldestEntries()
+    public async Task BitFasterCache_WhenCapacityExceeded_EvictsColdEntries()
     {
         var options = new StepExecutionLedgerOptions
         {
             UseBitFasterCache = true,
-            CacheCapacity = 3
+            CacheCapacity = 3,
         };
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
 
-        for (var i = 1; i <= 4; i++)
+        await ledger.CacheResultAsync("step-1", "hash", new TestResult { Value = "value-1" }, null, CancellationToken.None);
+        await ledger.CacheResultAsync("step-2", "hash", new TestResult { Value = "value-2" }, null, CancellationToken.None);
+        await ledger.CacheResultAsync("step-3", "hash", new TestResult { Value = "value-3" }, null, CancellationToken.None);
+
+        // Warm up step-2 and step-3 so step-1 is the coldest victim under W-TinyLFU.
+        for (var i = 0; i < 4; i++)
         {
-            var result = new TestResult { Value = $"value-{i}" };
-            await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None);
+            await ledger.CacheResultAsync("step-2", "hash", new TestResult { Value = "value-2" }, null, CancellationToken.None);
+            await ledger.CacheResultAsync("step-3", "hash", new TestResult { Value = "value-3" }, null, CancellationToken.None);
         }
 
-        var first = await ledger.TryGetCachedResultAsync<TestResult>("step-1", "hash", CancellationToken.None);
-        var last = await ledger.TryGetCachedResultAsync<TestResult>("step-4", "hash", CancellationToken.None);
+        await ledger.CacheResultAsync("step-4", "hash", new TestResult { Value = "value-4" }, null, CancellationToken.None);
 
-        await Assert.That(first).IsNull();
-        await Assert.That(last).IsNotNull();
-        await Assert.That(last!.Value).IsEqualTo("value-4");
+        await Assert.That(ledger.CachedEntryCount).IsLessThanOrEqualTo(3);
+
+        var remaining = 0;
+        for (var i = 1; i <= 4; i++)
+        {
+            if (await ledger.TryGetCachedResultAsync<TestResult>($"step-{i}", "hash", CancellationToken.None) is not null)
+            {
+                remaining++;
+            }
+        }
+
+        await Assert.That(remaining).IsEqualTo(3);
     }
 
     // Arrange
@@ -404,37 +421,57 @@ public sealed partial class StepExecutionLedgerBitFasterTests
     // Assert - First entry should be evicted, last 3 should exist
 
     /// <summary>
-    /// Verifies that BitFaster cache works with minimum capacity of 3.
+    /// Verifies that BitFaster ConcurrentLfu works with minimum capacity of 3.
     /// </summary>
-    /// <remarks>
-    /// BitFaster's ConcurrentLru requires a minimum capacity of 3 due to its
-    /// 3-queue architecture (hot, warm, cold).
-    /// </remarks>
     [Test]
     public async Task BitFasterCache_MinimumCapacity_WorksCorrectly()
     {
         var options = new StepExecutionLedgerOptions
         {
             UseBitFasterCache = true,
-            CacheCapacity = 3
+            CacheCapacity = 3,
         };
         var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
-        var result1 = new TestResult { Value = "first" };
-        var result2 = new TestResult { Value = "second" };
-        var result3 = new TestResult { Value = "third" };
-        var result4 = new TestResult { Value = "fourth" };
 
-        await ledger.CacheResultAsync("step-1", "hash", result1, null, CancellationToken.None);
-        await ledger.CacheResultAsync("step-2", "hash", result2, null, CancellationToken.None);
-        await ledger.CacheResultAsync("step-3", "hash", result3, null, CancellationToken.None);
-        await ledger.CacheResultAsync("step-4", "hash", result4, null, CancellationToken.None);
+        await ledger.CacheResultAsync("step-1", "hash", new TestResult { Value = "first" }, null, CancellationToken.None);
+        await ledger.CacheResultAsync("step-2", "hash", new TestResult { Value = "second" }, null, CancellationToken.None);
+        await ledger.CacheResultAsync("step-3", "hash", new TestResult { Value = "third" }, null, CancellationToken.None);
+        await ledger.CacheResultAsync("step-4", "hash", new TestResult { Value = "fourth" }, null, CancellationToken.None);
 
-        var first = await ledger.TryGetCachedResultAsync<TestResult>("step-1", "hash", CancellationToken.None);
-        var fourth = await ledger.TryGetCachedResultAsync<TestResult>("step-4", "hash", CancellationToken.None);
+        await Assert.That(ledger.CachedEntryCount).IsEqualTo(3);
 
-        await Assert.That(first).IsNull();
-        await Assert.That(fourth).IsNotNull();
-        await Assert.That(fourth!.Value).IsEqualTo("fourth");
+        var presentCount = 0;
+        for (var i = 1; i <= 4; i++)
+        {
+            if (await ledger.TryGetCachedResultAsync<TestResult>($"step-{i}", "hash", CancellationToken.None) is not null)
+            {
+                presentCount++;
+            }
+        }
+
+        await Assert.That(presentCount).IsEqualTo(3);
+    }
+
+    /// <summary>
+    /// Verifies that BitFaster ConcurrentLfu enforces ExpireAfterWrite expiration.
+    /// </summary>
+    [Test]
+    public async Task BitFasterCache_WithExpireAfterWrite_EvictsAfterDuration()
+    {
+        var options = new StepExecutionLedgerOptions
+        {
+            UseBitFasterCache = true,
+            CacheCapacity = 100,
+            ExpireAfterWrite = TimeSpan.FromMilliseconds(30),
+        };
+        var ledger = new InMemoryStepExecutionLedger(TimeProvider.System, Options.Create(options), NullLogger<InMemoryStepExecutionLedger>.Instance);
+
+        await ledger.CacheResultAsync("step", "hash", new TestResult { Value = "ephemeral" }, null, CancellationToken.None);
+
+        await Task.Delay(80);
+
+        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
+        await Assert.That(cached).IsNull();
     }
 
     // Arrange

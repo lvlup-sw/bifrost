@@ -1,0 +1,88 @@
+// =============================================================================
+// <copyright file="InMemoryCacheBoundingTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Text.RegularExpressions;
+
+namespace Bifrost.Architecture.Tests;
+
+/// <summary>
+/// Ensures default in-memory caches in core and infrastructure services use bounded
+/// BitFaster caches rather than unbounded <c>ConcurrentDictionary</c> defaults.
+/// </summary>
+public sealed class InMemoryCacheBoundingTests
+{
+    private static readonly Regex ConcurrentDictionaryPattern =
+        new(@"\bConcurrentDictionary\b", RegexOptions.CultureInvariant);
+
+    private static readonly Regex BitFasterUsagePattern =
+        new(@"\bBitFaster\.Caching\b", RegexOptions.CultureInvariant);
+
+    private static readonly Regex UseBitFasterTrueDefaultPattern =
+        new(@"bool\s+UseBitFasterCache\s*\{\s*get;\s*set;\s*\}\s*=\s*true\s*;", RegexOptions.CultureInvariant);
+
+    private static readonly Regex UseBoundedTrueDefaultPattern =
+        new(@"bool\s+UseBoundedCache\s*\{\s*get;\s*set;\s*\}\s*=\s*true\s*;", RegexOptions.CultureInvariant);
+
+    private static readonly Regex ExpireAfterWritePattern =
+        new(@"\bExpireAfterWrite\b", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Verifies that scheduling caches do not rely on unbounded <c>ConcurrentDictionary</c>
+    /// and use <c>BitFaster.Caching</c>.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task SchedulingCaches_DoNotUseConcurrentDictionaryAndUseBitFaster()
+    {
+        var files = new[]
+        {
+            RepoTree.RequireFile("src/Bifrost/Services/Scheduling/ScheduleOccurrenceCalculator.cs"),
+            RepoTree.RequireFile("src/Bifrost/Execution/Scheduling/WorkflowScheduleCadences.cs"),
+        };
+
+        var dictHits = RepoTree.Grep(files, ConcurrentDictionaryPattern, SourceText.StripCSharpCommentsAndStrings);
+        await Assert.That(dictHits).IsEmpty()
+            .Because($"Scheduling caches must use bounded BitFaster caches, not ConcurrentDictionary:\n{RepoTree.Format(dictHits)}");
+
+        foreach (var file in files)
+        {
+            var bitFasterHits = RepoTree.Grep([file], BitFasterUsagePattern, SourceText.StripCSharpCommentsAndStrings);
+            await Assert.That(bitFasterHits).IsNotEmpty()
+                .Because($"{RepoTree.Relative(file)} must reference BitFaster.Caching for bounded caches.");
+        }
+    }
+
+    /// <summary>
+    /// Verifies that <c>StepExecutionLedgerOptions</c> and <c>InMemoryBeliefStoreOptions</c>
+    /// enable bounded BitFaster caching by default.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task InfrastructureInMemoryCaches_EnableBitFasterBoundingByDefault()
+    {
+        var ledgerOptions = RepoTree.RequireFile("src/Bifrost.Infrastructure/ExecutionLedgers/StepExecutionLedgerOptions.cs");
+        var ledgerImpl = RepoTree.RequireFile("src/Bifrost.Infrastructure/ExecutionLedgers/InMemoryStepExecutionLedger.cs");
+        var beliefOptions = RepoTree.RequireFile("src/Bifrost.Infrastructure/Selection/InMemoryBeliefStoreOptions.cs");
+        var beliefImpl = RepoTree.RequireFile("src/Bifrost.Infrastructure/Selection/InMemoryBeliefStore.cs");
+
+        await Assert.That(RepoTree.Grep([ledgerOptions], UseBitFasterTrueDefaultPattern, SourceText.StripCSharpCommentsAndStrings))
+            .IsNotEmpty()
+            .Because("StepExecutionLedgerOptions.UseBitFasterCache must default to true.");
+        await Assert.That(RepoTree.Grep([ledgerOptions], ExpireAfterWritePattern, SourceText.StripCSharpCommentsAndStrings))
+            .IsNotEmpty()
+            .Because("StepExecutionLedgerOptions must expose ExpireAfterWrite.");
+        await Assert.That(RepoTree.Grep([ledgerImpl], BitFasterUsagePattern, SourceText.StripCSharpCommentsAndStrings))
+            .IsNotEmpty()
+            .Because("InMemoryStepExecutionLedger must use BitFaster.Caching.");
+
+        await Assert.That(RepoTree.Grep([beliefOptions], UseBoundedTrueDefaultPattern, SourceText.StripCSharpCommentsAndStrings))
+            .IsNotEmpty()
+            .Because("InMemoryBeliefStoreOptions.UseBoundedCache must default to true.");
+        await Assert.That(RepoTree.Grep([beliefImpl], BitFasterUsagePattern, SourceText.StripCSharpCommentsAndStrings))
+            .IsNotEmpty()
+            .Because("InMemoryBeliefStore must use BitFaster.Caching.");
+    }
+}

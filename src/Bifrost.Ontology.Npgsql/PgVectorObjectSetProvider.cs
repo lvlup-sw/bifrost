@@ -295,6 +295,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         ValidateEmbedding<T>(queryVector);
 
+        var initialCapacity = Math.Min(expression.TopK, 256);
+
         if (exactScope)
         {
             var (selection, parameters) = LowerScopedSelection(expression.Source);
@@ -302,8 +304,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             await using var scopedCmd = _dataSource.CreateCommand(scopedSql);
             BindSimilarityParameters(scopedCmd, queryVector, expression.TopK, parameters);
             BindScopedRankingKey(scopedCmd, expression.Source);
-            var scopedItems = new List<T>();
-            var scopedScores = new List<double>();
+            var scopedItems = new List<T>(initialCapacity);
+            var scopedScores = new List<double>(initialCapacity);
             await ReadSimilarityRowsAsync(scopedCmd, expression, scopedItems, scopedScores, ct);
             return new(scopedItems, scopedItems.Count, ObjectSetInclusion.Properties, scopedScores);
         }
@@ -312,8 +314,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         var whereClause = sourceTranslation.WhereClause;
         var filterParams = sourceTranslation.Parameters;
 
-        var items = new List<T>();
-        var scores = new List<double>();
+        var items = new List<T>(initialCapacity);
+        var scores = new List<double>(initialCapacity);
 
         if (_options.IterativeScan is { } iterativeScan)
         {
@@ -355,8 +357,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         cmd.Parameters.AddWithValue("query", new Vector(queryVector));
         cmd.Parameters.AddWithValue("topK", topK);
 
-        foreach (var p in filterParams)
+        for (var i = 0; i < filterParams.Count; i++)
         {
+            var p = filterParams[i];
             cmd.Parameters.AddWithValue(p.Name.TrimStart('@'), p.Value);
         }
     }
@@ -1676,8 +1679,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
     private static void AddTranslatedParameters(NpgsqlCommand cmd, IReadOnlyList<ExpressionTranslator.SqlParameter> parameters)
     {
-        foreach (var p in parameters)
+        for (var i = 0; i < parameters.Count; i++)
         {
+            var p = parameters[i];
             cmd.Parameters.AddWithValue(p.Name.TrimStart('@'), p.Value);
         }
     }
