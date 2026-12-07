@@ -31,6 +31,7 @@ public sealed class BoundedScheduleCacheTests
     /// </summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
+    [NotInParallel]
     public async Task ScheduleOccurrenceCalculator_ManyDistinctCronExpressions_BoundsCacheAtMaxCapacity()
     {
         var parsedCount = 0;

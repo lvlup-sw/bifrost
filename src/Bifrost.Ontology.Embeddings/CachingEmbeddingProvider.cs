@@ -34,7 +34,8 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
 
     private readonly IEmbeddingProvider _inner;
     private readonly ConcurrentLfu<EmbeddingCacheKey, Half[]> _l1Cache;
-    private readonly ConcurrentDictionary<EmbeddingCacheKey, InflightEntry> _inflight = new();
+    private readonly ConcurrentDictionary<EmbeddingCacheKey, InflightEntry> _inflight;
+    private readonly string _providerIdentity;
     private readonly ILogger<CachingEmbeddingProvider> _logger;
     private readonly CachingEmbeddingOptions _options;
     private readonly HybridCache? _hybridCache;
@@ -53,26 +54,8 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         IOptions<CachingEmbeddingOptions> options,
         ILogger<CachingEmbeddingProvider> logger,
         HybridCache? hybridCache = null)
+        : this(inner, options, logger, hybridCache, sharedState: null)
     {
-        ArgumentNullException.ThrowIfNull(inner);
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(logger);
-
-        _inner = inner;
-        _options = options.Value;
-        _logger = logger;
-        _hybridCache = hybridCache;
-
-        ArgumentOutOfRangeException.ThrowIfLessThan(_options.Capacity, MinimumCapacity);
-
-        _l1Cache = new ConcurrentLfu<EmbeddingCacheKey, Half[]>(_options.Capacity);
-        if (_options.L2Expiration is { } expiration)
-        {
-            _l2EntryOptions = new HybridCacheEntryOptions
-            {
-                Expiration = expiration,
-            };
-        }
     }
 
     /// <summary>
@@ -92,6 +75,53 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             NullLogger<CachingEmbeddingProvider>.Instance,
             hybridCache)
     {
+    }
+
+    /// <summary>
+    /// Initializes a new instance that shares its L1 cache and in-flight table with other decorator
+    /// instances, so a decorator registered with a scoped or transient lifetime keeps one cache.
+    /// </summary>
+    internal CachingEmbeddingProvider(
+        IEmbeddingProvider inner,
+        IOptions<CachingEmbeddingOptions> options,
+        ILogger<CachingEmbeddingProvider> logger,
+        HybridCache? hybridCache,
+        SharedState? sharedState)
+    {
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        _inner = inner;
+        _options = options.Value;
+        _logger = logger;
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(_options.Capacity, MinimumCapacity);
+
+        // Cache keys must identify the backend: two providers with the same dimensions and input
+        // must never share a vector. The inner provider's type is always part of the key, and the
+        // shared L2 is only used when a model identity is configured.
+        _providerIdentity = inner.GetType().FullName ?? inner.GetType().Name;
+        if (hybridCache is not null && string.IsNullOrEmpty(_options.Model))
+        {
+            _logger.LogWarning(
+                "Embedding L2 cache disabled: set {Option} to identify the model before sharing vectors through HybridCache.",
+                nameof(CachingEmbeddingOptions.Model));
+            hybridCache = null;
+        }
+
+        _hybridCache = hybridCache;
+
+        sharedState ??= new SharedState(_options.Capacity);
+        _l1Cache = sharedState.L1Cache;
+        _inflight = sharedState.Inflight;
+        if (_options.L2Expiration is { } expiration)
+        {
+            _l2EntryOptions = new HybridCacheEntryOptions
+            {
+                Expiration = expiration,
+            };
+        }
     }
 
     /// <inheritdoc />
@@ -199,27 +229,101 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
 
         try
         {
+            await WhenAllOrFirstFailureAsync(batchEntries!, ct);
             for (var i = 0; i < waitSlots.Count; i++)
             {
                 var (index, entry) = waitSlots[i];
-                var halfVector = await entry.Completion.Task.WaitAsync(ct);
-                results[index] = ConvertToSingle(halfVector);
+                results[index] = CopyVector(await entry.Completion.Task.WaitAsync(ct));
             }
         }
         catch (Exception)
         {
             foreach (var (key, entry) in batchEntries!)
             {
-                if (entry.ReleaseWaiter())
-                {
-                    _inflight.TryRemove(new KeyValuePair<EmbeddingCacheKey, InflightEntry>(key, entry));
-                }
+                ReleaseWaiterAndDetach(key, entry);
             }
 
             throw;
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Waits for every slot, but surfaces the first faulted or cancelled slot as soon as it
+    /// completes instead of waiting behind earlier, slower slots.
+    /// </summary>
+    private static async Task WhenAllOrFirstFailureAsync(
+        Dictionary<EmbeddingCacheKey, InflightEntry> entries,
+        CancellationToken ct)
+    {
+        var tasks = new Task<float[]>[entries.Count];
+        var n = 0;
+        foreach (var entry in entries.Values)
+        {
+            tasks[n++] = entry.Completion.Task;
+        }
+
+        var all = Task.WhenAll(tasks);
+        if (all.IsCompleted)
+        {
+            await all;
+            return;
+        }
+
+        var firstFailure = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        for (var i = 0; i < tasks.Length; i++)
+        {
+            _ = tasks[i].ContinueWith(
+                static (task, state) =>
+                {
+                    if (!task.IsCompletedSuccessfully)
+                    {
+                        ((TaskCompletionSource<Task>)state!).TrySetResult(task);
+                    }
+                },
+                firstFailure,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        var winner = await Task.WhenAny(all, firstFailure.Task).WaitAsync(ct);
+        if (!ReferenceEquals(winner, all))
+        {
+            // Rethrow the failed slot's own exception (or cancellation).
+            await await firstFailure.Task;
+        }
+
+        await all;
+    }
+
+    private static float[] CopyVector(float[] source) =>
+        source.Length == 0 ? [] : (float[])source.Clone();
+
+    /// <summary>
+    /// Converts to FP16 when the vector survives the conversion: a nonzero vector must not become
+    /// all zeros (losing its direction) and finite components must stay finite.
+    /// </summary>
+    internal static bool TryConvertToHalf(float[] source, out Half[] destination)
+    {
+        destination = ConvertToHalf(source);
+        var sourceNonZero = false;
+        var destinationNonZero = false;
+        for (var i = 0; i < source.Length; i++)
+        {
+            var original = source[i];
+            var converted = destination[i];
+            if (float.IsFinite(original) && !Half.IsFinite(converted))
+            {
+                return false;
+            }
+
+            sourceNonZero |= original != 0f;
+            destinationNonZero |= converted != Half.Zero;
+        }
+
+        return !sourceNonZero || destinationNonZero;
     }
 
     internal static Half[] ConvertToHalf(float[] source)
@@ -284,44 +388,61 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     {
         try
         {
-            var halfVector = await entry.Completion.Task.WaitAsync(ct);
-            return ConvertToSingle(halfVector);
+            var vector = await entry.Completion.Task.WaitAsync(ct);
+            return CopyVector(vector);
         }
         catch (Exception)
         {
-            if (entry.ReleaseWaiter())
-            {
-                _inflight.TryRemove(new KeyValuePair<EmbeddingCacheKey, InflightEntry>(key, entry));
-            }
-
+            ReleaseWaiterAndDetach(key, entry);
             throw;
         }
     }
+
+    /// <summary>
+    /// Releases one waiter. The last waiter detaches the exact flight from the table before the
+    /// upstream work is cancelled, so cancellation callbacks never observe a closed flight that is
+    /// still registered.
+    /// </summary>
+    private void ReleaseWaiterAndDetach(EmbeddingCacheKey key, InflightEntry entry)
+    {
+        if (entry.ReleaseWaiter())
+        {
+            Detach(key, entry);
+            entry.CancelUpstream();
+        }
+    }
+
+    private void Detach(EmbeddingCacheKey key, InflightEntry entry) =>
+        _inflight.TryRemove(new KeyValuePair<EmbeddingCacheKey, InflightEntry>(key, entry));
 
     private async Task RunSingleInflightAsync(
         EmbeddingCacheKey key,
         string normalizedText,
         InflightEntry entry)
     {
+        // The flight is detached before its waiters are notified, so a waiter that retries after
+        // observing the outcome starts a new flight instead of joining the completed one.
         try
         {
-            var halfVector = await FetchThroughL2OrInnerAsync(key, normalizedText, entry.Token);
-            _l1Cache.AddOrUpdate(key, halfVector);
-            entry.Completion.TrySetResult(halfVector);
+            var vector = await FetchThroughL2OrInnerAsync(key, normalizedText, entry.Token);
+            Detach(key, entry);
+            entry.Completion.TrySetResult(vector);
         }
         catch (OperationCanceledException oce)
         {
+            Detach(key, entry);
             entry.Completion.TrySetCanceled(oce.CancellationToken);
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Embedding request failed for cache key {CacheKey}.", key);
+            Detach(key, entry);
             entry.Completion.TrySetException(ex);
             _ = entry.Completion.Task.Exception;
         }
         finally
         {
-            _inflight.TryRemove(new KeyValuePair<EmbeddingCacheKey, InflightEntry>(key, entry));
+            Detach(key, entry);
             entry.MarkCompletedAndDispose();
         }
     }
@@ -350,7 +471,11 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                             var (misses, cts) = ((List<OwnedBatchMiss>, CancellationTokenSource))state!;
                             for (var j = 0; j < misses.Count; j++)
                             {
-                                if (!misses[j].Entry.Token.IsCancellationRequested)
+                                // A completed entry no longer needs the upstream call, even if a
+                                // caller that took its result never released its waiter.
+                                var candidate = misses[j].Entry;
+                                if (!candidate.Token.IsCancellationRequested
+                                    && !candidate.Completion.Task.IsCompleted)
                                 {
                                     return;
                                 }
@@ -385,13 +510,20 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                         $"Underlying embedding provider returned {vectors?.Count ?? 0} embeddings for {ownedMisses.Count} requested texts.");
                 }
 
+                var resolved = new float[ownedMisses.Count][];
                 for (var i = 0; i < ownedMisses.Count; i++)
                 {
                     var floatVector = vectors[i]
                         ?? throw new InvalidOperationException($"Underlying embedding provider returned a null vector at index {i}.");
-                    var halfVector = ConvertToHalf(floatVector);
-                    _l1Cache.AddOrUpdate(ownedMisses[i].Key, halfVector);
-                    ownedMisses[i].Entry.Completion.TrySetResult(halfVector);
+                    ThrowIfWrongDimensions(floatVector);
+                    resolved[i] = floatVector;
+                }
+
+                for (var i = 0; i < ownedMisses.Count; i++)
+                {
+                    var vector = CacheLocally(ownedMisses[i].Key, resolved[i]);
+                    Detach(ownedMisses[i].Key, ownedMisses[i].Entry);
+                    ownedMisses[i].Entry.Completion.TrySetResult(vector);
                 }
             }
             else
@@ -402,11 +534,12 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                 {
                     var miss = ownedMisses[i];
                     var l2Bytes = await TryGetFromL2Async(miss.Key, batchToken);
-                    if (l2Bytes is not null)
+                    if (l2Bytes is not null && l2Bytes.Length == Dimensions * 2)
                     {
                         var halfVector = ConvertFromHalfBytes(l2Bytes);
                         _l1Cache.AddOrUpdate(miss.Key, halfVector);
-                        miss.Entry.Completion.TrySetResult(halfVector);
+                        Detach(miss.Key, miss.Entry);
+                        miss.Entry.Completion.TrySetResult(ConvertToSingle(halfVector));
                     }
                     else
                     {
@@ -431,17 +564,28 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
 
                     for (var i = 0; i < unresolved.Count; i++)
                     {
-                        var miss = unresolved[i];
                         var floatVector = vectors[i]
                             ?? throw new InvalidOperationException($"Underlying embedding provider returned a null vector at index {i}.");
-                        var halfVector = ConvertToHalf(floatVector);
-                        _l1Cache.AddOrUpdate(miss.Key, halfVector);
-                        await _hybridCache.SetAsync(
-                            FormatL2Key(miss.Key),
-                            ConvertToHalfBytes(halfVector),
-                            _l2EntryOptions,
-                            cancellationToken: batchToken);
-                        miss.Entry.Completion.TrySetResult(halfVector);
+                        ThrowIfWrongDimensions(floatVector);
+                    }
+
+                    for (var i = 0; i < unresolved.Count; i++)
+                    {
+                        var miss = unresolved[i];
+                        var floatVector = vectors[i];
+                        if (TryConvertToHalf(floatVector, out var halfVector))
+                        {
+                            _l1Cache.AddOrUpdate(miss.Key, halfVector);
+                            await _hybridCache.SetAsync(
+                                FormatL2Key(miss.Key),
+                                ConvertToHalfBytes(halfVector),
+                                _l2EntryOptions,
+                                cancellationToken: batchToken);
+                            floatVector = ConvertToSingle(halfVector);
+                        }
+
+                        Detach(miss.Key, miss.Entry);
+                        miss.Entry.Completion.TrySetResult(floatVector);
                     }
                 }
             }
@@ -450,12 +594,22 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         {
             for (var i = 0; i < ownedMisses.Count; i++)
             {
+                Detach(ownedMisses[i].Key, ownedMisses[i].Entry);
+            }
+
+            for (var i = 0; i < ownedMisses.Count; i++)
+            {
                 ownedMisses[i].Entry.Completion.TrySetCanceled(oce.CancellationToken);
             }
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Batch embedding request failed for {Count} cache misses.", ownedMisses.Count);
+            for (var i = 0; i < ownedMisses.Count; i++)
+            {
+                Detach(ownedMisses[i].Key, ownedMisses[i].Entry);
+            }
+
             for (var i = 0; i < ownedMisses.Count; i++)
             {
                 var entry = ownedMisses[i].Entry;
@@ -478,13 +632,13 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             for (var i = 0; i < ownedMisses.Count; i++)
             {
                 var miss = ownedMisses[i];
-                _inflight.TryRemove(new KeyValuePair<EmbeddingCacheKey, InflightEntry>(miss.Key, miss.Entry));
+                Detach(miss.Key, miss.Entry);
                 miss.Entry.MarkCompletedAndDispose();
             }
         }
     }
 
-    private async Task<Half[]> FetchThroughL2OrInnerAsync(
+    private async Task<float[]> FetchThroughL2OrInnerAsync(
         EmbeddingCacheKey key,
         string normalizedText,
         CancellationToken ct)
@@ -493,24 +647,71 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         {
             var floatVector = await _inner.EmbedAsync(normalizedText, ct)
                 ?? throw new InvalidOperationException("Underlying embedding provider returned a null vector.");
-            return ConvertToHalf(floatVector);
+            ThrowIfWrongDimensions(floatVector);
+            return CacheLocally(key, floatVector);
         }
 
         var l2Key = FormatL2Key(key);
-        var bytes = await _hybridCache.GetOrCreateAsync(
-            l2Key,
-            (Provider: this, Text: normalizedText),
-            static async (state, token) =>
-            {
-                var floatVector = await state.Provider._inner.EmbedAsync(state.Text, token)
-                    ?? throw new InvalidOperationException("Underlying embedding provider returned a null vector.");
-                var halfVector = ConvertToHalf(floatVector);
-                return ConvertToHalfBytes(halfVector);
-            },
-            _l2EntryOptions,
-            cancellationToken: ct);
+        byte[] bytes;
+        try
+        {
+            bytes = await _hybridCache.GetOrCreateAsync(
+                l2Key,
+                (Provider: this, Text: normalizedText),
+                static async (state, token) =>
+                {
+                    var floatVector = await state.Provider._inner.EmbedAsync(state.Text, token)
+                        ?? throw new InvalidOperationException("Underlying embedding provider returned a null vector.");
+                    state.Provider.ThrowIfWrongDimensions(floatVector);
+                    if (!TryConvertToHalf(floatVector, out var halfVector))
+                    {
+                        // Not cacheable as FP16: hand the original vector back without storing it.
+                        throw new UncacheableVectorException(floatVector);
+                    }
 
-        return ConvertFromHalfBytes(bytes);
+                    return ConvertToHalfBytes(halfVector);
+                },
+                _l2EntryOptions,
+                cancellationToken: ct);
+        }
+        catch (UncacheableVectorException uncacheable)
+        {
+            return uncacheable.Vector;
+        }
+
+        if (bytes.Length != Dimensions * 2)
+        {
+            throw new InvalidOperationException(
+                $"Cached embedding has {bytes.Length / 2} dimensions; expected {Dimensions}.");
+        }
+
+        var cachedHalf = ConvertFromHalfBytes(bytes);
+        _l1Cache.AddOrUpdate(key, cachedHalf);
+        return ConvertToSingle(cachedHalf);
+    }
+
+    /// <summary>
+    /// Stores the vector in L1 as FP16 when FP16 can represent it and returns the vector callers
+    /// receive; a vector FP16 cannot represent is returned unchanged and not cached.
+    /// </summary>
+    private float[] CacheLocally(EmbeddingCacheKey key, float[] floatVector)
+    {
+        if (!TryConvertToHalf(floatVector, out var halfVector))
+        {
+            return floatVector;
+        }
+
+        _l1Cache.AddOrUpdate(key, halfVector);
+        return ConvertToSingle(halfVector);
+    }
+
+    private void ThrowIfWrongDimensions(float[] vector)
+    {
+        if (vector.Length != Dimensions)
+        {
+            throw new InvalidOperationException(
+                $"Underlying embedding provider returned {vector.Length} dimensions; expected {Dimensions}.");
+        }
     }
 
     private async ValueTask<byte[]?> TryGetFromL2Async(EmbeddingCacheKey key, CancellationToken ct)
@@ -530,7 +731,9 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     private EmbeddingCacheKey ComputeKey(string normalizedText)
     {
         var model = _options.Model ?? string.Empty;
-        var maxBytes = Encoding.UTF8.GetMaxByteCount(model.Length)
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(_providerIdentity.Length)
+            + 1
+            + Encoding.UTF8.GetMaxByteCount(model.Length)
             + 1
             + sizeof(int)
             + 1
@@ -543,7 +746,8 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
 
         try
         {
-            var offset = 0;
+            var offset = Encoding.UTF8.GetBytes(_providerIdentity, buffer);
+            buffer[offset++] = 0;
             if (model.Length > 0)
             {
                 offset += Encoding.UTF8.GetBytes(model, buffer[offset..]);
@@ -574,9 +778,15 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
     {
         try
         {
-            return text.IsNormalized(NormalizationForm.FormC)
-                ? text
-                : text.Normalize(NormalizationForm.FormC);
+            if (text.IsNormalized(NormalizationForm.FormC))
+            {
+                return text;
+            }
+
+            // NFC can expand valid input past the provider's length limit; keep the original text
+            // (which passed the guard) rather than sending an over-long normalized form.
+            var normalized = text.Normalize(NormalizationForm.FormC);
+            return normalized.Length <= EmbeddingInput.MaxCharacters ? normalized : text;
         }
         catch (ArgumentException)
         {
@@ -645,19 +855,34 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             unchecked((int)(High ^ (High >> 32) ^ Low ^ (Low >> 32)));
     }
 
+    /// <summary>
+    /// The L1 cache and in-flight table, shareable between decorator instances.
+    /// </summary>
+    internal sealed class SharedState(int capacity)
+    {
+        public ConcurrentLfu<EmbeddingCacheKey, Half[]> L1Cache { get; } = new(capacity);
+
+        public ConcurrentDictionary<EmbeddingCacheKey, InflightEntry> Inflight { get; } = new();
+    }
+
+    private sealed class UncacheableVectorException(float[] vector) : Exception
+    {
+        public float[] Vector { get; } = vector;
+    }
+
     private readonly record struct OwnedBatchMiss(
         EmbeddingCacheKey Key,
         string NormalizedText,
         InflightEntry Entry);
 
-    private sealed class InflightEntry
+    internal sealed class InflightEntry
     {
         private readonly Lock _gate = new();
         private readonly CancellationTokenSource _cts = new();
         private int _waiters = 1;
         private bool _disposed;
 
-        public TaskCompletionSource<Half[]> Completion { get; } =
+        public TaskCompletionSource<float[]> Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public CancellationToken Token => _cts.Token;
@@ -679,22 +904,19 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             }
         }
 
-        public bool ReleaseWaiter()
+        /// <summary>Releases one waiter and reports whether it was the last one.</summary>
+        public bool ReleaseWaiter() => Interlocked.Decrement(ref _waiters) == 0;
+
+        /// <summary>Cancels the upstream work; call after the flight has been detached.</summary>
+        public void CancelUpstream()
         {
-            if (Interlocked.Decrement(ref _waiters) == 0)
+            lock (_gate)
             {
-                lock (_gate)
+                if (!_disposed)
                 {
-                    if (!_disposed)
-                    {
-                        _cts.Cancel();
-                    }
+                    _cts.Cancel();
                 }
-
-                return true;
             }
-
-            return false;
         }
 
         public void MarkCompletedAndDispose()

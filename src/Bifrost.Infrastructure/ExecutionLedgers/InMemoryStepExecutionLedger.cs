@@ -87,7 +87,6 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
     /// <param name="options">Optional configuration options for cache behavior.</param>
     /// <param name="logger">The logger instance.</param>
     /// <param name="hybridCache">Optional <see cref="HybridCache"/> L2 backing seam.</param>
-    [ActivatorUtilitiesConstructor]
     public InMemoryStepExecutionLedger(
         TimeProvider timeProvider,
         IOptions<StepExecutionLedgerOptions>? options,
@@ -133,10 +132,12 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
                     _logger.LogDebug("Cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
                 }
 
+                // Discard only the local copy: another ledger may have refreshed the shared entry,
+                // so probe the backing cache rather than deleting it.
                 _cacheStore.TryRemove(key);
                 return _hybridCache is null
                     ? default
-                    : RemoveExpiredFromHybridAsync<TResult>(stepName, inputHash, cancellationToken);
+                    : TryGetFromHybridAsync<TResult>(stepName, inputHash, key, cancellationToken);
             }
 
             if (_logger.IsEnabled(LogLevel.Debug))
@@ -195,7 +196,14 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
             return Task.CompletedTask;
         }
 
-        return WriteToHybridAsync(stepName, inputHash, data, expiresAt, ttl, cancellationToken);
+        // A configured default TTL becomes an absolute deadline in the shared payload, so a ledger
+        // that hydrates the entry later honours the original write's deadline. An explicit TTL wins.
+        var sharedExpiresAt = expiresAt
+            ?? (_defaultHybridExpiration is { } defaultTtl && defaultTtl > TimeSpan.Zero
+                ? _timeProvider.GetUtcNow().Add(defaultTtl)
+                : null);
+
+        return WriteToHybridAsync(stepName, inputHash, data, sharedExpiresAt, ttl, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -216,8 +224,10 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         return Convert.ToHexStringLower(hashBytes);
     }
 
+    // Versioned, format-specific prefix: this ledger stores a MemoryPack byte envelope, which is
+    // incompatible with the typed payload HybridStepExecutionLedger stores for the same step.
     private static string FormatHybridKey(string stepName, string inputHash) =>
-        $"step:{stepName.Length}:{stepName}:{inputHash}";
+        $"step-mp:v1:{stepName.Length}:{stepName}:{inputHash}";
 
     private static byte[] PackHybridPayload(byte[] data, DateTimeOffset? expiresAt)
     {
@@ -253,16 +263,6 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         return true;
     }
 
-    private async ValueTask<TResult?> RemoveExpiredFromHybridAsync<TResult>(
-        string stepName,
-        string inputHash,
-        CancellationToken cancellationToken)
-        where TResult : class
-    {
-        await _hybridCache!.RemoveAsync(FormatHybridKey(stepName, inputHash), cancellationToken);
-        return null;
-    }
-
     private async ValueTask<TResult?> TryGetFromHybridAsync<TResult>(
         string stepName,
         string inputHash,
@@ -294,11 +294,14 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
                 _logger.LogDebug("L2 cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
             }
 
-            await _hybridCache.RemoveAsync(hybridKey, cancellationToken);
+            // Report a miss without deleting: a refresh may have been written after this read.
             return null;
         }
 
-        _cacheStore.AddOrUpdate(key, new CacheEntry(data, expiresAt));
+        // Install the probe result only if no local write won meanwhile; otherwise return the
+        // newer local value.
+        var current = _cacheStore.GetOrAdd(key, new CacheEntry(data, expiresAt));
+        data = current.Data;
 
         if (_logger.IsEnabled(LogLevel.Debug))
         {
@@ -344,6 +347,8 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 
         void AddOrUpdate((string StepName, string InputHash) key, CacheEntry entry);
 
+        CacheEntry GetOrAdd((string StepName, string InputHash) key, CacheEntry entry);
+
         bool TryRemove((string StepName, string InputHash) key);
     }
 
@@ -362,6 +367,11 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         public void AddOrUpdate((string StepName, string InputHash) key, CacheEntry entry)
         {
             _cache[key] = entry;
+        }
+
+        public CacheEntry GetOrAdd((string StepName, string InputHash) key, CacheEntry entry)
+        {
+            return _cache.GetOrAdd(key, entry);
         }
 
         public bool TryRemove((string StepName, string InputHash) key)
@@ -400,6 +410,11 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         public void AddOrUpdate((string StepName, string InputHash) key, CacheEntry entry)
         {
             _cache.AddOrUpdate(key, entry);
+        }
+
+        public CacheEntry GetOrAdd((string StepName, string InputHash) key, CacheEntry entry)
+        {
+            return _cache.GetOrAdd(key, static (_, value) => value, entry);
         }
 
         public bool TryRemove((string StepName, string InputHash) key)

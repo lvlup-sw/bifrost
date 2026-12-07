@@ -95,6 +95,44 @@ public sealed class BifrostFusionCacheTests
     }
 
     [Test]
+    public async Task AddBifrostFusionCache_WithMemoryCacheSizeLimit_LeavesSharedMemoryCacheUnsized()
+    {
+        var services = new ServiceCollection();
+        services.AddMemoryCache();
+        services.AddBifrostFusionCache(options =>
+        {
+            options.MemoryCacheSizeLimit = 100;
+        });
+
+        using var provider = services.BuildServiceProvider();
+        _ = provider.GetRequiredService<HybridCache>();
+        var shared = provider.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>();
+
+        // A host write without an entry size throws on a size-limited cache.
+        Microsoft.Extensions.Caching.Memory.CacheExtensions.Set(shared, "host-key", "host-value");
+
+        await Assert.That(Microsoft.Extensions.Caching.Memory.CacheExtensions.Get<string>(shared, "host-key")).IsEqualTo("host-value");
+    }
+
+    [Test]
+    public async Task AddBifrostFusionCache_WithBackplaneConnectionStringAndFactory_UsesBackplaneEndpoint()
+    {
+        var services = new ServiceCollection();
+        services.AddBifrostFusionCache(options =>
+        {
+            options.ConnectionMultiplexerFactory = static () => throw new InvalidOperationException("L2 only");
+            options.BackplaneRedisConnectionString = "backplane:6379,abortConnect=false";
+            options.EnableRedisBackplane = true;
+        });
+
+        using var provider = services.BuildServiceProvider();
+        var backplane = provider.GetRequiredService<IOptions<RedisBackplaneOptions>>().Value;
+
+        await Assert.That(backplane.Configuration).IsEqualTo("backplane:6379,abortConnect=false");
+        await Assert.That(backplane.ConnectionMultiplexerFactory is null).IsTrue();
+    }
+
+    [Test]
     public async Task BifrostFusionCacheOptions_InvalidValues_ThrowArgumentOutOfRangeException()
     {
         var options = new BifrostFusionCacheOptions();
@@ -137,15 +175,16 @@ public sealed class BifrostFusionCacheTests
         var services = new ServiceCollection();
         services.AddBifrostFusionCache(options =>
         {
-            options.DefaultDuration = TimeSpan.FromMilliseconds(30);
+            options.DefaultDuration = TimeSpan.FromMinutes(5);
             options.JitterMaxDuration = TimeSpan.Zero;
             options.EnableFailSafe = true;
-            options.FailSafeMaxDuration = TimeSpan.FromMinutes(5);
+            options.FailSafeMaxDuration = TimeSpan.FromMinutes(10);
             options.FailSafeThrottleDuration = TimeSpan.FromMilliseconds(10);
         });
 
         using var provider = services.BuildServiceProvider();
         var hybridCache = provider.GetRequiredService<HybridCache>();
+        var fusionCache = provider.GetRequiredService<IFusionCache>();
 
         var calls = 0;
         var initial = await hybridCache.GetOrCreateAsync(
@@ -158,8 +197,8 @@ public sealed class BifrostFusionCacheTests
 
         await Assert.That(initial).IsEqualTo("healthy-v1");
 
-        // Wait until entry becomes stale.
-        await Task.Delay(70);
+        // Logically expire the entry: with fail-safe on it stays available as a fallback.
+        await fusionCache.ExpireAsync("failsafe-key");
 
         var stale = await hybridCache.GetOrCreateAsync<string>(
             "failsafe-key",
@@ -179,10 +218,10 @@ public sealed class BifrostFusionCacheTests
         var services = new ServiceCollection();
         services.AddBifrostFusionCache(options =>
         {
-            options.DefaultDuration = TimeSpan.FromMilliseconds(30);
+            options.DefaultDuration = TimeSpan.FromMinutes(5);
             options.JitterMaxDuration = TimeSpan.Zero;
             options.EnableFailSafe = true;
-            options.FailSafeMaxDuration = TimeSpan.FromMinutes(5);
+            options.FailSafeMaxDuration = TimeSpan.FromMinutes(10);
             options.FailSafeThrottleDuration = TimeSpan.FromMilliseconds(5);
             options.FactorySoftTimeout = TimeSpan.FromMilliseconds(40);
             options.FactoryHardTimeout = TimeSpan.FromSeconds(5);
@@ -191,12 +230,14 @@ public sealed class BifrostFusionCacheTests
         using var provider = services.BuildServiceProvider();
         var hybridCache = provider.GetRequiredService<HybridCache>();
 
+        var fusionCache = provider.GetRequiredService<IFusionCache>();
+
         var seeded = await hybridCache.GetOrCreateAsync(
             "soft-timeout-key",
             static _ => ValueTask.FromResult("stale-v1"));
         await Assert.That(seeded).IsEqualTo("stale-v1");
 
-        await Task.Delay(70);
+        await fusionCache.ExpireAsync("soft-timeout-key");
 
         using var releaseSlowFactory = new ManualResetEventSlim(false);
         using var backgroundCompleted = new SemaphoreSlim(0, 1);
@@ -214,7 +255,15 @@ public sealed class BifrostFusionCacheTests
 
         releaseSlowFactory.Set();
         await Assert.That(await backgroundCompleted.WaitAsync(TimeSpan.FromSeconds(2))).IsTrue();
-        await Task.Delay(30);
+
+        // The factory signals before FusionCache publishes its result; wait for the publication
+        // itself (a condition, not a fixed delay). The refreshed entry lives for minutes.
+        var published = await WaitUntilAsync(async () =>
+        {
+            var current = await fusionCache.TryGetAsync<string>("soft-timeout-key");
+            return current.HasValue && current.Value == "fresh-v2";
+        });
+        await Assert.That(published).IsTrue();
 
         var refreshed = await hybridCache.GetOrCreateAsync(
             "soft-timeout-key",
@@ -247,7 +296,8 @@ public sealed class BifrostFusionCacheTests
                 }).AsTask())
             .ToArray();
 
-        await Task.Delay(40);
+        var factoryEntered = await WaitUntilAsync(() => ValueTask.FromResult(Volatile.Read(ref factoryCalls) >= 1));
+        await Assert.That(factoryEntered).IsTrue();
         await Assert.That(Volatile.Read(ref factoryCalls)).IsEqualTo(1);
 
         gate.Release();
@@ -384,6 +434,22 @@ public sealed class BifrostFusionCacheTests
     }
 
     private sealed record SamplePayload(string Name, int Count);
+
+    private static async Task<bool> WaitUntilAsync(Func<ValueTask<bool>> condition)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (await condition())
+            {
+                return true;
+            }
+
+            await Task.Yield();
+        }
+
+        return await condition();
+    }
 
     private sealed class InMemoryTestDistributedCache : IDistributedCache
     {

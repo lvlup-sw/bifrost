@@ -58,7 +58,8 @@ public static class EmbeddingServiceCollectionExtensions
         var existingIndex = -1;
         for (var i = services.Count - 1; i >= 0; i--)
         {
-            if (services[i].ServiceType == typeof(IEmbeddingProvider))
+            // Keyed registrations are left untouched: only the default provider is decorated.
+            if (services[i].ServiceType == typeof(IEmbeddingProvider) && !services[i].IsKeyedService)
             {
                 existing = services[i];
                 existingIndex = i;
@@ -72,50 +73,80 @@ public static class EmbeddingServiceCollectionExtensions
                 $"An {nameof(IEmbeddingProvider)} registration must exist before calling {nameof(AddEmbeddingCaching)}.");
         }
 
+        // Move the original registration to a private keyed slot with its own lifetime, so DI keeps
+        // creating (and disposing) the inner provider exactly as before. Caller-supplied instances
+        // stay caller-owned.
+        var innerKey = new object();
         services.RemoveAt(existingIndex);
-        services.AddSingleton<IEmbeddingProvider>(sp =>
-        {
-            var inner = ResolveInnerProvider(sp, existing);
-            var options = sp.GetRequiredService<IOptions<CachingEmbeddingOptions>>().Value;
-            if (string.IsNullOrEmpty(options.Model))
+        services.Insert(existingIndex, ToKeyed(existing, innerKey));
+
+        // The cache itself outlives any one decorator instance, whatever the provider's lifetime.
+        var sharedStateKey = new object();
+        services.AddKeyedSingleton(
+            sharedStateKey,
+            (sp, _) => new CachingEmbeddingProvider.SharedState(ResolveOptions(sp).Capacity));
+
+        services.Add(new ServiceDescriptor(
+            typeof(IEmbeddingProvider),
+            sp =>
             {
-                var openAiModel = sp.GetService<IOptions<OpenAiEmbeddingOptions>>()?.Value.Model;
-                if (!string.IsNullOrEmpty(openAiModel))
-                {
-                    options = new CachingEmbeddingOptions
-                    {
-                        Capacity = options.Capacity,
-                        Model = openAiModel,
-                        L2Expiration = options.L2Expiration,
-                    };
-                }
-            }
+                var inner = sp.GetRequiredKeyedService<IEmbeddingProvider>(innerKey);
+                var logger = sp.GetService<ILogger<CachingEmbeddingProvider>>()
+                    ?? NullLogger<CachingEmbeddingProvider>.Instance;
+                var hybridCache = sp.GetService<HybridCache>();
+                var sharedState = sp.GetRequiredKeyedService<CachingEmbeddingProvider.SharedState>(sharedStateKey);
 
-            var logger = sp.GetService<ILogger<CachingEmbeddingProvider>>()
-                ?? NullLogger<CachingEmbeddingProvider>.Instance;
-            var hybridCache = sp.GetService<HybridCache>();
-
-            return new CachingEmbeddingProvider(inner, Options.Create(options), logger, hybridCache);
-        });
+                return new CachingEmbeddingProvider(
+                    inner,
+                    Options.Create(ResolveOptions(sp)),
+                    logger,
+                    hybridCache,
+                    sharedState);
+            },
+            existing.Lifetime));
 
         return services;
     }
 
-    private static IEmbeddingProvider ResolveInnerProvider(IServiceProvider sp, ServiceDescriptor descriptor)
+    private static CachingEmbeddingOptions ResolveOptions(IServiceProvider sp)
     {
-        if (descriptor.ImplementationInstance is IEmbeddingProvider instance)
+        var options = sp.GetRequiredService<IOptions<CachingEmbeddingOptions>>().Value;
+        if (string.IsNullOrEmpty(options.Model))
         {
-            return instance;
+            var openAiModel = sp.GetService<IOptions<OpenAiEmbeddingOptions>>()?.Value.Model;
+            if (!string.IsNullOrEmpty(openAiModel))
+            {
+                options = new CachingEmbeddingOptions
+                {
+                    Capacity = options.Capacity,
+                    Model = openAiModel,
+                    L2Expiration = options.L2Expiration,
+                };
+            }
         }
 
-        if (descriptor.ImplementationFactory is not null)
+        return options;
+    }
+
+    private static ServiceDescriptor ToKeyed(ServiceDescriptor descriptor, object key)
+    {
+        if (descriptor.ImplementationInstance is { } instance)
         {
-            return (IEmbeddingProvider)descriptor.ImplementationFactory(sp);
+            return new ServiceDescriptor(typeof(IEmbeddingProvider), key, instance);
         }
 
-        if (descriptor.ImplementationType is not null)
+        if (descriptor.ImplementationFactory is { } factory)
         {
-            return (IEmbeddingProvider)ActivatorUtilities.CreateInstance(sp, descriptor.ImplementationType);
+            return new ServiceDescriptor(
+                typeof(IEmbeddingProvider),
+                key,
+                (sp, _) => factory(sp),
+                descriptor.Lifetime);
+        }
+
+        if (descriptor.ImplementationType is { } implementationType)
+        {
+            return new ServiceDescriptor(typeof(IEmbeddingProvider), key, implementationType, descriptor.Lifetime);
         }
 
         throw new InvalidOperationException(

@@ -153,38 +153,31 @@ public sealed class ResettableWakeSignalTests
         var scope = new ScheduleScope("svc", "tenant-a", "sched-1");
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
-        var receivedA = new List<LocalScheduleNotice>();
-        var receivedB = new List<LocalScheduleNotice>();
+        // Drive both observers by hand: each MoveNextAsync must be pending (parked on the wake
+        // signal) before the notice is recorded, so only Record's pulse can complete it.
+        await using var observerA = log.Observe(scope, after: 0, cts.Token).GetAsyncEnumerator(cts.Token);
+        await using var observerB = log.Observe(scope, after: 0, cts.Token).GetAsyncEnumerator(cts.Token);
 
-        Task ObserveInto(List<LocalScheduleNotice> target) => Task.Run(async () =>
-        {
-            await foreach (var page in log.Observe(scope, after: 0, cts.Token))
-            {
-                lock (target)
-                {
-                    target.AddRange(page.Items);
-                }
-
-                if (page.Through >= 5)
-                {
-                    break;
-                }
-            }
-        });
-
-        var obsA = ObserveInto(receivedA);
-        var obsB = ObserveInto(receivedB);
-
-        // Give observers a moment to park on the wake signal, then publish notices across pulses.
-        await Task.Delay(30);
+        var receivedA = 0;
+        var receivedB = 0;
         for (int i = 1; i <= 5; i++)
         {
+            var moveA = observerA.MoveNextAsync();
+            var moveB = observerB.MoveNextAsync();
+            await Assert.That(moveA.IsCompleted).IsFalse();
+            await Assert.That(moveB.IsCompleted).IsFalse();
+
             log.Record(new LocalScheduleNotice(LocalScheduleChange.Triggered, DateTimeOffset.UtcNow, "svc", scope, Generation: i, Revision: i));
-            await Task.Delay(5);
+
+            await Assert.That(await moveA).IsTrue();
+            await Assert.That(await moveB).IsTrue();
+            receivedA += observerA.Current.Items.Count;
+            receivedB += observerB.Current.Items.Count;
+            await Assert.That(observerA.Current.Through).IsEqualTo(i);
+            await Assert.That(observerB.Current.Through).IsEqualTo(i);
         }
 
-        await Task.WhenAll(obsA, obsB).WaitAsync(TimeSpan.FromSeconds(5));
-        await Assert.That(receivedA.Count).IsEqualTo(5);
-        await Assert.That(receivedB.Count).IsEqualTo(5);
+        await Assert.That(receivedA).IsEqualTo(5);
+        await Assert.That(receivedB).IsEqualTo(5);
     }
 }

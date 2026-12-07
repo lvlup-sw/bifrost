@@ -123,7 +123,9 @@ public static class ServiceCollectionExtensions
     /// </para>
     /// <para>
     /// For distributed scenarios, consider using a Redis-backed implementation.
-    /// Registered as a singleton.
+    /// Registered as a singleton. The ledger stays process-local even when the host registers a
+    /// <see cref="HybridCache"/> for another feature; use <see cref="AddHybridStepExecutionLedger"/>
+    /// to opt into shared results explicitly.
     /// </para>
     /// </remarks>
     public static IServiceCollection AddInMemoryStepExecutionLedger(this IServiceCollection services)
@@ -133,7 +135,7 @@ public static class ServiceCollectionExtensions
                 TimeProvider.System,
                 sp.GetService<IOptions<StepExecutionLedgerOptions>>(),
                 sp.GetRequiredService<ILogger<InMemoryStepExecutionLedger>>(),
-                sp.GetService<HybridCache>()));
+                hybridCache: null));
         return services;
     }
 

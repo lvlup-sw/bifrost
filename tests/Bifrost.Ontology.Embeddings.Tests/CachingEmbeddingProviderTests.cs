@@ -63,8 +63,14 @@ public class CachingEmbeddingProviderTests
         innerB.EmbedAsync("same text", Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult(new[] { 0.0f, 1.0f }));
 
-        var providerA = new CachingEmbeddingProvider(innerA, new CachingEmbeddingOptions { Model = "model-a" });
-        var providerB = new CachingEmbeddingProvider(innerB, new CachingEmbeddingOptions { Model = "model-b" });
+        // One shared HybridCache: if the key ignored the model, B would read A's vector from L2.
+        var services = new ServiceCollection();
+        services.AddHybridCache();
+        using var sp = services.BuildServiceProvider();
+        var hybridCache = sp.GetRequiredService<HybridCache>();
+
+        var providerA = new CachingEmbeddingProvider(innerA, new CachingEmbeddingOptions { Model = "model-a" }, hybridCache);
+        var providerB = new CachingEmbeddingProvider(innerB, new CachingEmbeddingOptions { Model = "model-b" }, hybridCache);
 
         var vecA = await providerA.EmbedAsync("same text");
         var vecB = await providerB.EmbedAsync("same text");
