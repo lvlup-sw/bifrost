@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Builders;
 using Strategos.Execution;
 using Strategos.Services;
 using Strategos.Services.Compilation;
@@ -26,11 +25,7 @@ public sealed class LocalPoolHealthTests
         const string pool = "shared";
         const string readiness = "dispatch";
         const string unknown = "unregistered";
-        var definition = Service.Create("health-test");
-        var schema = new Schema<string>("local.echo");
-        var job = definition.Job("echo", 1, schema, schema).In(definition.Pool(pool)).Handler("local.echo");
-        var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
-        var typedJob = TypedJob<string, string>.From(job);
+        var (compiled, typedJob) = CompileLocalJob("health-test", pool, "echo", "local.echo", "local.echo");
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
             .Bind(typedJob, "local.echo", async (_, input, ct) =>
@@ -132,11 +127,7 @@ public sealed class LocalPoolHealthTests
     public async Task TaggedHealthEndpointsPreserveAutoscalerAndDeadLetterThresholds()
     {
         const string pool = "tagged";
-        var definition = Service.Create("health-thresholds");
-        var schema = new Schema<string>("health.input");
-        var job = definition.Job("task", 1, schema, schema).In(definition.Pool(pool)).Handler("work");
-        var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
-        var typed = TypedJob<string, string>.From(job);
+        var (compiled, typed) = CompileLocalJob("health-thresholds", pool, "task", "health.input", "work");
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(typed, "work", async (_, input, ct) =>
@@ -217,5 +208,17 @@ public sealed class LocalPoolHealthTests
             await Assert.That(await response.Content.ReadAsStringAsync()).IsEqualTo(status.ToString());
             await Assert.That(response.StatusCode).IsEqualTo(status == HealthStatus.Unhealthy ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
         }
+    }
+
+    private static (CompiledService Service, TypedJob<string, string> Job) CompileLocalJob(
+        string service, string pool, string job, string schemaId, string handler)
+    {
+        var schema = new Schema<string>(schemaId);
+        var typed = new TypedJob<string, string>(new(job, 1), schema, schema);
+        var poolDefinition = new PoolDefinition(pool, PoolOrdering.TenantRotation, 64, 1, 1, 64);
+        var declaration = new JobDefinition(typed.Key, pool, schemaId, schemaId, JobRecovery.Reconcile,
+            null, null, new(handler, [schemaId], schemaId));
+        var compiled = ServiceCompiler.Compile(new ServiceDefinition(service, 1, [poolDefinition], [declaration], [], [], [], [], [])).Service!;
+        return (compiled, typed);
     }
 }

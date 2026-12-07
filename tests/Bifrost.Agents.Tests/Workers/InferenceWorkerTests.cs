@@ -16,12 +16,12 @@ public sealed class InferenceWorkerTests
 
     internal static AgentWorkerBinding CreateBinding(string job, int version)
     {
-        var service = Strategos.Builders.Service.Create("notes");
-        var pool = service.Pool("notes-pool");
-        var declaration = service.Job(job, version, new Schema<string>("notes.input"), new Schema<string>("notes.output"))
-            .In(pool).Handler("notes.inference");
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
-        return AgentWorkerBinding.FromManifest(compiled.Worker, declaration.Key);
+        var key = new VersionedKey(job, version);
+        var pool = new PoolDefinition("notes-pool", PoolOrdering.TenantRotation, 64, 1, 1, 64);
+        var declaration = new JobDefinition(key, pool.Key, "notes.input", "notes.output",
+            JobRecovery.Reconcile, null, null, new("notes.inference", ["notes.input"], "notes.output"));
+        var compiled = ServiceCompiler.Compile(new ServiceDefinition("notes", 1, [pool], [declaration], [], [], [], [], [])).Service!;
+        return AgentWorkerBinding.FromManifest(compiled.Worker, key);
     }
 
     /// <summary>Creates independent workers with the same CLR input, evidence, and output types.</summary>
