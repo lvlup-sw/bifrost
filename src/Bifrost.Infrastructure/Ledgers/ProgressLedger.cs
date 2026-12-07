@@ -109,7 +109,19 @@ public sealed record ProgressLedger : IProgressLedger
             return Entries;
         }
 
-        return new ReadOnlyListSlice<ProgressEntry>(Entries, total - windowSize, windowSize);
+        if (Entries is ChunkedAppendList<ProgressEntry>)
+        {
+            return new ReadOnlyListSlice<ProgressEntry>(Entries, total - windowSize, windowSize);
+        }
+
+        var slice = new ProgressEntry[windowSize];
+        int start = total - windowSize;
+        for (int i = 0; i < windowSize; i++)
+        {
+            slice[i] = Entries[start + i];
+        }
+
+        return slice;
     }
 
     /// <summary>
@@ -272,7 +284,7 @@ public sealed record ProgressLedger : IProgressLedger
         ref int failureCount,
         ref HashSet<string>? uniqueArtifacts)
     {
-        totalTokens += entry.TokensConsumed;
+        totalTokens = checked(totalTokens + entry.TokensConsumed);
 
         var duration = entry.Duration;
         if (duration.HasValue)

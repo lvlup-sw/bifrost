@@ -183,8 +183,7 @@ public sealed record TaskLedger : ITaskLedger
             }
         }
 
-        ready.Sort(static (a, b) => b.Priority.CompareTo(a.Priority));
-        return ready;
+        return ready.OrderByDescending(static t => t.Priority).ToList();
     }
 
     /// <inheritdoc />
@@ -378,7 +377,12 @@ public sealed record TaskLedger : ITaskLedger
                 scratch[pos..],
                 out var charsRead,
                 out var bytesWritten,
-                replaceInvalidSequences: true);
+                replaceInvalidSequences: false);
+
+            if (status == OperationStatus.InvalidData)
+            {
+                throw new System.Text.EncoderFallbackException("Malformed UTF-16 encountered while hashing task ledger.");
+            }
 
             pos += bytesWritten;
             remaining = remaining[charsRead..];

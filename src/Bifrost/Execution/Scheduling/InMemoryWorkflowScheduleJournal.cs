@@ -178,6 +178,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
                 }
             }
 
+            computedFingerprint ??= ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
             DateTimeOffset? retiredAt = null;
             foreach (var candidate in this.deliveries.Values)
             {
@@ -189,7 +190,6 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
                 }
             }
 
-            computedFingerprint ??= ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
             this.schedules[schedule.Scope] = new ScheduleEntry(proposed, computedFingerprint, schedule, proposed.Wake);
             this.events?.Record(new(exists ? LocalScheduleChange.Replaced : LocalScheduleChange.Registered,
                 retiredAt ?? this.archiveClock.GetUtcNow(), schedule.Scope.Service, schedule.Scope, schedule.Definition.Generation, proposed.Revision));

@@ -65,7 +65,12 @@ public static class SimdCosineSimilarity
         var denomProduct = normLeft * normRight;
         if (denomProduct <= 0.0)
         {
-            return 0.0;
+            ComputeScalar(ref leftRef, ref rightRef, 0, length, out dot, out normLeft, out normRight);
+            denomProduct = normLeft * normRight;
+            if (denomProduct <= 0.0)
+            {
+                return 0.0;
+            }
         }
 
         var similarity = dot / Math.Sqrt(denomProduct);
@@ -84,7 +89,8 @@ public static class SimdCosineSimilarity
             return 0.0;
         }
 
-        var maxSimilarity = 0.0;
+        var maxSimilarity = double.NegativeInfinity;
+        var anyCompared = false;
         for (var i = 0; i < embeddings.Length - 1; i++)
         {
             var left = embeddings[i].Span;
@@ -102,14 +108,15 @@ public static class SimdCosineSimilarity
                 }
 
                 var similarity = CosineSimilarity(left, right);
-                if (similarity > maxSimilarity)
+                if (!anyCompared || similarity > maxSimilarity)
                 {
                     maxSimilarity = similarity;
+                    anyCompared = true;
                 }
             }
         }
 
-        return maxSimilarity;
+        return anyCompared ? maxSimilarity : 0.0;
     }
 
     /// <summary>
@@ -127,7 +134,8 @@ public static class SimdCosineSimilarity
             return 0.0;
         }
 
-        var maxSimilarity = 0.0;
+        var maxSimilarity = double.NegativeInfinity;
+        var anyCompared = false;
         for (var i = 0; i < count - 1; i++)
         {
             var left = embeddings[i];
@@ -146,14 +154,15 @@ public static class SimdCosineSimilarity
                 }
 
                 var similarity = CosineSimilarity(leftSpan, right);
-                if (similarity > maxSimilarity)
+                if (!anyCompared || similarity > maxSimilarity)
                 {
                     maxSimilarity = similarity;
+                    anyCompared = true;
                 }
             }
         }
 
-        return maxSimilarity;
+        return anyCompared ? maxSimilarity : 0.0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

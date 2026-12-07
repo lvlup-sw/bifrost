@@ -188,5 +188,5 @@ public readonly record struct LocalValueTicket<TResult>(Guid WorkId, ValueTask<T
 public readonly record struct LocalValueAdmission<TResult>(LocalAdmissionOutcome Outcome, LocalValueTicket<TResult> Ticket = default)
 {
     /// <summary>Gets a value indicating whether the request was accepted.</summary>
-    public bool Accepted => this.Outcome == LocalAdmissionOutcome.Accepted;
+    public bool Accepted => this.Outcome == LocalAdmissionOutcome.Accepted && this.Ticket.WorkId != Guid.Empty;
 }

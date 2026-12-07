@@ -475,7 +475,7 @@ internal sealed partial class LocalPool
         {
             this.nextSlot = 0;
             this.abortSlot = 0;
-            if (this.cancellations >= 256)
+            if (this.cancellations > 0 || this.Queue.Count > 0)
             {
                 this.RebuildQueue();
             }
@@ -2033,6 +2033,7 @@ internal sealed partial class LocalPool
         private ulong touchedGuardsMask;
         private FastTenantQueue? primaryTenant;
         private FastTenantQueue[] tenantList = [];
+        private int nextTenantCompactionCount = TenantCompactionThreshold;
         private long tenantTurnCursor;
         private int stripeEpochOpen = 1;
         private int acceptingFast = 1;
@@ -2732,9 +2733,10 @@ internal sealed partial class LocalPool
                 }
 
                 var current = this.tenantList;
-                if (current.Length >= TenantCompactionThreshold)
+                if (current.Length >= this.nextTenantCompactionCount)
                 {
                     current = this.CompactIdleTenantsLocked(current, keepHot: HotTenantCacheLimit / 2);
+                    this.nextTenantCompactionCount = Math.Max(TenantCompactionThreshold, current.Length + TenantCompactionThreshold);
                 }
 
                 var created = new FastTenantQueue(tenantName, this.stripeCount, this.isFifo);

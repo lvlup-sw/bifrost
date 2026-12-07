@@ -80,8 +80,8 @@ internal static partial class HttpIngressBenchmark
 
         for (int warmup = 0; warmup < 300; warmup++)
         {
-            await InvokeEndpointAsync(submitEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: false).ConfigureAwait(false);
-            await InvokeEndpointAsync(lookupEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: true).ConfigureAwait(false);
+            await InvokeEndpointAsync(submitEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: false, cancellationToken).ConfigureAwait(false);
+            await InvokeEndpointAsync(lookupEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: true, cancellationToken).ConfigureAwait(false);
         }
 
         var submitMicros = new double[Samples];
@@ -92,7 +92,7 @@ internal static partial class HttpIngressBenchmark
             long start = Stopwatch.GetTimestamp();
             for (int i = 0; i < IterationsPerSample; i++)
             {
-                await InvokeEndpointAsync(submitEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: false).ConfigureAwait(false);
+                await InvokeEndpointAsync(submitEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: false, cancellationToken).ConfigureAwait(false);
             }
 
             double elapsedMicros = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
@@ -109,7 +109,7 @@ internal static partial class HttpIngressBenchmark
             long start = Stopwatch.GetTimestamp();
             for (int i = 0; i < IterationsPerSample; i++)
             {
-                await InvokeEndpointAsync(lookupEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: true).ConfigureAwait(false);
+                await InvokeEndpointAsync(lookupEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: true, cancellationToken).ConfigureAwait(false);
             }
 
             double elapsedMicros = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
@@ -145,13 +145,15 @@ internal static partial class HttpIngressBenchmark
         string operationKey,
         ReusableChunkedReadStream requestStream,
         Stream responseStream,
-        bool includeContentLength)
+        bool includeContentLength,
+        CancellationToken cancellationToken)
     {
         requestStream.Reset();
         var context = new DefaultHttpContext
         {
             RequestServices = services,
             User = user,
+            RequestAborted = cancellationToken,
         };
         context.Request.Method = HttpMethods.Post;
         context.Request.ContentType = "application/json; charset=utf-8";

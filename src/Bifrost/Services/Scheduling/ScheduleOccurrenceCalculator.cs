@@ -275,7 +275,6 @@ public static class ScheduleOccurrenceCalculator
             latestLate = last;
             lateCount += steps + 1;
             next = CalendarMath.Add(last, TimeSpan.FromMinutes(1));
-            scanned++;
             return;
         }
 

@@ -91,7 +91,7 @@ public static partial class JobHttpEndpoints
         }
 
         context.Response.Headers.Location = string.Concat(
-            context.Request.PathBase.Value,
+            context.Request.PathBase.ToUriComponent(),
             JobHttpProtocol.Prefix,
             JobHttpProtocol.StandaloneWorkPath(key.Job, workId),
             "/status");

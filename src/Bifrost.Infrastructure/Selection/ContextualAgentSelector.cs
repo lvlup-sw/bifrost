@@ -74,8 +74,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
         ArgumentNullException.ThrowIfNull(context, nameof(context));
 
         var features = _featureExtractor.ExtractFeatures(context);
-        var available = context.AvailableAgents;
-        if (available.Count == 0)
+        if (context.AvailableAgents.Count == 0)
         {
             return NoCandidatesTask;
         }
@@ -87,7 +86,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
         {
             return SelectFromInMemoryStore(
                 inMemoryStore,
-                available,
+                context.AvailableAgents,
                 smallExcluded,
                 excludedSet,
                 features,
@@ -95,7 +94,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
         }
 
         return SelectFromGenericStoreAsync(
-            available,
+            context.AvailableAgents,
             smallExcluded,
             excludedSet,
             features,

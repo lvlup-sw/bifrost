@@ -1686,6 +1686,7 @@ public sealed partial class LocalExecutionTests
                         SpinWait spin = default;
                         while (true)
                         {
+                            ct.ThrowIfCancellationRequested();
                             var adm = fastDispatcher.TryDispatchValue(fastJob, new($"t-{id & 3}", Guid.NewGuid(), new($"ct-{pairIdx}-{i}"), deadline, id));
                             if (adm.Outcome == LocalAdmissionOutcome.Accepted)
                             {
@@ -1705,6 +1706,7 @@ public sealed partial class LocalExecutionTests
                     SpinWait spin = default;
                     while (consumed < perPair)
                     {
+                        ct.ThrowIfCancellationRequested();
                         if (!q.TryDequeue(out var entry))
                         {
                             spin.SpinOnce();
@@ -1716,6 +1718,7 @@ public sealed partial class LocalExecutionTests
                         SpinWait itemSpin = default;
                         while (!vt.IsCompleted && itemSpin.Count < 128)
                         {
+                            ct.ThrowIfCancellationRequested();
                             itemSpin.SpinOnce(sleep1Threshold: -1);
                         }
 

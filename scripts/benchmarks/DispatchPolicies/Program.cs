@@ -565,6 +565,12 @@ static class ContendedTrial
         for (int b = 0; b < batches; b++)
         {
             dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
+            SpinWait spinWait = default;
+            while (dispatcher.FindPoolHealth(pool.Key)?.Concurrency.Active > 0)
+            {
+                spinWait.SpinOnce();
+            }
+
             long beforeThread = GC.GetAllocatedBytesForCurrentThread();
             long t0 = Stopwatch.GetTimestamp();
             if (useValue)
@@ -818,12 +824,12 @@ static class ContendedTrial
             }
             else
             {
-#pragma warning disable VSTHRD003
-                var results = await Task.WhenAll(tickets!).ConfigureAwait(false);
-#pragma warning restore VSTHRD003
                 for (int i = 0; i < ops; i++)
                 {
-                    if (results[i] != i + 17) throw new InvalidOperationException("Burst result mismatch.");
+#pragma warning disable VSTHRD003
+                    if (await tickets![i].ConfigureAwait(false) != i + 17)
+#pragma warning restore VSTHRD003
+                        throw new InvalidOperationException("Burst result mismatch.");
                 }
             }
         }

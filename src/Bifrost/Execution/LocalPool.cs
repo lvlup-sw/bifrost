@@ -1138,6 +1138,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     {
         var starter = Interlocked.Exchange(ref this.recycledConcurrentStart, null) ?? new ConcurrentWorkerStart(this);
         starter.Turn = turn;
+        starter.Context = ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.Capture();
         ThreadPool.UnsafeQueueUserWorkItem(starter, preferLocal: false);
     }
 
@@ -1145,18 +1146,32 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     {
         var starter = Interlocked.Exchange(ref this.recycledOrderedStart, null) ?? new OrderedWorkerStart(this);
         starter.Prepare(tenant, key, attempt);
+        starter.Context = ExecutionContext.IsFlowSuppressed() ? null : ExecutionContext.Capture();
         ThreadPool.UnsafeQueueUserWorkItem(starter, preferLocal: false);
     }
 
     private sealed class ConcurrentWorkerStart(LocalPool pool) : IThreadPoolWorkItem
     {
         internal DequeueTurn Turn;
+        internal ExecutionContext? Context;
 
         public void Execute()
         {
             var turn = this.Turn;
+            var ctx = this.Context;
             this.Turn = default;
+            this.Context = null;
             Interlocked.CompareExchange(ref pool.recycledConcurrentStart, this, null);
+            if (ctx is not null)
+            {
+                ExecutionContext.Run(ctx, static state =>
+                {
+                    var (p, t) = ((LocalPool, DequeueTurn))state!;
+                    _ = p.DequeueAndRunAsync(t.Tenant, t.Key, t.Lane, t.Queue);
+                }, (pool, turn));
+                return;
+            }
+
             _ = pool.DequeueAndRunAsync(turn.Tenant, turn.Key, turn.Lane, turn.Queue);
         }
     }
@@ -1166,6 +1181,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         private TenantQueue? tenant;
         private KeyQueue? key;
         private QueuedAttempt? attempt;
+        internal ExecutionContext? Context;
 
         internal void Prepare(TenantQueue targetTenant, KeyQueue targetKey, QueuedAttempt targetAttempt)
         {
@@ -1179,10 +1195,22 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             var t = this.tenant!;
             var k = this.key!;
             var a = this.attempt!;
+            var ctx = this.Context;
             this.tenant = null;
             this.key = null;
             this.attempt = null;
+            this.Context = null;
             Interlocked.CompareExchange(ref pool.recycledOrderedStart, this, null);
+            if (ctx is not null)
+            {
+                ExecutionContext.Run(ctx, static state =>
+                {
+                    var (p, tenantQueue, keyQueue, queuedAttempt) = ((LocalPool, TenantQueue, KeyQueue, QueuedAttempt))state!;
+                    _ = p.RunAsync(tenantQueue, keyQueue, queuedAttempt);
+                }, (pool, t, k, a));
+                return;
+            }
+
             _ = pool.RunAsync(t, k, a);
         }
     }

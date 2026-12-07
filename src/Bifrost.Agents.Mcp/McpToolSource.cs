@@ -163,18 +163,10 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        CancellationTokenSource? cts = null;
-        if (cancellationToken.CanBeCanceled)
-        {
-            cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(_timeout);
-        }
-        else
-        {
-            cts = new CancellationTokenSource(_timeout);
-        }
-
-        using (cts)
+        using var cts = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            : new CancellationTokenSource();
+        cts.CancelAfter(_timeout);
         {
             try
             {
@@ -481,16 +473,19 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         {
             var name = peerTool.Name;
             var description = peerTool.Description;
-            if (_wrapperCache.TryGetValue(name, out var cached)
-                && ReferenceEquals(cached.Client, client)
-                && string.Equals(cached.Description, description, StringComparison.Ordinal))
+            lock (_wrapperCache)
             {
-                return cached;
-            }
+                if (_wrapperCache.TryGetValue(name, out var cached)
+                    && ReferenceEquals(cached.Client, client)
+                    && string.Equals(cached.Description, description, StringComparison.Ordinal))
+                {
+                    return cached;
+                }
 
-            var created = new ScopedPeerTool(name, description, client, this, contract, timeout);
-            _wrapperCache[name] = created;
-            return created;
+                var created = new ScopedPeerTool(name, description, client, this, contract, timeout);
+                _wrapperCache[name] = created;
+                return created;
+            }
         }
 
         private McpPeerScope? GetCurrentScope() =>
@@ -557,12 +552,10 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                 callArguments = dict;
             }
 
-            CancellationTokenSource deadline = cancellationToken.CanBeCanceled
+            using var deadline = cancellationToken.CanBeCanceled
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
                 : new CancellationTokenSource();
             deadline.CancelAfter(timeout);
-
-            using (deadline)
             {
                 access.CheckPeer(client);
                 var current = await client.ListToolsAsync(options: null, cancellationToken: deadline.Token).ConfigureAwait(false);
@@ -610,9 +603,16 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                 ValidateNestedNoDuplicateKeysOrThrow(rawUtf8);
             }
 
-            if (contract.ValidateOutput(output))
+            try
             {
-                return output;
+                if (contract.ValidateOutput(output))
+                {
+                    return output;
+                }
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidOperationException("Tool output does not match the approved contract.", ex);
             }
 
             throw new InvalidOperationException("Tool output does not match the approved contract.");

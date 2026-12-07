@@ -4,8 +4,8 @@
 // </copyright>
 // =============================================================================
 
-using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
 using Strategos.Agents.Abstractions;
 using Strategos.Agents.Exceptions;
@@ -25,7 +25,7 @@ namespace Strategos.Agents;
 /// </summary>
 public sealed class AgentToolSource : IToolSource
 {
-    private static readonly ConcurrentDictionary<Type, AnnotatedMethod[]> ReflectedMethodCache = new();
+    private static readonly ConditionalWeakTable<Type, AnnotatedMethod[]> ReflectedMethodCache = new();
     private static readonly Task<IReadOnlyList<AIFunction>> EmptyToolsTask =
         Task.FromResult<IReadOnlyList<AIFunction>>(Array.Empty<AIFunction>());
 
@@ -54,7 +54,7 @@ public sealed class AgentToolSource : IToolSource
         var type = instance.GetType();
         return new AgentToolSource(type.FullName ?? type.Name, () =>
         {
-            var descriptors = ReflectedMethodCache.GetOrAdd(type, ReflectAnnotatedMethods);
+            var descriptors = ReflectedMethodCache.GetValue(type, ReflectAnnotatedMethods);
             if (descriptors.Length == 0)
             {
                 return Array.Empty<AIFunction>();

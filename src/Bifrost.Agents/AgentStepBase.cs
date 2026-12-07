@@ -226,95 +226,106 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             .GetAsyncEnumerator(cancellationToken);
         try
         {
-            while (await enumerator.MoveNextAsync().ConfigureAwait(false))
+            try
             {
-                var update = enumerator.Current;
-                var chunkText = ExtractUpdateText(update, out bool hasRichContent);
-
-                if (canFastMaterialize)
+                while (await enumerator.MoveNextAsync().ConfigureAwait(false))
                 {
-                    if (hasRichContent
-                        || update.AdditionalProperties is not null
-                        || update.RawRepresentation is not null
-                        || (role is not null && update.Role is not null && update.Role != role)
-                        || (authorName is not null && update.AuthorName is not null && !string.Equals(update.AuthorName, authorName, StringComparison.Ordinal))
-                        || (messageId is not null && update.MessageId is not null && !string.Equals(update.MessageId, messageId, StringComparison.Ordinal)))
-                    {
-                        canFastMaterialize = false;
-                        fallbackUpdates = new List<ChatResponseUpdate>(4);
-                        if (anyUpdate)
-                        {
-                            var prefixText = charLength == 0 ? null : new string(charBuffer!, 0, charLength);
-                            fallbackUpdates.Add(new ChatResponseUpdate(role, prefixText)
-                            {
-                                AuthorName = authorName,
-                                ResponseId = responseId,
-                                MessageId = messageId,
-                                ModelId = modelId,
-                                CreatedAt = createdAt,
-                                FinishReason = finishReason,
-                            });
-                        }
+                    var update = enumerator.Current;
+                    var chunkText = ExtractUpdateText(update, out bool hasRichContent);
 
-                        fallbackUpdates.Add(update);
+                    if (canFastMaterialize)
+                    {
+                        if (hasRichContent
+                            || update.AdditionalProperties is not null
+                            || update.RawRepresentation is not null
+                            || (anyUpdate && update.Role is not null && update.Role != (role ?? ChatRole.Assistant))
+                            || (!string.IsNullOrEmpty(authorName) && !string.IsNullOrEmpty(update.AuthorName) && !string.Equals(update.AuthorName, authorName, StringComparison.Ordinal))
+                            || (anyUpdate && update.MessageId is not null && !string.Equals(update.MessageId, messageId, StringComparison.Ordinal)))
+                        {
+                            canFastMaterialize = false;
+                            fallbackUpdates = new List<ChatResponseUpdate>(4);
+                            if (anyUpdate)
+                            {
+                                var prefixText = charLength == 0 ? null : new string(charBuffer!, 0, charLength);
+                                fallbackUpdates.Add(new ChatResponseUpdate(role, prefixText)
+                                {
+                                    AuthorName = authorName,
+                                    ResponseId = responseId,
+                                    MessageId = messageId,
+                                    ModelId = modelId,
+                                    CreatedAt = createdAt,
+                                    FinishReason = finishReason,
+                                });
+                            }
+
+                            fallbackUpdates.Add(update);
+                        }
+                        else
+                        {
+                            anyUpdate = true;
+                            role ??= update.Role;
+                            if (update.AuthorName is not null)
+                            {
+                                authorName = update.AuthorName;
+                            }
+
+                            messageId ??= update.MessageId;
+                            if (update.ResponseId is not null)
+                            {
+                                responseId = update.ResponseId;
+                            }
+
+                            if (update.ModelId is not null)
+                            {
+                                modelId = update.ModelId;
+                            }
+
+                            if (update.CreatedAt is not null)
+                            {
+                                createdAt = update.CreatedAt;
+                            }
+
+                            if (update.FinishReason is not null)
+                            {
+                                finishReason = update.FinishReason;
+                            }
+
+                            if (!string.IsNullOrEmpty(chunkText))
+                            {
+                                AppendChars(ref charBuffer, ref charLength, chunkText.AsSpan());
+                            }
+                        }
                     }
                     else
                     {
-                        anyUpdate = true;
-                        role ??= update.Role;
-                        authorName ??= update.AuthorName;
-                        messageId ??= update.MessageId;
-                        if (update.ResponseId is not null)
-                        {
-                            responseId = update.ResponseId;
-                        }
+                        fallbackUpdates!.Add(update);
+                    }
 
-                        if (update.ModelId is not null)
+                    if (!string.IsNullOrEmpty(chunkText))
+                    {
+                        try
                         {
-                            modelId = update.ModelId;
+                            var tokenTask = handler.OnTokenReceivedAsync(chunkText, workflowId, stepName, cancellationToken);
+                            if (!tokenTask.IsCompletedSuccessfully)
+                            {
+                                await tokenTask.ConfigureAwait(false);
+                            }
                         }
-
-                        if (update.CreatedAt is not null)
+                        catch (OperationCanceledException)
                         {
-                            createdAt = update.CreatedAt;
+                            throw;
                         }
-
-                        if (update.FinishReason is not null)
+                        catch (Exception ex)
                         {
-                            finishReason = update.FinishReason;
-                        }
-
-                        if (!string.IsNullOrEmpty(chunkText))
-                        {
-                            AppendChars(ref charBuffer, ref charLength, chunkText.AsSpan());
+                            throw new AgentStreamingException(
+                                "Streaming token handler failed mid-stream.", ex);
                         }
                     }
                 }
-                else
-                {
-                    fallbackUpdates!.Add(update);
-                }
-
-                if (!string.IsNullOrEmpty(chunkText))
-                {
-                    try
-                    {
-                        var tokenTask = handler.OnTokenReceivedAsync(chunkText, workflowId, stepName, cancellationToken);
-                        if (!tokenTask.IsCompletedSuccessfully)
-                        {
-                            await tokenTask.ConfigureAwait(false);
-                        }
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        throw new AgentStreamingException(
-                            "Streaming token handler failed mid-stream.", ex);
-                    }
-                }
+            }
+            finally
+            {
+                await enumerator.DisposeAsync().ConfigureAwait(false);
             }
 
             ChatResponse aggregate;
@@ -376,8 +387,6 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             {
                 ArrayPool<char>.Shared.Return(charBuffer);
             }
-
-            await enumerator.DisposeAsync().ConfigureAwait(false);
         }
     }
 
