@@ -1,0 +1,121 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using Marten;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+using Wolverine.Runtime;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    public async Task TerminalEmissionReconcilesAnUnansweredPostgresCommit()
+    {
+        await using var fixture = await StartEmissionFixtureAsync("e" + Guid.NewGuid().ToString("N"));
+        var run = fixture.NewRun() with { Workflow = new("repair-finding", 7) };
+        await fixture.Coordinator.StartAsync(run, JsonSerializer.SerializeToElement(Digest("patch")), Inputs(DateTimeOffset.UtcNow));
+        var open = (await fixture.ReadRunAsync(run))!;
+        var cursor = open.CursorId!.Value;
+        var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "maintainer", true, PatchGrants);
+        using var scope = fixture.OpenEffectScope();
+        var services = scope.ServiceProvider;
+        var catalog = services.GetRequiredService<WorkflowActivationCatalog>();
+
+        var database = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var cut = new DropCommitReply(cursor);
+        var relay = cut.RelayAsync(listener, database.Host!, database.Port, timeout.Token);
+        database.Host = IPAddress.Loopback.ToString();
+        database.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        database.Pooling = false;
+        await using var proxied = NpgsqlDataSource.Create(database.ConnectionString);
+        var transactions = new WorkflowTransactions(proxied, fixture.Documents, services.GetRequiredService<IWolverineRuntime>(),
+            NullLogger<WorkflowTransactions>.Instance, observer: cut);
+        var uncertain = new DurableCoordinator(transactions, services.GetRequiredService<PostgresAllocator>(), catalog,
+            services.GetRequiredService<DurableDispatchRoutes>()) { TerminalWriter = new TerminalEmissionProbe(catalog.Current.Manifest.Identity) };
+        var failure = await Assert.ThrowsAsync<WorkflowCommitUncertainException>(() =>
+            uncertain.DecideApprovalAsync(open.Run, cursor, decision, timeout.Token));
+        await relay;
+        await Assert.That(failure!.InvocationId).IsEqualTo(cursor);
+
+        await Assert.That((await fixture.ReadRunAsync(run))!.Revision).IsEqualTo(2L);
+        await Assert.That((await ReadApprovalAsync(fixture, cursor))!.DecisionId).IsEqualTo(decision.Id);
+        var recovered = await TerminalEmissionProbe.RecoverPatchAsync(services.GetRequiredService<WorkflowTransactions>(), open.Run, cursor,
+            decision.Id, timeout.Token);
+        await Assert.That(recovered.Candidate).IsEqualTo(Digest("patch"));
+        var retry = await fixture.Coordinator.DecideApprovalAsync(open.Run, cursor, decision);
+        await Assert.That(retry.Receipt!.DecisionId).IsEqualTo(decision.Id);
+        using var query = fixture.Documents.QuerySession();
+        var saved = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(saved.Revision).IsEqualTo(2L);
+        var receipt = (await query.Query<ProbeEmissionReceipt>().SingleAsync())!;
+        await Assert.That(receipt.Id).IsEqualTo(TerminalEmissionProbe.EmissionId(saved, TerminalEmissionProbe.PatchEnd));
+        await using var damage = fixture.Documents.LightweightSession();
+        damage.Store(receipt with { PayloadDigest = Digest("different bytes") });
+        await damage.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidDataException>(() => TerminalEmissionProbe.RecoverPatchAsync(
+            services.GetRequiredService<WorkflowTransactions>(), open.Run, cursor, decision.Id, timeout.Token));
+    }
+
+    private sealed class DropCommitReply(Guid cursor) : ITransactionObserver
+    {
+        private volatile bool committedCommandPending;
+
+        public ValueTask ReachAsync(TransactionCheckpoint point, CancellationToken cancellationToken = default)
+        {
+            if (point == new TransactionCheckpoint(ExecutionTransaction.Resume, TransactionMoment.BeforeCommit, cursor.ToString("N")))
+            {
+                this.committedCommandPending = true;
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        internal async Task RelayAsync(TcpListener listener, string host, int port, CancellationToken ct)
+        {
+            using var downstream = await listener.AcceptTcpClientAsync(ct);
+            using var upstream = new Socket(SocketType.Stream, ProtocolType.Tcp);
+            await upstream.ConnectAsync(host, port, ct);
+            using var server = new NetworkStream(upstream);
+            using var client = downstream.GetStream();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var requests = client.CopyToAsync(server, stop.Token);
+            try
+            {
+                var bytes = new byte[8192];
+                int count;
+                while ((count = await server.ReadAsync(bytes, ct)) != 0)
+                {
+                    if (this.committedCommandPending)
+                    {
+                        return;
+                    }
+
+                    await client.WriteAsync(bytes.AsMemory(0, count), ct);
+                }
+
+                throw new EndOfStreamException("PostgreSQL closed before the COMMIT reply.");
+            }
+            finally
+            {
+                await stop.CancelAsync();
+                try
+                {
+                    await requests;
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                {
+                }
+            }
+        }
+    }
+}

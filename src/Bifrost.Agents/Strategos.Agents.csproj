@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <!-- NuGet Package Configuration -->
-    <PackageId>LevelUp.Strategos.Agents</PackageId>
+    <PackageId>LevelUp.Bifrost.Agents</PackageId>
     <Description>Microsoft Agent Framework integration for Strategos. Provides abstractions for LLM-powered workflow steps with conversation continuity, streaming responses, and agent selection.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- Version is MinVer-derived from the release tag, uniform with every sibling
@@ -26,7 +26,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="../../eng/packaging/Bifrost.Agents/README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
   <ItemGroup>
@@ -43,4 +43,14 @@
     <ProjectReference Include="..\Bifrost\Strategos.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <BundleProject Include="../Bifrost.Infrastructure/Strategos.Infrastructure.csproj" />
+    <BundleProject Include="../Bifrost.Rag/Strategos.Rag.csproj" AdditionalProperties="BuildProjectReferences=false" />
+    <PackageReference Include="BitFaster.Caching" />
+    <PackageReference Include="CommunityToolkit.HighPerformance" />
+    <PackageReference Include="MemoryPack" />
+    <PackageReference Include="Microsoft.Extensions.Caching.Memory" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+  <Import Project="../../eng/packaging/Bundle.targets" />
 </Project>

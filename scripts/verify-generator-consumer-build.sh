@@ -115,17 +115,13 @@ find_exact_package() {
 # Resolve exact package identities from nuspec metadata. Filename-prefix matching
 # is deliberately insufficient because one feed can contain multiple package
 # versions and similarly prefixed packages.
-BIFROST_CONTRACTS_NUPKG="$(find_exact_package 'LevelUp.Bifrost.Contracts')"
-CORE_NUPKG="$(find_exact_package 'LevelUp.Strategos')"
-AGENTS_NUPKG="$(find_exact_package 'LevelUp.Strategos.Agents')"
-GEN_NUPKG="$(find_exact_package 'LevelUp.Strategos.Generators')"
-CONTRACTS_NUPKG="$(find_exact_package 'LevelUp.Strategos.Contracts')"
-IDENTITY_NUPKG="$(find_exact_package 'LevelUp.Strategos.Identity.Abstractions')"
-ONTOLOGY_NUPKG="$(find_exact_package 'LevelUp.Strategos.Ontology')"
-ONTOLOGY_GEN_NUPKG="$(find_exact_package 'LevelUp.Strategos.Ontology.Generators')"
+CONTRACTS_NUPKG="$(find_exact_package 'LevelUp.Bifrost.Contracts')"
+CORE_NUPKG="$(find_exact_package 'LevelUp.Bifrost')"
+AGENTS_NUPKG="$(find_exact_package 'LevelUp.Bifrost.Agents')"
+ONTOLOGY_NUPKG="$(find_exact_package 'LevelUp.Bifrost.Knowledge')"
 
 VERSION="$(package_metadata_value "$CORE_NUPKG" version)"
-for package_path in "$AGENTS_NUPKG" "$GEN_NUPKG" "$ONTOLOGY_NUPKG" "$ONTOLOGY_GEN_NUPKG"; do
+for package_path in "$AGENTS_NUPKG" "$ONTOLOGY_NUPKG"; do
   package_version="$(package_metadata_value "$package_path" version)"
   if [[ "$package_version" != "$VERSION" ]]; then
     echo "packed Strategos versions disagree: expected $VERSION, found $package_version in $package_path" >&2
@@ -138,8 +134,7 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 CONTRACTS_VERSION="$(package_metadata_value "$CONTRACTS_NUPKG" version)"
-IDENTITY_VERSION="$(package_metadata_value "$IDENTITY_NUPKG" version)"
-if [[ -z "$CONTRACTS_VERSION" || -z "$IDENTITY_VERSION" ]]; then
+if [[ -z "$CONTRACTS_VERSION" ]]; then
   echo "could not read packed Contracts or Identity.Abstractions version" >&2
   exit 1
 fi
@@ -154,14 +149,7 @@ fi
 
 echo "Consumer probe: Strategos $VERSION from $PACKAGES_DIR"
 echo "Packed artifact SHA-256:"
-sha256sum \
-  "$CORE_NUPKG" \
-  "$AGENTS_NUPKG" \
-  "$CONTRACTS_NUPKG" \
-  "$GEN_NUPKG" \
-  "$IDENTITY_NUPKG" \
-  "$ONTOLOGY_NUPKG" \
-  "$ONTOLOGY_GEN_NUPKG"
+sha256sum "$CORE_NUPKG" "$AGENTS_NUPKG" "$CONTRACTS_NUPKG" "$ONTOLOGY_NUPKG"
 
 PROBE_DIR="$(mktemp -d)"
 trap 'rm -rf "$PROBE_DIR"' EXIT
@@ -176,7 +164,7 @@ cat > "$PROBE_DIR/NuGet.Config" <<EOF
   </packageSources>
   <packageSourceMapping>
     <packageSource key="strategos-local">
-      <package pattern="LevelUp.Strategos*" />
+      <package pattern="LevelUp.Bifrost*" />
       <package pattern="LevelUp.Bifrost.Contracts" />
     </packageSource>
     <packageSource key="nuget.org">
@@ -190,6 +178,7 @@ cat > "$PROBE_DIR/ConsumerProbe.csproj" <<EOF
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <BifrostAnalyzeOntology>true</BifrostAnalyzeOntology>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <WarningsAsErrors>nullable</WarningsAsErrors>
@@ -202,11 +191,9 @@ cat > "$PROBE_DIR/ConsumerProbe.csproj" <<EOF
     <NoWarn>\$(ProbeNoWarn)</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="LevelUp.Strategos" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Agents" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Generators" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Ontology" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Ontology.Generators" Version="$VERSION" />
+    <PackageReference Include="LevelUp.Bifrost" Version="$VERSION" />
+    <PackageReference Include="LevelUp.Bifrost.Agents" Version="$VERSION" />
+    <PackageReference Include="LevelUp.Bifrost.Knowledge" Version="$VERSION" />
     <!-- The generated saga surface targets the same Wolverine/Marten compile-time
          runtime as Strategos.Generators.Behavioral.Tests. These are explicit
          consumer dependencies, not dependencies of the development-only analyzer. -->
@@ -478,14 +465,10 @@ verify_restored_artifact() {
   fi
 }
 
-verify_restored_artifact 'LevelUp.Bifrost.Contracts' "$(package_metadata_value "$BIFROST_CONTRACTS_NUPKG" version)" "$BIFROST_CONTRACTS_NUPKG"
-verify_restored_artifact 'LevelUp.Strategos' "$VERSION" "$CORE_NUPKG"
-verify_restored_artifact 'LevelUp.Strategos.Agents' "$VERSION" "$AGENTS_NUPKG"
-verify_restored_artifact 'LevelUp.Strategos.Contracts' "$CONTRACTS_VERSION" "$CONTRACTS_NUPKG"
-verify_restored_artifact 'LevelUp.Strategos.Generators' "$VERSION" "$GEN_NUPKG"
-verify_restored_artifact 'LevelUp.Strategos.Identity.Abstractions' "$IDENTITY_VERSION" "$IDENTITY_NUPKG"
-verify_restored_artifact 'LevelUp.Strategos.Ontology' "$VERSION" "$ONTOLOGY_NUPKG"
-verify_restored_artifact 'LevelUp.Strategos.Ontology.Generators' "$VERSION" "$ONTOLOGY_GEN_NUPKG"
+verify_restored_artifact 'LevelUp.Bifrost.Contracts' "$(package_metadata_value "$CONTRACTS_NUPKG" version)" "$CONTRACTS_NUPKG"
+verify_restored_artifact 'LevelUp.Bifrost' "$VERSION" "$CORE_NUPKG"
+verify_restored_artifact 'LevelUp.Bifrost.Agents' "$VERSION" "$AGENTS_NUPKG"
+verify_restored_artifact 'LevelUp.Bifrost.Knowledge' "$VERSION" "$ONTOLOGY_NUPKG"
 
 echo "OK: legal packed binding and typed compensation compiled warning-free; IPhaseAwareSaga is reachable transitively."
 
@@ -914,29 +897,29 @@ cp "$PROBE_DIR/NuGet.Config" "$XASM_DIR/NuGet.Config"
 
 write_producer_project() {
   local with_generator="$1"
-  local generator_reference=""
-  if [[ "$with_generator" == "with-generator" ]]; then
-    generator_reference="<PackageReference Include=\"LevelUp.Strategos.Generators\" Version=\"$VERSION\" />"
+  local remove_generator=""
+  if [[ "$with_generator" != "with-generator" ]]; then
+    remove_generator='<Target Name="RemoveWorkflowGeneratorFromProbe" BeforeTargets="CoreCompile"><ItemGroup><Analyzer Remove="@(Analyzer)" Condition="%(Analyzer.Filename) == &apos;Strategos.Generators&apos;" /></ItemGroup></Target>'
   fi
 
   cat > "$XASM_DIR/producer/ProducerProbe.csproj" <<EOF
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <BifrostAnalyzeOntology>true</BifrostAnalyzeOntology>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>ProducerProbe</AssemblyName>
     <NoWarn>\$(ProbeNoWarn)</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="LevelUp.Strategos" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Ontology" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Ontology.Generators" Version="$VERSION" />
-    $generator_reference
+    <PackageReference Include="LevelUp.Bifrost" Version="$VERSION" />
+    <PackageReference Include="LevelUp.Bifrost.Knowledge" Version="$VERSION" />
     <PackageReference Include="WolverineFx" Version="$WOLVERINE_VERSION" />
     <PackageReference Include="WolverineFx.Marten" Version="$WOLVERINE_MARTEN_VERSION" />
     <PackageReference Include="Marten" Version="$MARTEN_VERSION" />
   </ItemGroup>
+  $remove_generator
 </Project>
 EOF
 }
@@ -992,17 +975,16 @@ cat > "$XASM_DIR/consumer/XasmConsumer.csproj" <<EOF
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <BifrostAnalyzeOntology>true</BifrostAnalyzeOntology>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <NoWarn>\$(ProbeNoWarn)</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../producer/ProducerProbe.csproj" />
-    <PackageReference Include="LevelUp.Strategos" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Agents" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Generators" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Ontology" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Ontology.Generators" Version="$VERSION" />
+    <PackageReference Include="LevelUp.Bifrost" Version="$VERSION" />
+    <PackageReference Include="LevelUp.Bifrost.Agents" Version="$VERSION" />
+    <PackageReference Include="LevelUp.Bifrost.Knowledge" Version="$VERSION" />
     <PackageReference Include="WolverineFx" Version="$WOLVERINE_VERSION" />
     <PackageReference Include="WolverineFx.Marten" Version="$WOLVERINE_MARTEN_VERSION" />
     <PackageReference Include="Marten" Version="$MARTEN_VERSION" />
@@ -1128,11 +1110,6 @@ echo "OK: a binding declared by an assembly that exports no proof catalog is ref
 # --- Arm 9: service declaration and analyzer closure -----------------------
 # The shared compiler's private calendar and codec must be adjacent to the
 # analyzer. Consumer runtime references come from the product packages.
-if unzip -p "$GEN_NUPKG" '*.nuspec' | grep -E '<dependency[[:space:]/>]' >/dev/null; then
-  echo "FAIL: the packed generator declares a consumer package dependency." >&2
-  exit 2
-fi
-
 EXPECTED_ANALYZER_ASSETS=(
   analyzers/dotnet/cs/Cronos.dll
   analyzers/dotnet/cs/Microsoft.Bcl.AsyncInterfaces.dll
@@ -1146,7 +1123,7 @@ EXPECTED_ANALYZER_ASSETS=(
   analyzers/dotnet/cs/System.Threading.Tasks.Extensions.dll
 )
 if ! diff -u <(printf '%s\n' "${EXPECTED_ANALYZER_ASSETS[@]}" | LC_ALL=C sort) \
-  <(unzip -Z1 "$GEN_NUPKG" | grep -E '^(analyzers|lib|ref|runtimes)/[^/].*[^/]$' | LC_ALL=C sort); then
+  <(unzip -Z1 "$CORE_NUPKG" | grep -E '^analyzers/[^/].*[^/]$' | LC_ALL=C sort); then
   echo "FAIL: the packed generator has missing analyzer assets or unexpected consumer assets." >&2
   exit 2
 fi
@@ -1157,6 +1134,7 @@ cat > "$SERVICE_DIR/ServiceProbe.csproj" <<EOF
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <BifrostAnalyzeOntology>true</BifrostAnalyzeOntology>
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -1164,8 +1142,7 @@ cat > "$SERVICE_DIR/ServiceProbe.csproj" <<EOF
     <StrategosServiceSchemaVersion>1</StrategosServiceSchemaVersion>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="LevelUp.Strategos" Version="$VERSION" />
-    <PackageReference Include="LevelUp.Strategos.Generators" Version="$VERSION" />
+    <PackageReference Include="LevelUp.Bifrost" Version="$VERSION" />
   </ItemGroup>
 </Project>
 EOF

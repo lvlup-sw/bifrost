@@ -124,7 +124,7 @@ internal static class SurvivorChecks
             "GITHUB_REPOSITORY" => "lvlup-sw/bifrost",
             "GITHUB_EVENT_NAME" => "workflow_dispatch",
             "GITHUB_REF" => TagMode ? "refs/tags/" + tag : "refs/heads/main",
-            "GITHUB_WORKFLOW_REF" => "lvlup-sw/bifrost/.github/workflows/" + profile switch { "product" => "publish", "strategos-contracts" => "publish-contracts", _ => "publish-bifrost-contracts" } + ".yml@refs/heads/main",
+            "GITHUB_WORKFLOW_REF" => "lvlup-sw/bifrost/.github/workflows/" + profile switch { "product" => "publish", _ => "publish-bifrost-contracts" } + ".yml@refs/heads/main",
             "ACTIONS_ID_TOKEN_REQUEST_URL" => ForeignIssuer ? "https://foreign.invalid/token" : "https://issuer.actions.githubusercontent.com/token?audience=wrong",
             "ACTIONS_ID_TOKEN_REQUEST_TOKEN" => "runner",
             "RELEASE_TAG" => tag,

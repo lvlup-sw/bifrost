@@ -32,22 +32,8 @@ case "$profile" in
     dotnet pack bifrost.slnx -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$scratch"
     ;;
   bifrost-contracts)
-    dotnet run -c Release --project tests/Bifrost.Contracts.Tests
-    dotnet pack contracts/Bifrost.Contracts.csproj -c Release -o "$scratch"
+    [[ "$version" == "$(node -p "require('./contracts/package.json').version")" ]]
     npm --prefix contracts ci
-    npm --prefix contracts test
-    (cd contracts && npm pack --pack-destination "$scratch")
-    ;;
-  strategos-contracts)
-    baseline_dir=${STRATEGOS_PUBLISHED_CONTRACTS_SCHEMAS:?Set the independently retrieved published schema directory.}
-    baseline_version=${STRATEGOS_PUBLISHED_CONTRACTS_VERSION:?Set the published schema version.}
-    pinned=$(sed -n 's:.*<ContractsVersion>\([^<]*\)</ContractsVersion>.*:\1:p' src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj)
-    npm_version=$(node -p "require('./src/Bifrost.Platform.Contracts/package.json').version")
-    if [[ "$version" != "$pinned" || "$version" != "$npm_version" ]]; then
-      echo "The release tag must match the pinned NuGet and npm Contracts versions." >&2
-      exit 1
-    fi
-
     npm --prefix src/Bifrost.Platform.Contracts ci
     bash scripts/contracts-codegen.sh
     generated=(src/Bifrost.Platform.Contracts/Generated src/Bifrost.Platform.Contracts/schemas
@@ -57,13 +43,14 @@ case "$profile" in
       echo "Regeneration produced untracked Contracts artifacts." >&2
       exit 1
     fi
-    node scripts/contracts-schema-diff.mjs "$baseline_dir" src/Bifrost.Platform.Contracts/schemas "$baseline_version" "$version" \
-      --allowlist src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json
+    bash scripts/ci/schema-diff.sh --published-only
     dotnet run -c Release --project tests/Bifrost.Platform.Contracts.Tests
     dotnet run -c Release --project tests/Bifrost.Tests -- --treenode-filter '/*/*/FixtureExportTests/*'
     jq -e '.count | type == "number" and . >= 100' artifacts/builder-fixtures/index.json >/dev/null
-    dotnet pack src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj -c Release -o "$scratch"
-    (cd src/Bifrost.Platform.Contracts && npm pack --pack-destination "$scratch")
+    dotnet run -c Release --project tests/Bifrost.Contracts.Tests
+    dotnet pack contracts/Bifrost.Contracts.csproj -c Release -o "$scratch"
+    npm --prefix contracts test
+    (cd contracts && npm pack --pack-destination "$scratch")
     ;;
 esac
 

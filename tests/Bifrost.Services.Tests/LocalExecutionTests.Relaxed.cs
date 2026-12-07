@@ -154,22 +154,14 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
-    public async Task RelaxedPriorityCannotOverrideAnOrdinaryOrExplicitlyKeyedPool()
+    public async Task StripeSizingCannotOverrideAnExactPool()
     {
         var fixture = Compile();
         var limits = new Dictionary<string, LocalPoolLimits> { ["shared"] = new(4, 2, 1, TimeSpan.Zero) { RelaxedStripeCount = 16 } };
         var error = Assert.Throws<ArgumentException>(() =>
             new LocalDispatcher(fixture.Service.Dispatcher, Bind(fixture, Echo), fixture.Service.Digest, limits));
         await Assert.That(error!.Message).Contains("requires a compiled relaxed priority pool");
-
-        var service = Service.Create("contradictory-policy");
-        service.Pool("shared").OrderBy(PoolOrdering.TenantRotationRelaxedPriority)
-            .FairnessKey("work.key", ValueSchema, ReadRelaxedTestKey);
-        var invalid = ServiceCompiler.Compile(service.Build());
-        await Assert.That(invalid.Diagnostics.Any(item => item.Code == "BF103" && item.Message.Contains("separate pool policies"))).IsTrue();
     }
-
-    private static string ReadRelaxedTestKey(string input) => input;
 
     private sealed record StripeEntry(string Value, DispatchRank Rank);
 

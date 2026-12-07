@@ -63,9 +63,11 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
-    public async Task LocalHistoryRetainsScopedTransitionsAndAuditedQueueCancellation()
+    [Arguments(PoolOrdering.TenantRotation)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority)]
+    public async Task LocalHistoryRetainsScopedTransitionsAndAuditedQueueCancellation(PoolOrdering ordering)
     {
-        var fixture = Compile();
+        var fixture = Compile(ordering);
         var clock = new FakeTimeProvider(Start);
         var limits = Limits(8, 4, 1);
         limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 2 };
@@ -301,7 +303,7 @@ public sealed partial class LocalExecutionTests
         await started.Task.WaitAsync(Timeout);
         var waiting = local.TryDispatch(fixture.First, Request("tenant-private-marker", "never-runs", clock), cancellation.Token);
         var rejected = local.TryDispatch(fixture.First, Request("tenant-private-marker", "never-queued", clock));
-        var failure = local.TryDispatch(fixture.First, Request("tenant-different-marker", "private-failure-text", clock));
+        var failure = local.TryDispatch(fixture.First, Request("tenant-different-marker", "private-failure-text", clock) with { Class = PoolWorkClass.Interactive });
         await Assert.That(rejected.Outcome).IsEqualTo(LocalAdmissionOutcome.TenantFull);
 
         listener.RecordObservableInstruments();
@@ -332,6 +334,13 @@ public sealed partial class LocalExecutionTests
         await Assert.That(LastOutcome("Succeeded")).IsEqualTo(succeededBefore + 1);
         await Assert.That(observed.Where(record => record.Name == "orchestrator.items.enqueued").Sum(record => record.Value)).IsEqualTo(3d);
         await Assert.That(observed.Count(record => record.Name == "orchestrator.processing.duration")).IsEqualTo(2);
+        var waits = observed.Where(record => record.Name == "bifrost.orchestrator.queue_wait").ToArray();
+        await Assert.That(waits.Length).IsEqualTo(2);
+        await Assert.That(waits.Count(record => record.Tags is [{ Key: "work.class", Value: nameof(PoolWorkClass.Batch) }])).IsEqualTo(1);
+        await Assert.That(waits.Count(record => record.Tags is [{ Key: "work.class", Value: nameof(PoolWorkClass.Interactive) }])).IsEqualTo(1);
+        var durations = observed.Where(record => record.Name == "orchestrator.processing.duration").ToArray();
+        await Assert.That(durations.Count(record => record.Tags is [{ Key: "outcome", Value: "Succeeded" }])).IsEqualTo(1);
+        await Assert.That(durations.Count(record => record.Tags is [{ Key: "outcome", Value: "Failed" }])).IsEqualTo(1);
         await Assert.That(Last("bifrost.orchestrator.queue_wait")).IsEqualTo(7d);
         await Assert.That(observed.Single(record => record.Name == "bifrost.orchestrator.rejected").Tags
             .Any(tag => tag.Key == "rejection.reason" && Equals(tag.Value, nameof(LocalAdmissionOutcome.TenantFull)))).IsTrue();

@@ -177,8 +177,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 handle.NextStickyPair(mask, _stickiness, out i, out j);
             }
 
-            bool iFinite = _queues[i].TryReadTop(out TPriority topI, out bool emptyI) && !emptyI;
-            bool jFinite = _queues[j].TryReadTop(out TPriority topJ, out bool emptyJ) && !emptyJ;
+            bool iFinite = Volatile.Read(ref _queues[i]).TryReadTop(out TPriority topI, out bool emptyI) && !emptyI;
+            bool jFinite = Volatile.Read(ref _queues[j]).TryReadTop(out TPriority topJ, out bool emptyJ) && !emptyJ;
 
             int chosen;
             if (iFinite && jFinite)
@@ -356,7 +356,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             {
                 this.DebugBeforeVerificationIndex?.Invoke(index);
 
-                if (queues[index].TryReadTop(out _, out bool empty) && empty)
+                if (Volatile.Read(ref queues[index]).TryReadTop(out _, out bool empty) && empty)
                 {
                     emptyObserved++;
                     continue;
@@ -410,7 +410,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     {
         for (int index = 0; index < queues.Length; index++)
         {
-            if (!queues[index].TryReadStableObservation(out uint version, out bool empty) || !empty)
+            if (!Volatile.Read(ref queues[index]).TryReadStableObservation(out uint version, out bool empty) || !empty)
             {
                 return false;
             }
@@ -420,7 +420,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
         for (int index = 0; index < queues.Length; index++)
         {
-            if (!queues[index].TryReadStableObservation(out uint version, out bool empty)
+            if (!Volatile.Read(ref queues[index]).TryReadStableObservation(out uint version, out bool empty)
                 || !empty
                 || version != versions[index])
             {
@@ -449,7 +449,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// </remarks>
     private SubQueuePopStatus TryPopFrom(int index, out TElement element, out TPriority priority)
     {
-        SubQueuePopStatus status = _queues[index].TryLockedPop(out element, out priority);
+        SubQueuePopStatus status = Volatile.Read(ref _queues[index]).TryLockedPop(out element, out priority);
         if (status == SubQueuePopStatus.Success)
         {
             OnElementRemovedFromBounded();

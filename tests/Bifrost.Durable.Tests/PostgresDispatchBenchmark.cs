@@ -1,0 +1,183 @@
+using System.Diagnostics;
+using System.Globalization;
+
+using Npgsql;
+
+using Strategos.Durable.Allocation;
+using Strategos.Execution;
+using Strategos.Services;
+
+namespace Strategos.Durable.Tests;
+
+public sealed class PostgresDispatchBenchmark
+{
+    private const int Jobs = 64;
+    private const int Workers = 4;
+
+    private enum Policy
+    {
+        Fifo,
+        Exact,
+        Relaxed,
+        Keyed,
+        KeyedExact,
+        KeyedRelaxed,
+    }
+
+    private sealed record Burst(double[] Latency, double[] Completed, ClientTime[] Clients);
+    private sealed class ClientTime
+    {
+        internal int Attempts;
+        internal double RejectedMs;
+        internal double AcceptedMs;
+        internal double AdmissionCommitMs;
+        internal double ClaimMs;
+        internal double CompleteMs;
+        internal double FinishCommitMs;
+    }
+
+    [Test]
+    [DispatchBenchmarkRequested]
+    public async Task MeasureDispatchPolicies()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+        var ct = timeout.Token;
+        int clients = int.Parse(Environment.GetEnvironmentVariable("BIFROST_PG_CLIENTS") ?? "4", CultureInfo.InvariantCulture);
+        int round = int.Parse(Environment.GetEnvironmentVariable("BIFROST_PG_ROUND") ?? "1", CultureInfo.InvariantCulture);
+        ArgumentOutOfRangeException.ThrowIfLessThan(clients, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(clients, Jobs);
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN"))
+        {
+            ApplicationName = "bifrost-dispatch-client",
+        };
+        await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+        var allocator = new PostgresAllocator();
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using (var setup = await connection.BeginTransactionAsync(ct))
+        {
+            await allocator.InitializeAsync(setup, ct);
+            await setup.CommitAsync(ct);
+        }
+
+        await using var output = new StreamWriter(Environment.GetEnvironmentVariable("BIFROST_PG_DISPATCH_CSV")!);
+        await output.WriteLineAsync("round,clients,keys,policy,jobs,grants_per_s,p50_ms,p95_ms,p99_ms,polls_per_grant,wal_bytes,completed_per_s,complete_p95_ms,rejected_ms,accepted_ms,admit_commit_ms,claim_ms,complete_ms,finish_commit_ms");
+        var cells = from policy in Enum.GetValues<Policy>()
+                    from keys in policy is Policy.Keyed or Policy.KeyedExact or Policy.KeyedRelaxed ? new[] { 1, 8 } : [0]
+                    where Environment.GetEnvironmentVariable("BIFROST_PG_EIGHT_KEYS") != "1" || keys == 8
+                    select (policy, keys);
+        var random = new Random(31 * round + clients);
+        foreach (var (policy, keys) in cells.OrderBy(_ => random.Next()))
+        {
+            await using var start = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", connection);
+            string beforeWal = (string)(await start.ExecuteScalarAsync(ct))!;
+            var result = await MeasurePostgresAsync(source, allocator, keys, policy, ct, clients, round);
+            await using var end = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", connection);
+            end.Parameters.AddWithValue(beforeWal);
+            long wal = (long)(await end.ExecuteScalarAsync(ct))!;
+            Array.Sort(result.Latency);
+            var latency = result.Latency;
+            Array.Sort(result.Completed);
+            var times = result.Clients;
+            await output.WriteLineAsync(FormattableString.Invariant($"{round},{clients},{keys},{policy},{Jobs},{1000 * Jobs / latency[^1]:F3},{latency[(Jobs - 1) / 2]:F3},{latency[(int)Math.Ceiling(Jobs * .95) - 1]:F3},{latency[(int)Math.Ceiling(Jobs * .99) - 1]:F3},{(double)times.Sum(x => x.Attempts) / Jobs:F3},{wal},{1000 * Jobs / result.Completed[^1]:F3},{result.Completed[(int)Math.Ceiling(Jobs * .95) - 1]:F3},{times.Sum(x => x.RejectedMs):F3},{times.Sum(x => x.AcceptedMs):F3},{times.Sum(x => x.AdmissionCommitMs):F3},{times.Sum(x => x.ClaimMs):F3},{times.Sum(x => x.CompleteMs):F3},{times.Sum(x => x.FinishCommitMs):F3}"));
+            await output.FlushAsync(ct);
+        }
+    }
+
+    private static async Task<Burst> MeasurePostgresAsync(NpgsqlDataSource source, PostgresAllocator allocator, int keys, Policy policy, CancellationToken ct, int clientCount, int round)
+    {
+        string pool = Guid.NewGuid().ToString("N");
+        var limits = new AllocationLimits(Workers, Workers)
+        {
+            FirstInFirstOut = policy == Policy.Fifo,
+            FairnessKey = keys > 0 ? new(Jobs, Workers) : null,
+            RelaxedPriority = policy is Policy.Relaxed or Policy.KeyedRelaxed ? new(Workers) : null,
+            VirtualPriority = policy == Policy.Fifo ? null : new(policy == Policy.Keyed ? TimeSpan.Zero : TimeSpan.FromMinutes(1), TimeSpan.Zero, PoolWide: policy == Policy.Exact),
+        };
+        var requests = new AllocationRequest[Jobs];
+        await using (var connection = await source.OpenConnectionAsync(ct))
+        await using (var tx = await connection.BeginTransactionAsync(ct))
+        {
+            await allocator.SetGenerationAsync(tx, "tenant", pool, 1, ct);
+            var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
+            for (int i = 0; i < Jobs; i++)
+            {
+                var request = new AllocationRequest("tenant", pool, 1, Guid.NewGuid(), pool, $"op-{i}", "{}", deadline)
+                {
+                    FairnessKey = keys > 0 ? (i % keys).ToString(CultureInfo.InvariantCulture) : null,
+                    WorkClass = i % 7 == 0 ? PoolWorkClass.Interactive : i % 7 == 1 ? PoolWorkClass.Default : PoolWorkClass.Batch,
+                };
+                requests[i] = request;
+                if (await allocator.RecordWorkflowIntentAsync(tx, request, new(Jobs, Jobs), 0, limits, ct) != IntentStatus.Recorded)
+                    throw new InvalidOperationException("The benchmark backlog was refused.");
+            }
+
+            await tx.CommitAsync(ct);
+        }
+
+        var latency = new double[Jobs];
+        var completed = new double[Jobs];
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int connected = 0;
+        long start = 0;
+        var clients = Enumerable.Range(0, clientCount).Select(RunClientAsync).ToArray();
+        await ready.Task.WaitAsync(ct);
+        await using var profile = await DispatchDatabaseProfile.StartAsync(source, round, clientCount, keys, policy.ToString(), ct);
+        start = Stopwatch.GetTimestamp();
+        gate.SetResult();
+        var times = await Task.WhenAll(clients);
+        return new(latency, completed, times);
+
+        async Task<ClientTime> RunClientAsync(int client)
+        {
+            await using var connection = await source.OpenConnectionAsync(ct);
+            var pending = new Queue<int>(Enumerable.Range(0, Jobs).Where(i => i % clientCount == client));
+            if (Interlocked.Increment(ref connected) == clientCount) ready.SetResult();
+            await gate.Task.WaitAsync(ct);
+            var time = new ClientTime();
+            while (pending.TryDequeue(out int index))
+            {
+                var request = requests[index];
+                long phase = Stopwatch.GetTimestamp();
+                await using var admission = await connection.BeginTransactionAsync(ct);
+                var result = await allocator.AdmitWorkflowAsync(admission, request, limits, ct);
+                double admissionMs = Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
+                phase = Stopwatch.GetTimestamp();
+                await admission.CommitAsync(ct);
+                time.AdmissionCommitMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
+                time.Attempts++;
+                if (result.Status == AdmissionStatus.Full)
+                {
+                    time.RejectedMs += admissionMs;
+                    pending.Enqueue(index);
+                    continue;
+                }
+
+                if (result.Status != AdmissionStatus.Accepted) throw new InvalidOperationException(result.Status.ToString());
+                time.AcceptedMs += admissionMs;
+                latency[index] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                phase = Stopwatch.GetTimestamp();
+                await using var finish = await connection.BeginTransactionAsync(ct);
+                var work = result.Receipt!.WorkId;
+                var lease = await allocator.ClaimAsync(finish, request.Tenant, work, TimeSpan.FromMinutes(1), ct);
+                time.ClaimMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
+                phase = Stopwatch.GetTimestamp();
+                var outcome = await allocator.CompleteAsync(finish, request.Tenant, work, lease!.LeaseId, new(AllocationOutcomeKind.Succeeded, "done"), ct);
+                if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException(outcome.Status.ToString());
+                time.CompleteMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
+                phase = Stopwatch.GetTimestamp();
+                await finish.CommitAsync(ct);
+                time.FinishCommitMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
+                completed[index] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            }
+
+            return time;
+        }
+    }
+
+    internal sealed class DispatchBenchmarkRequestedAttribute() : SkipAttribute("Set BIFROST_PG_DISPATCH_CSV to run the PostgreSQL dispatch benchmark.")
+    {
+        public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
+            Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BIFROST_PG_DISPATCH_CSV")));
+    }
+}

@@ -12,7 +12,6 @@ internal static partial class Program
         var workflow = profile switch
         {
             "product" => "publish.yml",
-            "strategos-contracts" => "publish-contracts.yml",
             "bifrost-contracts" => "publish-bifrost-contracts.yml",
             _ => throw new InvalidDataException("Unknown release profile."),
         };

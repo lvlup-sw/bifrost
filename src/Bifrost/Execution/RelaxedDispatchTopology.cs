@@ -54,6 +54,12 @@ public sealed class RelaxedDispatchTopology
         ArgumentNullException.ThrowIfNull(eligibleHead);
         ArgumentNullException.ThrowIfNull(rank);
         ArgumentNullException.ThrowIfNull(random);
+        return this.SelectEligible(eligibleHead, rank, random, null);
+    }
+
+    internal T? SelectEligible<T>(Func<int, T?> eligibleHead, Func<T, DispatchRank> rank, Random random, Func<int, T?>? firstFrom)
+        where T : class
+    {
         if (this.StripeCount == 1)
         {
             return eligibleHead(0);
@@ -74,6 +80,11 @@ public sealed class RelaxedDispatchTopology
         }
 
         int origin = random.Next(this.StripeCount);
+        if (firstFrom is not null)
+        {
+            return firstFrom(origin);
+        }
+
         for (int offset = 0; offset < this.StripeCount; offset++)
         {
             int stripe = (origin + offset) & (this.StripeCount - 1);

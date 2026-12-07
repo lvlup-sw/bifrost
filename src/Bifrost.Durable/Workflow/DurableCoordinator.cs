@@ -151,15 +151,17 @@ public sealed partial class DurableCoordinator(
         var cursor = ResolveCursor(execution, execution.Table.Entry, initialState, ImmutableDictionary<string, int>.Empty);
         var entry = await this.EnterCursorAsync(context, execution, run, 1, cursor, null, null, inputs.CapturedAt, cancellationToken)
             .ConfigureAwait(false);
-        context.Documents.Insert(new WorkflowRunDocument(id, run, inputs, activation.Manifest.CanonicalJson, initialState.GetRawText(),
+        var started = new WorkflowRunDocument(id, run, inputs, activation.Manifest.CanonicalJson, initialState.GetRawText(),
             entry.Cursor.State, 1, entry.FirstIntent?.InvocationId, entry.SingleIntent?.InvocationId, entry.Cursor.Node,
             entry.CursorId, entry.Cursor.Iterations)
         {
             IngressActor = ingressActor,
             ProducerOrigin = origin,
             TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
-        });
+        };
+        context.Documents.Insert(started);
         await context.ObserveWriteAsync("workflow-run", cancellationToken).ConfigureAwait(false);
+        await this.StageTerminalAsync(context, entry, started, cancellationToken).ConfigureAwait(false);
 
         foreach (var retired in advance.Superseded)
         {
@@ -254,7 +256,7 @@ public sealed partial class DurableCoordinator(
             return decision;
         }
 
-        var applied = await this.StageContinuationAsync(context, run, document, execution, mutation, outcome.Kind, receipt.RecordedAt, cancellationToken)
+        var applied = await this.StageContinuationAsync(context, run, document, execution, mutation, outcome, receipt.RecordedAt, cancellationToken)
             .ConfigureAwait(false);
         return decision with { Mutation = applied };
     }
@@ -303,7 +305,7 @@ public sealed partial class DurableCoordinator(
 
     private async Task<ContinuationMutation> StageContinuationAsync(
         WorkflowTransactionContext context, WorkflowRunDocument run, WorkflowVisitDocument document, CoordinatorExecution execution,
-        ContinuationMutation mutation, EdgeKind outcome, DateTimeOffset recordedAt, CancellationToken cancellationToken)
+        ContinuationMutation mutation, CommittedDispatchOutcome outcome, DateTimeOffset recordedAt, CancellationToken cancellationToken)
     {
         bool awaitingReview = mutation.After.Phase == DispatchPhase.AwaitingReview;
         var cursor = awaitingReview
@@ -323,12 +325,14 @@ public sealed partial class DurableCoordinator(
             NextNode = entry.Cursor.Node,
             CursorId = entry.CursorId,
             LoopIterations = entry.Cursor.Iterations,
-            TerminalOutcome = !awaitingReview && entry.Cursor.Node is null ? outcome : null,
+            TerminalOutcome = !awaitingReview && entry.Cursor.Node is null ? outcome.Kind : null,
             LastTerminalInvocation = !awaitingReview && entry.Cursor.Node is null ? document.Id : null,
         };
         context.Documents.Store(advanced);
         await StoreTerminalChildAsync(context, advanced, recordedAt, cancellationToken).ConfigureAwait(false);
         await context.ObserveWriteAsync("workflow-continuation", cancellationToken).ConfigureAwait(false);
+        await this.StageTerminalAsync(context, entry, advanced, cancellationToken,
+            dispatch: outcome.Notification).ConfigureAwait(false);
 
         return mutation with
         {
@@ -429,8 +433,7 @@ public sealed partial class DurableCoordinator(
                     node = edge.Target;
                     break;
                 case NodeKind.End:
-                    node = null;
-                    break;
+                    return new Cursor(null, state.Clone(), iterations, End: node);
                 default:
                     return new Cursor(node, state.Clone(), iterations);
             }
@@ -445,5 +448,5 @@ public sealed partial class DurableCoordinator(
         WorkflowTransitionTable Table, ContinuationPlanner Planner, IContinuationBindings Bindings,
         WorkflowActivation Activation, WorkflowActivationInputs Inputs, string? IngressActor);
 
-    private sealed record Cursor(string? Node, JsonElement State, ImmutableDictionary<string, int> Iterations);
+    private sealed record Cursor(string? Node, JsonElement State, ImmutableDictionary<string, int> Iterations, string? End = null);
 }

@@ -22,6 +22,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Bifrost\Strategos.csproj" />
     <!-- Plain library reference (no OutputItemType=Analyzer): the round-trip
          partition test constructs a CSharpGeneratorDriver over

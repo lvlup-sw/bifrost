@@ -263,7 +263,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         {
             if (workflow)
             {
-                await ReleaseWorkflowPendingAsync(transaction, request, false, cancellationToken).ConfigureAwait(false);
+                await ReleaseWorkflowPendingAsync(transaction, request, null, cancellationToken).ConfigureAwait(false);
             }
 
             return new(expired ? AdmissionStatus.Expired : AdmissionStatus.InvalidPolicy);
@@ -300,7 +300,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         {
             if (workflow)
             {
-                await ReleaseWorkflowPendingAsync(transaction, request, false, cancellationToken).ConfigureAwait(false);
+                await ReleaseWorkflowPendingAsync(transaction, request, null, cancellationToken).ConfigureAwait(false);
             }
 
             return new(invalidPolicy ? AdmissionStatus.InvalidPolicy : AdmissionStatus.Expired);
@@ -308,7 +308,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         if (workflow)
         {
-            await ReleaseWorkflowPendingAsync(transaction, request, true, cancellationToken).ConfigureAwait(false);
+            await ReleaseWorkflowPendingAsync(transaction, request, limits, cancellationToken).ConfigureAwait(false);
         }
 
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId.ToString("N"), "receipt", cancellationToken)

@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
-    <PackageId>LevelUp.Strategos.Ontology.Npgsql</PackageId>
+    <PackageId>LevelUp.Bifrost.Knowledge.Npgsql</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>PostgreSQL pgvector-backed object set provider for Strategos.Ontology.</Description>
   </PropertyGroup>

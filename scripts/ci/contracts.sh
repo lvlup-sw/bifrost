@@ -5,15 +5,17 @@ source "$(dirname "$0")/lib.sh"
 
 full_history
 (cd src/Bifrost.Platform.Contracts && npm ci)
+(cd contracts && npm ci)
 bash scripts/contracts-codegen.sh
 drift=$(git status --porcelain -- src/Bifrost.Platform.Contracts/Generated src/Bifrost.Platform.Contracts/schemas \
   src/Bifrost.Ontology/Contracts/Generated docs/diagnostics)
 if [[ -n "$drift" ]]; then
   echo "$drift" >&2
   git --no-pager diff --stat >&2
-  die 'committed TypeSpec generated outputs differ; run bash scripts/contracts-codegen.sh and commit the result'
+  die 'committed TypeSpec generated outputs differ; run (cd contracts && npm ci)
+bash scripts/contracts-codegen.sh and commit the result'
 fi
 dotnet run -c Release --project tests/Bifrost.Platform.Contracts.Tests/Strategos.Contracts.Tests.csproj
 
-(cd contracts && npm ci && npm test)
+(cd contracts && npm test)
 dotnet run -c Release --project tests/Bifrost.Contracts.Tests/Strategos.Bifrost.Contracts.Tests.csproj
