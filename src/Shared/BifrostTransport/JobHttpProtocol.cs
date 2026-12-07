@@ -323,7 +323,7 @@ internal static class JobHttpProtocol
     internal static bool IsValid(JobScopeSearchV1 query) =>
         !string.IsNullOrWhiteSpace(query.Scope) && !query.Scope.Contains('\0') &&
         Encoding.UTF8.GetByteCount(query.Scope) <= 512 && query.AdmittedFrom < query.AdmittedBefore &&
-        query.AdmittedBefore - query.AdmittedFrom <= TimeSpan.FromDays(1);
+        query.AdmittedBefore - query.AdmittedFrom <= WorkSearchWindow.Maximum;
 
     internal static bool Matches(JobScopeSearchV1 query, JobScopeSearchPageV1 page)
     {
@@ -368,7 +368,7 @@ internal static class JobHttpProtocol
     internal static bool IsValid(JobPoolSearchV1 query) =>
         query.Limit is >= 1 and <= 100 && query.AdmittedFrom.Offset == TimeSpan.Zero &&
         query.AdmittedBefore.Offset == TimeSpan.Zero && query.AdmittedFrom < query.AdmittedBefore &&
-        query.AdmittedBefore - query.AdmittedFrom <= TimeSpan.FromDays(1);
+        query.AdmittedBefore - query.AdmittedFrom <= WorkSearchWindow.Maximum;
 
     internal static bool Matches(JobPoolSearchV1 query, JobPoolSearchPageV1 page)
     {

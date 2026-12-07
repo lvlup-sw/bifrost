@@ -43,7 +43,7 @@ public sealed partial class BifrostClient
         ArgumentNullException.ThrowIfNull(query);
         if (!JobHttpProtocol.IsValid(query))
         {
-            throw new ArgumentException("Scope search requires a bounded admission window of at most one day.", nameof(query));
+            throw new ArgumentException("Scope search requires a bounded admission window of " + WorkSearchWindow.Description + ".", nameof(query));
         }
 
         return this.StreamScopeCoreAsync(query, cancellationToken);
@@ -152,7 +152,7 @@ public sealed partial class BifrostClient
         ArgumentNullException.ThrowIfNull(query);
         if (!JobHttpProtocol.IsValid(query))
         {
-            throw new ArgumentException("Pool search requires a bounded admission window of at most one day.", nameof(query));
+            throw new ArgumentException("Pool search requires a bounded admission window of " + WorkSearchWindow.Description + ".", nameof(query));
         }
 
         return this.StreamPoolCoreAsync(query, path, cancellationToken);

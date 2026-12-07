@@ -2,6 +2,7 @@ using Bifrost.Contracts;
 
 using Bifrost.Durable.Workflow;
 using Bifrost.Execution;
+using Bifrost.Transport;
 using Bifrost.Services;
 
 namespace Bifrost.AspNetCore;
@@ -51,7 +52,7 @@ internal sealed partial class LocalWorkManagement
         int limit, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (limit is < 1 or > 100 || before <= from || before - from > TimeSpan.FromDays(1) ||
+        if (limit is < 1 or > 100 || before <= from || before - from > WorkSearchWindow.Maximum ||
             from.Offset != TimeSpan.Zero || before.Offset != TimeSpan.Zero || (state.HasValue && !Enum.IsDefined(state.Value)))
         {
             throw new ArgumentException("Specify a bounded UTC admission window, state and page size.");

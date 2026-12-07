@@ -53,6 +53,11 @@ public sealed partial class WorkflowCoordinatorTests
             AdmittedBefore = first.Receipt.AdmittedAt.AddTicks(1),
         }))!;
         await Assert.That(preciseWindow.Items.Single().Receipt.WorkId).IsEqualTo(first.Receipt.WorkId.ToString("N"));
+        var month = (await search.SearchAsync(principal, query with { AdmittedFrom = from.AddDays(-30), Limit = 2 }))!;
+        await Assert.That(month.Items.Select(item => item.Receipt.WorkId)).IsEquivalentTo(
+            [recent.Receipt.WorkId.ToString("N"), first.Receipt.WorkId.ToString("N")]);
+        await Assert.That(async () => await search.SearchAsync(principal, query with { AdmittedFrom = from.AddDays(-31) }))
+            .Throws<ArgumentException>();
         var foreignPage = (await search.SearchAsync(principal with { TenantId = "foreign-tenant" }, query))!;
         await Assert.That(foreignPage.Items.Single().Receipt.WorkId).IsEqualTo(foreign.Receipt.WorkId.ToString("N"));
         await Assert.That(foreignPage.Next).IsNull();

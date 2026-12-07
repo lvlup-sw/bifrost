@@ -25,7 +25,7 @@ Call `MigrateBifrostWorkflowStorageAsync` before starting listeners. The request
 
 ### Native allocation pool discovery
 
-Use `AddBifrostDurablePoolWorkSearch<TAccess>` to opt in to in-process discovery for one exact physical allocation pool. The application's separate discovery grant must authorize the authenticated actor, tenant, versioned job and a bounded pool census. Each returned visit also requires its current visit grant. The port checks a one-day admission window, returns at most 100 visible receipts per page and fails closed if the bounded scan cannot finish. Keep its in-process continuation with the original actor and filters. The existing exact-scope HTTP search has its own registration and continuation.
+Use `AddBifrostDurablePoolWorkSearch<TAccess>` to opt in to in-process discovery for one exact physical allocation pool. The application's separate discovery grant must authorize the authenticated actor, tenant, versioned job and a bounded pool census. Each returned visit also requires its current visit grant. The port checks an admission window of at most 31 days, returns at most 100 visible receipts per page and fails closed if the bounded scan cannot finish. Keep its in-process continuation with the original actor and filters. The existing exact-scope HTTP search has its own registration and continuation.
 
 ### Inference completion
 

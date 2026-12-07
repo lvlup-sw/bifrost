@@ -82,7 +82,7 @@ public sealed partial class WorkflowCoordinatorTests
         await RefusedAsync(producer, poolPath, continuation with { State = JobStateV1.Pending }, HttpStatusCode.BadRequest);
         await RefusedAsync(producer, poolPath, continuation with { AdmittedFrom = query.AdmittedFrom.AddSeconds(1) }, HttpStatusCode.BadRequest);
         await RefusedAsync(producer, poolPath, continuation with { Cursor = "tampered" }, HttpStatusCode.BadRequest);
-        await RefusedAsync(producer, poolPath, query with { AdmittedBefore = now.AddDays(2) }, HttpStatusCode.BadRequest);
+        await RefusedAsync(producer, poolPath, query with { AdmittedBefore = now.AddDays(32) }, HttpStatusCode.BadRequest);
         await RefusedAsync(producer, poolPath, query with { Job = job with { Version = job.Version + 1 } }, HttpStatusCode.NotFound);
         await RefusedAsync(foreign, poolPath, query, HttpStatusCode.NotFound);
         await RefusedAsync(foreign, poolPath, continuation with { TenantId = "tenant-other" }, HttpStatusCode.BadRequest);
