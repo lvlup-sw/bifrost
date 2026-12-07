@@ -325,6 +325,52 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         outcome is LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or LocalAdmissionOutcome.WatermarkExceeded;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsUntouchedWindow(WorkerWindow win) =>
+        win.SoleLane is not null
+            ? Volatile.Read(ref win.Remaining) == win.InitialGrants
+            : Volatile.Read(ref win.NextTurn) == 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadAuthoritativePending(out int currentPending)
+    {
+        if (this.workerReuse is not { } reuse)
+        {
+            currentPending = this.TotalPendingVolatile;
+            return true;
+        }
+
+        uint e1 = Volatile.Read(ref reuse.Epoch);
+        if ((e1 & 1u) != 0)
+        {
+            currentPending = 0;
+            return false;
+        }
+
+        var win = Volatile.Read(ref reuse.Window);
+        if (win is not null && !IsUntouchedWindow(win))
+        {
+            currentPending = 0;
+            return false;
+        }
+
+        int pendingSnapshot = this.TotalPendingVolatile;
+        if (win is not null && !IsUntouchedWindow(win))
+        {
+            currentPending = 0;
+            return false;
+        }
+
+        if (Volatile.Read(ref reuse.Epoch) != e1)
+        {
+            currentPending = 0;
+            return false;
+        }
+
+        currentPending = pendingSnapshot;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryFastReject<TRequest>(LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken, out LocalAdmissionOutcome outcome)
     {
         if (Volatile.Read(ref this.stopped))
@@ -345,22 +391,24 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             return true;
         }
 
-        int currentPending = this.TotalPendingVolatile;
-        if (currentPending >= limits.Pending)
+        if (this.TryReadAuthoritativePending(out int currentPending))
         {
-            outcome = Volatile.Read(ref this.stopped) ? LocalAdmissionOutcome.Stopped : LocalAdmissionOutcome.PoolFull;
-            return true;
-        }
-
-        if (limits.PriorityAdmission is not null && currentPending >= request.Class switch
+            if (currentPending >= limits.Pending)
             {
-                PoolWorkClass.Batch => this.batchCeiling,
-                PoolWorkClass.Interactive => this.interactiveCeiling,
-                _ => this.defaultCeiling,
-            })
-        {
-            outcome = Volatile.Read(ref this.stopped) ? LocalAdmissionOutcome.Stopped : LocalAdmissionOutcome.WatermarkExceeded;
-            return true;
+                outcome = Volatile.Read(ref this.stopped) ? LocalAdmissionOutcome.Stopped : LocalAdmissionOutcome.PoolFull;
+                return true;
+            }
+
+            if (limits.PriorityAdmission is not null && currentPending >= request.Class switch
+                {
+                    PoolWorkClass.Batch => this.batchCeiling,
+                    PoolWorkClass.Interactive => this.interactiveCeiling,
+                    _ => this.defaultCeiling,
+                })
+            {
+                outcome = Volatile.Read(ref this.stopped) ? LocalAdmissionOutcome.Stopped : LocalAdmissionOutcome.WatermarkExceeded;
+                return true;
+            }
         }
 
         outcome = default;

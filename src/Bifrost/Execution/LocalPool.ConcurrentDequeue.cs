@@ -890,6 +890,13 @@ internal sealed partial class LocalPool
             Volatile.Read(ref this.ReservedPending.Value) == 0;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool IsEligibleForPop(int perTenantCap, bool enforceCap)
+        {
+            ulong s = Volatile.Read(ref this.packedCounts.Value);
+            return (s & RetiredBit) == 0 && UnpackPending(s) > 0 && (!enforceCap || UnpackActive(s) < perTenantCap);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int UnpackPending(ulong s) => (int)(s & CountMask);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1079,7 +1086,7 @@ internal sealed partial class LocalPool
             }
         }
 
-        internal void EnqueuePriority(int stripe, QueuedAttempt attempt)
+        internal void EnqueuePriority(int stripe, QueuedAttempt attempt, int perTenantCap, ref int poolPublishedPending)
         {
             var bucket = Volatile.Read(ref this.priorityStripes![stripe]) ?? this.CreatePriorityStripe(stripe);
             using (bucket.Gate.EnterScope())
@@ -1092,10 +1099,14 @@ internal sealed partial class LocalPool
                 {
                     Interlocked.Or(ref this.occupiedMask, 1UL << stripe);
                 }
+
+                ExecutionTelemetry.ChangePending(1);
+                this.IncrementPublishedPending(perTenantCap);
+                Interlocked.Increment(ref poolPublishedPending);
             }
         }
 
-        internal void EnqueueFifo(int stripe, QueuedAttempt attempt, ref long admissionSequence)
+        internal void EnqueueFifo(int stripe, QueuedAttempt attempt, ref long admissionSequence, int perTenantCap, ref int poolPublishedPending)
         {
             var bucket = Volatile.Read(ref this.fifoStripes![stripe]) ?? this.CreateFifoStripe(stripe);
             using (bucket.Gate.EnterScope())
@@ -1110,6 +1121,10 @@ internal sealed partial class LocalPool
                 {
                     Interlocked.Or(ref this.occupiedMask, 1UL << stripe);
                 }
+
+                ExecutionTelemetry.ChangePending(1);
+                this.IncrementPublishedPending(perTenantCap);
+                Interlocked.Increment(ref poolPublishedPending);
             }
         }
 
@@ -1220,6 +1235,42 @@ internal sealed partial class LocalPool
             return best;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool HasOlderFifoStripe(ulong otherMask, long currentHead)
+        {
+            var stripes = this.fifoStripes!;
+            while (otherMask != 0)
+            {
+                int s = BitOperations.TrailingZeroCount(otherMask);
+                otherMask &= otherMask - 1;
+                if (Volatile.Read(ref stripes[s]) is { } other &&
+                    Volatile.Read(ref other.HeadSequence) < currentHead)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool HasFifoStripeAtOrBelow(ulong otherMask, long maxAllowedSequence)
+        {
+            var stripes = this.fifoStripes!;
+            while (otherMask != 0)
+            {
+                int s = BitOperations.TrailingZeroCount(otherMask);
+                otherMask &= otherMask - 1;
+                if (Volatile.Read(ref stripes[s]) is { } other &&
+                    Volatile.Read(ref other.HeadSequence) <= maxAllowedSequence)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         internal QueuedAttempt? TryPopFifoBounded(long maxAllowedSequence)
         {
             var stripes = this.fifoStripes!;
@@ -1239,12 +1290,22 @@ internal sealed partial class LocalPool
                     var soleBucket = Volatile.Read(ref stripes[bestStripe]);
                     if (soleBucket is null)
                     {
+                        if ((Volatile.Read(ref this.occupiedMask) & ~mask) != 0)
+                        {
+                            continue;
+                        }
+
                         return null;
                     }
 
                     bestSeq = Volatile.Read(ref soleBucket.HeadSequence);
                     if (bestSeq > maxAllowedSequence)
                     {
+                        if ((Volatile.Read(ref this.occupiedMask) & ~mask) != 0)
+                        {
+                            continue;
+                        }
+
                         return null;
                     }
                 }
@@ -1270,6 +1331,11 @@ internal sealed partial class LocalPool
 
                     if (bestStripe < 0 || bestSeq > maxAllowedSequence)
                     {
+                        if ((Volatile.Read(ref this.occupiedMask) & ~mask) != 0)
+                        {
+                            continue;
+                        }
+
                         return null;
                     }
                 }
@@ -1291,7 +1357,8 @@ internal sealed partial class LocalPool
                     long currentHead = bucket.HeadSequence;
                     if (currentHead > maxAllowedSequence)
                     {
-                        if ((mask & (mask - 1)) == 0)
+                        ulong remMask = Volatile.Read(ref this.occupiedMask) & ~(1UL << bestStripe);
+                        if (remMask == 0 || !this.HasFifoStripeAtOrBelow(remMask, maxAllowedSequence))
                         {
                             return null;
                         }
@@ -1299,7 +1366,13 @@ internal sealed partial class LocalPool
                         continue;
                     }
 
-                    if ((mask & (mask - 1)) != 0 && currentHead != bestSeq)
+                    if (currentHead != bestSeq)
+                    {
+                        continue;
+                    }
+
+                    ulong otherMask = Volatile.Read(ref this.occupiedMask) & ~(1UL << bestStripe);
+                    if (otherMask != 0 && this.HasOlderFifoStripe(otherMask, currentHead))
                     {
                         continue;
                     }
@@ -2188,9 +2261,6 @@ internal sealed partial class LocalPool
             var acceptedTicket = queuedAttempt.Ticket;
             int stripe = this.SelectEnqueueStripe(queueSeq);
             this.EnqueueToStripe(tenant, stripe, queuedAttempt);
-            ExecutionTelemetry.ChangePending(1);
-            tenant?.IncrementPublishedPending(this.perTenantConcurrency);
-            Interlocked.Increment(ref this.publishedPendingCounter.Value);
             this.ExitFastSection(guardSlot);
             queuedAttempt.Watch(cancellationToken);
             if (preRelay is not null && preRelay.IsCallerCancelled)
@@ -2250,9 +2320,6 @@ internal sealed partial class LocalPool
             var acceptedTicket = queuedAttempt.ValueTicket;
             int stripe = this.SelectEnqueueStripe(queueSeq);
             this.EnqueueToStripe(tenant, stripe, queuedAttempt);
-            ExecutionTelemetry.ChangePending(1);
-            tenant?.IncrementPublishedPending(this.perTenantConcurrency);
-            Interlocked.Increment(ref this.publishedPendingCounter.Value);
             this.ExitFastSection(guardSlot);
             this.EnsureWorkersRunning(rolledBack ? null : tenant);
             if (droppedPoolActiveToZero)
@@ -2304,9 +2371,6 @@ internal sealed partial class LocalPool
             var ticket = attempt.Ticket;
             int stripe = this.SelectEnqueueStripe(seq);
             this.EnqueueToStripe(tenant, stripe, attempt);
-            ExecutionTelemetry.ChangePending(1);
-            tenant?.IncrementPublishedPending(this.perTenantConcurrency);
-            Interlocked.Increment(ref this.publishedPendingCounter.Value);
             attempt.Watch(cancellationToken);
             if (preRelay is not null && preRelay.IsCallerCancelled)
             {
@@ -2346,9 +2410,6 @@ internal sealed partial class LocalPool
             var ticket = attempt.ValueTicket;
             int stripe = this.SelectEnqueueStripe(seq);
             this.EnqueueToStripe(tenant, stripe, attempt);
-            ExecutionTelemetry.ChangePending(1);
-            tenant?.IncrementPublishedPending(this.perTenantConcurrency);
-            Interlocked.Increment(ref this.publishedPendingCounter.Value);
             this.EnsureWorkersRunning(tenant);
             return new(LocalAdmissionOutcome.Accepted, ticket);
         }
@@ -2686,11 +2747,11 @@ internal sealed partial class LocalPool
             {
                 if (this.isFifo)
                 {
-                    tenant.EnqueueFifo(stripe, attempt, ref this.pool.admissionSequence);
+                    tenant.EnqueueFifo(stripe, attempt, ref this.pool.admissionSequence, this.perTenantConcurrency, ref this.publishedPendingCounter.Value);
                 }
                 else
                 {
-                    tenant.EnqueuePriority(stripe, attempt);
+                    tenant.EnqueuePriority(stripe, attempt, this.perTenantConcurrency, ref this.publishedPendingCounter.Value);
                 }
 
                 return;
@@ -2709,6 +2770,9 @@ internal sealed partial class LocalPool
                 {
                     Interlocked.Or(ref this.fifoOccupiedMask, 1UL << stripe);
                 }
+
+                ExecutionTelemetry.ChangePending(1);
+                Interlocked.Increment(ref this.publishedPendingCounter.Value);
             }
         }
 
@@ -2723,7 +2787,7 @@ internal sealed partial class LocalPool
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void EnsureWorkersRunning(FastTenantQueue? hintedTenant)
         {
-            if (this.pool.aborting)
+            if (this.pool.aborting || Volatile.Read(ref this.activeCounter.Value) >= this.AvailableSlots())
             {
                 return;
             }
@@ -2731,7 +2795,11 @@ internal sealed partial class LocalPool
             if (hintedTenant is not null && this.hasPerTenantActiveCap &&
                 hintedTenant.ActiveCount >= this.perTenantConcurrency)
             {
-                return;
+                var tenants = Volatile.Read(ref this.tenantList);
+                if (tenants.Length == 0 || (tenants.Length == 1 && ReferenceEquals(tenants[0], hintedTenant)))
+                {
+                    return;
+                }
             }
 
             while (Volatile.Read(ref this.publishedPendingCounter.Value) > 0 && !this.pool.aborting)
@@ -2761,8 +2829,7 @@ internal sealed partial class LocalPool
             var tenants = Volatile.Read(ref this.tenantList);
             for (int i = 0; i < tenants.Length; i++)
             {
-                var t = tenants[i];
-                if (t.PublishedPendingCount > 0 && t.ActiveCount < this.perTenantConcurrency)
+                if (tenants[i].IsEligibleForPop(this.perTenantConcurrency, enforceCap: true))
                 {
                     return true;
                 }
@@ -3092,98 +3159,123 @@ internal sealed partial class LocalPool
                 return true;
             }
 
-            var tenants = Volatile.Read(ref this.tenantList);
-            int count = tenants.Length;
-            if (count == 0)
-            {
-                tenant = null;
-                attempt = null;
-                return false;
-            }
-
-            if (count == 1)
-            {
-                var sole = tenants[0];
-                if (!sole.TryIncrementActiveForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
-                {
-                    tenant = null;
-                    attempt = null;
-                    return false;
-                }
-
-                var popped = this.isFifo ? sole.TryPopFifoBounded(long.MaxValue) : sole.TryPopRelaxed(NextRandom());
-                if (popped is null)
-                {
-                    sole.DecrementActive(this.perTenantConcurrency);
-                    tenant = null;
-                    attempt = null;
-                    return false;
-                }
-
-                Interlocked.Decrement(ref sole.ReservedPending.Value);
-                sole.DecrementPublishedPending(1, this.perTenantConcurrency);
-                Interlocked.Decrement(ref this.publishedPendingCounter.Value);
-                Interlocked.Decrement(ref this.reservedPendingCounter.Value);
-                ExecutionTelemetry.ChangePending(-1);
-                tenant = sole;
-                attempt = popped;
-                return true;
-            }
-
             if (this.isFifo)
             {
-                return this.TryPopMultiTenantFifo(tenants, out tenant, out attempt);
+                return this.TryPopMultiTenantFifo(out tenant, out attempt);
             }
 
-            ulong rng = NextRandom();
-            ulong ticket = (ulong)Interlocked.Increment(ref this.tenantTurnCursor) - 1;
-            int idx = BitOperations.IsPow2(count) ? (int)ticket & (count - 1) : (int)(ticket % (uint)count);
-            for (int step = 0; step < count; step++, idx = idx + 1 == count ? 0 : idx + 1)
+            while (true)
             {
-                var candidate = tenants[idx];
-                if (!candidate.TryIncrementActiveForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
+                var tenants = Volatile.Read(ref this.tenantList);
+                int count = tenants.Length;
+                if (count == 0)
                 {
-                    continue;
+                    tenant = null;
+                    attempt = null;
+                    return false;
                 }
 
-                var popped = candidate.TryPopRelaxed(rng);
-                if (popped is not null)
+                if (count == 1)
                 {
-                    Interlocked.Decrement(ref candidate.ReservedPending.Value);
-                    candidate.DecrementPublishedPending(1, this.perTenantConcurrency);
+                    var sole = tenants[0];
+                    if (!sole.TryIncrementActiveForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
+                    {
+                        if (!ReferenceEquals(Volatile.Read(ref this.tenantList), tenants))
+                        {
+                            continue;
+                        }
+
+                        tenant = null;
+                        attempt = null;
+                        return false;
+                    }
+
+                    var popped = sole.TryPopRelaxed(NextRandom());
+                    if (popped is null)
+                    {
+                        this.ReleaseTenantActive(sole);
+                        if (!ReferenceEquals(Volatile.Read(ref this.tenantList), tenants))
+                        {
+                            continue;
+                        }
+
+                        tenant = null;
+                        attempt = null;
+                        return false;
+                    }
+
+                    Interlocked.Decrement(ref sole.ReservedPending.Value);
+                    sole.DecrementPublishedPending(1, this.perTenantConcurrency);
                     Interlocked.Decrement(ref this.publishedPendingCounter.Value);
                     Interlocked.Decrement(ref this.reservedPendingCounter.Value);
                     ExecutionTelemetry.ChangePending(-1);
-                    tenant = candidate;
+                    tenant = sole;
                     attempt = popped;
                     return true;
                 }
 
-                candidate.DecrementActive(this.perTenantConcurrency);
-            }
-
-            tenant = null;
-            attempt = null;
-            return false;
-        }
-
-        private bool TryPopMultiTenantFifo(FastTenantQueue[] tenants, out FastTenantQueue? tenant, out QueuedAttempt? attempt)
-        {
-            int count = tenants.Length;
-            while (true)
-            {
-                FastTenantQueue? bestTenant = null;
-                long bestSeq = long.MaxValue;
-                long secondBestSeq = long.MaxValue;
-                for (int i = 0; i < count; i++)
+                ulong rng = NextRandom();
+                ulong ticket = (ulong)Interlocked.Increment(ref this.tenantTurnCursor) - 1;
+                int idx = BitOperations.IsPow2(count) ? (int)ticket & (count - 1) : (int)(ticket % (uint)count);
+                for (int step = 0; step < count; step++, idx = idx + 1 == count ? 0 : idx + 1)
                 {
-                    var candidate = tenants[i];
-                    if (candidate.PublishedPendingCount <= 0)
+                    var candidate = tenants[idx];
+                    if (!candidate.TryIncrementActiveForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
                     {
                         continue;
                     }
 
-                    if (this.hasPerTenantActiveCap && candidate.ActiveCount >= this.perTenantConcurrency)
+                    var popped = candidate.TryPopRelaxed(rng);
+                    if (popped is not null)
+                    {
+                        Interlocked.Decrement(ref candidate.ReservedPending.Value);
+                        candidate.DecrementPublishedPending(1, this.perTenantConcurrency);
+                        Interlocked.Decrement(ref this.publishedPendingCounter.Value);
+                        Interlocked.Decrement(ref this.reservedPendingCounter.Value);
+                        ExecutionTelemetry.ChangePending(-1);
+                        tenant = candidate;
+                        attempt = popped;
+                        return true;
+                    }
+
+                    this.ReleaseTenantActive(candidate);
+                }
+
+                if (ReferenceEquals(Volatile.Read(ref this.tenantList), tenants))
+                {
+                    tenant = null;
+                    attempt = null;
+                    return false;
+                }
+            }
+        }
+
+        private bool TryPopMultiTenantFifo(out FastTenantQueue? tenant, out QueuedAttempt? attempt)
+        {
+            while (true)
+            {
+                if (this.pool.aborting || Volatile.Read(ref this.publishedPendingCounter.Value) <= 0)
+                {
+                    tenant = null;
+                    attempt = null;
+                    return false;
+                }
+
+                var tenants = Volatile.Read(ref this.tenantList);
+                int count = tenants.Length;
+                if (count == 0)
+                {
+                    tenant = null;
+                    attempt = null;
+                    return false;
+                }
+
+                FastTenantQueue? bestTenant = null;
+                long bestSeq = long.MaxValue;
+                for (int i = 0; i < count; i++)
+                {
+                    var candidate = tenants[i];
+                    if (!candidate.IsEligibleForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
                     {
                         continue;
                     }
@@ -3191,18 +3283,18 @@ internal sealed partial class LocalPool
                     long seq = candidate.PeekBestSequenceHint();
                     if (seq < bestSeq)
                     {
-                        secondBestSeq = bestSeq;
                         bestSeq = seq;
                         bestTenant = candidate;
-                    }
-                    else if (seq < secondBestSeq)
-                    {
-                        secondBestSeq = seq;
                     }
                 }
 
                 if (bestTenant is null)
                 {
+                    if (!ReferenceEquals(Volatile.Read(ref this.tenantList), tenants))
+                    {
+                        continue;
+                    }
+
                     tenant = null;
                     attempt = null;
                     return false;
@@ -3213,7 +3305,31 @@ internal sealed partial class LocalPool
                     continue;
                 }
 
-                var popped = bestTenant.TryPopFifoBounded(secondBestSeq);
+                var verifyTenants = Volatile.Read(ref this.tenantList);
+                bool olderEligibleFound = false;
+                for (int i = 0; i < verifyTenants.Length; i++)
+                {
+                    var other = verifyTenants[i];
+                    if (ReferenceEquals(other, bestTenant) ||
+                        !other.IsEligibleForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
+                    {
+                        continue;
+                    }
+
+                    if (other.PeekBestSequenceHint() < bestSeq)
+                    {
+                        olderEligibleFound = true;
+                        break;
+                    }
+                }
+
+                if (olderEligibleFound)
+                {
+                    this.ReleaseTenantActive(bestTenant);
+                    continue;
+                }
+
+                var popped = bestTenant.TryPopFifoBounded(bestSeq);
                 if (popped is not null)
                 {
                     Interlocked.Decrement(ref bestTenant.ReservedPending.Value);
@@ -3226,8 +3342,26 @@ internal sealed partial class LocalPool
                     return true;
                 }
 
-                bestTenant.DecrementActive(this.perTenantConcurrency);
+                this.ReleaseTenantActive(bestTenant);
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool HasOlderPoolFifoStripe(ulong otherMask, long currentHead)
+        {
+            var stripes = this.fifoStripes!;
+            while (otherMask != 0)
+            {
+                int s = BitOperations.TrailingZeroCount(otherMask);
+                otherMask &= otherMask - 1;
+                if (Volatile.Read(ref stripes[s]) is { } other &&
+                    Volatile.Read(ref other.HeadSequence) < currentHead)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private QueuedAttempt? TryPopPoolFifo()
@@ -3246,6 +3380,27 @@ internal sealed partial class LocalPool
                 if ((mask & (mask - 1)) == 0)
                 {
                     bestStripe = BitOperations.TrailingZeroCount(mask);
+                    var soleCand = Volatile.Read(ref stripes[bestStripe]);
+                    if (soleCand is null)
+                    {
+                        if ((Volatile.Read(ref this.fifoOccupiedMask) & ~mask) != 0)
+                        {
+                            continue;
+                        }
+
+                        return null;
+                    }
+
+                    bestSeq = Volatile.Read(ref soleCand.HeadSequence);
+                    if (bestSeq == long.MaxValue)
+                    {
+                        if (Volatile.Read(ref this.fifoOccupiedMask) == 0)
+                        {
+                            return null;
+                        }
+
+                        continue;
+                    }
                 }
                 else
                 {
@@ -3268,6 +3423,11 @@ internal sealed partial class LocalPool
 
                     if (bestStripe < 0)
                     {
+                        if (Volatile.Read(ref this.fifoOccupiedMask) == 0)
+                        {
+                            return null;
+                        }
+
                         continue;
                     }
                 }
@@ -3283,7 +3443,14 @@ internal sealed partial class LocalPool
                             continue;
                         }
 
-                        if ((mask & (mask - 1)) != 0 && bucket.HeadSequence != bestSeq)
+                        long currentHead = bucket.HeadSequence;
+                        if (currentHead != bestSeq)
+                        {
+                            continue;
+                        }
+
+                        ulong otherMask = Volatile.Read(ref this.fifoOccupiedMask) & ~(1UL << bestStripe);
+                        if (otherMask != 0 && this.HasOlderPoolFifoStripe(otherMask, currentHead))
                         {
                             continue;
                         }
