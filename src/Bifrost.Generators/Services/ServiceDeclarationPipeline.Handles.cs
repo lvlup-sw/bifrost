@@ -9,7 +9,8 @@ internal static partial class ServiceDeclarationPipeline
 {
     // The compiler's normalized portable graph includes resolved modules and the same bindings used for role emission.
     private static void EmitTypedHandles(SourceProductionContext output, INamedTypeSymbol type, CompiledService service,
-        Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> types)
+        Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> types,
+        Dictionary<(string Key, long Generation), TimeSpan> installationOffsets, IReadOnlyList<ApprovalReviewContract> reviews)
     {
         if (!type.IsStatic || type.ContainingType is not null || type.Arity != 0 ||
             !type.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is ClassDeclarationSyntax declaration &&
@@ -28,9 +29,17 @@ internal static partial class ServiceDeclarationPipeline
         var visibility = type.DeclaredAccessibility == Accessibility.Public ? "public" : "internal";
         contract.Append(visibility).Append(" static class @").Append(type.Name).Append("Contract\n{\n");
         source.Append("static partial class @").Append(type.Name).Append("\n{\n");
-        source.Append("    private static readonly global::System.Lazy<global::Strategos.Services.Compilation.CompiledService> ")
-            .Append("__bifrostCompiled = new(() => global::Strategos.Services.Compilation.ServiceCompiler.CompileJson(")
-            .Append(Quoted(service.PortableJson));
+        if (installationOffsets.Count == 0)
+        {
+            source.Append("    private static readonly global::System.Lazy<global::Strategos.Services.Compilation.CompiledService> ")
+                .Append("__bifrostCompiled = new(() => global::Strategos.Services.Compilation.ServiceCompiler.CompileJson(")
+                .Append(Quoted(service.PortableJson));
+        }
+        else
+        {
+            EmitInstallRelativeCompilation(source, service, installationOffsets);
+        }
+
         if (!service.Modules.IsEmpty)
         {
             source.Append(", new global::System.Collections.Generic.Dictionary<global::Strategos.Services.VersionedKey, global::Strategos.Services.ServiceDefinition>\n        {\n");
@@ -46,8 +55,16 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         source.Append(").Service ?? throw new global::System.InvalidOperationException(")
-            .Append(Quoted("The generated service graph failed to compile.")).Append("));\n")
-            .Append("    public static global::Strategos.Services.Compilation.CompiledService CompiledService => __bifrostCompiled.Value;\n");
+            .Append(Quoted("The generated service graph failed to compile.")).Append(')');
+        if (installationOffsets.Count == 0)
+        {
+            source.Append(");\n    public static global::Strategos.Services.Compilation.CompiledService CompiledService => __bifrostCompiled.Value;\n");
+        }
+        else
+        {
+            source.Append(";\n    }\n");
+        }
+
         foreach (var group in types.GroupBy(entry => entry.Key.Kind).OrderBy(group => group.Key, StringComparer.Ordinal))
         {
             var groupName = group.Key == "Job" ? "Jobs" : "Workflows";
@@ -93,6 +110,7 @@ internal static partial class ServiceDeclarationPipeline
             contract.Append("    }\n");
         }
 
+        AppendApprovalReviews(source, reviews);
         source.Append("}\n");
         contract.Append("}\n");
         var id = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));

@@ -18,6 +18,21 @@ namespace Strategos.Services.Tests;
 public sealed partial class LocalExecutionTests
 {
     [Test]
+    public async Task PropertyDeclaredJobPreservesVersionAndBothSchemasForLocalDispatch()
+    {
+        var declaration = new Routes.Job<int, string>("convert", 3, "number.v2", "text.v1")
+        {
+            Pool = new("conversion"),
+            HandlerKey = "convert.number",
+        };
+
+        var job = declaration.ToTypedJob();
+        await Assert.That(job.Key).IsEqualTo(new VersionedKey("convert", 3));
+        await Assert.That(job.Input.Id).IsEqualTo("number.v2");
+        await Assert.That(job.Result.Id).IsEqualTo("text.v1");
+    }
+
+    [Test]
     public async Task StandaloneAndCalendarBindingsApplyTheTrustedClassBeforeAdmissionAndRanking()
     {
         var declaration = Service.Create("source-classes");

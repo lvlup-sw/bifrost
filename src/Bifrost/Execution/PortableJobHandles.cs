@@ -1,12 +1,20 @@
 using Bifrost.Contracts;
 using Strategos.Services;
 using Strategos.Services.Compilation;
+using Strategos.Services.Routes;
 
 namespace Strategos.Execution;
 
-/// <summary>Resolves application serialization types against a compiled portable declaration.</summary>
+/// <summary>Creates typed runtime handles from portable job declarations.</summary>
 public static class PortableJobHandles
 {
+    /// <summary>Uses a property-declared job and both of its schemas for local dispatch and worker binding.</summary>
+    public static TypedJob<TRequest, TResult> ToTypedJob<TRequest, TResult>(this Job<TRequest, TResult> declaration)
+    {
+        ArgumentNullException.ThrowIfNull(declaration);
+        return new(new(declaration.Key, declaration.Version), new(declaration.InputSchema), new(declaration.ResultSchema));
+    }
+
     /// <summary>Returns the same producer identity as the generated handle after checking both schemas.</summary>
     public static JobHandle<TRequest, TResult> ResolveJob<TRequest, TResult>(this CompiledJobCatalog catalog,
         VersionedKey key, Schema<TRequest> input, Schema<TResult> result)

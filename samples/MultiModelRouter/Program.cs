@@ -12,7 +12,6 @@ using MultiModelRouter;
 using MultiModelRouter.Services;
 using MultiModelRouter.State;
 
-using Strategos.Builders;
 using Strategos.Execution;
 using Strategos.Selection;
 using Strategos.Services;
@@ -44,19 +43,13 @@ agentSelector.BeliefUpdated += (agentId, category, success, alpha, beta) =>
     Console.WriteLine($"  -> Belief updated: {agentId}:{category} [{outcome}] Alpha={alpha} Beta={beta} Rate={rate:F1}%");
 };
 
-var service = Service.Create("multi-model-router");
-var pool = service.Pool("routing").PerTenantConcurrency(1);
-var stateSchema = new Schema<RouterState>("router.state");
-var answer = TypedJob<string, RouterAnswer>.From(service.Job("answer", 1, new Schema<string>("router.query"),
-    new Schema<RouterAnswer>("router.answer")).In(pool).Handler("router.answer"));
-var feedback = TypedJob<RouterState, RouterState>.From(service.Job("feedback", 1, stateSchema, stateSchema)
-    .In(pool).Handler("router.feedback"));
-var compiled = ServiceCompiler.Compile(service.Build()).Service
-    ?? throw new InvalidOperationException("The router service definition did not compile.");
+var compiled = RouterCatalog.CompiledService;
+var answer = RouterCatalog.Answer.ToTypedJob();
+var feedback = RouterCatalog.Feedback.ToTypedJob();
 var jobs = new RouterJobs(agentSelector, modelProvider);
 var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
-    .Bind(answer, "router.answer", jobs.AnswerAsync)
-    .Bind(feedback, "router.feedback", jobs.FeedbackAsync)
+    .Bind(answer, RouterCatalog.Answer.HandlerKey, jobs.AnswerAsync)
+    .Bind(feedback, RouterCatalog.Feedback.HandlerKey, jobs.FeedbackAsync)
     .Build();
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -64,7 +57,7 @@ builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddStrategosHostProfile(HostProfile.Development);
 builder.Services.AddStrategosLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
 {
-    [pool.Key] = new(16, 16, 1, TimeSpan.Zero),
+    [RouterCatalog.Routing.Key] = new(16, 16, 1, TimeSpan.Zero),
 });
 
 var host = builder.Build();

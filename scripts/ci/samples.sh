@@ -11,6 +11,9 @@ for project in "${projects[@]}"; do
   dotnet run --project "$project" --configuration Release
 done
 
+echo "--- Checking sample catalog graph and role parity"
+dotnet run --project tests/Bifrost.SampleCatalogs.Tests --configuration Release
+
 for project in samples/OrderExport/OrderExport.csproj samples/Bifrost.PrAssurance/Strategos.PrAssurance.csproj; do
   echo "--- Checking service definitions in $project"
   dotnet run --project "$project" --configuration Release -- --check-definition

@@ -21,6 +21,9 @@ namespace Strategos.Generators;
 [Generator]
 public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 {
+    private static readonly DiagnosticDescriptor InvalidStepPlan = new(
+        "BIFPLAN001", "Invalid typed step declaration", "{0}", "Bifrost", DiagnosticSeverity.Error, true);
+
     private const string WorkflowAttributeFullName = "Strategos.Attributes.WorkflowAttribute";
 
     /// <summary>
@@ -130,6 +133,11 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                     input.Left.Right,
                     input.Right))
             {
+                if (result.PlanSource is { } plan)
+                {
+                    GeneratedCodeStamper.AddStampedSource(spc, plan.Hint, plan.Source.ToString());
+                }
+
                 EmitWorkflowSources(spc, result.Model);
             }
         });
@@ -679,6 +687,57 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         var validNs = ns!;
 
+        var node = context.TargetNode;
+        var semanticModel = context.SemanticModel;
+        StepPlanSource? planSource = null;
+        var plans = symbol!.GetMembers().OfType<IPropertySymbol>().Where(StepPlanLowerer.IsPlan).ToArray();
+        if (plans.Length > 0)
+        {
+            try
+            {
+                if (plans.Length != 1)
+                {
+                    throw new InvalidOperationException("Declare one StepPlan per workflow.");
+                }
+
+                planSource = StepPlanSource.Create(context, plans[0], validName, ct);
+                node = planSource.Declaration;
+                semanticModel = planSource.Model;
+            }
+            catch (Exception error) when (error is InvalidOperationException or KeyNotFoundException)
+            {
+                diagnostics.Add(Diagnostic.Create(InvalidStepPlan, plans[0].Locations.FirstOrDefault(), error.Message));
+                return new WorkflowGeneratorResult(null, diagnostics);
+            }
+        }
+
+        var declarationLocation = plans.Length == 1 ? plans[0].Locations[0] : GetAttributeLocation(context);
+        var result = ReadStepWorkflow(new(node, semanticModel, declarationLocation), validName, validNs, version, persistenceMode, ct);
+        if (planSource is null)
+        {
+            return result;
+        }
+
+        var mapped = result.Diagnostics.Select(d => d.Location.SourceTree == planSource.Tree
+            ? Diagnostic.Create(d.Id, d.Descriptor.Category, d.GetMessage(), d.Severity, d.DefaultSeverity,
+                d.Descriptor.IsEnabledByDefault, d.WarningLevel, d.Descriptor.Title, d.Descriptor.Description,
+                d.Descriptor.HelpLinkUri, declarationLocation, null, d.Descriptor.CustomTags, d.Properties)
+            : d).ToArray();
+        var workflow = result.Model;
+        if (workflow?.Forks is { Count: > 0 } forks)
+        {
+            workflow = workflow with { Forks = forks.Select(f => f with { SourceLocation = declarationLocation }).ToArray() };
+        }
+
+        return new(workflow, mapped, (planSource.Hint, planSource.Source));
+    }
+
+    private sealed record StepWorkflowInput(SyntaxNode TargetNode, SemanticModel SemanticModel, Location Location);
+
+    private static WorkflowGeneratorResult ReadStepWorkflow(StepWorkflowInput context, string validName, string validNs,
+        int version, Models.PersistenceMode persistenceMode, CancellationToken ct)
+    {
+        var diagnostics = new List<Diagnostic>();
         var identifierDiagnostics = FluentDslParser.FindInvalidStepIdentifiers(
             context.TargetNode,
             context.SemanticModel,
@@ -723,7 +782,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         if (persistenceMode == Models.PersistenceMode.EventSourced
             && string.IsNullOrEmpty(stateTypeName))
         {
-            var location = GetAttributeLocation(context);
+            var location = context.Location;
             diagnostics.Add(Diagnostic.Create(
                 WorkflowDiagnostics.EventSourcedRequiresState,
                 location,
@@ -1047,7 +1106,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         if (stepNames.Count == 0)
         {
-            var location = GetAttributeLocation(context);
+            var location = context.Location;
             diagnostics.Add(Diagnostic.Create(
                 WorkflowDiagnostics.NoStepsFound,
                 location,
@@ -1073,7 +1132,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         foreach (var duplicate in duplicateSteps)
         {
-            var location = GetAttributeLocation(context);
+            var location = context.Location;
             diagnostics.Add(Diagnostic.Create(
                 WorkflowDiagnostics.DuplicateStepName,
                 location,
@@ -1088,7 +1147,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         if (!hasStartWith && firstMethodName is not null)
         {
-            var location = GetAttributeLocation(context);
+            var location = context.Location;
             diagnostics.Add(Diagnostic.Create(
                 WorkflowDiagnostics.MissingStartWith,
                 location,
@@ -1099,7 +1158,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         var hasForkWithoutJoin = forkModels.Any(f => string.IsNullOrEmpty(f.JoinStepName));
         if (hasForkWithoutJoin)
         {
-            var location = GetAttributeLocation(context);
+            var location = context.Location;
             diagnostics.Add(Diagnostic.Create(
                 WorkflowDiagnostics.ForkWithoutJoin,
                 location,
@@ -1113,7 +1172,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         if (!hasFinally && hasSteps)
         {
-            var location = GetAttributeLocation(context);
+            var location = context.Location;
             diagnostics.Add(Diagnostic.Create(
                 WorkflowDiagnostics.MissingFinally,
                 location,
@@ -1127,7 +1186,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         foreach (var emptyLoopName in emptyLoops)
         {
-            var location = GetAttributeLocation(context);
+            var location = context.Location;
             diagnostics.Add(Diagnostic.Create(
                 WorkflowDiagnostics.LoopWithoutBody,
                 location,
@@ -1135,7 +1194,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 validName));
         }
 
-        ReportResilienceDiagnostics(stepModels, approvalModels, validName, GetAttributeLocation(context), diagnostics);
+        ReportResilienceDiagnostics(stepModels, approvalModels, validName, context.Location, diagnostics);
 
         var hasDuplicatePermittedForkTrigger = diagnostics.Exists(
             static d => d.Id == WorkflowDiagnostics.DuplicatePermittedForkTrigger.Id);
@@ -1230,7 +1289,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             TopologyClosureFailures = topologyClosureFailures,
         };
 
-        if (RetryAttemptLimitGuard.Report(model, GetAttributeLocation(context), diagnostics))
+        if (RetryAttemptLimitGuard.Report(model, context.Location, diagnostics))
         {
             return new WorkflowGeneratorResult(null, diagnostics);
         }
@@ -1239,7 +1298,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             model,
             MainFlowClassification.For(model).OffMainFlowStepNames,
             FluentDslParser.ExtractDeclaredTerminalStepName(context.TargetNode, context.SemanticModel, ct),
-            GetAttributeLocation(context),
+            context.Location,
             diagnostics);
 
         return new WorkflowGeneratorResult(model, diagnostics);
@@ -1577,7 +1636,8 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     /// </summary>
     private sealed record WorkflowGeneratorResult(
         WorkflowModel? Model,
-        IReadOnlyList<Diagnostic> Diagnostics);
+        IReadOnlyList<Diagnostic> Diagnostics,
+        (string Hint, SourceText Source)? PlanSource = null);
 
     /// <summary>
     /// The equatable (path + content) snapshot of a workflow-definition AdditionalFile. Value

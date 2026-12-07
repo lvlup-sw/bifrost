@@ -57,6 +57,15 @@ public sealed class DurableDispatcher(
             return new(AdmissionStatus.UnknownInvocation);
         }
 
+        if (message.ReleasedWorkId is { } released)
+        {
+            if (!grantNext || document.Visit.WorkId != released || observed?.WorkId != released ||
+                observed.VisitGeneration != address.Generation || observed.ActiveGeneration != address.Generation || observed.CurrentOutcome is null)
+                return new(AdmissionStatus.UnknownInvocation);
+
+            return (await this.GrantNextAsync(context, document, cancellationToken).ConfigureAwait(false)).Result;
+        }
+
         if (document.Visit is { Phase: DispatchPhase.Completed, WorkId: null })
         {
             return new(AdmissionStatus.UnknownInvocation);
@@ -105,7 +114,8 @@ public sealed class DurableDispatcher(
         AdmissionResult? selectedResult = null;
         if (grantNext && observed.ActiveGeneration == address.Generation && IsReserved(document))
         {
-            selectedResult = await this.GrantNextAsync(context, document, cancellationToken).ConfigureAwait(false);
+            var next = await this.GrantNextAsync(context, document, cancellationToken).ConfigureAwait(false);
+            if (next.Address == address && next.Result.Status != AdmissionStatus.Full) selectedResult = next.Result;
         }
 
         var result = selectedResult ?? await allocator.AdmitWorkflowAsync(context.Transaction, request, document.Route.Limits,
@@ -117,7 +127,7 @@ public sealed class DurableDispatcher(
         document is { PendingReserved: true, PendingOverloaded: false, Visit.Phase: DispatchPhase.AwaitingAdmission, Visit.WorkId: null }
         && document.Origin?.Schedule is null;
 
-    private async Task<AdmissionResult?> GrantNextAsync(WorkflowTransactionContext context, WorkflowVisitDocument source,
+    private async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantNextAsync(WorkflowTransactionContext context, WorkflowVisitDocument source,
         CancellationToken cancellationToken)
     {
         var address = source.Visit.Intent.Address;
@@ -130,14 +140,14 @@ public sealed class DurableDispatcher(
             await context.ReleaseRolledBackChildScopeAsync(ownerPermit).ConfigureAwait(false);
         }
 
-        if (next.Address == address && next.Result.Status != AdmissionStatus.Full) return next.Result;
+        if (next.Address == address) return next;
         if (owner is not null && next.Result.Status is AdmissionStatus.Accepted or AdmissionStatus.InvalidPolicy or AdmissionStatus.Expired)
         {
             await this.SettleAsync(context, owner, new(owner.Visit.Intent.Address, owner.WakeAt, owner.WakeToken),
                 next.Result, null, cancellationToken).ConfigureAwait(false);
         }
 
-        return null;
+        return next;
 
         async ValueTask<WorkflowGrantAuthorization?> AuthorizeAsync(DispatchAddress selected, CancellationToken ct)
         {

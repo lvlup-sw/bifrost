@@ -12,6 +12,7 @@ using Strategos.Builders;
 using Strategos.Definitions;
 using Strategos.Generators.Behavioral.Tests.Infrastructure;
 using Strategos.Steps;
+using Strategos.Steps.Declarations;
 
 namespace Strategos.Generators.Behavioral.Tests.Workflows;
 
@@ -141,6 +142,36 @@ public sealed class ContextFinishStep(WorkflowInvocationLog log) : IWorkflowStep
 /// </summary>
 [Workflow("context-flow")]
 public static partial class ContextFlowWorkflowDefinition
+{
+    /// <summary>Gets the declaration exercised by the context-aware worker and ontology provider.</summary>
+    public static StepPlan<ContextState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<ContextState, ContextPrepareStep>(),
+            new RunStep<ContextState, EnrichStep>
+            {
+                Options = new()
+                {
+                    Context =
+                    [
+                        new StateContext<ContextState, string> { Selector = s => s.CustomerName },
+                        new RetrievalContext<ContextState, ProductCatalog>
+                        {
+                            Query = "recommended widgets",
+                            TopK = 5,
+                            MinRelevance = 0.8m,
+                        },
+                        new LiteralContext<ContextState> { Text = "Follow brand guidelines." },
+                    ],
+                },
+            },
+            new RunStep<ContextState, ContextFinishStep>(),
+        ],
+    };
+}
+
+internal static class FluentContextFlow
 {
     /// <summary>
     /// Gets the fluent definition: a prepare step, a context-declaring enrich

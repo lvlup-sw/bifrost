@@ -5,10 +5,9 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Builders;
+using static Strategos.Samples.RuntimeParity.RuntimeParityCatalog;
 using Strategos.Execution;
 using Strategos.Execution.Scheduling;
-using Strategos.Services;
 using Strategos.Services.Compilation;
 using Strategos.Services.Scheduling;
 
@@ -16,26 +15,7 @@ namespace Strategos.Samples.RuntimeParity;
 
 internal sealed partial class ParityScenario(string requestId, bool full)
 {
-    private const string ServiceId = "runtime-parity";
-    private const string JobPool = "reports";
-    private const string ScheduleKey = "daily-report";
-    private const string Projection = "report.input";
-    private const string Handler = "report.run";
-    private const string Document = "A one-page document";
-    private static readonly Schema<string> Input = new("report.document");
-    private static readonly Schema<string> Output = new("report.digest");
     private readonly ScheduleScope scope = new(ServiceId, $"sample-{Hash(requestId)[..24]}-{(full ? "full" : "normal")}", ScheduleKey);
-
-    private static (CompiledService Compiled, TypedJob<string, string> Job) Compile(DateTimeOffset anchor)
-    {
-        var service = Service.Create(ServiceId);
-        var pool = service.Pool(JobPool).OrderBy(PoolOrdering.TenantRotationRelaxedPriority).PerTenantConcurrency(1);
-        var job = service.Job("report", 1, Input, Output).In(pool).Handler(Handler);
-        service.Schedule(ScheduleKey, 1, job, CadenceDefinition.Once(anchor.AddHours(1))).Input(Projection, Project);
-        var graph = ServiceCompiler.Compile(service.Build()).Service
-            ?? throw new InvalidOperationException("The runtime parity graph did not compile.");
-        return (graph, TypedJob<string, string>.From(job));
-    }
 
     private static HostApplicationBuilder CreateHost()
     {
@@ -119,8 +99,6 @@ internal sealed partial class ParityScenario(string requestId, bool full)
         Console.WriteLine("work_state=Succeeded");
         Console.WriteLine($"result_ref={result}");
     }
-
-    private static string Project(ScheduleOccurrence _) => Document;
 
     private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 

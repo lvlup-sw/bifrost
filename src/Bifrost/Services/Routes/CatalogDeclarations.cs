@@ -53,20 +53,23 @@ public interface IScheduledJob<TRequest>
     string InputSchema { get; }
 }
 
-/// <summary>Dispatches a typed job on a portable cadence.</summary>
-public sealed class Schedule<TRequest>(string key, long generation)
+/// <summary>Describes the target, input projection and delivery policy of a catalog schedule.</summary>
+public abstract class CatalogSchedule<TRequest>
 {
+    private protected CatalogSchedule(string key, long generation)
+    {
+        Key = key;
+        Generation = generation;
+    }
+
     /// <summary>Gets the stable schedule name.</summary>
-    public string Key { get; } = key;
+    public string Key { get; }
 
     /// <summary>Gets the generation of this schedule.</summary>
-    public long Generation { get; } = generation;
+    public long Generation { get; }
 
     /// <summary>Gets the catalog job that receives each scheduled request.</summary>
     public required IScheduledJob<TRequest> Job { get; init; }
-
-    /// <summary>Gets the recurrence or single occurrence.</summary>
-    public required CadenceDefinition Cadence { get; init; }
 
     /// <summary>Gets the IANA time zone used to interpret this schedule.</summary>
     public string? TimeZone { get; init; } = "UTC";
@@ -79,4 +82,18 @@ public sealed class Schedule<TRequest>(string key, long generation)
 
     /// <summary>Gets the named projection from an occurrence to the job's request.</summary>
     public required Func<ScheduleOccurrence, TRequest> Input { get; init; }
+}
+
+/// <summary>Dispatches a typed job on a fixed portable cadence.</summary>
+public sealed class Schedule<TRequest>(string key, long generation) : CatalogSchedule<TRequest>(key, generation)
+{
+    /// <summary>Gets the recurrence or single occurrence.</summary>
+    public required CadenceDefinition Cadence { get; init; }
+}
+
+/// <summary>Dispatches once at a positive offset from the installation anchor supplied to Compile.</summary>
+public sealed class InstallRelativeSchedule<TRequest>(string key, long generation) : CatalogSchedule<TRequest>(key, generation)
+{
+    /// <summary>Gets the delay from installation to the single due instant.</summary>
+    public required TimeSpan OnceAfterInstall { get; init; }
 }

@@ -93,7 +93,7 @@ public static class DurableWorkflowRegistration
             options.Services.TryAddScoped<DurableDispatcher>();
             options.CodeGeneration.AlwaysUseServiceLocationFor<DurableDispatcher>();
             options.Discovery.IncludeType(typeof(DurableAdmissionHandler));
-            options.ListenToPostgresqlQueue(AdmissionQueue).UseDurableInbox();
+            options.ListenToPostgresqlQueue(AdmissionQueue).PollingInterval(TimeSpan.FromMilliseconds(100)).UseDurableInbox();
         }
 
         if (roles.Any(role => role.Role == ServiceRole.Worker))

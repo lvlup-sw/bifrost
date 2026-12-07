@@ -6,18 +6,13 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 using Strategos.AgentFramework;
-using Strategos.Builders;
 using Strategos.Execution;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
-var definition = Service.Create("agent-turns");
-var input = new Schema<AgentTurn>("agent-turn.request");
-var pool = definition.Pool("sessions").PerTenantConcurrency(4).FairnessKey("session-id", input, ConversationKey);
-var declared = definition.Job("turn", 1, input, new Schema<TurnResult>("agent-turn.result")).In(pool).Handler("agent.turn");
-var job = TypedJob<AgentTurn, TurnResult>.From(declared);
-var compiled = ServiceCompiler.Compile(definition.Build()).Service
-    ?? throw new InvalidOperationException("The agent turn service did not compile.");
+var compiled = AgentTurnCatalog.CompiledService;
+var job = AgentTurnCatalog.Turn.ToTypedJob();
+
 var client = new ScriptedChatClient();
 var fixtureClock = new FakeTimeProvider(DateTimeOffset.UtcNow);
 var attemptTimeout = TimeSpan.FromSeconds(30);
@@ -34,7 +29,7 @@ builder.Services.AddScoped<TurnHandler>();
 
 IServiceScopeFactory? scopes = null;
 var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
-    .Bind(job, "agent.turn", async (context, turn, cancellationToken) =>
+    .Bind(job, AgentTurnCatalog.Turn.HandlerKey, async (context, turn, cancellationToken) =>
     {
         var factory = scopes ?? throw new InvalidOperationException("The agent host has not been built.");
         await using var attempt = factory.CreateAsyncScope();
@@ -44,8 +39,8 @@ var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
 builder.Services.AddStrategosHostProfile(HostProfile.Development);
 builder.Services.AddStrategosKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
 {
-    [pool.Key] = new(64, 64, 4, TimeSpan.Zero) { FairnessKey = new(8, 1) },
-}, [LocalFairnessBinding.Create(pool.Key, "session-id", input, ConversationKey)]);
+    [AgentTurnCatalog.Sessions.Key] = new(64, 64, 4, TimeSpan.Zero) { FairnessKey = new(8, 1) },
+}, [LocalFairnessBinding.Create(AgentTurnCatalog.Sessions.Key, AgentTurnCatalog.SessionId, job.Input, AgentTurnCatalog.ConversationKey)]);
 
 var host = builder.Build();
 await using var owner = (IAsyncDisposable)host;
@@ -131,5 +126,3 @@ void Enqueue(SessionKey session, string message)
 LocalAdmission<TurnResult> Dispatch(AgentTurn turn) =>
     dispatcher.TryDispatch(job, new(turn.Session.TenantId, turn.TurnId, new(turn.TurnId.ToString("N")),
         fixtureClock.GetUtcNow().AddMinutes(1), turn) { AttemptTimeout = attemptTimeout }, stopping);
-
-static string ConversationKey(AgentTurn turn) => turn.Session.SessionId;

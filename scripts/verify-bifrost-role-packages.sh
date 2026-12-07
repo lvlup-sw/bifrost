@@ -63,8 +63,17 @@ fi
 "${verifier[@]}" check "$archives" "$probe" "$repository" "$pilot_commit"
 
 if [[ -n $pilot_commit ]]; then
+  # The pilots use separate databases and project directories. Keep both failure statuses.
   STRATEGOS_SAMPLE_POSTGRES="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \
-    dotnet run --project "$probe/samples/OrderExport/OrderExport.csproj" -c Release --no-restore -- --verify
+    dotnet run --project "$probe/samples/OrderExport/OrderExport.csproj" -c Release --no-restore -- --verify >"$probe/order-export.log" 2>&1 &
+  export_pid=$!
   STRATEGOS_ALLOCATION_TEST_CONN="$BIFROST_PACKAGED_PR_ASSURANCE_CONN" \
-    dotnet run --project "$probe/samples/Bifrost.PrAssurance/Strategos.PrAssurance.csproj" -c Release --no-restore -- --verify
+    dotnet run --project "$probe/samples/Bifrost.PrAssurance/Strategos.PrAssurance.csproj" -c Release --no-restore -- --verify >"$probe/pr-assurance.log" 2>&1 &
+  assurance_pid=$!
+
+  status=0
+  wait "$export_pid" || status=$?
+  wait "$assurance_pid" || status=$?
+  cat "$probe/order-export.log" "$probe/pr-assurance.log"
+  exit "$status"
 fi

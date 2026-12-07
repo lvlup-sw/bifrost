@@ -56,6 +56,7 @@ PROJECTS=(
   tests/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj
   tests/Bifrost.Quartz.Tests/Strategos.Quartz.Tests.csproj
   tests/Bifrost.Rag.Tests/Strategos.Rag.Tests.csproj
+  tests/Bifrost.SampleCatalogs.Tests/Bifrost.SampleCatalogs.Tests.csproj
   tests/Bifrost.Services.Tests/Strategos.Services.Tests.csproj
   tests/Bifrost.Testing.Tests/Strategos.Testing.Tests.csproj
   tests/Bifrost.Tests/Strategos.Tests.csproj
@@ -205,7 +206,7 @@ LANE_BEHAVIORAL=(Strategos.Generators.Behavioral.Tests Strategos.Agents.Mcp.Test
   Strategos.Architecture.Tests Strategos.EnumJson.SourceGeneration.Tests Strategos.Identity.Abstractions.Tests
   Strategos.Infrastructure.Tests Strategos.Ontology.Embeddings.Tests Strategos.Rag.Tests Strategos.Testing.Tests)
 LANE_CORE=(Strategos.Tests Strategos.Services.Tests Strategos.Ontology.Tests Strategos.Ontology.Generators.Tests
-  Strategos.Ontology.MCP.Hosting.Tests Strategos.Ontology.MCP.Tests Strategos.Ontology.Npgsql.Tests)
+  Strategos.Ontology.MCP.Hosting.Tests Strategos.Ontology.MCP.Tests Strategos.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests)
 
 run_tests() {
   local results=$1 project

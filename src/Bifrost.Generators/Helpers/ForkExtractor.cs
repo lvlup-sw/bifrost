@@ -306,17 +306,9 @@ internal static class ForkExtractor
             nearestJoin = inv;
         }
 
-        if (nearestJoin?.Expression is MemberAccessExpressionSyntax joinMemberAccess &&
-            joinMemberAccess.Name is GenericNameSyntax genericName)
-        {
-            var typeArg = genericName.TypeArgumentList.Arguments.FirstOrDefault();
-            if (typeArg is not null)
-            {
-                return typeArg.ToString();
-            }
-        }
-
-        return null;
+        return nearestJoin is not null && StepExtractor.TryGetJoinStepName(nearestJoin, semanticModel, out var stepName)
+            ? stepName
+            : null;
     }
 
     private static bool TryGetChainDistance(

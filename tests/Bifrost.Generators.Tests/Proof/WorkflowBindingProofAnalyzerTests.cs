@@ -38,6 +38,47 @@ public sealed class WorkflowBindingProofAnalyzerTests
             .Because("the existing BoundToWorkflow(string) authoring form remains source-compatible.");
     }
 
+    [Test]
+    [Arguments(1)]
+    [Arguments(99)]
+    public async Task StepPlanPreservesBindingProofAndRefutation(int secondRequirement)
+    {
+        var fluent = Source("fulfill-order", Action("receive", 0, 1), Action("complete", secondRequirement, 2),
+            Performs("receive"), Performs("complete"));
+        var source = CSharpSyntaxTree.ParseText(fluent).GetCompilationUnitRoot();
+        var definition = source.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax>()
+            .Single(property => property.Identifier.ValueText == "Definition");
+        const string declaration = """
+            public static StepPlan<FlowState> Plan => new()
+            {
+                Steps =
+                [
+                    new RunStep<FlowState, ReceiveStep>
+                    {
+                        Options = new() { Action = new WorkflowActionReference("orders", "Order", "receive") },
+                    },
+                    new RunStep<FlowState, CompleteStep>
+                    {
+                        Options = new() { Action = new WorkflowActionReference("orders", "Order", "complete") },
+                    },
+                ],
+            };
+            """;
+        var migrated = "using Strategos.Steps.Declarations;\n" + source.ReplaceNode(definition,
+            SyntaxFactory.ParseMemberDeclaration(declaration)!).ToFullString();
+        var before = BindingDiagnostics(fluent).Select(d => (d.Id, d.GetMessage())).ToArray();
+        var after = BindingDiagnostics(migrated).Select(d => (d.Id, d.GetMessage())).ToArray();
+        await Assert.That(after.SequenceEqual(before)).IsTrue();
+        if (secondRequirement == 99)
+        {
+            await Assert.That(after.Single().Id).IsEqualTo("AGWF041");
+        }
+        else
+        {
+            await Assert.That(after).IsEmpty();
+        }
+    }
+
     /// <summary>Transparent receiver wrappers must not hide earlier runtime occurrences from proof.</summary>
     [Test]
     public async Task ParenthesizedMainChainReceiver_DoesNotHideEntryOccurrence()
