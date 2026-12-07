@@ -566,6 +566,307 @@ public sealed class DurableFusionOptimizationTests
         await Assert.That(noopObserver.CheckpointCount).IsGreaterThan(0);
     }
 
+    /// <summary>Verifies <c>InferenceCompletion.ExtractInferenceJobs</c> skips non-<c>PortableIdentity</c> keys without throwing and rejects leading-zero version suffixes with 100% parity against <c>TryGetPin</c>.</summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    public async Task ExtractInferenceJobsSkipsInvalidIdentifiersRejectsLeadingZerosAndPreservesExactTryGetPinParity()
+    {
+        var compiled = CompileTwoStepService();
+        var bindings = new TestBindings(compiled.Coordinator);
+        var worker = compiled.Worker.Jobs.Single();
+        string maxLenValidName = new string('x', 128);
+        string overMaxLenName = new string('x', 129);
+
+        var workerInferenceMap = new Dictionary<string, object>
+        {
+            ["foo/bar@1"] = new { model = "m1" },
+            ["$comment@1"] = new { model = "m1" },
+            ["_disabled@1"] = new { model = "m1" },
+            ["-leading@1"] = new { model = "m1" },
+            [".dot@1"] = new { model = "m1" },
+            [":colon@1"] = new { model = "m1" },
+            ["svc@job@1"] = new { model = "m1" },
+            ["unicode-ω@1"] = new { model = "m1" },
+            [$"{overMaxLenName}@1"] = new { model = "m1" },
+            ["@1"] = new { model = "m1" },
+            ["compute@01"] = new { model = "m1" },
+            ["compute@007"] = new { model = "m1" },
+            ["compute@0"] = new { model = "m1" },
+            ["compute@-1"] = new { model = "m1" },
+            ["compute@+1"] = new { model = "m1" },
+            ["compute@99999999999999999999"] = new { model = "m1" },
+            ["a@1"] = new { model = "m-valid-1" },
+            ["Z9._:-end@42"] = new { model = "m-valid-2" },
+            [$"{maxLenValidName}@2147483647"] = new { model = "m-valid-3" },
+        };
+
+        var settingsElement = JsonSerializer.SerializeToElement(new { workerInference = workerInferenceMap });
+        var manifest = ActivationManifest.Create(
+            compiled.Coordinator,
+            compiled.Worker,
+            bindings.ArtifactDigest,
+            bindings.Bindings,
+            bindings.Readers,
+            [new ActivatedJobExecutable(worker.Key, worker.Handler.Id, HashHex("w"), HashHex("h"), HashHex("i"), HashHex(SchemaName))],
+            settingsElement);
+
+        VersionedKey[] probes =
+        [
+            new VersionedKey("compute", 1),
+            new VersionedKey("compute", 7),
+            new VersionedKey("job", 1),
+            new VersionedKey("disabled", 1),
+            new VersionedKey("a", 1),
+            new VersionedKey("Z9._:-end", 42),
+            new VersionedKey(maxLenValidName, int.MaxValue),
+        ];
+
+        foreach (var probe in probes)
+        {
+            bool expectedFromSettings = InferenceCompletion.RequiresEvidence(manifest.EffectiveSettings, probe);
+            bool actualFromManifest = InferenceCompletion.RequiresEvidence(manifest, probe);
+            bool actualFromJson = InferenceCompletion.RequiresEvidence(manifest.CanonicalJson, probe);
+            await Assert.That(actualFromManifest).IsEqualTo(expectedFromSettings);
+            await Assert.That(actualFromJson).IsEqualTo(expectedFromSettings);
+        }
+
+        await Assert.That(InferenceCompletion.RequiresEvidence(manifest, new VersionedKey("compute", 1))).IsFalse();
+        await Assert.That(InferenceCompletion.RequiresEvidence(manifest.CanonicalJson, new VersionedKey("compute", 1))).IsFalse();
+        await Assert.That(InferenceCompletion.RequiresEvidence(manifest, new VersionedKey("a", 1))).IsTrue();
+        await Assert.That(InferenceCompletion.RequiresEvidence(manifest, new VersionedKey("Z9._:-end", 42))).IsTrue();
+        await Assert.That(InferenceCompletion.RequiresEvidence(manifest, new VersionedKey(maxLenValidName, int.MaxValue))).IsTrue();
+    }
+
+    /// <summary>Verifies <see cref="AllocationRequest"/> handles empty and ill-formed UTF-8 buffers without null <see cref="AllocationRequest.Payload"/>, transitivity violations, or SHA-256 fingerprint divergence.</summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    public async Task AllocationRequestEmptyAndIllFormedUtf8PreserveNonNullPayloadTransitiveEqualityAndFingerprintParity()
+    {
+        var deadline = PostgresAllocator.ToPostgresTimestamp(new DateTimeOffset(2028, 9, 1, 0, 0, 0, TimeSpan.Zero));
+        var invocationId = Guid.NewGuid();
+
+        var emptyFromUtf8 = new AllocationRequest(
+            TenantId,
+            "scope-empty",
+            1,
+            invocationId,
+            PoolName,
+            "op-empty",
+            ReadOnlyMemory<byte>.Empty,
+            deadline);
+        var emptyFromString = new AllocationRequest(
+            TenantId,
+            "scope-empty",
+            1,
+            invocationId,
+            PoolName,
+            "op-empty",
+            string.Empty,
+            deadline);
+
+        await Assert.That(emptyFromUtf8.Payload).IsNotNull();
+        await Assert.That(emptyFromUtf8.Payload).IsEqualTo(string.Empty);
+        await Assert.That(emptyFromUtf8).IsEqualTo(emptyFromString);
+        await Assert.That(emptyFromString).IsEqualTo(emptyFromUtf8);
+        await Assert.That(emptyFromUtf8.GetHashCode()).IsEqualTo(emptyFromString.GetHashCode());
+
+        Exception? emptyUtf8Ex = null;
+        try
+        {
+            Span<byte> tmp = stackalloc byte[32];
+            PostgresAllocator.WriteFingerprint(emptyFromUtf8, tmp);
+        }
+        catch (Exception ex)
+        {
+            emptyUtf8Ex = ex;
+        }
+
+        await Assert.That(emptyUtf8Ex).IsNotNull();
+        await Assert.That(emptyUtf8Ex!.GetType()).IsEqualTo(typeof(ArgumentException));
+
+        var nullStringReq = new AllocationRequest(TenantId, "scope-null", 1, invocationId, PoolName, "op-null", (string)null!, deadline);
+        Exception? nullStrEx = null;
+        try
+        {
+            Span<byte> tmp = stackalloc byte[32];
+            PostgresAllocator.WriteFingerprint(nullStringReq, tmp);
+        }
+        catch (Exception ex)
+        {
+            nullStrEx = ex;
+        }
+
+        await Assert.That(nullStrEx).IsNotNull();
+        await Assert.That(nullStrEx!.GetType()).IsEqualTo(typeof(ArgumentNullException));
+
+        byte[][] invalidUtf8Payloads =
+        [
+            [0xFF],
+            [0xC3, 0x28],
+            [0xE2, 0x28, 0xA1],
+            [0xF0, 0x28, 0x8C, 0xBC],
+            [(byte)'{', (byte)'"', 0xFF, (byte)'"', (byte)':', (byte)'1', (byte)'}'],
+        ];
+
+        Span<byte> fpA = stackalloc byte[32];
+        Span<byte> fpB = stackalloc byte[32];
+        Span<byte> fpC = stackalloc byte[32];
+        Span<byte> fpDeconstructed = stackalloc byte[32];
+
+        for (int idx = 0; idx < invalidUtf8Payloads.Length; idx++)
+        {
+            byte[] badBytes = invalidUtf8Payloads[idx];
+            string decoded = Encoding.UTF8.GetString(badBytes);
+            byte[] reencoded = Encoding.UTF8.GetBytes(decoded);
+
+            var reqFromBadUtf8 = new AllocationRequest(
+                TenantId,
+                "scope-ill",
+                1,
+                invocationId,
+                PoolName,
+                "op-ill",
+                new ReadOnlyMemory<byte>(badBytes),
+                deadline);
+            var reqFromString = new AllocationRequest(
+                TenantId,
+                "scope-ill",
+                1,
+                invocationId,
+                PoolName,
+                "op-ill",
+                decoded,
+                deadline);
+            var reqFromReencodedUtf8 = new AllocationRequest(
+                TenantId,
+                "scope-ill",
+                1,
+                invocationId,
+                PoolName,
+                "op-ill",
+                new ReadOnlyMemory<byte>(reencoded),
+                deadline);
+
+            (string dt, string ds, long dg, Guid dinv, string dp, string dop, string dpay, DateTimeOffset ddl) = reqFromBadUtf8;
+            var reqAfterDeconstruct = new AllocationRequest(dt, ds, dg, dinv, dp, dop, dpay, ddl);
+
+            PostgresAllocator.WriteFingerprint(reqFromBadUtf8, fpA);
+            PostgresAllocator.WriteFingerprint(reqFromString, fpB);
+            PostgresAllocator.WriteFingerprint(reqFromReencodedUtf8, fpC);
+            PostgresAllocator.WriteFingerprint(reqAfterDeconstruct, fpDeconstructed);
+
+            byte[] expectedPayloadSha256 = SHA256.HashData(Encoding.UTF8.GetBytes(reqFromBadUtf8.Payload));
+            if (!fpA.SequenceEqual(fpB) ||
+                !fpB.SequenceEqual(fpC) ||
+                !fpA.SequenceEqual(fpDeconstructed) ||
+                !fpA.SequenceEqual(expectedPayloadSha256))
+            {
+                throw new InvalidOperationException("SHA-256 fingerprint diverged on ill-formed UTF-8.");
+            }
+
+            AllocationRequest[] group = [reqFromBadUtf8, reqFromString, reqFromReencodedUtf8, reqAfterDeconstruct];
+            for (int i = 0; i < group.Length; i++)
+            {
+                for (int j = 0; j < group.Length; j++)
+                {
+                    if (!group[i].Equals(group[j]) || group[i].GetHashCode() != group[j].GetHashCode())
+                    {
+                        throw new InvalidOperationException("AllocationRequest equivalence relation violated.");
+                    }
+                }
+            }
+
+            var facts = new PendingIntentFacts(
+                TenantId,
+                invocationId,
+                "scope-ill",
+                1,
+                PoolName,
+                "op-ill",
+                expectedPayloadSha256,
+                deadline,
+                null,
+                null,
+                PendingEligible: true);
+            if (!facts.Matches(reqFromBadUtf8) || !facts.Matches(reqFromString) || !facts.Matches(reqFromReencodedUtf8))
+            {
+                throw new InvalidOperationException("PendingIntentFacts.Matches diverged across equal requests.");
+            }
+        }
+    }
+
+    /// <summary>Verifies concurrent <see cref="PostgresWakeNotifier.NotifyAsync"/>, <see cref="PostgresWakeNotifier.ScheduleNotify"/>, and <see cref="PostgresWakeNotifier.DisposeAsync"/> never fault in-flight batches with <see cref="ObjectDisposedException"/> or leave background flushes running after disposal.</summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    public async Task PostgresWakeNotifierConcurrentNotifyScheduleAndDisposeNeverThrowsObjectDisposedOrLeaksInFlightFlushes()
+    {
+        using var server = new TestWirePgServer(seedBatchSample: false)
+        {
+            NotifyResponseDelay = TimeSpan.FromMilliseconds(8),
+        };
+        await using var dataSource = NpgsqlDataSource.Create(server.ConnectionString);
+
+        for (int round = 0; round < 20; round++)
+        {
+            var notifier = new PostgresWakeNotifier(dataSource, reconnectDelay: TimeSpan.FromMilliseconds(25));
+            using var startBarrier = new ManualResetEventSlim(false);
+            var callerTasks = new Task[24];
+
+            for (int i = 0; i < 12; i++)
+            {
+                int idx = i;
+                callerTasks[i] = Task.Run(async () =>
+                {
+                    startBarrier.Wait();
+                    string targetPool = (idx & 1) == 0 ? PoolName : "secondary-pool";
+                    ValueTask pendingNotify;
+                    try
+                    {
+                        pendingNotify = notifier.NotifyAsync(targetPool);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        await pendingNotify.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                });
+            }
+
+            for (int i = 12; i < 24; i++)
+            {
+                int idx = i;
+                callerTasks[i] = Task.Run(() =>
+                {
+                    startBarrier.Wait();
+                    string targetPool = (idx & 1) == 0 ? PoolName : "secondary-pool";
+                    notifier.ScheduleNotify(targetPool);
+                });
+            }
+
+            startBarrier.Set();
+            await Task.Delay(2);
+            await notifier.DisposeAsync();
+
+            long countAtDisposeReturn = server.PgNotifyExecutions;
+            await Task.WhenAll(callerTasks);
+            await Task.Delay(25);
+            long countAfterSettle = server.PgNotifyExecutions;
+
+            await Assert.That(countAfterSettle).IsEqualTo(countAtDisposeReturn);
+            await Assert.That(() => notifier.NotifyAsync(PoolName).AsTask()).Throws<ObjectDisposedException>();
+            notifier.ScheduleNotify(PoolName);
+            await Task.Delay(10);
+            await Assert.That(server.PgNotifyExecutions).IsEqualTo(countAtDisposeReturn);
+        }
+    }
+
     /// <summary>Verifies <see cref="PostgresWakeNotifier"/> and <see cref="PostgresWorkDispatcher"/> wake in real PostgreSQL before <c>PollDelay</c> expires when a database connection is configured.</summary>
     /// <returns>The asynchronous test.</returns>
     [Test]
@@ -1068,6 +1369,8 @@ public sealed class DurableFusionOptimizationTests
         private TaskCompletionSource<bool> idleGrantTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private TaskCompletionSource<bool> listenerRegisteredTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private long syncRoundTrips;
+        private long pgNotifyExecutions;
+        private int activeNotifySyncs;
         private int remainingGrants;
 
         public TestWirePgServer(bool seedBatchSample = true)
@@ -1115,7 +1418,13 @@ public sealed class DurableFusionOptimizationTests
 
         public bool RejectListenCommands { get; set; }
 
+        public TimeSpan NotifyResponseDelay { get; set; }
+
         public long SyncRoundTrips => Interlocked.Read(ref this.syncRoundTrips);
+
+        public long PgNotifyExecutions => Interlocked.Read(ref this.pgNotifyExecutions);
+
+        public int ActiveNotifySyncs => Volatile.Read(ref this.activeNotifySyncs);
 
         public void ResetRoundTrips() => Interlocked.Exchange(ref this.syncRoundTrips, 0);
 
@@ -1475,6 +1784,7 @@ public sealed class DurableFusionOptimizationTests
                 var portals = new Dictionary<string, (string Sql, byte[]?[] Params)>(StringComparer.Ordinal);
                 byte txState = (byte)'I';
                 bool faultedBatch = false;
+                bool batchHasNotify = false;
                 var outBuf = new List<byte>(4096);
                 byte[] msgHdr = new byte[5];
 
@@ -1604,6 +1914,11 @@ public sealed class DurableFusionOptimizationTests
                     {
                         string portalName = ReadCString(payload, 0, out _);
                         var p = portals.TryGetValue(portalName, out var found) ? found : (string.Empty, Array.Empty<byte[]?>());
+                        if (p.Item1.Contains("pg_notify", StringComparison.OrdinalIgnoreCase))
+                        {
+                            batchHasNotify = true;
+                        }
+
                         var spec = this.HandleQuery(p.Item1, p.Item2, ref txState, execute: true, stream, gate);
                         if (spec.Error is not null)
                         {
@@ -1626,10 +1941,29 @@ public sealed class DurableFusionOptimizationTests
                     }
                     else if (type == (byte)'S')
                     {
+                        bool delayNotify = batchHasNotify && this.NotifyResponseDelay > TimeSpan.Zero;
+                        batchHasNotify = false;
                         faultedBatch = false;
                         WriteReady(outBuf, txState);
                         Interlocked.Increment(ref this.syncRoundTrips);
-                        await SendFrameAsync(stream, gate, outBuf, ct).ConfigureAwait(false);
+                        if (delayNotify)
+                        {
+                            Interlocked.Increment(ref this.activeNotifySyncs);
+                            try
+                            {
+                                await Task.Delay(this.NotifyResponseDelay, ct).ConfigureAwait(false);
+                                await SendFrameAsync(stream, gate, outBuf, ct).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                Interlocked.Decrement(ref this.activeNotifySyncs);
+                            }
+                        }
+                        else
+                        {
+                            await SendFrameAsync(stream, gate, outBuf, ct).ConfigureAwait(false);
+                        }
+
                         outBuf.Clear();
                     }
                 }
@@ -1692,6 +2026,7 @@ public sealed class DurableFusionOptimizationTests
                     return new(oids, [], "SELECT 0");
                 }
 
+                Interlocked.Increment(ref this.pgNotifyExecutions);
                 string targetPool = args.Length > 0 && args[0] is { } p ? Encoding.UTF8.GetString(p) : PoolName;
                 this.BroadcastNotification(targetPool);
                 return new(oids, [[Array.Empty<byte>()]], "SELECT 1");

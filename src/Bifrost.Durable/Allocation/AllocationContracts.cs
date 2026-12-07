@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Unicode;
 
 using Strategos.Execution;
 
@@ -55,7 +56,21 @@ public sealed record AllocationRequest
         this.InvocationId = invocationId;
         this.Pool = pool;
         this.OperationKey = operationKey;
-        this.payloadUtf8 = payloadUtf8;
+        if (payloadUtf8.IsEmpty)
+        {
+            this.payload = string.Empty;
+            this.payloadUtf8 = default;
+        }
+        else if (Utf8.IsValid(payloadUtf8.Span))
+        {
+            this.payloadUtf8 = payloadUtf8;
+        }
+        else
+        {
+            this.payload = Encoding.UTF8.GetString(payloadUtf8.Span);
+            this.payloadUtf8 = default;
+        }
+
         this.Deadline = deadline;
     }
 

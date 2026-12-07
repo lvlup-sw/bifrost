@@ -238,6 +238,8 @@ internal sealed record InferenceCompletion(
             int atIdx = entry.Name.LastIndexOf('@');
             if (atIdx > 0 &&
                 atIdx < entry.Name.Length - 1 &&
+                entry.Name[atIdx + 1] != '0' &&
+                IsValidPortableIdentifier(entry.Name.AsSpan(0, atIdx)) &&
                 int.TryParse(entry.Name.AsSpan(atIdx + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int version) &&
                 version > 0)
             {
@@ -247,6 +249,25 @@ internal sealed record InferenceCompletion(
         }
 
         return set is null ? FrozenSet<VersionedKey>.Empty : set.ToFrozenSet();
+    }
+
+    private static bool IsValidPortableIdentifier(ReadOnlySpan<char> value)
+    {
+        if (value.Length is < 1 or > 128 || !char.IsAsciiLetterOrDigit(value[0]))
+        {
+            return false;
+        }
+
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or ':' or '-'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool TryGetPin(JsonElement settings, VersionedKey job, out JsonElement pin)
