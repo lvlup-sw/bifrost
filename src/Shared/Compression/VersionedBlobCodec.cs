@@ -140,8 +140,6 @@ internal static class VersionedBlobCodec
     {
         ValidateOptions(options);
 
-        // Readers reject a decoded payload above the limit, so refuse to write one they could
-        // never read back. Payloads at the limit still round-trip.
         if (source.Length > options.MaxDecompressedBytes)
         {
             throw new InvalidDataException(

@@ -244,7 +244,6 @@ public sealed class InMemoryArtifactStoreCompressionTests
         var roundTrip = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
         await Assert.That(roundTrip.Data).IsEqualTo(artifact.Data);
 
-        // Verify dictionary beats dictionary-less Zstd on compact repetitive JSON envelopes.
         byte[] smallEnvelope = Encoding.UTF8.GetBytes(
             """{"tenant":"acme-corp","scope":"orders/2026-12","step":"verify-payment","status":"succeeded","attempt":42,"correlationId":"corr-0042"}""");
 
@@ -291,11 +290,9 @@ public sealed class InMemoryArtifactStoreCompressionTests
                 ZstandardDictionaryId = rotatedId,
             });
 
-        // Missing dictionary fails clearly.
         await Assert.ThrowsAsync<InvalidDataException>(
             () => Task.FromResult(VersionedBlobCodec.Decode(zstdBlob)));
 
-        // Dictionary resolver locates rotated dictionary by ID.
         byte[] decoded = VersionedBlobCodec.Decode(
             zstdBlob,
             new BlobCompressionOptions
@@ -304,7 +301,6 @@ public sealed class InMemoryArtifactStoreCompressionTests
             });
         await Assert.That(decoded.AsSpan().SequenceEqual(payload)).IsTrue();
 
-        // ForceMixedClusterBrotli forces 0x01 Brotli even when Codec = Zstandard + ZstandardDictionary are staged.
         byte[] mixedClusterBlob = VersionedBlobCodec.Encode(
             payload,
             new BlobCompressionOptions

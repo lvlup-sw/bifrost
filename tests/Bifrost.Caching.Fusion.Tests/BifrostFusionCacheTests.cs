@@ -108,7 +108,6 @@ public sealed class BifrostFusionCacheTests
         _ = provider.GetRequiredService<HybridCache>();
         var shared = provider.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>();
 
-        // A host write without an entry size throws on a size-limited cache.
         Microsoft.Extensions.Caching.Memory.CacheExtensions.Set(shared, "host-key", "host-value");
 
         await Assert.That(Microsoft.Extensions.Caching.Memory.CacheExtensions.Get<string>(shared, "host-key")).IsEqualTo("host-value");
@@ -197,7 +196,6 @@ public sealed class BifrostFusionCacheTests
 
         await Assert.That(initial).IsEqualTo("healthy-v1");
 
-        // Logically expire the entry: with fail-safe on it stays available as a fallback.
         await fusionCache.ExpireAsync("failsafe-key");
 
         var stale = await hybridCache.GetOrCreateAsync<string>(
@@ -256,8 +254,6 @@ public sealed class BifrostFusionCacheTests
         releaseSlowFactory.Set();
         await Assert.That(await backgroundCompleted.WaitAsync(TimeSpan.FromSeconds(2))).IsTrue();
 
-        // The factory signals before FusionCache publishes its result; wait for the publication
-        // itself (a condition, not a fixed delay). The refreshed entry lives for minutes.
         var published = await WaitUntilAsync(async () =>
         {
             var current = await fusionCache.TryGetAsync<string>("soft-timeout-key");
@@ -393,7 +389,6 @@ public sealed class BifrostFusionCacheTests
         await Assert.That(batch[0]).IsEquivalentTo(single);
         await Assert.That(batch[1][0]).IsEqualTo(6f);
 
-        // Subsequent batch on instance1 hits Fusion L2 for "world!" without upstream call.
         var batchFromInstance1 = await instance1.EmbedBatchAsync(["hello", "world!"]);
         await Assert.That(upstreamCalls).IsEqualTo(2);
         await Assert.That(batchFromInstance1[1][0]).IsEqualTo(6f);

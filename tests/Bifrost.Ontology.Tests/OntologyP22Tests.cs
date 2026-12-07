@@ -136,7 +136,6 @@ public sealed class OntologyP22Tests
             .Select(i => new PredicatePropertyReference($"P{i}", PredicateScalarKind.Integer))
             .ToArray();
 
-        // Multi-literal disjunction forces CDCL long-watch propagation (>2 literals) and >64 resource tracking.
         var preDisjunction = ActionPredicate.Any(
             ActionPredicate.Property(props[0], PredicateComparisonOperator.Equal, PredicateLiteral.Integer(1)),
             ActionPredicate.Property(props[1], PredicateComparisonOperator.Equal, PredicateLiteral.Integer(1)),

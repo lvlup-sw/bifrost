@@ -173,7 +173,6 @@ internal sealed class ResettableWakeSignal : IValueTaskSource
     {
         lock (this.gate)
         {
-            // Only the wait this registration was created for may be cancelled.
             if (!this.waiting || this.core.Version != armedVersion)
             {
                 return;
