@@ -164,8 +164,17 @@ internal sealed class DiagnosticForkBuilder<TState> :
                 "declare each trigger at most once.");
         }
 
+#if NET11_0_OR_GREATER
+        List<string> evidenceFields =
+        [
+            with(capacity: 1 + additionalEvidenceFields.Length),
+            requiredEvidenceField,
+            .. additionalEvidenceFields,
+        ];
+#else
         var evidenceFields = new List<string>(1 + additionalEvidenceFields.Length) { requiredEvidenceField };
         evidenceFields.AddRange(additionalEvidenceFields);
+#endif
 
         _permittedTriggers.Add(PermittedForkTriggerDefinition.Create(trigger, evidenceFields));
 

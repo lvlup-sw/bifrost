@@ -1,5 +1,8 @@
 using System.Buffers;
 using System.Numerics;
+#if NET11_0_OR_GREATER
+using System.Runtime.CompilerServices;
+#endif
 
 using Bifrost.Ontology.ActionLogic;
 
@@ -1145,7 +1148,12 @@ internal static partial class ActionCalculusProofKernel
             var i = 0;
             var j = 0;
 
+#if NET11_0_OR_GREATER
+        watchLoop:
             while (i < count)
+#else
+            while (i < count)
+#endif
             {
                 var blocker = blockers[i];
                 if (LitValue(blocker) == 1)
@@ -1183,6 +1191,19 @@ internal static partial class ActionCalculusProofKernel
 
                 var len = clauseArena[cref] >> 2;
                 var end = cref + 2 + len;
+#if NET11_0_OR_GREATER
+                for (var k = cref + 4; k < end; k++)
+                {
+                    var cand = clauseArena[k];
+                    if (LitValue(cand) != -1)
+                    {
+                        clauseArena[cref + 3] = cand;
+                        clauseArena[k] = falseLit;
+                        longWatches[cand].Add(cref, first);
+                        continue watchLoop;
+                    }
+                }
+#else
                 var moved = false;
                 for (var k = cref + 4; k < end; k++)
                 {
@@ -1201,6 +1222,7 @@ internal static partial class ActionCalculusProofKernel
                 {
                     continue;
                 }
+#endif
 
                 crefs[j] = cref;
                 blockers[j] = first;
@@ -1236,6 +1258,25 @@ internal static partial class ActionCalculusProofKernel
             learnedBuffer.Add(0);
             var pathCount = 0;
 
+#if NET11_0_OR_GREATER
+            switch (conflict)
+            {
+                case BinaryConflict(var litA, var litB):
+                    SeedConflictLiteral(litA, stamp, ref pathCount);
+                    SeedConflictLiteral(litB, stamp, ref pathCount);
+                    budget.Charge(SearchKeyOverhead + 16);
+                    break;
+                case ClauseConflict(var cref):
+                    var len = clauseArena[cref] >> 2;
+                    budget.Charge(SearchKeyOverhead + (len * 8L));
+                    for (var i = 0; i < len; i++)
+                    {
+                        SeedConflictLiteral(clauseArena[cref + 2 + i], stamp, ref pathCount);
+                    }
+
+                    break;
+            }
+#else
             if (conflict.IsBinary)
             {
                 SeedConflictLiteral(conflict.LitA, stamp, ref pathCount);
@@ -1252,6 +1293,7 @@ internal static partial class ActionCalculusProofKernel
                     SeedConflictLiteral(clauseArena[cref + 2 + i], stamp, ref pathCount);
                 }
             }
+#endif
 
             var idx = trailSize - 1;
             int uipLit;
@@ -1673,6 +1715,69 @@ internal static partial class ActionCalculusProofKernel
         }
     }
 
+#if NET11_0_OR_GREATER
+    private readonly record struct ClauseConflict(int Cref);
+
+    private readonly record struct BinaryConflict(int LitA, int LitB);
+
+    [Union]
+    private readonly struct SolverConflict
+    {
+        private readonly bool isBinary;
+        private readonly int first;
+        private readonly int second;
+
+        public SolverConflict(ClauseConflict value)
+        {
+            isBinary = false;
+            first = value.Cref;
+            second = 0;
+        }
+
+        public SolverConflict(BinaryConflict value)
+        {
+            isBinary = true;
+            first = value.LitA;
+            second = value.LitB;
+        }
+
+        public object Value => isBinary
+            ? new BinaryConflict(first, second)
+            : new ClauseConflict(first);
+
+        public bool HasValue => true;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out ClauseConflict value)
+        {
+            if (!isBinary)
+            {
+                value = new ClauseConflict(first);
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out BinaryConflict value)
+        {
+            if (isBinary)
+            {
+                value = new BinaryConflict(first, second);
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
+        internal static SolverConflict Clause(int cref) => new(new ClauseConflict(cref));
+
+        internal static SolverConflict Binary(int litA, int litB) => new(new BinaryConflict(litA, litB));
+    }
+#else
     private readonly struct SolverConflict
     {
         private SolverConflict(bool isBinary, int cref, int litA, int litB)
@@ -1695,6 +1800,7 @@ internal static partial class ActionCalculusProofKernel
 
         internal static SolverConflict Binary(int litA, int litB) => new(isBinary: true, -1, litA, litB);
     }
+#endif
 
     private struct WatcherList
     {

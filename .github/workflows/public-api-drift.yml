@@ -29,8 +29,7 @@ on:
     branches: [main]
     paths:
       - 'src/Bifrost/PublicAPI/**'
-      - 'src/Bifrost.Ontology/PublicAPI.Shipped.txt'
-      - 'src/Bifrost.Ontology/PublicAPI.Unshipped.txt'
+      - 'src/Bifrost.Ontology/PublicAPI/**'
       - 'scripts/build-drift-issue.sh'
       - 'scripts/ci/api-drift.sh'
       - '.github/workflows/public-api-drift.yml'

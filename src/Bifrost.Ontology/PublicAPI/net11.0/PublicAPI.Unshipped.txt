@@ -1,0 +1,64 @@
+#nullable enable
+Bifrost.Ontology.ObjectSets.PageExpression
+Bifrost.Ontology.ObjectSets.PageExpression.Limit.get -> int
+Bifrost.Ontology.ObjectSets.PageExpression.Offset.get -> int
+Bifrost.Ontology.ObjectSets.PageExpression.PageExpression(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, int offset, int limit) -> void
+Bifrost.Ontology.ObjectSets.PageExpression.Source.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
+static Bifrost.Ontology.Descriptors.ActionCalculus.FindPartitionConflicts(Bifrost.Ontology.Descriptors.ActionFrame! leftWrites, Bifrost.Ontology.Descriptors.ActionFrame! leftReads, Bifrost.Ontology.Descriptors.ActionFrame! rightWrites, Bifrost.Ontology.Descriptors.ActionFrame! rightReads) -> Bifrost.Ontology.Descriptors.ActionFrame!
+Bifrost.Ontology.Knowledge.IKnowledgeAccessPolicy
+Bifrost.Ontology.Knowledge.IKnowledgeAccessPolicy.ReadFilter<T>(Bifrost.Ontology.Knowledge.KnowledgeScope! scope, Bifrost.Ontology.Descriptors.ActionSubject! subject) -> System.Linq.Expressions.Expression<System.Func<T!, bool>!>?
+Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider
+Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider.SearchLexicalAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, System.Linq.Expressions.Expression<System.Func<T!, string!>!>! field, string! query, int topK, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider.SearchVectorAsync<T>(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.Knowledge.KnowledgeHit<T>
+Bifrost.Ontology.Knowledge.KnowledgeHit<T>.Item.get -> T
+Bifrost.Ontology.Knowledge.KnowledgeHit<T>.Item.init -> void
+Bifrost.Ontology.Knowledge.KnowledgeHit<T>.KnowledgeHit(string! ObjectId, T Item, double Score) -> void
+Bifrost.Ontology.Knowledge.KnowledgeHit<T>.ObjectId.get -> string!
+Bifrost.Ontology.Knowledge.KnowledgeHit<T>.ObjectId.init -> void
+Bifrost.Ontology.Knowledge.KnowledgeHit<T>.Score.get -> double
+Bifrost.Ontology.Knowledge.KnowledgeHit<T>.Score.init -> void
+Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>
+Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.ReadAsync(int limit, int offset = 0, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.SearchAsync(Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile! profile, Bifrost.Ontology.Knowledge.KnowledgeSearchMode mode, string! query, int topK, System.Linq.Expressions.Expression<System.Func<T!, string!>!>? lexicalField = null, double minimumVectorRelevance = 0.7, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T!>!>!
+Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.SearchByEmbeddingAsync(Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile! profile, string! embeddingModel, System.ReadOnlyMemory<float> queryVector, int topK, string? lexicalQuery = null, System.Linq.Expressions.Expression<System.Func<T!, string!>!>? lexicalField = null, double minimumVectorRelevance = 0.7, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T!>!>!
+Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.TraverseLink<TLinked>(string! name) -> Bifrost.Ontology.Knowledge.KnowledgeObjectSet<TLinked!>!
+Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T>.Where(System.Linq.Expressions.Expression<System.Func<T!, bool>!>! predicate) -> Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T!>!
+Bifrost.Ontology.Knowledge.KnowledgeQuery
+Bifrost.Ontology.Knowledge.KnowledgeQuery.For<T>(Bifrost.Ontology.Knowledge.KnowledgeScope! scope, Bifrost.Ontology.Descriptors.ActionSubject! subject) -> Bifrost.Ontology.Knowledge.KnowledgeObjectSet<T!>!
+Bifrost.Ontology.Knowledge.KnowledgeQuery.KnowledgeQuery(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.ObjectSets.IObjectSetProvider! provider, Bifrost.Ontology.Knowledge.IKnowledgeAccessPolicy! policy) -> void
+Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile
+Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile.EmbeddingModel.get -> string?
+Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile.IndexVersion.get -> string!
+Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile.KnowledgeRetrievalProfile(string! profileId, string! indexVersion, string? embeddingModel = null) -> void
+Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile.ProfileId.get -> string!
+Bifrost.Ontology.Knowledge.KnowledgeScope
+Bifrost.Ontology.Knowledge.KnowledgeScope.Actor.get -> Bifrost.Ontology.Actions.ActionPrincipal!
+Bifrost.Ontology.Knowledge.KnowledgeScope.KnowledgeScope(string! tenantId, Bifrost.Ontology.Actions.ActionPrincipal! actor) -> void
+Bifrost.Ontology.Knowledge.KnowledgeScope.TenantId.get -> string!
+Bifrost.Ontology.Knowledge.KnowledgeSearchMode
+Bifrost.Ontology.Knowledge.KnowledgeSearchMode.Hybrid = 2 -> Bifrost.Ontology.Knowledge.KnowledgeSearchMode
+Bifrost.Ontology.Knowledge.KnowledgeSearchMode.Lexical = 0 -> Bifrost.Ontology.Knowledge.KnowledgeSearchMode
+Bifrost.Ontology.Knowledge.KnowledgeSearchMode.Vector = 1 -> Bifrost.Ontology.Knowledge.KnowledgeSearchMode
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>.Abstained.get -> bool
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>.Hits.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Knowledge.KnowledgeHit<T>!>
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>.Hits.init -> void
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>.KnowledgeSearchResult(Bifrost.Ontology.Descriptors.ActionSubject! Subject, Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile! Profile, Bifrost.Ontology.Knowledge.KnowledgeSearchMode Mode, System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Knowledge.KnowledgeHit<T>!> Hits) -> void
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>.Mode.get -> Bifrost.Ontology.Knowledge.KnowledgeSearchMode
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>.Mode.init -> void
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>.Profile.get -> Bifrost.Ontology.Knowledge.KnowledgeRetrievalProfile!
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>.Profile.init -> void
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>.Subject.get -> Bifrost.Ontology.Descriptors.ActionSubject!
+Bifrost.Ontology.Knowledge.KnowledgeSearchResult<T>.Subject.init -> void
+Bifrost.Ontology.Knowledge.KnowledgeServiceCollectionExtensions
+static Bifrost.Ontology.Knowledge.KnowledgeServiceCollectionExtensions.AddKnowledgeQueries<TPolicy>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Bifrost.Ontology.Knowledge.IKnowledgeSearchProvider.ReadScopedAsync<T>(Bifrost.Ontology.ObjectSets.PageExpression! expression, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.Actions.IScopedOntologyActionDispatcher
+Bifrost.Ontology.Actions.IScopedOntologyActionDispatcher.DispatchAsync(Bifrost.Ontology.Knowledge.KnowledgeScope! scope, string! grant, Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+const Bifrost.Ontology.Embeddings.EmbeddingInput.MaxCharacters = 4096 -> int
+Bifrost.Ontology.Embeddings.EmbeddingInput
+static Bifrost.Ontology.Embeddings.EmbeddingInput.ThrowIfTooLong(string! text, string? paramName = null) -> void
+Bifrost.Ontology.Builder.ObjectType<T>
+Bifrost.Ontology.Builder.ObjectType<T>.ObjectType(System.Action<Bifrost.Ontology.Builder.IObjectTypeBuilder<T!>!>! configure) -> void
+Bifrost.Ontology.Builder.ObjectType<T>.Configure.get -> System.Action<Bifrost.Ontology.Builder.IObjectTypeBuilder<T!>!>!

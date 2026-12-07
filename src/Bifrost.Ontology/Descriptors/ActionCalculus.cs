@@ -73,6 +73,31 @@ public static class ActionCalculus
         CancellationToken cancellationToken)
     {
         var forwardAction = forwardProof.Action;
+#if NET11_0_OR_GREATER
+        switch (forwardProof)
+        {
+            case ActionCalculusProofKernel.InvalidKernelProof invalidForward:
+                return InverseResult(
+                    ActionInverseAnalysisStatus.Invalid,
+                    forwardAction,
+                    authoredInverse,
+                    null,
+                    ActionInverseObligation.ForwardContract,
+                    invalidForward.Reason ?? "The forward action contract is invalid.");
+            case ActionCalculusProofKernel.OpaqueKernelProof opaqueForward:
+                return InverseResult(
+                    ActionInverseAnalysisStatus.Opaque,
+                    forwardAction,
+                    authoredInverse,
+                    null,
+                    ActionInverseObligation.ForwardContract,
+                    "Custom predicate evaluator(s) prevent derivation of a closed inverse: "
+                    + string.Join(", ", opaqueForward.OpaqueKeys)
+                    + ".");
+            case ActionCalculusProofKernel.ClosedKernelProof:
+                break;
+        }
+#else
         if (forwardProof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
         {
             return InverseResult(
@@ -96,6 +121,7 @@ public static class ActionCalculus
                 + string.Join(", ", forwardProof.OpaqueKeys)
                 + ".");
         }
+#endif
 
         if (!TryResolveAuthority(
                 forwardAction,
@@ -579,6 +605,24 @@ public static class ActionCalculus
                 materializeEffectiveGuarantee: i == immutableActions.Length - 1,
                 cancellationToken);
             proofs[i] = proof;
+#if NET11_0_OR_GREATER
+            switch (proof)
+            {
+                case ActionCalculusProofKernel.InvalidKernelProof invalidProof:
+                    invalidErrors ??= new List<string>(1);
+                    invalidErrors.Add($"Invalid contract for '{invalidProof.Action.Subject}/{invalidProof.Action.Name}': {invalidProof.Reason}");
+                    break;
+                case ActionCalculusProofKernel.OpaqueKernelProof opaqueProof:
+                    exclusionsBuilder ??= ImmutableArray.CreateBuilder<ActionCompositionExclusion>();
+                    exclusionsBuilder.Add(new ActionCompositionExclusion(
+                        opaqueProof.Action.Subject,
+                        opaqueProof.Action.Name,
+                        opaqueProof.OpaqueKeys));
+                    break;
+                case ActionCalculusProofKernel.ClosedKernelProof:
+                    break;
+            }
+#else
             if (proof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
             {
                 invalidErrors ??= new List<string>(1);
@@ -592,6 +636,7 @@ public static class ActionCalculus
                     proof.Action.Name,
                     proof.OpaqueKeys));
             }
+#endif
         }
 
         if (invalidErrors is not null)
@@ -631,6 +676,37 @@ public static class ActionCalculus
                 upstream.EffectiveGuaranteeId,
                 downstream.RequirementId,
                 cancellationToken);
+#if NET11_0_OR_GREATER
+            switch (decision)
+            {
+                case ActionCalculusProofKernel.UnsatisfiableDecision:
+                    seams!.Add(new ActionCompositionSeamResult(
+                        upstream.Action,
+                        downstream.Action,
+                        ActionCompositionSeamStatus.Proven));
+                    break;
+                case ActionCalculusProofKernel.SatisfiableDecision satDecision:
+                    var satFacts = ToCounterexample(satDecision.Witness);
+                    var satMessage = IllegalSeamMessage(upstream.Action, downstream.Action, satFacts);
+                    seams!.Add(new ActionCompositionSeamResult(
+                        upstream.Action,
+                        downstream.Action,
+                        ActionCompositionSeamStatus.Refuted,
+                        satFacts,
+                        satMessage));
+                    proofErrors ??= new List<string>(1);
+                    proofErrors.Add(satMessage);
+                    break;
+                case ActionCalculusProofKernel.OpaqueDecision opaqueDecision:
+                    return Invalid(
+                        opaqueDecision.Reason
+                        ?? $"The seam '{upstream.Action.Name}' to '{downstream.Action.Name}' could not be decided.");
+                case ActionCalculusProofKernel.InvalidDecision invalidDecision:
+                    return Invalid(
+                        invalidDecision.Reason
+                        ?? $"The seam '{upstream.Action.Name}' to '{downstream.Action.Name}' could not be decided.");
+            }
+#else
             if (decision.Kind == LogicDecisionKind.Unsatisfiable)
             {
                 seams!.Add(new ActionCompositionSeamResult(
@@ -658,6 +734,7 @@ public static class ActionCalculus
             return Invalid(
                 decision.Reason
                 ?? $"The seam '{upstream.Action.Name}' to '{downstream.Action.Name}' could not be decided.");
+#endif
         }
 
         var frame = ActionFrame.UnionTouchedResources(immutableActions);
@@ -1152,6 +1229,34 @@ public static class ActionCalculus
         ref bool hasRefutedObligation,
         ref bool hasOpaqueObligation)
     {
+#if NET11_0_OR_GREATER
+        switch (decision)
+        {
+            case ActionCalculusProofKernel.UnsatisfiableDecision:
+                return;
+            case ActionCalculusProofKernel.SatisfiableDecision satDecision:
+                (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                    obligation,
+                    fallbackMessage,
+                    ToCounterexample(satDecision.Witness)));
+                hasRefutedObligation = true;
+                break;
+            case ActionCalculusProofKernel.OpaqueDecision opaqueDecision:
+                (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                    obligation,
+                    opaqueDecision.Reason ?? "The implication could not be decided.",
+                    ToCounterexample(opaqueDecision.Witness)));
+                hasOpaqueObligation = true;
+                break;
+            case ActionCalculusProofKernel.InvalidDecision invalidDecision:
+                (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                    obligation,
+                    invalidDecision.Reason ?? "The implication could not be decided.",
+                    ToCounterexample(invalidDecision.Witness)));
+                hasInvalidObligation = true;
+                break;
+        }
+#else
         if (decision.Kind == LogicDecisionKind.Unsatisfiable)
         {
             return;
@@ -1175,6 +1280,7 @@ public static class ActionCalculus
                 hasInvalidObligation = true;
                 break;
         }
+#endif
     }
 
     private static void AddKernelEquivalenceFailures(
@@ -1217,6 +1323,34 @@ public static class ActionCalculus
         ref bool hasRefuted,
         ref bool hasOpaque)
     {
+#if NET11_0_OR_GREATER
+        switch (decision)
+        {
+            case ActionCalculusProofKernel.UnsatisfiableDecision:
+                return;
+            case ActionCalculusProofKernel.SatisfiableDecision satDecision:
+                failures.Add(new ActionInverseFailure(
+                    obligation,
+                    refutationMessage,
+                    ToCounterexample(satDecision.Witness)));
+                hasRefuted = true;
+                break;
+            case ActionCalculusProofKernel.OpaqueDecision opaqueDecision:
+                failures.Add(new ActionInverseFailure(
+                    obligation,
+                    opaqueDecision.Reason ?? "The inverse equivalence could not be decided.",
+                    ToCounterexample(opaqueDecision.Witness)));
+                hasOpaque = true;
+                break;
+            case ActionCalculusProofKernel.InvalidDecision invalidDecision:
+                failures.Add(new ActionInverseFailure(
+                    obligation,
+                    invalidDecision.Reason ?? "The inverse equivalence could not be decided.",
+                    ToCounterexample(invalidDecision.Witness)));
+                hasInvalid = true;
+                break;
+        }
+#else
         if (decision.Kind == LogicDecisionKind.Unsatisfiable)
         {
             return;
@@ -1240,6 +1374,7 @@ public static class ActionCalculus
                 hasInvalid = true;
                 break;
         }
+#endif
     }
 
     private static ImmutableArray<ActionCounterexampleFact> ToCounterexample(

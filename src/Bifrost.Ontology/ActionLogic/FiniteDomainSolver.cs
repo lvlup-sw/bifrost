@@ -754,7 +754,11 @@ internal static class FiniteDomainSolver
         IReadOnlyDictionary<string, LogicCell> assignment,
         int index)
     {
-        var pieces = new List<string> { index.ToString(CultureInfo.InvariantCulture) };
+#if NET11_0_OR_GREATER
+        List<string> pieces = [with(capacity: 1 + (index * 3)), index.ToString(CultureInfo.InvariantCulture)];
+#else
+        var pieces = new List<string>(1 + (index * 3)) { index.ToString(CultureInfo.InvariantCulture) };
+#endif
         for (var i = 0; i < index; i++)
         {
             var key = domains[i].Resource.Key;

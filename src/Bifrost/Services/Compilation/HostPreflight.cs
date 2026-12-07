@@ -272,6 +272,22 @@ public static partial class HostPreflight
 
         if (configured.Length <= 12)
         {
+#if NET11_0_OR_GREATER
+        requiredSmallLoop:
+            for (var i = 0; i < required.Length; i++)
+            {
+                var id = required[i];
+                for (var j = 0; j < configured.Length; j++)
+                {
+                    if (StringComparer.Ordinal.Equals(configured[j], id))
+                    {
+                        continue requiredSmallLoop;
+                    }
+                }
+
+                (diagnostics ??= []).Add(new(code, $"{category}/{id}", "The required registration is missing."));
+            }
+#else
             for (var i = 0; i < required.Length; i++)
             {
                 var id = required[i];
@@ -290,6 +306,7 @@ public static partial class HostPreflight
                     (diagnostics ??= []).Add(new(code, $"{category}/{id}", "The required registration is missing."));
                 }
             }
+#endif
 
             return;
         }
@@ -313,6 +330,23 @@ public static partial class HostPreflight
                 buckets[b] = i + 1;
             }
 
+#if NET11_0_OR_GREATER
+        requiredBucketLoop:
+            for (var i = 0; i < required.Length; i++)
+            {
+                var id = required[i];
+                var b = (id is null ? 0 : StringComparer.Ordinal.GetHashCode(id)) & mask;
+                for (var cur = buckets[b]; cur != 0; cur = next[cur - 1])
+                {
+                    if (StringComparer.Ordinal.Equals(configured[cur - 1], id))
+                    {
+                        continue requiredBucketLoop;
+                    }
+                }
+
+                (diagnostics ??= []).Add(new(code, $"{category}/{id}", "The required registration is missing."));
+            }
+#else
             for (var i = 0; i < required.Length; i++)
             {
                 var id = required[i];
@@ -332,6 +366,7 @@ public static partial class HostPreflight
                     (diagnostics ??= []).Add(new(code, $"{category}/{id}", "The required registration is missing."));
                 }
             }
+#endif
         }
         finally
         {

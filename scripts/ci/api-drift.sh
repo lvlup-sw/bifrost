@@ -8,18 +8,26 @@ mkdir -p "$OUT"
 kinds=(Shipped Unshipped)
 if [[ ${1:-} == --shipped-only ]]; then kinds=(Shipped); fi
 
-# Compare each logical baseline across the source-directory rename.
+# Compare each logical baseline across the source-directory and per-TFM layout moves.
 raw=$(mktemp)
 trap 'rm -f -- "$raw"' EXIT
 for kind in "${kinds[@]}"; do
-  for current in "src/Bifrost/PublicAPI/PublicAPI.$kind.txt" "src/Bifrost.Ontology/PublicAPI.$kind.txt"; do
-    old="$current"
-    if ! git cat-file -e "$base:$old" 2>/dev/null; then old=${current/src\/Bifrost/src\/Bifrost}; fi
-    if git cat-file -e "$base:$old" 2>/dev/null && git cat-file -e "HEAD:$current" 2>/dev/null; then
-      git diff --no-color "$base:$old" "HEAD:$current" >> "$raw"
-    else
-      git diff --no-color "$base" HEAD -- "$old" "$current" >> "$raw"
-    fi
+  for tfm in net10.0 net11.0; do
+    for current in "src/Bifrost/PublicAPI/$tfm/PublicAPI.$kind.txt" "src/Bifrost.Ontology/PublicAPI/$tfm/PublicAPI.$kind.txt"; do
+      old="$current"
+      if ! git cat-file -e "$base:$old" 2>/dev/null; then
+        if [[ "$current" == src/Bifrost.Ontology/* ]]; then
+          old="src/Bifrost.Ontology/PublicAPI.$kind.txt"
+        else
+          old="src/Bifrost/PublicAPI/PublicAPI.$kind.txt"
+        fi
+      fi
+      if git cat-file -e "$base:$old" 2>/dev/null && git cat-file -e "HEAD:$current" 2>/dev/null; then
+        git diff --no-color "$base:$old" "HEAD:$current" >> "$raw"
+      else
+        git diff --no-color "$base" HEAD -- "$old" "$current" >> "$raw"
+      fi
+    done
   done
 done
 if [[ ${1:-} == --shipped-only ]]; then

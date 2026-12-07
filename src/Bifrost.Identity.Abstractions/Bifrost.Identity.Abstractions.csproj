@@ -6,6 +6,7 @@
       from the Roslyn analyzer assembly (per the SG cookbook: a generator may take a public
       dependency on a contract package).
     -->
+    <TargetFrameworks></TargetFrameworks>
     <TargetFramework>netstandard2.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

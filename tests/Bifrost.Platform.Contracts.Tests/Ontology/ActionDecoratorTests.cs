@@ -721,9 +721,15 @@ public sealed class ActionDecoratorTests
                 "src",
                 "Bifrost.Contracts.Codegen",
                 "Bifrost.Contracts.Codegen.csproj");
+            var tfm =
+#if NET11_0_OR_GREATER
+                "net11.0";
+#else
+                "net10.0";
+#endif
             var result = await Cli.RunAsync(
                 "dotnet",
-                $"run --project \"{codegenProject}\" -- \"{input}\" \"{records}\" \"{ontology}\"");
+                $"run --framework {tfm} --project \"{codegenProject}\" -- \"{input}\" \"{records}\" \"{ontology}\"");
 
             await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Output);
             var generated = await File.ReadAllTextAsync(
@@ -776,9 +782,15 @@ public sealed class ActionDecoratorTests
                 "src",
                 "Bifrost.Contracts.Codegen",
                 "Bifrost.Contracts.Codegen.csproj");
+            var tfm =
+#if NET11_0_OR_GREATER
+                "net11.0";
+#else
+                "net10.0";
+#endif
             var result = await Cli.RunAsync(
                 "dotnet",
-                $"run --project \"{codegenProject}\" -- \"{input}\" \"{records}\" \"{ontology}\"");
+                $"run --framework {tfm} --project \"{codegenProject}\" -- \"{input}\" \"{records}\" \"{ontology}\"");
 
             await Assert.That(result.ExitCode).IsNotEqualTo(0);
             await Assert.That(result.Output).Contains(expectedMessage);

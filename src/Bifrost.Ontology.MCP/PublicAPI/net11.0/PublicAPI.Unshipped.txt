@@ -1,0 +1,30 @@
+#nullable enable
+const Bifrost.Ontology.MCP.OntologyActionTool.MaxBatchSize = 100 -> int
+const Bifrost.Ontology.MCP.OntologyQueryTool.MaxPageCount = 100 -> int
+const Bifrost.Ontology.MCP.OntologyQueryTool.MaxPageSize = 100 -> int
+Bifrost.Ontology.MCP.OntologyQueryTool.QueryAsync(string! objectType, string? domain, string? filter, string? traverseLink, string? interfaceName, string? include, string? semanticQuery, string? cursor, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.MCP.QueryResultUnion!>!
+Bifrost.Ontology.MCP.QueryResult.NextCursor.get -> string?
+Bifrost.Ontology.MCP.QueryResult.NextCursor.init -> void
+Bifrost.Ontology.MCP.QueryResult.Truncated.get -> bool
+Bifrost.Ontology.MCP.QueryResult.Truncated.init -> void
+Bifrost.Ontology.MCP.LinkedObjectPage
+Bifrost.Ontology.MCP.LinkedObjectPage.Domain.get -> string!
+Bifrost.Ontology.MCP.LinkedObjectPage.Domain.init -> void
+Bifrost.Ontology.MCP.LinkedObjectPage.Items.get -> System.Collections.Generic.IReadOnlyList<object!>!
+Bifrost.Ontology.MCP.LinkedObjectPage.Items.init -> void
+Bifrost.Ontology.MCP.LinkedObjectPage.LinkedObjectPage(string! Domain, string! ObjectType, System.Collections.Generic.IReadOnlyList<object!>! Items, bool Truncated) -> void
+Bifrost.Ontology.MCP.LinkedObjectPage.ObjectType.get -> string!
+Bifrost.Ontology.MCP.LinkedObjectPage.ObjectType.init -> void
+Bifrost.Ontology.MCP.LinkedObjectPage.Truncated.get -> bool
+Bifrost.Ontology.MCP.LinkedObjectPage.Truncated.init -> void
+Bifrost.Ontology.MCP.QueryResult.LinkedObjects.get -> Bifrost.Ontology.MCP.LinkedObjectPage?
+Bifrost.Ontology.MCP.QueryResult.LinkedObjects.init -> void
+Bifrost.Ontology.MCP.QueryResult.TargetFilter.get -> string?
+Bifrost.Ontology.MCP.QueryResult.TargetFilter.init -> void
+Bifrost.Ontology.MCP.QueryResult.ThenTraverseLink.get -> string?
+Bifrost.Ontology.MCP.QueryResult.ThenTraverseLink.init -> void
+Bifrost.Ontology.MCP.QueryResult.LinkPath.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Bifrost.Ontology.MCP.QueryResult.LinkPath.init -> void
+Bifrost.Ontology.MCP.IActionConfirmationVerifier
+Bifrost.Ontology.MCP.IActionConfirmationVerifier.IsConfirmedAsync(Bifrost.Ontology.Actions.ActionContext! context, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+Bifrost.Ontology.MCP.OntologyActionTool.OntologyActionTool(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionDispatcher! actionDispatcher, Bifrost.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.MCP.OntologyActionTool!>! logger, Bifrost.Ontology.MCP.IActionConfirmationVerifier? confirmationVerifier) -> void

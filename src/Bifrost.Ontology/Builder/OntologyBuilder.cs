@@ -452,9 +452,13 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         }
 
         var current = _objectTypes[idx];
+#if NET11_0_OR_GREATER
+        List<PropertyDescriptor> updated = [with(capacity: current.Properties.Count + 1), .. current.Properties, delta.Descriptor];
+#else
         var updated = new List<PropertyDescriptor>(current.Properties.Count + 1);
         updated.AddRange(current.Properties);
         updated.Add(delta.Descriptor);
+#endif
         _objectTypes[idx] = current with { Properties = updated.AsReadOnly() };
 
         MutateIngestedOriginalProperties(
@@ -522,9 +526,13 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         }
 
         var current = _objectTypes[idx];
+#if NET11_0_OR_GREATER
+        List<LinkDescriptor> updated = [with(capacity: current.Links.Count + 1), .. current.Links, delta.Descriptor];
+#else
         var updated = new List<LinkDescriptor>(current.Links.Count + 1);
         updated.AddRange(current.Links);
         updated.Add(delta.Descriptor);
+#endif
         _objectTypes[idx] = current with { Links = updated.AsReadOnly() };
 
         MutateIngestedOriginalLinks(

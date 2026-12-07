@@ -226,6 +226,27 @@ internal static partial class GraphValidator
     {
         var rawEdges = Items(node.Edges);
         var hasDuplicateOrNull = false;
+#if NET11_0_OR_GREATER
+    edgeScan:
+        for (var i = 0; i < rawEdges.Length; i++)
+        {
+            var edge = rawEdges[i];
+            if (edge is null || edge.Label is null)
+            {
+                hasDuplicateOrNull = true;
+                break;
+            }
+
+            for (var j = 0; j < i; j++)
+            {
+                if (StringComparer.Ordinal.Equals(rawEdges[j]?.Label, edge.Label))
+                {
+                    hasDuplicateOrNull = true;
+                    break edgeScan;
+                }
+            }
+        }
+#else
         for (var i = 0; i < rawEdges.Length; i++)
         {
             var edge = rawEdges[i];
@@ -249,6 +270,7 @@ internal static partial class GraphValidator
                 break;
             }
         }
+#endif
 
         if (hasDuplicateOrNull)
         {

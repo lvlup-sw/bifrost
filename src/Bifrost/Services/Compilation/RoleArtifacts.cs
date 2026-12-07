@@ -318,6 +318,30 @@ public static class RoleArtifacts
 
     private static bool HasMatchingBinding(ImmutableArray<BindingReference> bindings, BindingReference projection)
     {
+#if NET11_0_OR_GREATER
+    candidateLoop:
+        for (var i = 0; i < bindings.Length; i++)
+        {
+            var candidate = bindings[i];
+            if (!StringComparer.Ordinal.Equals(candidate.Id, projection.Id)
+                || !StringComparer.Ordinal.Equals(candidate.OutputSchema, projection.OutputSchema)
+                || candidate.InputSchemas.IsDefault
+                || candidate.InputSchemas.Length != projection.InputSchemas.Length)
+            {
+                continue;
+            }
+
+            for (var j = 0; j < candidate.InputSchemas.Length; j++)
+            {
+                if (!StringComparer.Ordinal.Equals(candidate.InputSchemas[j], projection.InputSchemas[j]))
+                {
+                    continue candidateLoop;
+                }
+            }
+
+            return true;
+        }
+#else
         for (var i = 0; i < bindings.Length; i++)
         {
             var candidate = bindings[i];
@@ -342,6 +366,7 @@ public static class RoleArtifacts
                 }
             }
         }
+#endif
 
         return false;
     }

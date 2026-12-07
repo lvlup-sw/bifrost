@@ -70,6 +70,19 @@ public static class WorkflowDefinitionProjection
         {
             SchemaVersion = SchemaVersion,
             Name = workflow.Name,
+#if NET11_0_OR_GREATER
+            Steps = ProjectList(workflow.Steps, ProjectStep),
+            Transitions = ProjectList(workflow.Transitions, ProjectTransition),
+            BranchPoints = ProjectList(workflow.BranchPoints, ProjectBranchPoint),
+            Loops = ProjectList(workflow.Loops, ProjectLoop),
+            ForkPoints = ProjectList(workflow.ForkPoints, ProjectForkPoint),
+            FailureHandlers = ProjectList(workflow.FailureHandlers, ProjectFailureHandler),
+            ApprovalPoints = ProjectList(workflow.ApprovalPoints, ProjectApproval),
+
+            DiagnosticForks = workflow.DiagnosticForks.Count == 0
+                ? null
+                : ProjectList(workflow.DiagnosticForks, ProjectDiagnosticFork),
+#else
             Steps = [.. workflow.Steps.Select(ProjectStep)],
             Transitions = [.. workflow.Transitions.Select(ProjectTransition)],
             BranchPoints = [.. workflow.BranchPoints.Select(ProjectBranchPoint)],
@@ -81,10 +94,18 @@ public static class WorkflowDefinitionProjection
             DiagnosticForks = workflow.DiagnosticForks.Count == 0
                 ? null
                 : [.. workflow.DiagnosticForks.Select(ProjectDiagnosticFork)],
+#endif
             EntryStepId = workflow.EntryStep?.StepId,
             TerminalStepId = workflow.TerminalStep?.StepId,
         };
     }
+
+#if NET11_0_OR_GREATER
+    private static List<TTarget> ProjectList<TSource, TTarget>(
+        IReadOnlyCollection<TSource> source,
+        Func<TSource, TTarget> selector) =>
+        [with(capacity: source.Count), .. source.Select(selector)];
+#endif
 
     /// <summary>
     /// The builder-IR step classifications this projection knows how to map onto
@@ -203,7 +224,11 @@ public static class WorkflowDefinitionProjection
     private static Wire.DiagnosticForkDefinition ProjectDiagnosticFork(DiagnosticForkDefinition f) => new()
     {
         AnchorStepIds = [.. f.AnchorStepIds],
+#if NET11_0_OR_GREATER
+        PermittedTriggers = ProjectList(f.PermittedTriggers, ProjectPermittedForkTrigger),
+#else
         PermittedTriggers = [.. f.PermittedTriggers.Select(ProjectPermittedForkTrigger)],
+#endif
         MaxForks = f.MaxForks,
         CompensationSeed = f.CompensationSeed,
     };
@@ -228,7 +253,11 @@ public static class WorkflowDefinitionProjection
     {
         BranchPointId = b.BranchPointId,
         FromStepId = b.FromStepId,
+#if NET11_0_OR_GREATER
+        Paths = ProjectList(b.Paths, ProjectBranchPath),
+#else
         Paths = [.. b.Paths.Select(ProjectBranchPath)],
+#endif
         RejoinStepId = b.RejoinStepId,
     };
 
@@ -236,7 +265,11 @@ public static class WorkflowDefinitionProjection
     {
         PathId = p.PathId,
         ConditionDescription = p.ConditionDescription,
+#if NET11_0_OR_GREATER
+        Steps = ProjectList(p.Steps, ProjectStep),
+#else
         Steps = [.. p.Steps.Select(ProjectStep)],
+#endif
         IsTerminal = p.IsTerminal,
         Approval = p.Approval is null ? null : ProjectApproval(p.Approval),
     };
@@ -247,7 +280,11 @@ public static class WorkflowDefinitionProjection
         LoopName = l.LoopName,
         FromStepId = l.FromStepId,
         MaxIterations = l.MaxIterations,
+#if NET11_0_OR_GREATER
+        BodySteps = ProjectList(l.BodySteps, ProjectStep),
+#else
         BodySteps = [.. l.BodySteps.Select(ProjectStep)],
+#endif
         ContinuationStepId = l.ContinuationStepId,
     };
 
@@ -255,7 +292,11 @@ public static class WorkflowDefinitionProjection
     {
         ForkPointId = f.ForkPointId,
         FromStepId = f.FromStepId,
+#if NET11_0_OR_GREATER
+        Paths = ProjectList(f.Paths, ProjectForkPath),
+#else
         Paths = [.. f.Paths.Select(ProjectForkPath)],
+#endif
         JoinStepId = f.JoinStepId,
     };
 
@@ -263,7 +304,11 @@ public static class WorkflowDefinitionProjection
     {
         PathId = p.PathId,
         PathIndex = p.PathIndex,
+#if NET11_0_OR_GREATER
+        Steps = ProjectList(p.Steps, ProjectStep),
+#else
         Steps = [.. p.Steps.Select(ProjectStep)],
+#endif
         FailureHandler = p.FailureHandler is null ? null : ProjectFailureHandler(p.FailureHandler),
     };
 
@@ -278,7 +323,11 @@ public static class WorkflowDefinitionProjection
             _ => Wire.FailureHandlerScope.Workflow,
         },
         TriggerStepId = h.TriggerStepId,
+#if NET11_0_OR_GREATER
+        Steps = ProjectList(h.Steps, ProjectStep),
+#else
         Steps = [.. h.Steps.Select(ProjectStep)],
+#endif
         IsTerminal = h.IsTerminal,
     };
 
@@ -318,15 +367,24 @@ public static class WorkflowDefinitionProjection
     private static Wire.ApprovalEscalationDefinition ProjectEscalation(ApprovalEscalationDefinition e) => new()
     {
         EscalationId = e.EscalationId,
+#if NET11_0_OR_GREATER
+        Steps = ProjectList(e.Steps, ProjectStep),
+        NestedApprovals = ProjectList(e.NestedApprovals, ProjectApproval),
+#else
         Steps = [.. e.Steps.Select(ProjectStep)],
         NestedApprovals = [.. e.NestedApprovals.Select(ProjectApproval)],
+#endif
         IsTerminal = e.IsTerminal,
     };
 
     private static Wire.ApprovalRejectionDefinition ProjectRejection(ApprovalRejectionDefinition r) => new()
     {
         RejectionHandlerId = r.RejectionHandlerId,
+#if NET11_0_OR_GREATER
+        Steps = ProjectList(r.Steps, ProjectStep),
+#else
         Steps = [.. r.Steps.Select(ProjectStep)],
+#endif
         IsTerminal = r.IsTerminal,
     };
 
@@ -351,7 +409,11 @@ public static class WorkflowDefinitionProjection
     private static Wire.LowConfidenceHandlerDefinition ProjectLowConfidence(LowConfidenceHandlerDefinition h) => new()
     {
         HandlerId = h.HandlerId,
+#if NET11_0_OR_GREATER
+        HandlerSteps = ProjectList(h.HandlerSteps, ProjectStep),
+#else
         HandlerSteps = [.. h.HandlerSteps.Select(ProjectStep)],
+#endif
         IsTerminal = h.IsTerminal,
         RejoinStepId = h.RejoinStepId,
     };

@@ -2,7 +2,10 @@
   <PropertyGroup>
     <Title>Bifrost</Title>
     <LangVersion>latest</LangVersion>
-    <TargetFramework>net10.0</TargetFramework>
+    <HasNet11Sdk Condition="'$(NETCoreSdkVersion)' != '' And $([MSBuild]::VersionGreaterThanOrEquals($([System.String]::Copy('$(NETCoreSdkVersion)').Split('-')[0]), '11.0.100'))">true</HasNet11Sdk>
+    <TargetFrameworks Condition="'$(HasNet11Sdk)' == 'true'">net10.0;net11.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(HasNet11Sdk)' != 'true'">net10.0</TargetFrameworks>
+    <Features Condition="'$(TargetFramework)' == 'net11.0'">runtime-async=on</Features>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
@@ -52,4 +55,14 @@
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
   </ItemGroup>
   <!-- stylecop.json is supplied by the Lvlup.Build package; the repo does not carry its own. -->
+  <Target Name="EnforceNet11SdkForCiAndPack"
+          BeforeTargets="DispatchToInnerBuilds;GenerateNuspec;Pack"
+          Condition="'$(HasNet11Sdk)' != 'true' And '$(ContinuousIntegrationBuild)' == 'true'">
+    <Error Text="ContinuousIntegrationBuild requires .NET 11 SDK (11.0.100+) so lib/net11.0 (runtime-async=on) is built. Current NETCoreSdkVersion='$(NETCoreSdkVersion)'." />
+  </Target>
+  <Target Name="EnforceNet11SdkForPack"
+          BeforeTargets="_IntermediatePack;GenerateNuspec;Pack"
+          Condition="'$(HasNet11Sdk)' != 'true'">
+    <Error Text="dotnet pack requires .NET 11 SDK (11.0.100+) so packages include lib/net11.0 (runtime-async=on). Current NETCoreSdkVersion='$(NETCoreSdkVersion)'." />
+  </Target>
 </Project>

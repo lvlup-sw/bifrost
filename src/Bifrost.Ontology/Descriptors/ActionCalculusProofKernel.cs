@@ -2,6 +2,9 @@ using System.Buffers;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
+#if NET11_0_OR_GREATER
+using System.Runtime.CompilerServices;
+#endif
 
 using Bifrost.Ontology.ActionLogic;
 
@@ -32,8 +35,77 @@ internal static partial class ActionCalculusProofKernel
         Invalid,
     }
 
+#if NET11_0_OR_GREATER
+    internal readonly record struct ClosedKernelProof(
+        ActionDescriptor Action,
+        ActionPredicate? Requirement,
+        ActionPredicate? EffectiveGuarantee,
+        int RequirementId,
+        int DeclaredGuaranteeId,
+        int EffectiveGuaranteeId,
+        bool HasNontrivialEffectiveGuarantee);
+
+    internal readonly record struct OpaqueKernelProof(
+        ActionDescriptor Action,
+        ActionPredicate? Requirement,
+        ImmutableArray<string> OpaqueKeys,
+        ImmutableArray<KeyValuePair<string, string>> Witness,
+        string? Reason);
+
+    internal readonly record struct InvalidKernelProof(
+        ActionDescriptor Action,
+        ActionPredicate? Requirement,
+        string? Reason,
+        ImmutableArray<KeyValuePair<string, string>> Witness);
+
+    [Union]
+#endif
     internal readonly struct KernelActionProof
     {
+#if NET11_0_OR_GREATER
+        public KernelActionProof(ClosedKernelProof value)
+            : this(
+                value.Action,
+                KernelProofKind.Closed,
+                value.Requirement,
+                value.EffectiveGuarantee,
+                value.RequirementId,
+                value.DeclaredGuaranteeId,
+                value.EffectiveGuaranteeId,
+                hasNontrivialEffectiveGuarantee: value.HasNontrivialEffectiveGuarantee)
+        {
+        }
+
+        public KernelActionProof(OpaqueKernelProof value)
+            : this(
+                value.Action,
+                KernelProofKind.Opaque,
+                value.Requirement,
+                null,
+                TrueId,
+                TrueId,
+                TrueId,
+                value.OpaqueKeys,
+                value.Reason,
+                value.Witness)
+        {
+        }
+
+        public KernelActionProof(InvalidKernelProof value)
+            : this(
+                value.Action,
+                KernelProofKind.Invalid,
+                value.Requirement,
+                null,
+                TrueId,
+                TrueId,
+                TrueId,
+                reason: value.Reason,
+                witness: value.Witness)
+        {
+        }
+#endif
+
         internal KernelActionProof(
             ActionDescriptor action,
             KernelProofKind kind,
@@ -60,6 +132,24 @@ internal static partial class ActionCalculusProofKernel
             HasNontrivialEffectiveGuarantee = hasNontrivialEffectiveGuarantee;
         }
 
+#if NET11_0_OR_GREATER
+        public object Value => Kind switch
+        {
+            KernelProofKind.Closed => new ClosedKernelProof(
+                Action,
+                Requirement,
+                EffectiveGuarantee,
+                RequirementId,
+                DeclaredGuaranteeId,
+                EffectiveGuaranteeId,
+                HasNontrivialEffectiveGuarantee),
+            KernelProofKind.Opaque => new OpaqueKernelProof(Action, Requirement, OpaqueKeys, Witness, Reason),
+            _ => new InvalidKernelProof(Action, Requirement, Reason, Witness),
+        };
+
+        public bool HasValue => true;
+#endif
+
         internal ActionDescriptor Action { get; }
 
         internal KernelProofKind Kind { get; }
@@ -81,10 +171,91 @@ internal static partial class ActionCalculusProofKernel
         internal ImmutableArray<KeyValuePair<string, string>> Witness { get; }
 
         internal bool HasNontrivialEffectiveGuarantee { get; }
+
+#if NET11_0_OR_GREATER
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out ClosedKernelProof value)
+        {
+            if (Kind == KernelProofKind.Closed)
+            {
+                value = new ClosedKernelProof(
+                    Action,
+                    Requirement,
+                    EffectiveGuarantee,
+                    RequirementId,
+                    DeclaredGuaranteeId,
+                    EffectiveGuaranteeId,
+                    HasNontrivialEffectiveGuarantee);
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out OpaqueKernelProof value)
+        {
+            if (Kind == KernelProofKind.Opaque)
+            {
+                value = new OpaqueKernelProof(Action, Requirement, OpaqueKeys, Witness, Reason);
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out InvalidKernelProof value)
+        {
+            if (Kind == KernelProofKind.Invalid)
+            {
+                value = new InvalidKernelProof(Action, Requirement, Reason, Witness);
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+#endif
     }
 
+#if NET11_0_OR_GREATER
+    internal readonly record struct SatisfiableDecision(ImmutableArray<KeyValuePair<string, string>> Witness);
+
+    internal readonly record struct UnsatisfiableDecision;
+
+    internal readonly record struct OpaqueDecision(string? Reason, ImmutableArray<KeyValuePair<string, string>> Witness);
+
+    internal readonly record struct InvalidDecision(string? Reason, ImmutableArray<KeyValuePair<string, string>> Witness);
+
+    [Union]
+#endif
     internal readonly struct KernelDecision
     {
+#if NET11_0_OR_GREATER
+        public KernelDecision(SatisfiableDecision value)
+            : this(LogicDecisionKind.Satisfiable, value.Witness)
+        {
+        }
+
+        public KernelDecision(UnsatisfiableDecision value)
+            : this(LogicDecisionKind.Unsatisfiable)
+        {
+        }
+
+        public KernelDecision(OpaqueDecision value)
+            : this(LogicDecisionKind.Opaque, value.Witness, value.Reason)
+        {
+        }
+
+        public KernelDecision(InvalidDecision value)
+            : this(LogicDecisionKind.Invalid, value.Witness, value.Reason)
+        {
+        }
+#endif
+
         internal KernelDecision(
             LogicDecisionKind kind,
             ImmutableArray<KeyValuePair<string, string>> witness = default,
@@ -95,11 +266,71 @@ internal static partial class ActionCalculusProofKernel
             Reason = reason;
         }
 
+#if NET11_0_OR_GREATER
+        public object Value => Kind switch
+        {
+            LogicDecisionKind.Satisfiable => new SatisfiableDecision(Witness),
+            LogicDecisionKind.Unsatisfiable => default(UnsatisfiableDecision),
+            LogicDecisionKind.Opaque => new OpaqueDecision(Reason, Witness),
+            _ => new InvalidDecision(Reason, Witness),
+        };
+
+        public bool HasValue => true;
+#endif
+
         internal LogicDecisionKind Kind { get; }
 
         internal ImmutableArray<KeyValuePair<string, string>> Witness { get; }
 
         internal string? Reason { get; }
+
+#if NET11_0_OR_GREATER
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out SatisfiableDecision value)
+        {
+            if (Kind == LogicDecisionKind.Satisfiable)
+            {
+                value = new SatisfiableDecision(Witness);
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out UnsatisfiableDecision value)
+        {
+            value = default;
+            return Kind == LogicDecisionKind.Unsatisfiable;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out OpaqueDecision value)
+        {
+            if (Kind == LogicDecisionKind.Opaque)
+            {
+                value = new OpaqueDecision(Reason, Witness);
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out InvalidDecision value)
+        {
+            if (Kind == LogicDecisionKind.Invalid)
+            {
+                value = new InvalidDecision(Reason, Witness);
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+#endif
     }
 
     internal sealed class ProofSession

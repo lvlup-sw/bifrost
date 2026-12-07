@@ -216,8 +216,8 @@ steps:
     timeout_in_minutes: 4
     artifact_paths: "ci-out/api-drift.txt"
     if_changed:
-      - "src/Bifrost/PublicAPI/PublicAPI.*.txt"
-      - "src/Bifrost.Ontology/PublicAPI.*.txt"
+      - "src/Bifrost/PublicAPI/**/*.txt"
+      - "src/Bifrost.Ontology/PublicAPI/**/*.txt"
       - "scripts/ci/api-drift.sh"
       - "scripts/ci/lib.sh"
 

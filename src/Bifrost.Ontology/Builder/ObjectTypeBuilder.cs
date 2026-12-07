@@ -205,7 +205,22 @@ internal sealed class ObjectTypeBuilder<T> : IObjectTypeBuilder<T>
         }
 
         var declaredStateNames = _lifecycle.States.Select(s => s.Name).ToHashSet();
-        var augmentedTransitions = new List<LifecycleTransitionDescriptor>(_lifecycle.Transitions);
+        var extraCount = 0;
+        foreach (var actionBuilder in _actionBuilders)
+        {
+            extraCount += actionBuilder.ValidFromStates.Count;
+        }
+
+#if NET11_0_OR_GREATER
+        List<LifecycleTransitionDescriptor> augmentedTransitions =
+        [
+            with(capacity: _lifecycle.Transitions.Count + extraCount),
+            .. _lifecycle.Transitions,
+        ];
+#else
+        var augmentedTransitions = new List<LifecycleTransitionDescriptor>(_lifecycle.Transitions.Count + extraCount);
+        augmentedTransitions.AddRange(_lifecycle.Transitions);
+#endif
         foreach (var actionBuilder in _actionBuilders)
         {
             foreach (var stateName in actionBuilder.ValidFromStates)

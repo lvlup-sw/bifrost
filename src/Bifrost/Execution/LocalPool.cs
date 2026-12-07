@@ -1060,6 +1060,160 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private readonly record struct OrderedTurn(TenantQueue Tenant, KeyQueue Key, QueuedAttempt Attempt);
 
+#if NET11_0_OR_GREATER
+    private readonly record struct NoWorkTurn;
+
+    [Union]
+    private readonly struct WorkTurn
+    {
+        private readonly byte kind;
+        private readonly OrderedTurn ordered;
+        private readonly DequeueTurn concurrent;
+
+        public WorkTurn(NoWorkTurn value)
+        {
+            this.kind = 0;
+            this.ordered = default;
+            this.concurrent = default;
+        }
+
+        public WorkTurn(OrderedTurn value)
+        {
+            this.kind = 1;
+            this.ordered = value;
+            this.concurrent = default;
+        }
+
+        public WorkTurn(DequeueTurn value)
+        {
+            this.kind = 2;
+            this.ordered = default;
+            this.concurrent = value;
+        }
+
+        public object Value => this.kind switch
+        {
+            1 => this.ordered,
+            2 => this.concurrent,
+            _ => default(NoWorkTurn),
+        };
+
+        public bool HasValue => true;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out NoWorkTurn value)
+        {
+            value = default;
+            return this.kind == 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out OrderedTurn value)
+        {
+            if (this.kind == 1)
+            {
+                value = this.ordered;
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out DequeueTurn value)
+        {
+            if (this.kind == 2)
+            {
+                value = this.concurrent;
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+    }
+
+    // Only ready keys of tenants below their concurrency cap may compete. Run handlers outside the gate.
+    internal void SelectWork() => _ = this.SelectWork(Handoff.None);
+
+    private WorkTurn SelectWork(Handoff handoff)
+    {
+        if (this.aborting) return default(NoWorkTurn);
+        WorkTurn next = default(NoWorkTurn);
+        bool hasSelected = false;
+        int available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
+        while (this.active < available && this.turns.First is { } first)
+        {
+            var tenant = first.Value;
+            var key = tenant.ReadyKeys.First!.Value;
+            if (ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.PoolWidePriority &&
+                (this.turns.Count > 1 || tenant.ReadyKeys.Count > 1))
+            {
+                var earliest = this.SelectReady(key).Rank;
+                for (var tNode = this.turns.First; tNode is not null; tNode = tNode.Next)
+                {
+                    for (var kNode = tNode.Value.ReadyKeys.First; kNode is not null; kNode = kNode.Next)
+                    {
+                        var candidateKey = kNode.Value;
+                        if (ReferenceEquals(candidateKey, key)) continue;
+                        var rank = this.SelectReady(candidateKey).Rank;
+                        if (rank < earliest)
+                        {
+                            tenant = tNode.Value;
+                            key = candidateKey;
+                            earliest = rank;
+                        }
+                    }
+                }
+            }
+
+            this.turns.Remove(tenant.Turn);
+            tenant.ReadyKeys.Remove(key.Turn);
+            ++this.active;
+            ++tenant.Active;
+            ++key.Active;
+            ExecutionTelemetry.ChangeActive(1);
+
+            key.PromoteForDispatch();
+            if (key.Concurrent is { } concurrent)
+            {
+                var lane = concurrent.Reserve();
+                var queue = lane.Queue;
+                this.UpdateTurn(tenant, key);
+                lane.Dependency?.Acquire();
+                if (handoff is Handoff.Concurrent or Handoff.Any && !hasSelected)
+                {
+                    next = new DequeueTurn(tenant, key, lane, queue);
+                    hasSelected = true;
+                }
+                else
+                {
+                    this.SpawnConcurrent(new(tenant, key, lane, queue));
+                }
+
+                continue;
+            }
+
+            var attempt = this.SelectReady(key);
+            key.Remove(attempt);
+            this.CommitStart(tenant, key, attempt);
+            attempt.Dependency?.Acquire();
+            this.Transition(attempt, LocalWorkState.Running);
+            if (handoff is Handoff.Ordered or Handoff.Any && !hasSelected)
+            {
+                next = new OrderedTurn(tenant, key, attempt);
+                hasSelected = true;
+            }
+            else
+            {
+                this.SpawnOrdered(tenant, key, attempt);
+            }
+        }
+
+        return next;
+    }
+#else
     // Only ready keys of tenants below their concurrency cap may compete. Run handlers outside the gate.
     internal void SelectWork() => this.SelectWork(Handoff.None, out _);
 
@@ -1133,6 +1287,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         return next;
     }
+#endif
 
     private void SpawnConcurrent(DequeueTurn turn)
     {
@@ -1232,8 +1387,12 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         while (true)
         {
             var dependency = attempt.Dependency;
+#if NET11_0_OR_GREATER
+            WorkTurn nextTurn;
+#else
             OrderedTurn? nextOrdered;
             DequeueTurn? nextConcurrent;
+#endif
             bool completed = false;
             try
             {
@@ -1252,10 +1411,28 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 {
                     bool canHandoff = completed && handoffs < MaximumOrderedHandoffs;
                     var mode = !canHandoff ? Handoff.None : this.workerReuse is not null ? Handoff.Any : Handoff.Ordered;
+#if NET11_0_OR_GREATER
+                    nextTurn = this.ReleaseSlot(tenant, key, dependency, mode);
+#else
                     nextConcurrent = this.ReleaseSlot(tenant, key, dependency, mode, out nextOrdered);
+#endif
                 }
             }
 
+#if NET11_0_OR_GREATER
+            switch (nextTurn)
+            {
+                case DequeueTurn concurrentTurn:
+                    await this.DequeueAndRunAsync(concurrentTurn.Tenant, concurrentTurn.Key, concurrentTurn.Lane, concurrentTurn.Queue, handoffs + 1);
+                    return;
+                case OrderedTurn turn:
+                    (tenant, key, attempt) = turn;
+                    ++handoffs;
+                    break;
+                case NoWorkTurn:
+                    return;
+            }
+#else
             if (nextConcurrent is { } concurrentTurn)
             {
                 await this.DequeueAndRunAsync(concurrentTurn.Tenant, concurrentTurn.Key, concurrentTurn.Lane, concurrentTurn.Queue, handoffs + 1);
@@ -1265,9 +1442,27 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             if (nextOrdered is not { } turn) return;
             (tenant, key, attempt) = turn;
             ++handoffs;
+#endif
         }
     }
 
+#if NET11_0_OR_GREATER
+    private WorkTurn ReleaseSlot(TenantQueue tenant, KeyQueue key, LocalDependency? dependency, bool handoff = false) =>
+        this.ReleaseSlot(tenant, key, dependency, handoff ? Handoff.Concurrent : Handoff.None);
+
+    private WorkTurn ReleaseSlot(TenantQueue tenant, KeyQueue key, LocalDependency? dependency, Handoff handoff)
+    {
+        --tenant.Active;
+        --key.Active;
+        --this.active;
+        ExecutionTelemetry.ChangeActive(-1);
+        this.UpdateTurn(tenant, key);
+        dependency?.Release(this);
+        var next = this.SelectWork(handoff);
+        this.SignalDrained();
+        return next;
+    }
+#else
     private DequeueTurn? ReleaseSlot(TenantQueue tenant, KeyQueue key, LocalDependency? dependency, bool handoff = false) =>
         this.ReleaseSlot(tenant, key, dependency, handoff ? Handoff.Concurrent : Handoff.None, out _);
 
@@ -1284,6 +1479,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         this.SignalDrained();
         return next;
     }
+#endif
 
     private QueuedAttempt SelectReady(KeyQueue key) => dependencies.Count == 0 ? key.Ordered!.Select() : key.Ordered!.SelectEligible();
 

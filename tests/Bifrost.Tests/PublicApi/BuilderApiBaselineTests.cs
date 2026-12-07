@@ -149,11 +149,18 @@ public sealed class BuilderApiBaselineTests
         "StepContext",
     ];
 
+    private static string CurrentTfm =>
+#if NET11_0_OR_GREATER
+        "net11.0";
+#else
+        "net10.0";
+#endif
+
     private static string ShippedBaselinePath { get; } = Path.Combine(
-        FixturePaths.RepoRoot, "src", "Bifrost", "PublicAPI", "PublicAPI.Shipped.txt");
+        FixturePaths.RepoRoot, "src", "Bifrost", "PublicAPI", CurrentTfm, "PublicAPI.Shipped.txt");
 
     private static string UnshippedBaselinePath { get; } = Path.Combine(
-        FixturePaths.RepoRoot, "src", "Bifrost", "PublicAPI", "PublicAPI.Unshipped.txt");
+        FixturePaths.RepoRoot, "src", "Bifrost", "PublicAPI", CurrentTfm, "PublicAPI.Unshipped.txt");
 
     private static string EditorConfigPath { get; } = Path.Combine(
         FixturePaths.RepoRoot, "src", "Bifrost", ".editorconfig");
