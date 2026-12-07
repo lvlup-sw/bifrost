@@ -58,7 +58,9 @@ fi
 # Concatenate the tag's re-enabled sources (a file absent at the tag is simply empty).
 tag_sources=""
 for src in "${SCOPED_SOURCES[@]}"; do
-  tag_sources+="$(git show "${tag}:${src}" 2>/dev/null || true)"$'\n'
+  # Tags cut before the Strategos -> Bifrost rename keep these sources under src/Strategos.
+  tag_source="$(git show "${tag}:${src}" 2>/dev/null || git show "${tag}:${src/#src\/Bifrost\//src/Strategos/}" 2>/dev/null || true)"
+  tag_sources+="${tag_source//Strategos/Bifrost}"$'\n'
 done
 
 # Map a baseline type name to the source file it lives in at the tag; only the
@@ -93,10 +95,13 @@ for tfm in "${TFMS[@]}"; do
   found_tag_shipped=0
   for candidate in \
     "src/Bifrost/PublicAPI/${tfm}/PublicAPI.Shipped.txt" \
-    "src/Bifrost/PublicAPI/PublicAPI.Shipped.txt"; do
+    "src/Bifrost/PublicAPI/PublicAPI.Shipped.txt" \
+    "src/Strategos/PublicAPI/PublicAPI.Shipped.txt"; do
     if git cat-file -e "${tag}:${candidate}" 2>/dev/null; then
       tag_shipped="$(git show "${tag}:${candidate}" 2>/dev/null || true)"
       tag_shipped="${tag_shipped//$'\r'/}"
+      # A pre-rename tag names the same API under the Strategos namespace.
+      tag_shipped="${tag_shipped//Strategos/Bifrost}"
       found_tag_shipped=1
       break
     fi
