@@ -1407,7 +1407,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             this.grantWantedParam.TypedValue = wanted;
             try
             {
-                await using var reader = await this.grantCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                await using var reader = await ExecuteShardCommandAsync(this.grantCommand, cancellationToken).ConfigureAwait(false);
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     Guid workId = reader.GetGuid(2);
@@ -1438,7 +1438,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         {
             this.completionBuffers.Bind(completions, in this.completeParams);
             int applied = 0;
-            await using var reader = await this.completeCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await using var reader = await ExecuteShardCommandAsync(this.completeCommand, cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 applied++;
@@ -1458,7 +1458,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             int applied = 0;
             try
             {
-                await using var reader = await this.handoffCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                await using var reader = await ExecuteShardCommandAsync(this.handoffCommand, cancellationToken).ConfigureAwait(false);
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     if (reader.GetBoolean(0))
@@ -1490,6 +1490,24 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             }
 
             return applied;
+        }
+
+        // Each prepared function is an implicit transaction. PostgreSQL rolls
+        // back a deadlock victim before returning any of the function's rows.
+        private static async Task<NpgsqlDataReader> ExecuteShardCommandAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+        {
+            for (int attempt = 0; ; ++attempt)
+            {
+                try
+                {
+                    return await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.DeadlockDetected && attempt < 3)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(2, 12) * (attempt + 1)), cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
         }
 
         public async ValueTask DisposeAsync()

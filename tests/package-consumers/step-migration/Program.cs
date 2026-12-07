@@ -93,11 +93,22 @@ Console.WriteLine(JsonSerializer.Serialize(new
     Runtime = new
     {
         FeeTotal = fees.UpdatedState.Amount,
+        ClaimTransitions = ReadTransitions<ClaimReviewPhase>(ClaimReviewTransitions.IsValidTransition),
+        RoutingTransitions = ReadTransitions<OrderRoutingPhase>(OrderRoutingTransitions.IsValidTransition),
         Accepted = new { accepting.Phase, accepting.State.Amount },
         Rejected = new { declining.Phase, declining.State.Amount },
         Timeout = escalation!.GetType().FullName,
     },
 }));
+
+static string[] ReadTransitions<TPhase>(Func<TPhase, TPhase, bool> allows) where TPhase : struct, Enum
+{
+    var phases = Enum.GetValues<TPhase>();
+    return (from phase in phases
+            from successor in phases
+            where allows(phase, successor)
+            select $"{phase}->{successor}").ToArray();
+}
 
 static void Require(bool ok, string message)
 {

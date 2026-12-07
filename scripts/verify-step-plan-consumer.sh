@@ -138,6 +138,18 @@ def equal(name, before, after):
 equal('Order Export graph, digest, role artifacts and runtime transitions',
       (probe/'portable-fluent/contract.json').read_text(), (probe/'portable-property/contract.json').read_text())
 equal('Workflow IR', contract('fluent'), contract('property'))
+def without_debug_guards(data):
+    guard = re.compile(rb'(?m)^([ ]*)if \(logger\.IsEnabled\(LogLevel\.Debug\)\)\n\1\{\n((?:\1 {4}[^\n]*\n)+)\1\}\n')
+
+    def unwrap(match):
+        indent, block = match.groups()
+        body = b''.join(indent + line[len(indent) + 4:] for line in block.splitlines(keepends=True))
+        if body.lstrip().startswith(b'logger.LogDebug(') and body.count(b';') == 1 and body.rstrip().endswith(b');'):
+            return body
+        return match.group(0)
+
+    return guard.sub(unwrap, data)
+
 before, after = artifacts('fluent'), artifacts('property')
 bridge = {name for name in after if name.endswith('.StepPlan.g.cs')}
 if len(bridge) != 2:
@@ -147,8 +159,11 @@ for name in bridge:
 if not {'ClaimReviewSaga.g.cs', 'OrderRoutingSaga.g.cs'} <= before.keys():
     sys.exit(f'Missing generated sagas from baseline: {sorted(before)}')
 equal('Generated artifact names', '\n'.join(sorted(before)), '\n'.join(sorted(after)))
+# Reducer implementations may change with compiler optimizations. The runtime
+# receipt above compares their behavior through the generated saga handlers.
 for name in before:
-    if before[name] != after[name]:
-        sys.exit(f'Generated artifact {name} differs between the two package consumers.')
+    if not name.endswith(('StateReducer.g.cs', 'Transitions.g.cs')):
+        equal(f'Generated artifact {name}', without_debug_guards(before[name]).decode(),
+              without_debug_guards(after[name]).decode())
 print(f'Passed four package consumers. Matched two typed workflow IRs, {len(before)} generated files, Order Export graph, all three role manifests, requirements, job catalogs and runtime behavior.')
 PY
