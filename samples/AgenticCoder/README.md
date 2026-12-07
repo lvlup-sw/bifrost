@@ -28,7 +28,7 @@ This is iterative refinement with test-driven feedback—exactly what AgenticCod
 
 After working through this sample, you will understand:
 
-- **RepeatUntil loops** with condition-based termination
+- **Bounded refinement loops** with condition-based termination
 - **The `[Append]` attribute** for accumulating history across iterations
 - **Why loops need bounds** (max iterations as a safety mechanism)
 - **Human checkpoints** for final approval before completion
@@ -67,13 +67,7 @@ Loop forever until tests pass:
   - What if you run out of budget/tokens?
 ```
 
-**The solution**: `maxIterations` as a circuit breaker. After N attempts, escalate to a human rather than burning resources on a lost cause.
-
-```csharp
-.RepeatUntil(
-    condition: state => state.LatestTestResults?.Passed == true,
-    maxIterations: 3)  // Circuit breaker
-```
+The refinement node sets `MaxIterations` to three. Its guard checks the latest test results before each attempt. Success or exhaustion transfers control to human review.
 
 ### The [Append] Attribute: Why Accumulate History?
 
@@ -99,21 +93,7 @@ Why append?
 
 ### Human Checkpoints: Trust but Verify
 
-AI-generated code should never auto-deploy to production:
-
-```text
-Without human checkpoint:
-  AI generates code → Tests pass → Auto-deploy → 😱
-
-With human checkpoint:
-  AI generates code → Tests pass → Human reviews → Approve → Deploy ✓
-                                                → Reject → Back to loop
-```
-
-The `AwaitApproval` step creates a pause point where a human can:
-- Review the generated code
-- Check for subtle issues tests don't catch
-- Approve or send back for refinement
+After the refinement loop, the reviewer sees the prompt and the two choices declared on the approval node. An approved decision sets `HumanApproved`. Selecting “Request changes” follows the rejected edge and leaves the approval flag false. Both paths run the final reporting job, which can distinguish the outcomes from the state.
 
 ---
 
@@ -121,7 +101,7 @@ The `AwaitApproval` step creates a pause point where a human can:
 
 | Decision | Why This Approach | Alternative | Trade-off |
 |----------|-------------------|-------------|-----------|
-| **RepeatUntil** | Condition-based exit | Fixed iteration count | More flexible but needs good condition |
+| **Refinement guard** | Condition-based exit | Fixed iteration count | More flexible but needs good condition |
 | **maxIterations: 3** | Typical AI improvement plateaus | 5, 10, unlimited | More attempts = more cost, diminishing returns |
 | **[Append] on Attempts** | Need full history | Replace with latest | Memory usage, but essential for audit |
 | **Human checkpoint after loop** | Quality gate before completion | Auto-complete | Slower, but safer for production code |
@@ -217,7 +197,7 @@ public sealed record CoderState : IWorkflowState
 - `Attempts`: Accumulates via `[Append]`—each iteration adds, never replaces
 - `LatestTestResults`: Replaced each iteration—we only need the most recent
 - `AttemptCount`: Simple counter for logging and max iteration tracking
-- `HumanApproved`: Set by `AwaitApproval` checkpoint
+- `HumanApproved`: Set on the approved path after human review
 
 ### The CodeAttempt Record
 
@@ -233,43 +213,9 @@ public sealed record CodeAttempt(
 - Feedback: The reasoning from failed attempts informs the next attempt
 - Audit: Compliance may require understanding the AI's decision process
 
-### The Workflow Definition
+### The workflow definition
 
-```csharp
-public static WorkflowDefinition<CoderState> Create() =>
-    Workflow<CoderState>
-        .Create("agentic-coder")
-
-        // Phase 1: Analysis and Planning
-        .StartWith<AnalyzeTask>()          // Validate and extract requirements
-        .Then<PlanImplementation>()        // Create step-by-step plan
-
-        // Phase 2: Iterative Refinement Loop
-        .RepeatUntil(
-            condition: state => state.LatestTestResults?.Passed == true,
-            loopName: "Refinement",
-            body: loop => loop
-                .Then<GenerateCode>()      // Generate based on plan + feedback
-                .Then<RunTests>()          // Execute tests
-                .Then<ReviewResults>(),    // Checkpoint for metrics/logging
-            maxIterations: 3)              // Circuit breaker
-
-        // Phase 3: Human Approval
-        .AwaitApproval<HumanDeveloper>(approval => approval
-            .WithContext("Please review the generated code before marking as complete.")
-            .WithOption("approve", "Approve", "Accept the implementation")
-            .WithOption("reject", "Reject", "Request changes"))
-
-        // Phase 4: Completion
-        .Finally<Complete>();
-```
-
-**Reading this definition**:
-1. Start by analyzing the task
-2. Create an implementation plan
-3. Loop: generate → test → review (until tests pass OR 3 iterations)
-4. Human approves or rejects
-5. Mark complete
+The catalog declares six versioned Bifrost jobs. The workflow references those jobs for analysis, planning, code generation, testing, review, and completion. Each refinement attempt includes the results review, even when the tests pass. The human checkpoint follows either a successful attempt or the third failed attempt. [Catalog](CoderCatalog.cs) · [Workflow and approval options](CoderWorkflow.cs)
 
 ### The Key Step: GenerateCode
 
@@ -324,89 +270,13 @@ public async Task<StepResult<CoderState>> ExecuteAsync(
 
 ```bash
 dotnet run --project samples/AgenticCoder
+dotnet run --project samples/AgenticCoder -- --interactive
+dotnet run --project samples/AgenticCoder -- --decision reject
 ```
 
-### What You'll See
+### What you'll see
 
-The executable compiles the six typed jobs, registers a local dispatcher and worker, and passes each step's result to the next job. The console controls the bounded refinement loop and simulates the approval. The fluent `CoderWorkflow.Create()` example above remains available for callers that use `WorkflowDefinition<CoderState>`.
-
-The demo simulates generating a FizzBuzz function with intentional early failures:
-
-```text
-===========================================
-   AgenticCoder Workflow Sample
-   Iterative Code Generation with TDD
-===========================================
-
-Task: Implement a FizzBuzz function that returns 'Fizz' for multiples of 3...
-
---- Phase 1: Analysis ---
-[AnalyzeTask]
-Task Analysis:
-  Valid: True
-  Complexity: Low
-  Requirements: 7
-
---- Phase 2: Planning ---
-[PlanImplementation]
-Implementation Plan created.
-
---- Phase 3: Refinement Loop ---
-
-[Iteration 1]
-[GenerateCode]
-Generated code (Attempt #1):
-  Length: 234 chars
-  Reasoning: Basic implementation focusing on core logic
-
-[RunTests]
-Tests failed:
-  - Expected 'FizzBuzz' for 15, got '15'
-
-[ReviewResults]
-Loop condition not met. Continuing refinement...
-
-[Iteration 2]
-[GenerateCode]
-Generated code (Attempt #2):
-  Length: 289 chars
-  Reasoning: Fixed FizzBuzz case based on test feedback
-
-[RunTests]
-Tests failed:
-  - Expected 'Fizz' for 9, got '9'
-
-[ReviewResults]
-Loop condition not met. Continuing refinement...
-
-[Iteration 3]
-[GenerateCode]
-Generated code (Attempt #3):
-  Length: 312 chars
-  Reasoning: Fixed all modulo checks order
-
-[RunTests]
-All tests passed!
-
-[ReviewResults]
-
-----------------------------------------------------------------------
- Human Checkpoint: AwaitApproval<HumanDeveloper>
-----------------------------------------------------------------------
-Code has been approved for completion.
-
---- Phase 4: Completion ---
-[Complete]
-Workflow completed successfully!
-```
-
-Watch how:
-- Each iteration receives feedback from the previous failure
-- The reasoning changes based on what went wrong
-- Tests eventually pass after incorporating feedback
-- Human approval is required before completion
-
----
+The default run analyzes the FizzBuzz task, creates a plan, and dispatches the generation, test, and review jobs until the implementation passes or the three-attempt limit is reached. The default local reviewer approves a passing run and rejects an exhausted run. Use `--interactive` to read the prompt and choose an option, or supply `--decision approve` or `--decision reject` for a scripted selection. The sample supplies a reviewer with the `coder.review` grant. Both decisions reach the final job, and the console reports the resulting approval state.
 
 ## Extension Exercises
 

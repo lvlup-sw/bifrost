@@ -240,12 +240,20 @@ public enum OrderStatus { Pending, Validated, Paid, Shipped, Completed }
 ### The Workflow Definition
 
 ```csharp
-var workflow = Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ProcessPayment>()
-    .Then<FulfillOrder>()
-    .Finally<SendConfirmation>();
+[Workflow("process-order")]
+public static partial class ProcessOrderWorkflow
+{
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrder>(),
+            new RunStep<OrderState, ProcessPayment>(),
+            new RunStep<OrderState, FulfillOrder>(),
+            new RunStep<OrderState, SendConfirmation>(),
+        ],
+    };
+}
 ```
 
 **Reading this definition**: "Create a process-order workflow that starts with validating the order, then processes payment, then fulfills the order, and finally sends confirmation."
@@ -400,7 +408,7 @@ public class SendConfirmation : IWorkflowStep<OrderState>
 ### Service Registration
 
 ```csharp
-services.AddStrategos()
+services.AddBifrost()
     .AddWorkflow<ProcessOrderWorkflow>();
 
 // Register step dependencies

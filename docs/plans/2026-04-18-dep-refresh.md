@@ -13,7 +13,7 @@ Characterization fence (regression proof):
 
 - `dotnet build /p:TreatWarningsAsErrors=true` must remain green.
 - Full TUnit suite must pass via `-- --treenode-filter "/*/*/*/Name"`.
-- Source generator Verify snapshots must remain unchanged (both `Strategos.Generators.Tests` and `Strategos.Ontology.Generators.Tests`).
+- Source generator Verify snapshots must remain unchanged (both `Bifrost.Generators.Tests` and `Bifrost.Ontology.Generators.Tests`).
 
 All tasks are **sequential** — each bump depends on the prior being validated. Parallelization is intentionally off: a later bump failing after a mid-stream regression would need git archaeology to isolate.
 
@@ -46,9 +46,9 @@ Held at current: NSubstitute 5.3.0 (6.0 RC skipped), MinVer 6.0.0, Lvlup.Build 1
 **Phase:** RED (capture baseline only)
 
 1. [RED] Establish current-state evidence:
-   - Run `dotnet build src/strategos.sln /p:TreatWarningsAsErrors=true` — record result.
-   - Run `dotnet test src/strategos.sln -- --treenode-filter "/*/*/*/Name"` — record pass count.
-   - Confirm Verify snapshots exist and are current in `Strategos.Generators.Tests` and `Strategos.Ontology.Generators.Tests`. Run those two test projects specifically — any mismatched snapshots must be resolved before proceeding.
+   - Run `dotnet build src/bifrost.sln /p:TreatWarningsAsErrors=true` — record result.
+   - Run `dotnet test src/bifrost.sln -- --treenode-filter "/*/*/*/Name"` — record pass count.
+   - Confirm Verify snapshots exist and are current in `Bifrost.Generators.Tests` and `Bifrost.Ontology.Generators.Tests`. Run those two test projects specifically — any mismatched snapshots must be resolved before proceeding.
 2. [GREEN] n/a (no code change).
 3. [REFACTOR] n/a.
 
@@ -92,7 +92,7 @@ Held at current: NSubstitute 5.3.0 (6.0 RC skipped), MinVer 6.0.0, Lvlup.Build 1
 **File touched:** `src/Directory.Packages.props`.
 **Dependencies:** Task 2.
 **Parallelizable:** No.
-**Exit criterion:** Build + test suite green; `Strategos.Agents.Tests` passes without code changes (consumer references `IChatClient`-shaped types only).
+**Exit criterion:** Build + test suite green; `Bifrost.Agents.Tests` passes without code changes (consumer references `IChatClient`-shaped types only).
 
 ---
 
@@ -105,14 +105,14 @@ Held at current: NSubstitute 5.3.0 (6.0 RC skipped), MinVer 6.0.0, Lvlup.Build 1
    - `cidr` type (NpgsqlCidr removed in favour of `IPNetwork`).
    - `BeginTextImportAsync` / `BeginTextExportAsync` COPY APIs.
    - `NpgsqlParameter` where both `DataTypeName` and `NpgsqlDbType` are set together.
-   Run `Strategos.Ontology.Npgsql.Tests` with current version to capture baseline.
+   Run `Bifrost.Ontology.Npgsql.Tests` with current version to capture baseline.
 2. [GREEN] Edit `src/Directory.Packages.props`: `Npgsql` 9.0.3 → 10.0.2. Resolve any compile errors surfaced.
 3. [REFACTOR] Gates. Commit as `build(deps): Npgsql 9.0.3 → 10.0.2`.
 
 **File touched:** `src/Directory.Packages.props` + (contingent) `src/Bifrost.Ontology.Npgsql/*.cs`.
 **Dependencies:** Task 3.
 **Parallelizable:** No.
-**Exit criterion:** Build + all tests green; `Strategos.Ontology.Npgsql.Tests` passes; no ontology integration behavior change.
+**Exit criterion:** Build + all tests green; `Bifrost.Ontology.Npgsql.Tests` passes; no ontology integration behavior change.
 
 ---
 
@@ -135,11 +135,11 @@ Held at current: NSubstitute 5.3.0 (6.0 RC skipped), MinVer 6.0.0, Lvlup.Build 1
 
 **Phase:** RED → GREEN → REFACTOR
 
-1. [RED] Verify baseline: run `Strategos.Generators.Tests` and `Strategos.Ontology.Generators.Tests` — confirm all Verify snapshots current.
+1. [RED] Verify baseline: run `Bifrost.Generators.Tests` and `Bifrost.Ontology.Generators.Tests` — confirm all Verify snapshots current.
 2. [GREEN] Edit `src/Directory.Packages.props`:
    - `Microsoft.CodeAnalysis.CSharp`: 4.14.0 → 5.3.0
    - `Microsoft.CodeAnalysis.Analyzers`: 4.14.0 → 5.3.0
-   Resolve any compile warnings in `Strategos.Generators` / `Strategos.Ontology.Generators` (netstandard2.0 targets, `IsRoslynComponent=true`).
+   Resolve any compile warnings in `Bifrost.Generators` / `Bifrost.Ontology.Generators` (netstandard2.0 targets, `IsRoslynComponent=true`).
 3. [REFACTOR] Run both generator test projects. Verify snapshots MUST match exactly (behavioral invariance). Commit as `build(deps): Microsoft.CodeAnalysis.CSharp 4.14.0 → 5.3.0 (Roslyn 5)`.
 
 **File touched:** `src/Directory.Packages.props` + (contingent) `src/Bifrost.Generators/**/*.cs`, `src/Bifrost.Ontology.Generators/**/*.cs`.
@@ -182,6 +182,6 @@ All tasks sequential. Total: 7 tasks. Each bump is a single commit behind a full
 ## Out of scope (per brief)
 
 - ModelContextProtocol SDK adoption → separate `/exarchos:ideate`.
-- MEAI 10.5 feature adoption in `Strategos.Agents` → future refactor.
+- MEAI 10.5 feature adoption in `Bifrost.Agents` → future refactor.
 - NSubstitute 6.0 RC → wait for stable.
 - Npgsql 10 `DateOnly` migration in ontology types → N/A (no date/time columns).

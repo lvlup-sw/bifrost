@@ -129,16 +129,20 @@ public enum PaymentStatus { Approved, Declined, Pending, Refunded }
 ## Workflow Definition
 
 ```csharp
-public class ProcessOrderWorkflow
+[Workflow("process-order")]
+public static partial class ProcessOrderWorkflow
 {
-    public static Workflow<OrderState> Create() =>
-        Workflow<OrderState>
-            .Create("process-order")
-            .StartWith<ValidateOrder>()
-            .Then<ProcessPayment>()
-            .Then<ReserveInventory>()
-            .Then<CreateShipment>()
-            .Finally<SendConfirmation>();
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrder>(),
+            new RunStep<OrderState, ProcessPayment>(),
+            new RunStep<OrderState, ReserveInventory>(),
+            new RunStep<OrderState, CreateShipment>(),
+            new RunStep<OrderState, SendConfirmation>(),
+        ],
+    };
 }
 ```
 
@@ -578,14 +582,18 @@ public class ReleaseInventory : IWorkflowStep<OrderState>
 Define a separate compensation workflow that runs when the main workflow fails:
 
 ```csharp
-public class CompensateOrderWorkflow
+[Workflow("compensate-order")]
+public static partial class CompensateOrderWorkflow
 {
-    public static Workflow<OrderState> Create() =>
-        Workflow<OrderState>
-            .Create("compensate-order")
-            .StartWith<ReleaseInventory>()
-            .Then<RefundPayment>()
-            .Finally<SendCancellationNotice>();
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ReleaseInventory>(),
+            new RunStep<OrderState, RefundPayment>(),
+            new RunStep<OrderState, SendCancellationNotice>(),
+        ],
+    };
 }
 ```
 
@@ -683,7 +691,7 @@ builder.Services.AddMarten(opts =>
 .IntegrateWithWolverine();
 
 // Register workflow
-builder.Services.AddStrategos()
+builder.Services.AddBifrost()
     .AddWorkflow<ProcessOrderWorkflow>()
     .AddWorkflow<CompensateOrderWorkflow>();
 

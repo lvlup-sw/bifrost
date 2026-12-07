@@ -2,4 +2,4 @@
 
 Standalone inference workers and typed evidence.
 
-This package selects the role dependencies from the Strategos solution.
+The package includes the agent framework integration, selection policies, budget controls, and vector-store adapters.

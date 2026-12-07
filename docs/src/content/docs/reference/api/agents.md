@@ -4,7 +4,7 @@ title: "Agents API"
 
 # Agents API
 
-The `Strategos.Agents` package provides integration with Microsoft.Extensions.AI for LLM-powered workflow steps.
+The `Bifrost.Agents` package provides integration with Microsoft.Extensions.AI for LLM-powered workflow steps.
 
 ## IAgentStep\<TState, TResult\>
 
@@ -149,7 +149,7 @@ var streamingStep = new AgentStepBuilder<ChatState, string>()
 ## IChatClient Integration
 
 The builder accepts any `Microsoft.Extensions.AI.IChatClient`; provider setup is
-owned by the host. Strategos composes its bounded function-invocation pipeline
+owned by the host. Bifrost composes its bounded function-invocation pipeline
 around that client when `Build(chatClient)` runs. `WithSystemPrompt`,
 `WithUserPrompt`, and `WithApplyResult` are required. Optional configuration
 includes `WithTool`, `WithToolSource`, `WithChatOptions`, `WithStreaming`,

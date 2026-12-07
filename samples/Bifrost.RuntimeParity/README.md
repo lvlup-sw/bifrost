@@ -7,9 +7,11 @@ dotnet run --project samples/Bifrost.RuntimeParity -- memory
 dotnet run --project samples/Bifrost.RuntimeParity -- memory full
 ```
 
-Set `STRATEGOS_PARITY_POSTGRES` to a disposable PostgreSQL connection and replace `memory` with `postgres` to use the durable journal and its hosted delivery adapter. The sample initializes the schedule and allocation schemas. Set `STRATEGOS_PARITY_REQUEST_ID` to a stable portable key when comparing PostgreSQL results across runs.
+Set `BIFROST_PARITY_POSTGRES` to a disposable PostgreSQL connection and replace `memory` with `postgres` to use the durable journal and its hosted delivery adapter. The sample initializes the schedule and allocation schemas. Set `BIFROST_PARITY_REQUEST_ID` to a stable portable key when comparing PostgreSQL results across runs.
 
 The sample registers and reads a tenant-scoped one-shot schedule due one hour after installation. It triggers the schedule early using a caller request ID, replays that trigger, and reads the committed occurrence and work ID. Both providers also check that a direct request past its admission deadline never gets a work ID. With `full`, an uncompleted allocation fills the pool and the scheduled occurrence reaches rejected state without a work ID.
+
+The catalog expresses the offset as `OnceAfterInstall = TimeSpan.FromHours(1)`. On first use, the host supplies a canonical UTC anchor. On restart, the PostgreSQL host reads the stored anchor before compiling. This reproduces the same absolute cadence, graph digest and role contracts for that installation.
 
 The memory worker runs through the local dispatcher. The PostgreSQL example invokes the same pure typed job under an allocator lease and reads the committed outcome. The sample owns that trusted worker call and runs without external effects. Durable provider orchestration and HTTP work-status access for standalone scheduled allocations are separate integrations.
 

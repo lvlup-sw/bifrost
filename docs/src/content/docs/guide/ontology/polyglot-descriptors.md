@@ -9,7 +9,7 @@ The ontology layer originally keyed object types by their CLR `Type`. That break
 
 ## The shape
 
-`ObjectTypeDescriptor` lives in `Strategos.Ontology.Descriptors` and now carries four identity-related fields:
+`ObjectTypeDescriptor` lives in `Bifrost.Ontology.Descriptors` and now carries four identity-related fields:
 
 ```csharp
 public sealed record ObjectTypeDescriptor
@@ -49,8 +49,8 @@ Suppose a TypeScript service exports a `User` shape and you want it in the same 
 
 ```csharp
 using System.Runtime.CompilerServices;
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
 
 public sealed class TypeScriptUserSource : IOntologySource
 {

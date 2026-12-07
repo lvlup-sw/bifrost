@@ -10,7 +10,7 @@ title: "Research: Data Shape → Query Performance and Relevance in the Ontologi
 **Sibling research:**
 - `docs/research/2026-04-19-ontology-ingestion-cost-analysis.md`
 - `docs/research/2026-04-19-basileus-saas-workspace-efficiency.md`
-- `docs/research/2026-04-18-strategos-ontology-gap-analysis.md`
+- `docs/research/2026-04-18-bifrost-ontology-gap-analysis.md`
 - `docs/designs/2026-04-19-ingest-ontology-from-source.md`
 - `docs/designs/2026-04-05-data-fabric-ontology-context.md`
 **External grounding:**
@@ -50,7 +50,7 @@ Two corollary findings:
 
 ### 1.1 `OntologyGraph` — the authoritative schema
 
-`strategos/src/Bifrost.Ontology/OntologyGraph.cs` (read during Phase 1) is an **in-memory, immutable, dictionary-indexed graph** with these primary shapes:
+`bifrost/src/Bifrost.Ontology/OntologyGraph.cs` (read during Phase 1) is an **in-memory, immutable, dictionary-indexed graph** with these primary shapes:
 
 ```csharp
 IReadOnlyList<DomainDescriptor>         Domains
@@ -372,7 +372,7 @@ The ADR §2.2 table enumerates the tool surfaces; this research proposes the int
 
 ### 4.1 `ontology_explore` — pure structural
 
-No changes. Uses `OntologyGraph` directly. Already covered by the existing `OntologyExploreTool` in Strategos.
+No changes. Uses `OntologyGraph` directly. Already covered by the existing `OntologyExploreTool` in Bifrost.
 
 ### 4.2 `ontology_query` — hybrid
 
@@ -396,7 +396,7 @@ Inputs: objectType?, filter?, semanticQuery?, topK=10, minRelevance?,
 
 ### 4.3 `ontology_validate` — structural + historical
 
-No changes to the Strategos `OntologyValidateTool` shape. Its internal `EstimateBlastRadius` and `DetectPatternViolations` already traverse the `OntologyGraph`. Branch-scoped evaluation (ADR §2.5) requires the composed `main ⊕ branchDelta` graph — the composition cache in §2.2 of this research covers it.
+No changes to the Bifrost `OntologyValidateTool` shape. Its internal `EstimateBlastRadius` and `DetectPatternViolations` already traverse the `OntologyGraph`. Branch-scoped evaluation (ADR §2.5) requires the composed `main ⊕ branchDelta` graph — the composition cache in §2.2 of this research covers it.
 
 ### 4.4 `fabric_resolve` — structural + live dispatch
 
@@ -472,11 +472,11 @@ The ingest design §4.3.1 scopes the chunk-embedding cache per-workspace to avoi
 - `docs/designs/2026-04-05-data-fabric-ontology-context.md` §§2, 3 (three-phase assembly)
 - `shared/Basileus.Core/DataFabric/SemanticDocument.cs` (current shape)
 - `shared/Basileus.AgentHost.Abstractions/DataFabric/{IActionDispatcher,IReranker,IToolInvoker,SemanticSearchResult,ContextQualityTier}.cs`
-- `strategos/src/Bifrost.Ontology/OntologyGraph.cs` (current lookup shape)
+- `bifrost/src/Bifrost.Ontology/OntologyGraph.cs` (current lookup shape)
 
 ### 6.5 Issue references
-- basileus #114 (IActionDispatcher), #70 (semantic RAG), #145 (data fabric ingestion), #147 (Phronesis Code Review), #152 (Strategos.Contracts), #112 (Cross-Tier Event Bridge)
-- strategos #16 (Ontology), #23, #37 (IOntologySource)
+- basileus #114 (IActionDispatcher), #70 (semantic RAG), #145 (data fabric ingestion), #147 (Phronesis Code Review), #152 (Bifrost.Contracts), #112 (Cross-Tier Event Bridge)
+- bifrost #16 (Ontology), #23, #37 (IOntologySource)
 - exarchos #1109, #1125
 
 ---

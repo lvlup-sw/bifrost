@@ -4,7 +4,7 @@ sidebar:
   order: 5
 ---
 
-The AGWF (workflow) and AGSR (state reducer) diagnostics are emitted by the Strategos workflow source generator at compile time. They catch workflow definition errors before runtime — empty names, missing entry points, fork/join mismatches, invalid reducer attribute targets, and unsound ontology-to-workflow bindings. The AONT-prefixed diagnostics on the sibling pages cover the ontology layer; this page covers the workflow analyzer.
+The AGWF (workflow) and AGSR (state reducer) diagnostics are emitted by the Bifrost workflow source generator at compile time. They catch workflow definition errors before runtime — empty names, missing entry points, fork/join mismatches, invalid reducer attribute targets, and unsound ontology-to-workflow bindings. The AONT-prefixed diagnostics on the sibling pages cover the ontology layer; this page covers the workflow analyzer.
 
 ## Diagnostic Namespaces
 
@@ -41,6 +41,8 @@ The AGWF (workflow) and AGSR (state reducer) diagnostics are emitted by the Stra
 | AGWF052 | Error | A step's retry `maxAttempts` exceeds 32 |
 | AGSR001 | Error | `[Append]` can only be applied to collection types |
 | AGSR002 | Error | `[Merge]` can only be applied to dictionary types |
+| AGSR003 | Info | Prefer read-only or immutable collection (`IReadOnlyList<T>` / `ImmutableList<T>`) for `[Append]` |
+| AGSR004 | Info | Prefer read-only or immutable dictionary (`IReadOnlyDictionary<TKey, TValue>` / `ImmutableDictionary<TKey, TValue>`) for `[Merge]` |
 
 ## Workflow binding diagnostics
 
@@ -59,7 +61,7 @@ proof results:
 | `AGWF044` | A configured inverse is legacy, dynamic, missing, ambiguous, opaque, or not semantically equivalent to the inverse derived from its forward action. | Use `.Compensate<T>(new WorkflowActionReference(...))` and give the inverse the same subject, frame, and semantic authority, the forward effective guarantee as its requirement, and the forward hard requirement as its effective guarantee. |
 | `AGWF045` | A workflow or bound action claims rollback, but a rollback-reachable non-empty-frame leaf has no proved inverse, the typed compensation program lacks one shared closed subject/binding boundary, or the workflow uses event-sourced persistence whose consumer-defined replay fold cannot be proved. | Make every state-changing leaf in the reported scope compensable. Do not mix legacy, dynamic, and typed declarations into a derived program. Typed derived compensation requires saga-document persistence in 3.0. A contract declared in a referenced assembly is read from that assembly's exported proof catalog, so it is visible here; a contract the exporter refused (`AGWF046`) is not. `AllowDiagnosticFork` is not represented in the closed proof, so remove it from a workflow that also declares typed or dynamic compensation. |
 | `AGWF046` | This assembly declares a workflow binding whose action contract cannot be projected into the portable `ProofCatalogV1` form — it carries an opaque term, or a link or relation atom whose declared read set the wire shape cannot carry. | Move the action to the closed predicate vocabulary, or keep the binding in the compilation that lowers its workflow. The diagnostic names the action and the reason. |
-| `AGWF047` | A referenced assembly's proof catalog declares an unknown `schemaVersion`, is malformed, carries an unknown predicate / literal / operator / scalar discriminator or an authority its own lattice does not define, or its `contentHash` does not match its bytes. | Rebuild the referencing project against a Strategos version that understands the catalog, or against a producer built by one this version emits. An unreadable catalog is refused, never skipped. |
+| `AGWF047` | A referenced assembly's proof catalog declares an unknown `schemaVersion`, is malformed, carries an unknown predicate / literal / operator / scalar discriminator or an authority its own lattice does not define, or its `contentHash` does not match its bytes. | Rebuild the referencing project against a Bifrost version that understands the catalog, or against a producer built by one this version emits. An unreadable catalog is refused, never skipped. |
 | `AGWF048` | One ordinal action identity is declared by two catalogs, or by a catalog and this compilation. | Give the action exactly one declaring assembly. There is no tie-break by design: preferring either side would make the proved contract depend on reference order. |
 
 ### Across an assembly boundary
@@ -74,7 +76,7 @@ exports nothing is refused with `AONT222`.
 Deferral is per action, not per assembly, and it has a limit: a library cannot know
 whether some consumer will supply the workflow, so a binding nothing ever declares is
 never proved by anyone. A leaf application says it is the last compilation with
-`<StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>`, and a
+`<BifrostProofRequireLocalBindings>true</BifrostProofRequireLocalBindings>`, and a
 deferral there is an error. See
 [cross-assembly binding proof](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/cross-assembly-proof.md)
 for the manifest, its refusals, and adoption.
@@ -148,63 +150,21 @@ The `[Workflow]` attribute requires a non-empty workflow name.
 
 ---
 
-### AGWF002: No Steps Found
+### AGWF002 and AGWF003: Missing or duplicate steps
 
-| Property | Value |
-|----------|-------|
-| Severity | Warning |
-| Category | DSL Completeness |
+Declare an entry and a terminal `RunStep` in the plan's `Steps` collection. When the same step type recurs, assign distinct occurrence names. Names become part of generated phase identities.
 
-The workflow definition doesn't contain any recognizable step methods.
-
-**Trigger:**
 ```csharp
-[Workflow("empty-workflow")]
-public static partial class EmptyWorkflow
+public static StepPlan<State> Plan => new()
 {
-    public static WorkflowDefinition<State> Definition =>
-        Workflow<State>.Create("empty-workflow");  // Warning: No steps
-}
+    Steps =
+    [
+        new RunStep<State, ValidateStep>(),
+        new RunStep<State, ProcessStep>(),
+        new RunStep<State, ValidateStep> { InstanceName = "FinalValidation" },
+    ],
+};
 ```
-
-**Resolution:**
-```csharp
-Workflow<State>.Create("my-workflow")
-    .StartWith<FirstStep>()
-    .Then<SecondStep>()
-    .Finally<LastStep>();
-```
-
----
-
-### AGWF003: Duplicate Step Name
-
-| Property | Value |
-|----------|-------|
-| Severity | Error |
-| Category | Structural Validation |
-
-The same step type appears multiple times where each step must be unique (linear flow, fork paths).
-
-**Invalid:**
-```csharp
-.StartWith<ValidateStep>()
-.Then<ProcessStep>()
-.Then<ValidateStep>()  // Error: Duplicate
-```
-
-**Resolution:** Use instance names to disambiguate:
-```csharp
-.StartWith<ValidateStep>()
-.Then<ProcessStep>()
-.Then<ValidateStep>("FinalValidation")  // OK: Different instance
-```
-
-::: info
-Duplicates in mutually exclusive branch paths are allowed since only one path executes.
-:::
-
----
 
 ### AGWF004: Invalid Namespace
 
@@ -232,143 +192,17 @@ public static partial class MyWorkflow { }
 
 ---
 
-### AGWF009: Missing StartWith
+### AGWF009, AGWF010 and AGWF012: Entry, termination and joins
 
-| Property | Value |
-|----------|-------|
-| Severity | Error |
-| Category | DSL Completeness |
+The first and last items in a typed plan identify its entry and terminal steps. A `ParallelPaths<TState,TJoin>` node declares the join step in its type and each arm in the `Paths` collection.
 
-Every workflow must begin with `StartWith<T>()` to define the entry point.
+### AGWF014: Empty loop body
 
-**Invalid:**
-```csharp
-Workflow<State>.Create("bad-workflow")
-    .Then<FirstStep>()  // Error: Should be StartWith
-    .Finally<LastStep>();
-```
+Supply at least one step in `Repeat<TState>.Body` and a positive iteration bound.
 
-**Valid:**
-```csharp
-Workflow<State>.Create("good-workflow")
-    .StartWith<FirstStep>()
-    .Finally<LastStep>();
-```
+### AGWF051: Invalid step or loop identifier
 
----
-
-### AGWF010: Missing Finally
-
-| Property | Value |
-|----------|-------|
-| Severity | Warning |
-| Category | DSL Completeness |
-
-Workflows should end with `Finally<T>()` to mark completion.
-
-**Trigger:**
-```csharp
-Workflow<State>.Create("incomplete-workflow")
-    .StartWith<FirstStep>()
-    .Then<SecondStep>();  // Warning: No Finally
-```
-
-**Resolution:**
-```csharp
-Workflow<State>.Create("complete-workflow")
-    .StartWith<FirstStep>()
-    .Then<SecondStep>()
-    .Finally<CompletionStep>();
-```
-
-::: info Why Warning (not Error)
-Some patterns intentionally short-circuit via `Complete()` in branches. The DSL allows this, so we warn rather than block.
-:::
-
----
-
-### AGWF012: Fork without Join
-
-| Property | Value |
-|----------|-------|
-| Severity | Error |
-| Category | Structural Validation |
-
-Every `Fork()` construct must be followed by `Join<T>()` to merge parallel paths.
-
-**Invalid:**
-```csharp
-.StartWith<PrepareStep>()
-.Fork(
-    path => path.Then<PathA>(),
-    path => path.Then<PathB>())
-.Then<NextStep>()  // Error: Fork not followed by Join
-.Finally<EndStep>();
-```
-
-**Valid:**
-```csharp
-.StartWith<PrepareStep>()
-.Fork(
-    path => path.Then<PathA>(),
-    path => path.Then<PathB>())
-.Join<MergeResultsStep>()  // Correct: Join after Fork
-.Finally<EndStep>();
-```
-
----
-
-### AGWF014: Loop without Body
-
-| Property | Value |
-|----------|-------|
-| Severity | Error |
-| Category | Structural Validation |
-
-`RepeatUntil` loops must contain at least one step in their body.
-
-**Invalid:**
-```csharp
-.StartWith<InitStep>()
-.RepeatUntil(s => s.Done, "process", loop => { })  // Error: Empty body
-.Finally<EndStep>();
-```
-
-**Valid:**
-```csharp
-.StartWith<InitStep>()
-.RepeatUntil(s => s.Done, "process", loop => loop
-    .Then<ProcessItemStep>()
-    .Then<CheckProgressStep>())
-.Finally<EndStep>();
-```
-
----
-
-### AGWF051: Invalid Step Identifier
-
-| Property | Value |
-|----------|-------|
-| Severity | Error |
-| Category | Structural Validation |
-
-A step instance name or a `RepeatUntil` loop name becomes part of generated phase, command, and event names, so it must be a valid C# identifier. The check applies to C# definitions and to the `instanceName` of every step in an imported `*.workflow.json`. A workflow that declares an invalid name generates no saga. Other workflows in the project still generate.
-
-**Invalid:**
-```csharp
-.StartWith<ValidateStep>()
-.Then<ValidateStep>("final-validation")  // Error: hyphen
-.RepeatUntil(s => s.Done, "9th pass", loop => loop.Then<ProcessStep>())  // Error: space, leading digit
-```
-
-**Valid:**
-```csharp
-.StartWith<ValidateStep>()
-.Then<ValidateStep>("FinalValidation")
-.RepeatUntil(s => s.Done, "NinthPass", loop => loop.Then<ProcessStep>())
-```
-
----
+Use a C# identifier for a step's `InstanceName` and a loop's `Name`. These names participate in generated identifiers.
 
 ## State Reducer Diagnostics (AGSR)
 
@@ -397,7 +231,7 @@ public record State
 public record State
 {
     [Append]
-    public List<string> Items { get; init; }
+    public IReadOnlyList<string> Items { get; init; } = [];
 }
 ```
 
@@ -410,7 +244,7 @@ public record State
 | Severity | Error |
 | Category | State Reducer |
 
-The `[Merge]` attribute can only be applied to dictionary types (e.g., `Dictionary<TKey, TValue>`).
+The `[Merge]` attribute can only be applied to dictionary types (e.g., `IReadOnlyDictionary<TKey, TValue>`).
 
 **Invalid:**
 ```csharp
@@ -418,7 +252,7 @@ The `[Merge]` attribute can only be applied to dictionary types (e.g., `Dictiona
 public record State
 {
     [Merge]
-    public List<string> Items { get; init; }  // Error: Not a dictionary
+    public IReadOnlyList<string> Items { get; init; } = [];  // Error: Not a dictionary
 }
 ```
 
@@ -428,9 +262,31 @@ public record State
 public record State
 {
     [Merge]
-    public Dictionary<string, int> Scores { get; init; }
+    public IReadOnlyDictionary<string, int> Scores { get; init; } = ImmutableDictionary<string, int>.Empty;
 }
 ```
+
+---
+
+### AGSR003: Prefer Read-Only or Immutable Collection for `[Append]`
+
+| Property | Value |
+|----------|-------|
+| Severity | Info |
+| Category | State Reducer |
+
+Concrete mutable collection properties (`List<T>` and `T[]`) force defensive `O(N)` copying on every state reduction to preserve snapshot isolation. Declare `IReadOnlyList<T>`, `IEnumerable<T>`, or `ImmutableList<T>` so the generated reducer uses persistent structural sharing (`AppendList<T>`).
+
+---
+
+### AGSR004: Prefer Read-Only or Immutable Dictionary for `[Merge]`
+
+| Property | Value |
+|----------|-------|
+| Severity | Info |
+| Category | State Reducer |
+
+Mutable dictionary properties (`Dictionary<TKey, TValue>` and `IDictionary<TKey, TValue>`) require defensive copying or expose mutable collection contracts on workflow state. Declare `IReadOnlyDictionary<TKey, TValue>` or `ImmutableDictionary<TKey, TValue>` so the generated reducer uses `ImmutableDictionary<TKey, TValue>` structural sharing.
 
 ---
 

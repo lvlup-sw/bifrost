@@ -1,4 +1,4 @@
-# Implementation Plan: Strategos 2.4.1 — Ontology Descriptor-Name Dispatch
+# Implementation Plan: Bifrost 2.4.1 — Ontology Descriptor-Name Dispatch
 
 ## Source Design
 Link: `docs/designs/2026-04-08-ontology-descriptor-name-dispatch.md`
@@ -7,7 +7,7 @@ Link: `docs/designs/2026-04-08-ontology-descriptor-name-dispatch.md`
 
 **Target:** Approach 1 + Option X — name threads through the expression tree via walk-to-root; multi-registration is leaf-only (enforced by `AONT041`); writes get explicit-name overloads with graph-backed resolution for the default path.
 
-**Target packages:** `LevelUp.Strategos.Ontology` 2.4.1, `LevelUp.Strategos.Ontology.Npgsql` 2.4.1 (version auto-resolved by MinVer at release time via the `v2.4.1` git tag).
+**Target packages:** `LevelUp.Bifrost.Ontology` 2.4.1, `LevelUp.Bifrost.Ontology.Npgsql` 2.4.1 (version auto-resolved by MinVer at release time via the `v2.4.1` git tag).
 
 **Excluded** (per design doc §4 — *What Is Not Changing*):
 - Any modification to `ActionDescriptor` / `LifecycleDescriptor` / `ObjectTypeDescriptor` schemas
@@ -883,7 +883,7 @@ E5 and G1 run last on main after all worktrees merge.
 
 ## Risk & Mitigation
 
-1. **Compile-level breakage between A1 GREEN and D1 GREEN.** A1 makes `RootExpression.ObjectTypeName` a required parameter. The only existing caller is `ObjectSet<T>(...)` at `ObjectSet.cs:23`, which A1's GREEN must update to pass `typeof(T).Name` as a placeholder until D1 lands. **Mitigation:** A1's GREEN acceptance criteria explicitly include "all tests in `Strategos.Ontology.Tests` compile and pass with the placeholder name." D1 replaces the placeholder with a threaded value.
+1. **Compile-level breakage between A1 GREEN and D1 GREEN.** A1 makes `RootExpression.ObjectTypeName` a required parameter. The only existing caller is `ObjectSet<T>(...)` at `ObjectSet.cs:23`, which A1's GREEN must update to pass `typeof(T).Name` as a placeholder until D1 lands. **Mitigation:** A1's GREEN acceptance criteria explicitly include "all tests in `Bifrost.Ontology.Tests` compile and pass with the placeholder name." D1 replaces the placeholder with a threaded value.
 
 2. **F1 interface change breaks both providers until F2/F3 ship.** **Mitigation:** F1's GREEN adds throwing `NotImplementedException` stubs to both providers to keep the build green; F2 and F3 replace the stubs.
 
@@ -891,7 +891,7 @@ E5 and G1 run last on main after all worktrees merge.
 
 4. **Existing `InMemoryObjectSetProvider` tests might break on E4's partition switch.** The partition is now keyed by string, not `Type`. **Mitigation:** E4's GREEN preserves `Seed<T>(item, content)` (no `descriptorName`) as equivalent to `Seed<T>(item, content, typeof(T).Name)`, and `ExecuteAsync<T>` etc. read from `expression.RootObjectTypeName` which defaults to `typeof(T).Name` when the ObjectSet is constructed via the legacy path. Concrete regression test: E4's test plan includes `InMemoryProvider_DefaultSeed_UsesTypeofTName`.
 
-5. **Basileus post-release migration blocked on NuGet publish.** Strategos 2.4.1 must publish before Basileus can migrate. **Mitigation:** Basileus migration is tracked in a separate issue; this plan scopes to Strategos-only changes.
+5. **Basileus post-release migration blocked on NuGet publish.** Bifrost 2.4.1 must publish before Basileus can migrate. **Mitigation:** Basileus migration is tracked in a separate issue; this plan scopes to Bifrost-only changes.
 
 ## Test Count Summary
 
@@ -911,7 +911,7 @@ E5 and G1 run last on main after all worktrees merge.
 ## Success Criteria
 
 1. All 41 new tests pass (TUnit with `dotnet test -- --treenode-filter "/*/*/*/TestName"`)
-2. All existing tests in `Strategos.Ontology.Tests` and `Strategos.Ontology.Npgsql.Tests` continue to pass without modification (except for direct `new ObjectSet<T>(...)` test construction sites, which are updated mechanically)
+2. All existing tests in `Bifrost.Ontology.Tests` and `Bifrost.Ontology.Npgsql.Tests` continue to pass without modification (except for direct `new ObjectSet<T>(...)` test construction sites, which are updated mechanically)
 3. `dotnet build` succeeds across all packages with no warnings elevated to errors
 4. `dotnet format` clean per the 2.4.0 format-check convention
 5. `AONT040` fires on duplicate descriptor names with a clear error message

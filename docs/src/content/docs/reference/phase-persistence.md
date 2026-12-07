@@ -5,7 +5,7 @@ description: "The generated Phase enum persists by name under System.Text.Json a
 
 # Phase Enum Persistence
 
-Every workflow definition compiles to a `Phase` enum that the generated saga stores on the Marten document. How that value is written depends on the serializer **your** `StoreOptions` use — Strategos does not configure the store and cannot detect which one you picked.
+Every workflow definition compiles to a `Phase` enum that the generated saga stores on the Marten document. How that value is written depends on the serializer **your** `StoreOptions` use — Bifrost does not configure the store and cannot detect which one you picked.
 
 ## What each serializer stores
 
@@ -22,7 +22,7 @@ Under System.Text.Json the generator also emits `[JsonConverter(typeof(JsonStrin
 
 If your Marten store uses Newtonsoft, treat any release that reorders the generated `Phase` enum — starting with 3.0.0-rc.1 — as a data migration. Rewrite stored `Phase` values (or migrate the documents onto name-based serialization) before deploying the new build.
 
-Strategos cannot warn you at startup: it never sees your `StoreOptions`.
+Bifrost cannot warn you at startup: it never sees your `StoreOptions`.
 
 ## How to tell which representation you have
 
@@ -40,7 +40,7 @@ select jsonb_typeof(data->'Phase') as json_type,
 
 A store that called `opts.UseNewtonsoftJson()` (or otherwise installed Newtonsoft as Marten's serializer) **and left enum storage at the default** is the ordinal case. Name storage under Newtonsoft is an explicit `EnumStorage.AsString` / `StringEnumConverter` opt-in, not the default.
 
-## What Strategos does not do
+## What Bifrost does not do
 
 - It does not set `StoreOptions.Serializer`.
 - It does not emit a Newtonsoft `[JsonConverter]` on the phase enum.

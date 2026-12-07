@@ -15,12 +15,12 @@ title: "Design: Retrieval Composition for the Ontology MCP Endpoint"
 
 ## 1. Context and thesis
 
-The coordination ADR exposes `ontology_query(semanticQuery, topK, minRelevance, distanceMetric)` on the Basileus `/mcp/ontology` endpoint via Strategos's `OntologyQueryTool`, but specifies neither how vector results compose with the `objectType` filter, link traversal, and interface narrowing the same tool already accepts, nor how they compose with any non-vector retrieval signal. The data-shape research (§2.4, §5.4) proposes hybrid composition with Reciprocal Rank Fusion (RRF), bounded graph expansion, and an opt-in cross-encoder reranker, with an `IOntologyVersionedCache` abstraction for `ontologyVersion`-pinned retrieval caches.
+The coordination ADR exposes `ontology_query(semanticQuery, topK, minRelevance, distanceMetric)` on the Basileus `/mcp/ontology` endpoint via Bifrost's `OntologyQueryTool`, but specifies neither how vector results compose with the `objectType` filter, link traversal, and interface narrowing the same tool already accepts, nor how they compose with any non-vector retrieval signal. The data-shape research (§2.4, §5.4) proposes hybrid composition with Reciprocal Rank Fusion (RRF), bounded graph expansion, and an opt-in cross-encoder reranker, with an `IOntologyVersionedCache` abstraction for `ontologyVersion`-pinned retrieval caches.
 
 This design converts those proposals into a shippable v1 by committing to:
 
 - **Framing A** — external-agent MCP parity as the optimization target (Claude Code, Cursor, Copilot, Codex, OpenCode calling `/mcp/ontology`). Accepts 200–400 ms p95 latency on default Shape 2 path.
-- **Layering C** — Strategos 2.6.0 ships minimal extension seams (`IKeywordSearchProvider`, RRF primitive, `HybridQueryOptions` on `OntologyQueryTool`); Basileus supplies Azure-specific provider implementations and owns graph expansion.
+- **Layering C** — Bifrost 2.6.0 ships minimal extension seams (`IKeywordSearchProvider`, RRF primitive, `HybridQueryOptions` on `OntologyQueryTool`); Basileus supplies Azure-specific provider implementations and owns graph expansion.
 - **Shape targets 2 + 3** — natural-language concept queries and relationship/impact queries. Shape 1 (exact identifiers) and Shape 4 (ontological-record search) are served but not primary-optimized.
 - **Approach 3 pipeline** — fixed, caller-parameterized pipeline with one surgical early-exit (BM25 saturation) for Shape 1 latency. No hidden classifier, no inferred heuristics beyond the single saturation check.
 
@@ -30,10 +30,10 @@ The success ledger: Shape 2 nDCG@10 ≥ 0.80 (goal 0.86), Shape 3 Recall@10 ≥ 
 
 **In scope.**
 
-- Strategos 2.6.0 extension seams (`IKeywordSearchProvider`, `RankFusion` utility, `HybridQueryOptions`).
+- Bifrost 2.6.0 extension seams (`IKeywordSearchProvider`, `RankFusion` utility, `HybridQueryOptions`).
 - Basileus implementations: tsvector-backed keyword provider; Cohere Rerank v3.5 (Azure AI Foundry MaaS) reranker; in-process 1-hop graph expander; in-memory versioned LRU cache.
 - Azure AI Search fallback adapter, feature-gated off by default.
-- Pipeline orchestration in Strategos (fusion) and Basileus (expansion + rerank + caching).
+- Pipeline orchestration in Bifrost (fusion) and Basileus (expansion + rerank + caching).
 - MCP `ontology_query` parameter additions: `precision`, `followLinks`, `linkDepth`, `chunkLevel`, `provenance`.
 - `_meta` envelope enrichment for response transparency.
 - OpenTelemetry metrics for the retrieval path.
@@ -61,7 +61,7 @@ External MCP client (Claude Code, Cursor, Copilot, Codex, OpenCode)
           ▼
   ┌─────────────────────────────────────────────────────────────────┐
   │  Basileus /mcp/ontology  (Ontology MCP Endpoint)                │
-  │   └─► Strategos OntologyQueryTool (v2.6.0)                      │
+  │   └─► Bifrost OntologyQueryTool (v2.6.0)                      │
   │        │                                                        │
   │        │  Reads HybridQueryOptions from tool params             │
   │        │  If options.HybridEnabled (provider registered):       │
@@ -104,20 +104,20 @@ External MCP client (Claude Code, Cursor, Copilot, Codex, OpenCode)
   │        └────────────────────────────────────────────────────────┘
 ```
 
-**Process boundaries.** The dense path reuses the existing `IObjectSetProvider` pgvector pipeline (`ObjectSet<SemanticDocument>(collection).SimilarTo(query).ExecuteAsync()`) unchanged. The sparse path is a new Basileus-supplied `IKeywordSearchProvider` registered with Strategos. Both paths run in parallel. Fusion lives in Strategos. Rerank + graph expansion + caching live in Basileus and are composed via DI hooks on `OntologyQueryTool`'s result pipeline. Single `OntologyQueryTool` call; single response contract.
+**Process boundaries.** The dense path reuses the existing `IObjectSetProvider` pgvector pipeline (`ObjectSet<SemanticDocument>(collection).SimilarTo(query).ExecuteAsync()`) unchanged. The sparse path is a new Basileus-supplied `IKeywordSearchProvider` registered with Bifrost. Both paths run in parallel. Fusion lives in Bifrost. Rerank + graph expansion + caching live in Basileus and are composed via DI hooks on `OntologyQueryTool`'s result pipeline. Single `OntologyQueryTool` call; single response contract.
 
 **Data path.** All retrieval inputs are Marten-owned (`SemanticDocument`, ingested chunks with `Metadata.contentHash` / `symbolKey` / `chunkLevel` per ingest design §4.4). The tsvector index is registered as a Marten schema addition on the same `semantic-documents-{workspaceId}` collection; no second source of truth. Azure AI Search fallback, when enabled, synchronizes from Marten via the existing ingestion pipeline's output stream (design §4.4).
 
 ---
 
-## 4. Strategos 2.6.0 — minimal extension seams
+## 4. Bifrost 2.6.0 — minimal extension seams
 
-Three additions, all backward-compatible. Basileus cannot implement this design until Strategos 2.6.0 ships — coordination floor, analogous to the Strategos 2.5.0 → Basileus Ontology MCP Endpoint sequencing (ADR §6.2).
+Three additions, all backward-compatible. Basileus cannot implement this design until Bifrost 2.6.0 ships — coordination floor, analogous to the Bifrost 2.5.0 → Basileus Ontology MCP Endpoint sequencing (ADR §6.2).
 
 ### 4.1 `IKeywordSearchProvider` (new interface)
 
 ```csharp
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 public interface IKeywordSearchProvider
 {
@@ -143,12 +143,12 @@ public sealed record KeywordSearchResult(
     int Rank);           // 1-based rank within the result set
 ```
 
-**Why at the Strategos layer.** `ontology_query` is a Strategos-owned MCP tool. Putting the seam in Strategos keeps the tool surface uniform across consumers (Basileus, future-Exarchos-local). Providers are registered via DI; absence of a registered provider keeps `OntologyQueryTool` in pure-semantic mode (backward compatible).
+**Why at the Bifrost layer.** `ontology_query` is a Bifrost-owned MCP tool. Putting the seam in Bifrost keeps the tool surface uniform across consumers (Basileus, future-Exarchos-local). Providers are registered via DI; absence of a registered provider keeps `OntologyQueryTool` in pure-semantic mode (backward compatible).
 
 ### 4.2 `RankFusion.Reciprocal` (utility)
 
 ```csharp
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 public static class RankFusion
 {
@@ -171,7 +171,7 @@ public sealed record FusedResult(string DocumentId, double FusedScore, int Fused
 
 ### 4.3 `HybridQueryOptions` on `OntologyQueryTool`
 
-`OntologyQueryTool.QueryAsync(...)` gains an optional `HybridQueryOptions` parameter. When null (default), behavior is unchanged from Strategos 2.5.0. When populated, the tool invokes `IKeywordSearchProvider` and `RankFusion.Reciprocal` before returning results.
+`OntologyQueryTool.QueryAsync(...)` gains an optional `HybridQueryOptions` parameter. When null (default), behavior is unchanged from Bifrost 2.5.0. When populated, the tool invokes `IKeywordSearchProvider` and `RankFusion.Reciprocal` before returning results.
 
 ```csharp
 public sealed record HybridQueryOptions
@@ -184,16 +184,16 @@ public sealed record HybridQueryOptions
 }
 ```
 
-### 4.4 Requirements (Strategos 2.6.0)
+### 4.4 Requirements (Bifrost 2.6.0)
 
-- **DR-1 — `IKeywordSearchProvider` interface shipped in `Strategos.Ontology.Retrieval` namespace.**
-  **Acceptance criteria:** (a) interface lives in `Strategos.Ontology.Retrieval` per the layered package map; (b) `KeywordSearchRequest`/`KeywordSearchResult` records have TypeSpec equivalents in `Strategos.Contracts` (basileus#152 / exarchos#1125); (c) no default implementation in Strategos — consumers register their own via DI; (d) unit tests cover null-safety on `MetadataFilters` and rank-monotonicity on the result list.
+- **DR-1 — `IKeywordSearchProvider` interface shipped in `Bifrost.Ontology.Retrieval` namespace.**
+  **Acceptance criteria:** (a) interface lives in `Bifrost.Ontology.Retrieval` per the layered package map; (b) `KeywordSearchRequest`/`KeywordSearchResult` records have TypeSpec equivalents in `Bifrost.Contracts` (basileus#152 / exarchos#1125); (c) no default implementation in Bifrost — consumers register their own via DI; (d) unit tests cover null-safety on `MetadataFilters` and rank-monotonicity on the result list.
 
-- **DR-2 — `RankFusion.Reciprocal` utility in `Strategos.Ontology.Retrieval`.**
+- **DR-2 — `RankFusion.Reciprocal` utility in `Bifrost.Ontology.Retrieval`.**
   **Acceptance criteria:** (a) deterministic output for identical inputs; (b) handles 1-input (returns input unchanged, re-ranked from 1), 2-input (canonical RRF), and n-input cases; (c) respects `topK`; (d) unit tests against published RRF reference vectors (Cormack et al. Table 1 minimum); (e) benchmark test asserting <1 ms for a 2-list × 100-candidate fusion.
 
 - **DR-3 — `OntologyQueryTool.QueryAsync` accepts `HybridQueryOptions`; backward-compatible.**
-  **Acceptance criteria:** (a) new `HybridQueryOptions? options = null` parameter on the existing tool signature; (b) when null or no `IKeywordSearchProvider` registered, behavior matches Strategos 2.5.0 byte-for-byte (existing tests pass unchanged); (c) when populated and provider registered, dense + sparse retrieval run in parallel via `Task.WhenAll`, then fused; (d) response `_meta.hybrid: true` when hybrid actually applied; (e) contract tests verify no breaking changes for Strategos 2.5.0 consumers.
+  **Acceptance criteria:** (a) new `HybridQueryOptions? options = null` parameter on the existing tool signature; (b) when null or no `IKeywordSearchProvider` registered, behavior matches Bifrost 2.5.0 byte-for-byte (existing tests pass unchanged); (c) when populated and provider registered, dense + sparse retrieval run in parallel via `Task.WhenAll`, then fused; (d) response `_meta.hybrid: true` when hybrid actually applied; (e) contract tests verify no breaking changes for Bifrost 2.5.0 consumers.
 
 ---
 
@@ -380,7 +380,7 @@ The Q2 measurement commitment: v1 does not ship without this benchmark passing.
 
 Integration test suite `tests/Basileus.Integration.Tests/DataFabric/Retrieval/HybridRetrievalBenchmarkTests.cs` exercises three configurations against the qrel set:
 
-- **Baseline:** vector-only (Strategos 2.5.0 behavior).
+- **Baseline:** vector-only (Bifrost 2.5.0 behavior).
 - **Proposed:** tsvector + pgvector + RRF + Cohere Rerank v3.5 (this design's v1).
 - **Fallback:** Azure AI Search hybrid + Cohere Rerank v3.5 (via `retrieval.keywordBackend: "azure-ai-search"` feature flag).
 
@@ -438,14 +438,14 @@ Explicit handling for the four identified failure classes. This is the required-
 
 ## 11. Cross-repo implementation map
 
-Sequencing constraint: **Strategos 2.6.0 must ship before Basileus can start.** Mirrors the Strategos 2.5.0 → Basileus Ontology MCP Endpoint relationship from ADR §6.2.
+Sequencing constraint: **Bifrost 2.6.0 must ship before Basileus can start.** Mirrors the Bifrost 2.5.0 → Basileus Ontology MCP Endpoint relationship from ADR §6.2.
 
-### Strategos 2.6.0
+### Bifrost 2.6.0
 
 - NEW `IKeywordSearchProvider` + `KeywordSearchRequest` / `KeywordSearchResult` contracts (DR-1)
 - NEW `RankFusion.Reciprocal` utility (DR-2)
 - NEW `HybridQueryOptions` parameter on `OntologyQueryTool.QueryAsync` (DR-3)
-- Parent issue: strategos#NEW-hybrid-retrieval-seams (to file)
+- Parent issue: bifrost#NEW-hybrid-retrieval-seams (to file)
 - Release target: 2.6.0 cut post-2.5.0
 
 ### Basileus
@@ -459,9 +459,9 @@ Sequencing constraint: **Strategos 2.6.0 must ship before Basileus can start.** 
 - UPDATE MCP `inputSchema`/`outputSchema` on the `ontology_query` descriptor (DR-10, DR-11)
 - NEW qrel set + benchmark harness (DR-12)
 - NEW OTel metrics + burn alerts (DR-13)
-- Parent issue: basileus#NEW-hybrid-retrieval-composition (to file, blocked by Strategos 2.6.0)
+- Parent issue: basileus#NEW-hybrid-retrieval-composition (to file, blocked by Bifrost 2.6.0)
 
-### `Strategos.Contracts`
+### `Bifrost.Contracts`
 
 - NEW TypeSpec models for `KeywordSearchRequest` / `KeywordSearchResult` / `HybridQueryOptions` / `ExpandedContext` (ship via basileus#152 + exarchos#1125 pipeline)
 
@@ -484,7 +484,7 @@ Sequencing constraint: **Strategos 2.6.0 must ship before Basileus can start.** 
 
 ### Negative / costs
 
-- **Strategos release coupling, again.** Basileus hybrid ships only after Strategos 2.6.0. Same shape of delay as 2.5.0 → Ontology MCP Endpoint.
+- **Bifrost release coupling, again.** Basileus hybrid ships only after Bifrost 2.6.0. Same shape of delay as 2.5.0 → Ontology MCP Endpoint.
 - **`ts_rank_cd` is inferior to BM25 standalone.** Acceptable only because the reranker absorbs the ranking-quality gap. If Cohere Rerank is persistently degraded (§10), retrieval quality collapses to tsvector-baseline — measurably worse than pure semantic. Mitigation: the burn alerts in §9 fire on sustained degradation.
 - **Cohere external dependency.** Even with graceful degradation, a sustained outage degrades all retrieval. No circuit breaker in v1; added consideration for v2 if empirical data justifies.
 - **Qrel curation is work.** 75 queries × 2 annotators × Kappa ≥ 0.7 — roughly 2 person-days.

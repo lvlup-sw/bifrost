@@ -184,21 +184,9 @@ public sealed record RouterState : IWorkflowState
 - `Confidence`: Enables fallback decisions and debugging
 - `Feedback`: The learning signal that updates beliefs
 
-### The Legacy Workflow Definition
+### The runnable catalog
 
-The test suite continues to check this fluent definition. The executable registers two local jobs. The answer job classifies the query, selects a model, and generates a response. The caller then simulates a user rating and submits it to the feedback job. Both jobs run through the shared typed dispatcher. Each feedback job finishes before the next answer uses the updated beliefs.
-
-```csharp
-public static WorkflowDefinition<RouterState> Create() =>
-    Workflow<RouterState>
-        .Create("multi-model-router")
-        .StartWith<ClassifyQuery>()   // What kind of task?
-        .Then<SelectModel>()          // Which model for this task?
-        .Then<GenerateResponse>()     // Generate the answer
-        .Finally<RecordFeedback>();   // Learn from outcome
-```
-
-This reads as a sentence: "Create a multi-model-router workflow that starts by classifying the query, then selects a model, then generates a response, and finally records feedback."
+The routing pool exposes two versioned jobs. The answer handler classifies the query, selects a model, and generates its response in one dispatch. The caller submits feedback separately with the answer state and rating. The selector uses that feedback when choosing a model for the next query. [Router catalog](RouterCatalog.cs) · [Job handlers](RouterJobs.cs)
 
 ### The Key Step: SelectModel
 

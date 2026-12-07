@@ -12,7 +12,7 @@ The ontology layer exposes embedding-based search as a first-class operation on 
 A domain type opts into vector search by implementing `ISearchable`, which contributes a `float[] Embedding` property the provider can write and read.
 
 ```csharp
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.ObjectSets;
 
 public sealed record DocumentChunk : ISearchable
 {
@@ -27,12 +27,12 @@ Register the type in your domain like any other object, then build and query it 
 
 ## Register an embedding provider
 
-`IEmbeddingProvider` lives in `Strategos.Ontology.Embeddings` and has three members: `Dimensions`, `EmbedAsync(text, ct)`, and `EmbedBatchAsync(texts, ct)`. The `Strategos.Ontology.Embeddings` package ships an OpenAI-compatible implementation; register it alongside your ontology:
+`IEmbeddingProvider` lives in `Bifrost.Ontology.Embeddings` and has three members: `Dimensions`, `EmbedAsync(text, ct)`, and `EmbedBatchAsync(texts, ct)`. The `Bifrost.Ontology.Embeddings` package ships an OpenAI-compatible implementation; register it alongside your ontology:
 
 ```csharp
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Npgsql;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Npgsql;
 
 services.AddOpenAiEmbeddings(opts =>
 {
@@ -55,8 +55,8 @@ services.AddOntology(options =>
 Pull an `ObjectSet<T>` from `IOntologyQuery` and chain `SimilarTo(text)`. The result is a `SimilarObjectSet<T>` with three fluent knobs: `Take(topK)`, `WithMinRelevance(score)`, and `WithMetric(metric)`. Calling `ExecuteAsync(ct)` materializes the query by routing the `SimilarityExpression` through `IObjectSetProvider.ExecuteSimilarityAsync<T>`.
 
 ```csharp
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Query;
 
 public sealed class DocumentSearchService
 {
@@ -87,7 +87,7 @@ The `SimilarTo` default is `topK: 5` and `minRelevance: 0.7`; override either wi
 
 ## pgvector setup
 
-`Strategos.Ontology.Npgsql` requires the [pgvector](https://github.com/pgvector/pgvector) PostgreSQL extension. Install it once per database:
+`Bifrost.Ontology.Npgsql` requires the [pgvector](https://github.com/pgvector/pgvector) PostgreSQL extension. Install it once per database:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -116,4 +116,4 @@ The metric only affects ordering, not the embedding pipeline. Most OpenAI-compat
 
 - [Text Chunking](/bifrost/guide/ontology/text-chunking/) — split source documents before embedding.
 - [Polyglot Descriptors](/bifrost/guide/ontology/polyglot-descriptors/) — register descriptors that span runtimes.
-- [Platform Architecture §4.14](/bifrost/reference/platform-architecture/#414-ontology-layer-strategosontology) for the surrounding ontology surface.
+- [Platform Architecture §4.14](/bifrost/reference/platform-architecture/#414-ontology-layer-bifrostontology) for the surrounding ontology surface.

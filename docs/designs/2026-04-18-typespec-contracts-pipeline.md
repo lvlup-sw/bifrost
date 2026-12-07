@@ -2,7 +2,7 @@
 
 **Date:** 2026-04-18
 **Status:** Spike validated, pending implementation
-**Owner:** Strategos.Contracts companion package
+**Owner:** Bifrost.Contracts companion package
 **Tracking:** exarchos#1125, basileus#152
 
 ## Problem
@@ -25,16 +25,16 @@ TypeSpec (canonical)
     │       ├──► json-schema-to-zod ──► Zod schemas (Exarchos)
     │       └──► (embedded in NuGet as content files)
     │
-    └──► C# records (Strategos.Contracts NuGet, consumed by Basileus)
+    └──► C# records (Bifrost.Contracts NuGet, consumed by Basileus)
 ```
 
 ## Package Structure
 
 ```
-strategos/
+bifrost/
   src/
-    LevelUp.Strategos/                    # existing core DSL
-    LevelUp.Strategos.Contracts/          # NEW companion package
+    LevelUp.Bifrost/                    # existing core DSL
+    LevelUp.Bifrost.Contracts/          # NEW companion package
       Contracts.csproj
       typespec/
         main.tsp                          # canonical schema source
@@ -49,14 +49,14 @@ strategos/
 ### NuGet Package Contents
 
 ```
-LevelUp.Strategos.Contracts.nupkg
+LevelUp.Bifrost.Contracts.nupkg
   ├── lib/net10.0/
-  │     └── LevelUp.Strategos.Contracts.dll    # compiled C# records
+  │     └── LevelUp.Bifrost.Contracts.dll    # compiled C# records
   ├── contentFiles/any/any/schemas/
   │     ├── SdlcEventEnvelope.schema.json      # JSON Schema files
   │     ├── WorkflowStartedData.schema.json    # (available to consuming projects)
   │     └── ...
-  └── LevelUp.Strategos.Contracts.nuspec
+  └── LevelUp.Bifrost.Contracts.nuspec
 ```
 
 JSON Schema files ship as NuGet content files so Exarchos (or any other consumer) can extract them at build time without taking a runtime dependency on .NET.
@@ -156,7 +156,7 @@ Incremental migration from hand-written `schemas.ts`:
   run: git diff --exit-code servers/exarchos-mcp/src/event-store/generated/
 ```
 
-## C# Generation Pipeline (Strategos.Contracts)
+## C# Generation Pipeline (Bifrost.Contracts)
 
 ### Option A: TypeSpec C# Emitter
 
@@ -198,20 +198,20 @@ Validated in `spikes/typespec-contracts/`:
 ### Phase 1: Establish Canonical Source
 - Create TypeSpec models covering all 77 Exarchos + 20 Basileus event types
 - Validate generated JSON Schema matches existing schemas (structural comparison)
-- Ship `Strategos.Contracts` v0.1.0
+- Ship `Bifrost.Contracts` v0.1.0
 
 ### Phase 2: Exarchos Migration
-- Generate Zod types from Strategos.Contracts JSON Schema artifacts
+- Generate Zod types from Bifrost.Contracts JSON Schema artifacts
 - Run existing tests against generated types (compatibility gate)
 - Incrementally switch imports from `schemas.ts` to `generated/`
 
 ### Phase 3: Basileus Migration
-- Add `Strategos.Contracts` NuGet dependency to `Basileus.Core`
+- Add `Bifrost.Contracts` NuGet dependency to `Basileus.Core`
 - Replace `ISdlcEvent` implementations with types from contracts package
 - Deprecate `ExarchosEventDto` (replaced by shared envelope)
 
 ### Phase 4: CI Integration
-- Schema version bumps in Strategos.Contracts trigger downstream CI in both repos
+- Schema version bumps in Bifrost.Contracts trigger downstream CI in both repos
 - Breaking change detection via JSON Schema compatibility checks
 - Generated code must be committed (no runtime codegen)
 

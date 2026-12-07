@@ -6,11 +6,11 @@ description: Typed predicates, post-state guarantees, composition, behavioral re
 An ontology action is an immutable state-transition contract. Its
 `ActionSubject` gives it a language-neutral owner, hard requirements describe
 the states from which it may run, guarantees describe facts that hold after a
-successful run, and its frame says which resources it may change. Strategos can
+successful run, and its frame says which resources it may change. Bifrost can
 therefore prove whether one action may safely follow another instead of parsing
 display strings or assuming that a declared write produces a particular value.
 
-This surface is source-breaking in Strategos 3.0. See the
+This surface is source-breaking in Bifrost 3.0. See the
 [3.0 migration guide](/guide/ontology/migration-v3/) before upgrading an
 existing ontology.
 
@@ -93,7 +93,7 @@ Canonicalization happens during construction. `All` and `Any` flatten nested
 aggregates of the same kind, remove identity values, apply absorbing values,
 eliminate duplicates, and sort operands by their structural key. Property
 comparisons place the property on the left, and `Not(Not(p))` becomes `p`.
-Strategos does not distribute predicates into CNF or DNF. Predicate structural
+Bifrost does not distribute predicates into CNF or DNF. Predicate structural
 equality and the semantic tokens used for graph hashing use the normalized
 structure; descriptions and the human-readable `Expression` projection do not
 participate in semantic identity. Serialized contracts carry both the
@@ -177,7 +177,7 @@ is what permits requirements on untouched state to survive an action.
 
 ## Exact sequential composition
 
-For action `A`, Strategos defines:
+For action `A`, Bifrost defines:
 
 - `R_A`: conjunction of its hard preconditions. Soft preconditions do not enter
   static proofs.
@@ -190,7 +190,7 @@ For action `A`, Strategos defines:
 For example, forgetting `x` from `x == 1 AND y == 2` yields `y == 2`, while
 forgetting `x` from `x == 1 OR y == 2` yields `True`.
 
-Before a closed action is used in a proof, Strategos checks that its hard
+Before a closed action is used in a proof, Bifrost checks that its hard
 requirements are satisfiable, its declared guarantees are satisfiable, and its
 frame is realizable:
 
@@ -254,7 +254,7 @@ removed while flattening. An ordinary action with `Requires=True` and
 `Ensures=True` is still an observable action and is not identity. An all-identity
 sequence produces an empty identity contract.
 
-Strategos 3.0 composes only actions with the same subject. Two object types
+Bifrost 3.0 composes only actions with the same subject. Two object types
 with the same simple name in different domains remain distinct. Cross-subject
 state transfer is deferred. Composition is conservative across longer chains:
 facts do not survive an intervening action unless its own requirements and
@@ -265,7 +265,7 @@ frame justify preserving them.
 Sequential composition proves that actions can follow one another. Behavioral
 refinement proves that one executable action or composite is a safe substitute
 for a declared action specification. Given specification `S` and implementation
-`I`, Strategos checks four variance and effect bounds:
+`I`, Bifrost checks four variance and effect bounds:
 
 | Obligation | Proof | Why it is required |
 |---|---|---|
@@ -327,24 +327,38 @@ same typed reference.
 
 Each reachable named workflow step occurrence identifies its leaf action with
 `WorkflowActionReference(DomainName, ObjectTypeName, ActionName)` and
-`.Performs(...)`:
+`StepOptions<TState>.Action`:
 
 ```csharp
-Workflow<PublishState>.Create("publish-position")
-    .StartWith<ValidatePositionStep>(step => step.Performs(
-        new WorkflowActionReference("Trading", "Position", "Validate")))
-    .Then<WritePositionStep>(step => step.Performs(
-        new WorkflowActionReference("Trading", "Position", "Write")))
-    .Finally<NotifyPublicationStep>(step => step.Performs(
-        new WorkflowActionReference("Trading", "Position", "Notify")));
+[Workflow("publish-position")]
+public static partial class PublishPositionWorkflow
+{
+    public static StepPlan<PublishState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<PublishState, ValidatePositionStep>
+            {
+                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Validate") },
+            },
+            new RunStep<PublishState, WritePositionStep>
+            {
+                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Write") },
+            },
+            new RunStep<PublishState, NotifyPublicationStep>
+            {
+                Options = new() { Action = new WorkflowActionReference("Trading", "Position", "Notify") },
+            },
+        ],
+    };
+}
 ```
 
 This identity belongs to the occurrence, not the CLR step type. All three names
 are required and ordinal. The closed proof graph is keyed by the occurrence's
 effective phase name, however, so two configured uses that collapse to the same
 phase name cannot claim different actions. Give them distinct CLR step types,
-or distinct instance names where the builder exposes a combined
-name-and-configuration overload. For analyzer-visible bindings, construct the
+or distinct instance names on each configured occurrence. For analyzer-visible bindings, construct the
 reference directly from compile-time constant strings; factories, dynamic
 expressions, multiple declarations, and unnamed delegate steps do not provide a
 closed occurrence identity.
@@ -389,7 +403,7 @@ A catalog carries action contracts, never workflow models, so the **workflow** m
 be lowered in the compilation being built. A bound action whose workflow is absent
 here is deferred to whichever compilation lowers it, and reported rather than
 deferred when its own contract could not be exported. An application sets
-`StrategosProofRequireLocalBindings` to say it is the last compilation, and a
+`BifrostProofRequireLocalBindings` to say it is the last compilation, and a
 deferral there becomes an error.
 
 The static action catalog treats each source-visible `DomainOntology.Define`
@@ -452,7 +466,7 @@ declared read set. If any declared target fact is missing, the custom leaf is
 remain evaluator-owned.
 
 Discovery facts are planning hints, not authorization evidence. At dispatch,
-Strategos resolves authoritative facts for the target with
+Bifrost resolves authoritative facts for the target with
 `IActionFactResolver`. By default (`EnforcePreconditions = true`, or no
 options), every hard predicate must evaluate `Satisfied`; both false and
 indeterminate fail closed. A hard predicate containing a relation is mandatory
@@ -474,7 +488,7 @@ that mark a read-only action as non-idempotent are rejected by `AONT213`.
 ## Mechanically derived compensation
 
 Compensation is a proved inverse contract, not a name attached to an exception
-handler. For a valid, closed forward action `A`, Strategos derives `A^-1` as:
+handler. For a valid, closed forward action `A`, Bifrost derives `A^-1` as:
 
 | Inverse obligation | Required value |
 |---|---|
@@ -533,12 +547,17 @@ Name both the forward action and the executable inverse at each step
 occurrence:
 
 ```csharp
-Workflow<OrderState>.Create("process-order")
-    .StartWith<CapturePaymentStep>(step => step
-        .Performs(new WorkflowActionReference(
-            "Orders", "Order", "CapturePayment"))
-        .Compensate<RefundPaymentStep>(new WorkflowActionReference(
-            "Orders", "Order", "RefundPayment")));
+new RunStep<OrderState, CapturePaymentStep>
+{
+    Options = new()
+    {
+        Action = new WorkflowActionReference("Orders", "Order", "CapturePayment"),
+        Compensation = new StepCompensation<OrderState, RefundPaymentStep>
+        {
+            InverseAction = new WorkflowActionReference("Orders", "Order", "RefundPayment"),
+        },
+    },
+}
 ```
 
 The generator resolves both identities from the same merged action catalog. `AGWF044` rejects a missing, ambiguous, dynamic, opaque, or
@@ -549,8 +568,7 @@ inverse. `AGWF045` rejects the whole scope instead of emitting a partial plan.
 Multiple same-subject action specifications may bind the workflow; each binding
 is proved independently, while the shared inverse program is proved once.
 
-The no-argument `.Compensate<T>()` overload remains a legacy runtime-only
-facade. It does not establish a typed inverse. A workflow must not mix legacy,
+A compensation step without an `InverseAction` supplies runtime behavior only. A workflow must not mix legacy,
 dynamic, and typed compensation into one derived program; such a program fails
 closed rather than running the provable subset.
 
@@ -610,7 +628,7 @@ if (context is { IsCompensation: true, RollbackId: Guid rollbackId })
 
 Typed derived compensation is restricted to `SagaDocument` persistence in
 3.0. An event-sourced state's consumer-defined `ApplyEvent` method may legally
-pass through an unfamiliar generated rollback-completed event. Strategos cannot
+pass through an unfamiliar generated rollback-completed event. Bifrost cannot
 therefore prove that `UpdatedState` is folded identically during live handling
 and Marten replay. The source generator reports `AGWF045` for a typed inverse
 program declared with `PersistenceMode.EventSourced`; it does not accept a
@@ -619,7 +637,7 @@ compensation keeps its existing event-sourced behavior.
 
 ## TypeSpec and MCP metadata
 
-`Strategos.Contracts` 0.12.0 includes the versioned tagged
+`Bifrost.Contracts` 0.12.0 includes the versioned tagged
 `ActionPredicateV1`, `ActionLiteralV1`, `ActionRequirementV1`, and
 `ActionGuaranteeV1` wire types introduced in 0.10.0. Contract operations author
 hard or soft requirements and guarantees directly:
@@ -648,8 +666,8 @@ hard or soft requirements and guarantees directly:
 op inspectPosition(input: InspectPositionRequest): InspectPositionResult;
 ```
 
-The decorators emit structured `x-strategos-requires-v1` and
-`x-strategos-ensures-v1` arrays, including the canonical display expression.
+The decorators emit structured `x-bifrost-requires-v1` and
+`x-bifrost-ensures-v1` arrays, including the canonical display expression.
 The display field is never parsed. `@relation` remains authoring sugar and
 lowers to a hard `relation-holds` requirement; the old relation/link-path pair
 is no longer emitted. Unknown predicate discriminators are rejected rather

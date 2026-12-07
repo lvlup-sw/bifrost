@@ -1,8 +1,8 @@
-# Agent-First Engine Support — Strategos Extensions
+# Agent-First Engine Support — Bifrost Extensions
 
 **Date:** 2026-04-12
-**Depends on:** Strategos.Ontology v2.4.1 (shipped), Agent-First Engine design (`../valkyrie/docs/designs/2026-04-12-agent-first-engine.md`)
-**Scope:** Extensions to `Strategos.Ontology` and `Strategos.Ontology.MCP` that enable external consumers (Valkyrie, test harnesses, embedded scenarios) to evaluate `ObjectSetExpression` trees against in-memory data from arbitrary sources — not just the built-in `InMemoryObjectSetProvider`'s internal dictionary.
+**Depends on:** Bifrost.Ontology v2.4.1 (shipped), Agent-First Engine design (`../valkyrie/docs/designs/2026-04-12-agent-first-engine.md`)
+**Scope:** Extensions to `Bifrost.Ontology` and `Bifrost.Ontology.MCP` that enable external consumers (Valkyrie, test harnesses, embedded scenarios) to evaluate `ObjectSetExpression` trees against in-memory data from arbitrary sources — not just the built-in `InMemoryObjectSetProvider`'s internal dictionary.
 
 ---
 
@@ -10,15 +10,15 @@
 
 ### 1.1 The consumer need
 
-The Valkyrie Agent-First Engine design specifies three Strategos provider implementations that live in Valkyrie's Agent assembly:
+The Valkyrie Agent-First Engine design specifies three Bifrost provider implementations that live in Valkyrie's Agent assembly:
 
 - `GameLoopObjectSetProvider : IObjectSetProvider` — reads from `IFrameStateProvider.Current` (frame state snapshots)
 - `CommandQueueActionDispatcher : IActionDispatcher` — enqueues to `CommandIntakeQueue`
 - `FrameStateEventStreamProvider : IEventStreamProvider` — reads from `FrameState.RecentEvents`
 
-The dispatcher and event stream provider are straightforward interface implementations — Strategos provides clean contracts, Valkyrie implements them. No Strategos changes needed.
+The dispatcher and event stream provider are straightforward interface implementations — Bifrost provides clean contracts, Valkyrie implements them. No Bifrost changes needed.
 
-The `GameLoopObjectSetProvider` is different. It must evaluate `ObjectSetExpression` trees — handling `FilterExpression`, `TraverseLinkExpression`, `InterfaceNarrowExpression`, and `IncludeExpression` — against items that come from the game loop, not from a database or an internal dictionary. The expression evaluation logic is non-trivial and already exists in Strategos, but it's locked inside `InMemoryObjectSetProvider` as a `private static` method.
+The `GameLoopObjectSetProvider` is different. It must evaluate `ObjectSetExpression` trees — handling `FilterExpression`, `TraverseLinkExpression`, `InterfaceNarrowExpression`, and `IncludeExpression` — against items that come from the game loop, not from a database or an internal dictionary. The expression evaluation logic is non-trivial and already exists in Bifrost, but it's locked inside `InMemoryObjectSetProvider` as a `private static` method.
 
 ### 1.2 The current state
 
@@ -62,7 +62,7 @@ Three components, each independently valuable:
 - Add `Description` to `LinkDescriptor`, `CrossDomainLinkDescriptor`, `ResolvedCrossDomainLink`
 - Add `Description()` to `ILinkBuilder`, `ICrossDomainLinkBuilder` and their implementations
 - Surface link descriptions in `OntologyExploreTool`
-- New public `InMemoryExpressionEvaluator` class in `Strategos.Ontology.ObjectSets`
+- New public `InMemoryExpressionEvaluator` class in `Bifrost.Ontology.ObjectSets`
 - Handle `TraverseLinkExpression` (schema-level traversal)
 - Handle `InterfaceNarrowExpression` (CLR-level type filtering)
 - Handle `RawFilterExpression` → `NotSupportedException` (explicit, documented)
@@ -70,7 +70,7 @@ Three components, each independently valuable:
 
 ### Out of scope
 
-- New NuGet packages — all changes live in `Strategos.Ontology` and `Strategos.Ontology.MCP`
+- New NuGet packages — all changes live in `Bifrost.Ontology` and `Bifrost.Ontology.MCP`
 - `QueryContext` / snapshot metadata — purely a consumer implementation detail
 - Instance-level link traversal (following materialized link instances between specific objects) — deferred; schema-level traversal is sufficient for initial use cases
 - `RawFilterExpression` parsing and evaluation — deferred; the evaluator throws `NotSupportedException`, matching `ExpressionTranslator`'s behavior for unsupported types
@@ -276,7 +276,7 @@ An agent calling `ontology_explore { scope: "links", domain: "formations", objec
 ### 4.1 API surface
 
 ```csharp
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 /// <summary>
 /// Evaluates <see cref="ObjectSetExpression"/> trees against in-memory item collections
@@ -717,6 +717,6 @@ These are **not** in scope but are explicitly enabled by this design:
 
 2. **`RawFilterExpression` evaluation** — A string expression parser (e.g., simple property comparisons: `"Spacing > 2.5"`) could be added to the evaluator. The `NotSupportedException` is a clear extension point.
 
-3. **`Strategos.Ontology.InMemory` package extraction** — If the evaluator grows significantly (instance-level traversal, raw filter parsing, etc.), it can be extracted to its own package. The public API doesn't change — just the assembly it lives in.
+3. **`Bifrost.Ontology.InMemory` package extraction** — If the evaluator grows significantly (instance-level traversal, raw filter parsing, etc.), it can be extracted to its own package. The public API doesn't change — just the assembly it lives in.
 
 4. **`QueryContext` on provider interfaces** — If multiple consumers need snapshot metadata to flow through the provider contract, `ExecuteAsync` could accept an optional `QueryContext`. For now, consumers handle this internally (Valkyrie captures frame state in its item resolver closure).

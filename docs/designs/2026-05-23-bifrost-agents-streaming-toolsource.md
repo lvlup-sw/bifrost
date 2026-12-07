@@ -1,13 +1,13 @@
-# Strategos.Agents — streaming responses + in-process tool sources
+# Bifrost.Agents — streaming responses + in-process tool sources
 
-**Date:** 2026-05-23 · **Milestone:** Strategos 2.7.0 — Agent Capabilities (completion) · **Tracks:** [#89](https://github.com/lvlup-sw/bifrost/issues/89), [#90](https://github.com/lvlup-sw/bifrost/issues/90); closes [#91](https://github.com/lvlup-sw/bifrost/issues/91)
+**Date:** 2026-05-23 · **Milestone:** Bifrost 2.7.0 — Agent Capabilities (completion) · **Tracks:** [#89](https://github.com/lvlup-sw/bifrost/issues/89), [#90](https://github.com/lvlup-sw/bifrost/issues/90); closes [#91](https://github.com/lvlup-sw/bifrost/issues/91)
 
 ## Problem Statement
 
-The MEAI 10.5 adoption (PR #82, design `2026-05-17-strategos-agents-meai-10-5.md`) shipped the sealed two-arity `AgentStepBase<TState, TResult>` + `AgentStepBuilder`, structured output, tool-use middleware, the `IMcpToolSource` port, and the `AGAG001`–`AGAG006` diagnostic family. It explicitly deferred two capabilities that are live in the dependency graph but unwired:
+The MEAI 10.5 adoption (PR #82, design `2026-05-17-bifrost-agents-meai-10-5.md`) shipped the sealed two-arity `AgentStepBase<TState, TResult>` + `AgentStepBuilder`, structured output, tool-use middleware, the `IMcpToolSource` port, and the `AGAG001`–`AGAG006` diagnostic family. It explicitly deferred two capabilities that are live in the dependency graph but unwired:
 
 1. **Streaming responses (#89).** `AgentStepBase.ExecuteAsync` makes a single `GetResponseAsync<TResult>` call (`AgentStepBase.cs:60`). MEAI 10.5's `GetStreamingResponseAsync` is unused. The legacy `IStreamingHandler`, `StreamingTokenReceived`, and `StreamingExecutionMode` types exist from the pre-2.7.0 specialist-agent era but were never connected to the two-arity orchestrator.
-2. **Workflow/ontology lookups as tools (#90).** The 2.7.0 tool-use middleware wired the *mechanism* — `WithTool(AIFunction)` → `StrategosFunctionsChatClient` injection → `UseFunctionInvocation`. What is missing is an ergonomic way to supply an *in-process catalog* of tools (ontology lookups, workflow primitives) without dragging an ontology dependency into `Strategos.Agents`.
+2. **Workflow/ontology lookups as tools (#90).** The 2.7.0 tool-use middleware wired the *mechanism* — `WithTool(AIFunction)` → `BifrostFunctionsChatClient` injection → `UseFunctionInvocation`. What is missing is an ergonomic way to supply an *in-process catalog* of tools (ontology lookups, workflow primitives) without dragging an ontology dependency into `Bifrost.Agents`.
 
 Both extend the same orchestrator at orthogonal seams — #89 on the response path, #90 on the request/tool path — so they compose into one unit with two requirement tracks.
 
@@ -17,13 +17,13 @@ Both extend the same orchestrator at orthogonal seams — #89 on the response pa
 
 `IWorkflowStep<TState>.ExecuteAsync` returns exactly one `StepResult<TState>`, and structured `TResult` JSON is not materializable until the response closes. Streaming therefore *cannot* change the step's return shape — it is an ephemeral side-channel that surfaces text deltas for UX while `ApplyResult(TResult)` stays terminal. The accumulated `ChatResponse<TResult>` funnels into the **same** `TryGetResult`/empty-payload checks that exist today, so there is one structured-output validation path, not two.
 
-For tools, the just-shipped `IMcpToolSource` is generalized into a single **`IToolSource`** port (`GetToolsAsync`). MCP becomes one adapter (`McpToolSource`, full spec per [[INV-3 mcp-first-class-latest-spec]]); a new in-process reflection adapter over `AIFunctionFactory.Create` is the second. This is a clean break — `IMcpToolSource`/`WithMcpToolSource` are deleted, not shimmed — justified by zero consumers anywhere outside `Strategos.Agents*` (verified) and the still-preview MCP sub-package (#91).
+For tools, the just-shipped `IMcpToolSource` is generalized into a single **`IToolSource`** port (`GetToolsAsync`). MCP becomes one adapter (`McpToolSource`, full spec per [[INV-3 mcp-first-class-latest-spec]]); a new in-process reflection adapter over `AIFunctionFactory.Create` is the second. This is a clean break — `IMcpToolSource`/`WithMcpToolSource` are deleted, not shimmed — justified by zero consumers anywhere outside `Bifrost.Agents*` (verified) and the still-preview MCP sub-package (#91).
 
 Alternatives are documented in §Alternatives and rejected on [[INV-1]]/[[INV-4]] and DIM-5 grounds.
 
 ## Design rationale — invariants & dimensions applied
 
-This design was audited against `/axiom:design` (DIM-1..8) and `/strategos-design-invariants` (INV-1..8) during ideation.
+This design was audited against `/axiom:design` (DIM-1..8) and `/bifrost-design-invariants` (INV-1..8) during ideation.
 
 | Decision | Governing invariant / dimension | Consequence |
 |---|---|---|
@@ -60,18 +60,18 @@ This design was audited against `/axiom:design` (DIM-1..8) and `/strategos-desig
                           │
                           ▼
  IChatClient pipeline (ChatClientBuilder, unchanged order):
-   [host configurator] → UseStrategosFunctions(tools, toolSources) → UseFunctionInvocation()
+   [host configurator] → UseBifrostFunctions(tools, toolSources) → UseFunctionInvocation()
                                             │
-              StrategosFunctionsChatClient resolves IToolSource[] lazily, caches,
-              merges [host > Strategos WithTool > tool-sources] into ChatOptions.Tools
+              BifrostFunctionsChatClient resolves IToolSource[] lazily, caches,
+              merges [host > Bifrost WithTool > tool-sources] into ChatOptions.Tools
 
- IToolSource (port, Strategos.Agents.Abstractions)
+ IToolSource (port, Bifrost.Agents.Abstractions)
    Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken)
-     ├─ McpToolSource        (Strategos.Agents.Mcp)  full MCP 2025-11-25 spec, IAsyncDisposable
-     └─ AgentToolSource      (Strategos.Agents)      AIFunctionFactory.Create over [AgentTool] methods
+     ├─ McpToolSource        (Bifrost.Agents.Mcp)  full MCP 2025-11-25 spec, IAsyncDisposable
+     └─ AgentToolSource      (Bifrost.Agents)      AIFunctionFactory.Create over [AgentTool] methods
 ```
 
-Dependencies point inward: `Strategos.Agents` depends only on MEAI abstractions; the MCP adapter and any ontology catalog live at the host/sub-package boundary (DIM-1).
+Dependencies point inward: `Bifrost.Agents` depends only on MEAI abstractions; the MCP adapter and any ontology catalog live at the host/sub-package boundary (DIM-1).
 
 ## Requirements
 
@@ -130,7 +130,7 @@ The README gains a ≤15-line streaming example. The pre-2.7.0 `IStreamingHandle
 
 ### DR-6 — `IToolSource` port replaces `IMcpToolSource` (clean break)
 
-`IToolSource` is declared in `Strategos.Agents.Abstractions` with `Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken)`. `IMcpToolSource` is deleted in the same PR. No `[Obsolete]` shim ([[feedback_no_handwavy_mitigations]]).
+`IToolSource` is declared in `Bifrost.Agents.Abstractions` with `Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken)`. `IMcpToolSource` is deleted in the same PR. No `[Obsolete]` shim ([[feedback_no_handwavy_mitigations]]).
 
 **Acceptance criteria:**
 - `IMcpToolSource` does not exist after this PR (grep gate over `src/`).
@@ -139,7 +139,7 @@ The README gains a ≤15-line streaming example. The pre-2.7.0 `IStreamingHandle
 
 ### DR-7 — `McpToolSource` retargeted onto `IToolSource`, full spec preserved (INV-3)
 
-The existing `McpToolSource` (in `Strategos.Agents.Mcp`) implements `IToolSource`. MCP-specific behavior — handshake, endpoint redaction, `AGAG004`, `IAsyncDisposable` lifecycle — stays in the adapter, not the port (DIM-6 single responsibility).
+The existing `McpToolSource` (in `Bifrost.Agents.Mcp`) implements `IToolSource`. MCP-specific behavior — handshake, endpoint redaction, `AGAG004`, `IAsyncDisposable` lifecycle — stays in the adapter, not the port (DIM-6 single responsibility).
 
 **Acceptance criteria:**
 - `McpToolSource` still resolves full MCP 2025-11-25-spec tools; the `ModelContextProtocol.Client` version pin is documented in CHANGELOG (INV-3).
@@ -148,7 +148,7 @@ The existing `McpToolSource` (in `Strategos.Agents.Mcp`) implements `IToolSource
 
 ### DR-8 — `AgentToolSource` in-process reflection adapter
 
-A new sealed `AgentToolSource` in `Strategos.Agents` implements `IToolSource` by reflecting `[AgentTool]`-annotated methods on a supplied instance via `AIFunctionFactory.Create`. A `FromDelegates(params Delegate[])` escape hatch is also provided. The `[AgentTool]` attribute (not `[AgentFunction]` — INV-4) is the opt-in discovery marker. No ontology dependency enters `Strategos.Agents` (DIM-1).
+A new sealed `AgentToolSource` in `Bifrost.Agents` implements `IToolSource` by reflecting `[AgentTool]`-annotated methods on a supplied instance via `AIFunctionFactory.Create`. A `FromDelegates(params Delegate[])` escape hatch is also provided. The `[AgentTool]` attribute (not `[AgentFunction]` — INV-4) is the opt-in discovery marker. No ontology dependency enters `Bifrost.Agents` (DIM-1).
 
 **Acceptance criteria:**
 - `AgentToolSource.FromObject(instance)` returns an `IToolSource` whose `GetToolsAsync` yields one `AIFunction` per `[AgentTool]` method, names taken from the method (or attribute override).
@@ -159,12 +159,12 @@ A new sealed `AgentToolSource` in `Strategos.Agents` implements `IToolSource` by
 
 ### DR-9 — Builder `.WithToolSource(IToolSource)`; multi-source merge
 
-`WithMcpToolSource` is replaced by `WithToolSource(IToolSource)`, which **accumulates** (multiple sources allowed). `AgentStepConfiguration` carries `IReadOnlyList<IToolSource>`. `StrategosFunctionsChatClient` is generalized (`_toolSources`, `ResolveToolsAsync`) to resolve each source lazily-once, cache, and merge in precedence order: host-supplied > Strategos `WithTool` > tool-sources (registration order).
+`WithMcpToolSource` is replaced by `WithToolSource(IToolSource)`, which **accumulates** (multiple sources allowed). `AgentStepConfiguration` carries `IReadOnlyList<IToolSource>`. `BifrostFunctionsChatClient` is generalized (`_toolSources`, `ResolveToolsAsync`) to resolve each source lazily-once, cache, and merge in precedence order: host-supplied > Bifrost `WithTool` > tool-sources (registration order).
 
 **Acceptance criteria:**
 - `WithMcpToolSource` does not exist after this PR.
 - Two `WithToolSource(...)` calls accumulate; both sources' tools appear in the merged `ChatOptions.Tools`.
-- Merge precedence asserted: a name collision keeps the host tool over a Strategos tool over a tool-source tool (extends the existing `MergeToolsAsync` test).
+- Merge precedence asserted: a name collision keeps the host tool over a Bifrost tool over a tool-source tool (extends the existing `MergeToolsAsync` test).
 - Each `IToolSource` is resolved at most once per middleware instance (cached); resolution is lazy on first request (`Build()` stays synchronous — the T-016 invariant).
 - Duplicate tool names *across* in-process `WithTool` registrations still throw `AgentDuplicateToolException` (`AGAG003`) at `Build()`.
 
@@ -197,19 +197,19 @@ New stable IDs on `AgentDiagnostics`: `AGAG007` (in-process tool-source resoluti
 - The streaming integration test asserts handler token callbacks occurred before `ApplyResult` ran (ordering observable via a shared recorder).
 - The tool-source integration test asserts an `AgentToolSource` function was actually invoked (round-trip), not merely registered.
 - All assertions run in the standard test job — no `[Trait("Category","Integration")]` filter that could be silently skipped (mirrors the 2.7.0 real-chain gate).
-- Mocking is confined to the `IChatClient` boundary; `AgentToolSource`, `AgentStepBuilder`, `StrategosFunctionsChatClient` are constructed real ([[feedback_implementer_no_exarchos_mcp]]).
+- Mocking is confined to the `IChatClient` boundary; `AgentToolSource`, `AgentStepBuilder`, `BifrostFunctionsChatClient` are constructed real ([[feedback_implementer_no_exarchos_mcp]]).
 
 ## Integration Points
 
 - **Basileus** — package-version bump only. Verified: zero references to `IMcpToolSource`/`WithMcpToolSource`/`WithTool` in basileus production code; the clean break costs it nothing today.
-- **Ontology** — the in-process `AgentToolSource` is the supported way for a consumer (basileus, or a future `Strategos.Rag` host) to expose ontology lookups as tools. Strategos ships the adapter mechanism, not the ontology catalog (DIM-1).
+- **Ontology** — the in-process `AgentToolSource` is the supported way for a consumer (basileus, or a future `Bifrost.Rag` host) to expose ontology lookups as tools. Bifrost ships the adapter mechanism, not the ontology catalog (DIM-1).
 - **G1 identity** — orthogonal; identity rides the saga seam, not the step seam.
 
 ## Out of scope (deferred)
 
 - **Incremental typed streaming** (progressive `TResult` snapshots via partial-JSON) — rejected (§Alternatives, INV-7/DIM-7).
 - **Source-generated tool catalog** (`[AgentTool]` + Roslyn emit) — deferred; `AIFunctionFactory.Create` at runtime is sufficient. Revisit only if reflection cost is measured to matter.
-- **Streaming through Wolverine/SignalR transport** — the consumer's `IStreamingHandler` implementation owns transport; Strategos defines the port only.
+- **Streaming through Wolverine/SignalR transport** — the consumer's `IStreamingHandler` implementation owns transport; Bifrost defines the port only.
 - **`AgentToolLoopException` payload format (#92)** — independent; not touched here.
 
 ## Risks & mitigations
@@ -217,7 +217,7 @@ New stable IDs on `AgentDiagnostics`: `AGAG007` (in-process tool-source resoluti
 | Risk | Impact | Mitigation |
 |---|---|---|
 | `ToChatResponse()` accumulation semantics differ from `GetResponseAsync<T>` for structured output across MEAI patch versions | Streamed typed output silently diverges from buffered | DR-1 asserts both paths converge on identical AGAG002/006 behavior; pin verified against MEAI 10.5.2 at PR time. |
-| Clean break strands an unseen `IMcpToolSource` consumer | Compile break downstream | Verified zero consumers in basileus and `src/` outside `Strategos.Agents*`; MCP sub-package still preview (#91). |
+| Clean break strands an unseen `IMcpToolSource` consumer | Compile break downstream | Verified zero consumers in basileus and `src/` outside `Bifrost.Agents*`; MCP sub-package still preview (#91). |
 | Handler exceptions aborting steps frustrate consumers who want best-effort UX | Streaming step fails on a cosmetic callback error | DR-4 makes the fail-loud contract explicit and documented; a consumer wanting best-effort wraps their own handler. No silent swallow (DIM-2). |
 | Multi-source resolution adds unbounded latency on first request | First streamed token delayed by tool discovery | Each `IToolSource` resolved once and cached (DR-9); resolution is lazy and bounded by the source's own contract. |
 
@@ -265,7 +265,7 @@ Three sub-variants for #90, all rejected in favor of the unified clean break:
 ## References
 
 - Issues: [#89 streaming](https://github.com/lvlup-sw/bifrost/issues/89), [#90 tools-as-AIFunctions](https://github.com/lvlup-sw/bifrost/issues/90), [#91 Mcp cadence](https://github.com/lvlup-sw/bifrost/issues/91)
-- Predecessor design: [MEAI 10.5 adoption (2026-05-17)](2026-05-17-strategos-agents-meai-10-5.md)
+- Predecessor design: [MEAI 10.5 adoption (2026-05-17)](2026-05-17-bifrost-agents-meai-10-5.md)
 - MEAI 10.5: <https://devblogs.microsoft.com/dotnet/announcing-microsoft-extensions-ai-10-5/>
-- Strategos invariants: [[INV-1]] (durability), [[INV-3]] (MCP latest spec), [[INV-4]] (concrete nomenclature), [[INV-5]] (stable diagnostic IDs), [[INV-6]] (sealed-by-default), [[INV-7]] (immutable state)
+- Bifrost invariants: [[INV-1]] (durability), [[INV-3]] (MCP latest spec), [[INV-4]] (concrete nomenclature), [[INV-5]] (stable diagnostic IDs), [[INV-6]] (sealed-by-default), [[INV-7]] (immutable state)
 - Axiom dimensions: DIM-1 (Topology), DIM-2 (Observability), DIM-4 (Test Fidelity), DIM-5 (Hygiene), DIM-6 (Architecture), DIM-7 (Resilience), DIM-8 (Prose)

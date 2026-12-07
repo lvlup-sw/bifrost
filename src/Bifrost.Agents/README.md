@@ -1,11 +1,11 @@
-# Strategos.Agents
+# Bifrost.Agents
 
-Microsoft Agent Framework integration for Strategos. Provides abstractions for LLM-powered workflow steps with conversation continuity and streaming responses.
+Microsoft Agent Framework integration for Bifrost. Provides abstractions for LLM-powered workflow steps with conversation continuity and streaming responses.
 
 ## Installation
 
 ```bash
-dotnet add package LevelUp.Strategos.Agents
+dotnet add package LevelUp.Bifrost.Agents
 ```
 
 ## Features
@@ -27,8 +27,8 @@ two-arity contract). `WithSystemPrompt`, `WithUserPrompt`, and
 `WithApplyResult` are required; missing any throws `AGAG001` at `Build()`:
 
 ```csharp
-using Strategos.Agents;
-using Strategos.Steps;
+using Bifrost.Agents;
+using Bifrost.Steps;
 
 var step = new AgentStepBuilder<DocumentState, DocumentAnalysis>()
     .WithSystemPrompt(_ => "You are a document analyst. Extract key insights.")
@@ -47,12 +47,12 @@ var stepResult = await step.ExecuteAsync(state, context, ct);
 Beyond per-call `WithTool`, register `IToolSource` ports that resolve their
 `AIFunction`s lazily on first execution. The in-process `AgentToolSource`
 reflects `[AgentTool]`-annotated methods (no external dependency); the
-`McpToolSource` (in `Strategos.Agents.Mcp`) discovers tools from a remote MCP
+`McpToolSource` (in `Bifrost.Agents.Mcp`) discovers tools from a remote MCP
 server. Sources merge after `WithTool` tools, in registration order:
 
 ```csharp
-using Strategos.Agents;
-using Strategos.Agents.Mcp;
+using Bifrost.Agents;
+using Bifrost.Agents.Mcp;
 
 var step = new AgentStepBuilder<DocumentState, DocumentAnalysis>()
     .WithSystemPrompt(_ => "Use the available tools.")
@@ -99,11 +99,11 @@ var step = new AgentStepBuilder<DocumentState, DocumentAnalysis>()
 
 ## Diagnostics
 
-Strategos.Agents throws typed `AgentException` subclasses keyed by short
+Bifrost.Agents throws typed `AgentException` subclasses keyed by short
 diagnostic identifiers (`AGAG001`..`AGAG009`). The identifiers are part of
 the public contract — catch on the exception type, branch on
 `exception.Diagnostic`, and forward the code to your telemetry pipeline.
-The literals live in `Strategos.Agents.Diagnostics.AgentDiagnostics`.
+The literals live in `Bifrost.Agents.Diagnostics.AgentDiagnostics`.
 
 | Code | Exception | Meaning | When thrown | Remediation |
 |------|-----------|---------|-------------|-------------|
@@ -122,7 +122,7 @@ currently emitted.
 ## Configuration
 
 ```csharp
-services.AddStrategosAgents()
+services.AddBifrostAgents()
     .AddConversationThreadManager<MyThreadManager>()
     .AddStreamingCallback<WebSocketStreamingCallback>();
 ```

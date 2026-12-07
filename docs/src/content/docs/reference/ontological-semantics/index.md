@@ -34,9 +34,9 @@ A comprehensive approach to the treatment of text meaning by computer. Ontologic
 | [10-conclusion](/bifrost/reference/ontological-semantics/10-conclusion/) | Ch. 10: Conclusion | 296-297 | Summary and future directions for ontological semantics. |
 | [bibliography](/bifrost/reference/ontological-semantics/bibliography/) | Bibliography | 298-328 | Complete bibliography of cited works. |
 
-## Relevance to Strategos Ontology Layer
+## Relevance to Bifrost Ontology Layer
 
-The following chapters are most directly relevant to the `Strategos.Ontology` layer (see `platform-architecture.md` section 4.14):
+The following chapters are most directly relevant to the `Bifrost.Ontology` layer (see `platform-architecture.md` section 4.14):
 
 - **Ch. 5 (Formal Ontology)** — Ontological categories, inheritance hierarchies, property types, and relations. Maps to our Object Types, Links, and Properties.
 - **Ch. 7 (Static Knowledge Sources)** — The ontology's internal structure (concepts as frames with property-value pairs), the fact database (instance patterns), and the lexicon (semantic mappings). Maps to our `OntologyGraph`, `IOntologyQuery`, cross-domain links, and interface system.

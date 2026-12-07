@@ -4,7 +4,7 @@ title: "Ontology-to-Tools Compilation: Grounding Analysis"
 
 # Ontology-to-Tools Compilation: Grounding Analysis
 
-A formal analysis mapping the Strategos `Strategos.Ontology` layer against Zhou et al.'s "Ontology-to-tools compilation for executable semantic constraint enforcement in LLM agents" (arXiv:2602.03439, 2025). This paper addresses the same core problem we solve: compiling formal domain knowledge into executable tool interfaces that constrain LLM agent behavior.
+A formal analysis mapping the Bifrost `Bifrost.Ontology` layer against Zhou et al.'s "Ontology-to-tools compilation for executable semantic constraint enforcement in LLM agents" (arXiv:2602.03439, 2025). This paper addresses the same core problem we solve: compiling formal domain knowledge into executable tool interfaces that constrain LLM agent behavior.
 
 **Scope:** All 12 core primitives from `platform-architecture.md` section 4.14.4, analyzed against the paper's compilation framework, constraint enforcement model, and MCP integration.
 
@@ -14,18 +14,18 @@ A formal analysis mapping the Strategos `Strategos.Ontology` layer against Zhou 
 - **T-Box:** The ontology schema -- class definitions, relations, constraints, and axioms (OWL/RDF). Corresponds roughly to our `DomainOntology.Define()` method body.
 - **A-Box:** Concrete instances of T-Box classes -- the populated knowledge graph. Corresponds to runtime entity instances persisted outside our ontology layer.
 - **Hard constraints:** Formal T-Box axioms (class hierarchy, domain/range typing, cardinality). Enforced deterministically at tool-call time. Parallel to our `Requires()` preconditions.
-- **Soft constraints:** Natural-language annotations (`rdfs:comment`) that guide but don't block. Parallel to our typed `RequiresSoft()` predicates; Strategos descriptions remain presentation metadata.
+- **Soft constraints:** Natural-language annotations (`rdfs:comment`) that guide but don't block. Parallel to our typed `RequiresSoft()` predicates; Bifrost descriptions remain presentation metadata.
 - **Constraint feedback:** Structured error responses from tool calls when violations are detected. The agent retries with corrected inputs.
 
 ---
 
 ## 1. Executive Summary
 
-Zhou et al.'s paper is the closest published work to our `Strategos.Ontology` design. Both systems solve the same fundamental problem -- compiling domain ontologies into typed tool interfaces that constrain LLM agent action spaces -- but take different approaches reflecting different architectural contexts (runtime RDF knowledge graphs vs. compile-time .NET source generation).
+Zhou et al.'s paper is the closest published work to our `Bifrost.Ontology` design. Both systems solve the same fundamental problem -- compiling domain ontologies into typed tool interfaces that constrain LLM agent action spaces -- but take different approaches reflecting different architectural contexts (runtime RDF knowledge graphs vs. compile-time .NET source generation).
 
 **Three areas of strong convergence:**
 
-1. **Ontology-to-tool compilation pipeline.** Both systems transform a declarative ontology specification into executable tool interfaces. OTC compiles OWL T-Box → Python MCP server with typed tools. We compile `DomainOntology.Define()` → Roslyn source generator → `IOntologyQuery` + `Strategos.Ontology.MCP` tool stubs [§4.14.11].
+1. **Ontology-to-tool compilation pipeline.** Both systems transform a declarative ontology specification into executable tool interfaces. OTC compiles OWL T-Box → Python MCP server with typed tools. We compile `DomainOntology.Define()` → Roslyn source generator → `IOntologyQuery` + `Bifrost.Ontology.MCP` tool stubs [§4.14.11].
 
 2. **Constraint enforcement at creation time.** Both enforce constraints during agent interaction rather than through post-hoc validation. OTC returns structured constraint feedback from tool calls. We express preconditions (`Requires()`) and postconditions (`Modifies()`, `CreatesLinked()`) that are checked at dispatch time [§4.14.5].
 
@@ -35,7 +35,7 @@ Zhou et al.'s paper is the closest published work to our `Strategos.Ontology` de
 
 1. **LLM-driven compilation (meta-prompts).** OTC uses an LLM agent to
    *generate* tool implementations from the T-Box, using domain-agnostic
-   meta-prompts. Strategos deliberately keeps compilation deterministic and
+   meta-prompts. Bifrost deliberately keeps compilation deterministic and
    represents non-decidable runtime policy as explicitly keyed `Custom`
    predicates.
 
@@ -56,7 +56,7 @@ constraint violations while failing closed when enforcement is enabled.
 
 Alignment ratings: **Strong** = direct structural correspondence; **Moderate** = same intent, different mechanism; **Weak** = loose conceptual parallel; **Novel** = no paper equivalent.
 
-| # | Strategos.Ontology Primitive | OTC Equivalent | Alignment | Notes |
+| # | Bifrost.Ontology Primitive | OTC Equivalent | Alignment | Notes |
 |---|---------------------------|----------------|-----------|-------|
 | 1 | **Object Type** `builder.Object<T>()` | OWL Class in T-Box | Strong | Both map domain entity types into the ontology. OTC uses `owl:Class` definitions; we use C# types registered via expression trees. The OTC T-Box is richer in formal axiomatics (OWL DL) but poorer in engineering guarantees (no compile-time validation). |
 | 2 | **Property** `obj.Property(x => x.Prop)` | `owl:DatatypeProperty` / `owl:ObjectProperty` | Strong | OTC inherits OWL's property distinction (DatatypeProperty for literals, ObjectProperty for entity references) which we lack (see N&R gap §4.2 in the companion analysis). OTC also carries `rdfs:range` constraints that parallel our type-checked expression trees. |
@@ -64,8 +64,8 @@ Alignment ratings: **Strong** = direct structural correspondence; **Moderate** =
 | 4 | **Action** `obj.Action("name")` | Generated MCP tool function | Strong | The paper's core contribution maps directly: OTC compiles T-Box class operations into MCP tool functions with typed inputs, validation logic, and constraint checks [§3, §6.1]. Our Actions are declared in the ontology DSL and bound to workflows or MCP tools [§4.14.4]. The key difference: OTC *generates* tool implementations; we generate tool *metadata* (stubs, descriptions) while implementations exist separately. |
 | 5 | **Interface** `builder.Interface<T>()` | No equivalent | Novel | OTC operates within a single T-Box at a time. There is no cross-cutting polymorphic shape system. OWL supports abstract classes and intersection types, but OTC does not use them for tool dispatch. |
 | 6 | **Cross-Domain Link** `builder.CrossDomainLink()` | Cross-ontology references (OntoSyn → OntoSpecies → OntoMOPs) | Moderate | OTC uses multiple complementary ontologies (OntoSynthesis, OntoSpecies, OntoMOPs) linked through shared IRIs [§2, p.8]. Our cross-domain links formalize this with explicit declarations and extension points. OTC's approach is more implicit -- ontologies share a namespace and reference each other's classes. |
-| 7 | **Precondition** `.Requires()` | Hard constraints (T-Box axioms) | Strong | OTC's hard constraints are "class hierarchy, domain and range typing, datatype restrictions, and any modelled cardinalities" [§6.1, p.18] -- checked deterministically at tool-call time. Strategos uses immutable typed predicates, hard/soft strength, tri-state discovery, and fail-closed dispatch enforcement. |
-| 8 | **Guarantee and frame** `.Ensures()`, `.Modifies()`, `.CreatesLinked<T>()` | Tool return values + Turtle store mutations | Moderate | OTC tools mutate a persistent Turtle store and return results + validation feedback [§6.2, p.19]. Strategos separates post-state facts (`Ensures`) from may-write frame metadata; `CreatesLinked` is the sole effect that soundly derives a predicate fact. |
+| 7 | **Precondition** `.Requires()` | Hard constraints (T-Box axioms) | Strong | OTC's hard constraints are "class hierarchy, domain and range typing, datatype restrictions, and any modelled cardinalities" [§6.1, p.18] -- checked deterministically at tool-call time. Bifrost uses immutable typed predicates, hard/soft strength, tri-state discovery, and fail-closed dispatch enforcement. |
+| 8 | **Guarantee and frame** `.Ensures()`, `.Modifies()`, `.CreatesLinked<T>()` | Tool return values + Turtle store mutations | Moderate | OTC tools mutate a persistent Turtle store and return results + validation feedback [§6.2, p.19]. Bifrost separates post-state facts (`Ensures`) from may-write frame metadata; `CreatesLinked` is the sole effect that soundly derives a predicate fact. |
 | 9 | **Lifecycle** `obj.Lifecycle()` | JSON iteration plan with ordered steps | Weak | OTC's JSON task decomposition defines an ordered sequence of extraction steps [§6.1, p.17]. This is a process-level lifecycle (document → synthesis steps → grounding), not an entity-level state machine. Our Lifecycle is richer: it models entity state transitions with explicit triggers. |
 | 10 | **Derivation Chain** `.Computed().DerivedFrom()` | No equivalent | Novel | OTC does not model property dependencies or staleness propagation. Derived entities (CBUs) are computed by downstream enrichment modules, not tracked as ontological metadata. |
 | 11 | **Interface Action** `iface.Action("Search")` | No equivalent | Novel | OTC has no polymorphic action dispatch. Tools are bound to specific T-Box classes. |
@@ -81,7 +81,7 @@ Alignment ratings: **Strong** = direct structural correspondence; **Moderate** =
 
 The deepest alignment between our systems is the compilation pipeline itself:
 
-| Stage | OTC | Strategos.Ontology |
+| Stage | OTC | Bifrost.Ontology |
 |-------|-----|------------------|
 | **Input** | OWL T-Box + meta-prompts | `DomainOntology.Define()` method body |
 | **Compiler** | LLM agent (preparation stage) | Roslyn incremental source generator |
@@ -111,7 +111,7 @@ facts)` distinguishes available from indeterminate operations while excluding
 those proven unavailable; `GetActionConstraintReport` exposes all three states
 [§4.14.5, §4.14.12].
 
-Both systems can return structured constraint results. Strategos enforces every
+Both systems can return structured constraint results. Bifrost enforces every
 hard predicate at dispatch by default; a host can opt out of general enforcement
 with `ActionDispatchOptions.EnforcePreconditions = false`. Hard predicates
 containing a relation are always enforced. When enforcement blocks dispatch,
@@ -126,7 +126,7 @@ Both systems use MCP as the protocol for exposing ontology-aware tools to LLM ag
 
 **OTC:** "The Model Context Protocol (MCP) standardize[s] this interaction by providing a common interface for registering tools and exchanging typed inputs and outputs" [§1, p.5]. Generated MCP servers expose "each function as an MCP tool with an ontology-derived name and a typed argument schema" [§6.1, p.18].
 
-**Our system:** `Strategos.Ontology.MCP` enriches progressive disclosure stubs with ontology metadata -- "including preconditions, lifecycle states, derivation chains, and extension points -- so agents discover typed action signatures with planning constraints rather than flat tool descriptions" [§4.14.15].
+**Our system:** `Bifrost.Ontology.MCP` enriches progressive disclosure stubs with ontology metadata -- "including preconditions, lifecycle states, derivation chains, and extension points -- so agents discover typed action signatures with planning constraints rather than flat tool descriptions" [§4.14.15].
 
 Both systems use MCP to bridge between symbolic ontological knowledge and LLM agent capabilities. The difference is granularity: OTC generates full tool *implementations* (Python functions with validation logic); we generate tool *descriptions* (metadata stubs that describe pre-existing tool implementations).
 
@@ -147,7 +147,7 @@ surfaces expose the same three-valued results. Missing authoritative facts stay
 `Indeterminate`, so enforcing dispatch fails closed without pretending the
 predicate is false.
 
-**Remaining difference:** Strategos supplies semantic failure data, but choosing
+**Remaining difference:** Bifrost supplies semantic failure data, but choosing
 and retrying a corrected invocation remains the consuming agent's responsibility.
 
 **Assessment:** The contract and enforcement substrate is complete. Consumers
@@ -163,7 +163,7 @@ can build the OTC-style retry loop without parsing exception text.
 creates a typed advisory predicate. Soft predicates participate in discovery and
 constraint reports but never block dispatch or enter static composition proofs.
 Descriptions remain presentation metadata and are deliberately excluded from
-semantic identity. Strategos does not yet compile soft predicates into an
+semantic identity. Bifrost does not yet compile soft predicates into an
 agent-specific prompt.
 
 **Impact:** Low. The hard/soft contract distinction is explicit; only automatic
@@ -237,7 +237,7 @@ precondition enforcement is disabled.
 
 **Status: Implemented in 3.0.0-rc.1 / Contracts 0.10**
 
-`Strategos.Ontology.MCP` progressive-disclosure metadata now includes:
+`Bifrost.Ontology.MCP` progressive-disclosure metadata now includes:
 
 - structured, versioned `requires` predicates with canonical display text;
 - structured `ensures` post-state guarantees;

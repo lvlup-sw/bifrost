@@ -1,55 +1,37 @@
-# Strategos
+# Bifrost workflows
 
-Fluent DSL for building durable agentic workflows with Wolverine sagas and Marten event sourcing.
+Declare new workflows with C# properties. For a versioned service with jobs and workers, start with [portable workflow routes](../../docs/src/content/docs/guide/workflow-routes.md). For a Wolverine saga with typed steps, use a step plan.
 
 ## Installation
 
 ```bash
-dotnet add package LevelUp.Strategos
-dotnet add package LevelUp.Strategos.Generators
+dotnet add package LevelUp.Bifrost
 ```
 
-## Quick Start
+## Typed workflow
+
+Given an order state and three `IWorkflowStep<OrderState>` implementations, the plan lists the steps in execution order.
 
 ```csharp
-using Strategos.Builders;
-using Strategos.Attributes;
+using Bifrost.Attributes;
+using Bifrost.Steps.Declarations;
 
-// Define your workflow state
-public record OrderState : IWorkflowState
-{
-    public Guid WorkflowId { get; init; }
-    public OrderStatus Status { get; init; }
-    public decimal Total { get; init; }
-}
-
-// Define workflow steps
-public class ValidateOrder : IWorkflowStep<OrderState> { /* ... */ }
-public class ProcessPayment : IWorkflowStep<OrderState> { /* ... */ }
-public class FulfillOrder : IWorkflowStep<OrderState> { /* ... */ }
-
-// Build the workflow with fluent DSL
 [Workflow("process-order")]
-public static partial class ProcessOrderWorkflow
+public static partial class ProcessOrderWorkflowDefinition
 {
-    public static WorkflowDefinition<OrderState> Definition => Workflow<OrderState>
-        .Create("process-order")
-        .StartWith<ValidateOrder>()
-        .Then<ProcessPayment>()
-        .Finally<FulfillOrder>();
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrder>(),
+            new RunStep<OrderState, ProcessPayment>(),
+            new RunStep<OrderState, SendConfirmation>(),
+        ],
+    };
 }
 ```
 
-## Features
-
-- **Fluent DSL**: Intuitive builder pattern for workflow definition
-- **Source Generation**: Wolverine sagas, phase enums, and commands generated at compile time
-- **Branching**: Conditional paths with `.Branch()` and `.Case()`
-- **Loops**: Iterative refinement with `.RepeatUntil()` and `.While()`
-- **Parallelism**: Fork/join patterns with `.Fork()` and `.Join()`
-- **Approvals**: Human-in-the-loop with `.AwaitApproval()` and escalation
-- **Failure Handling**: Recovery paths with `.OnFailure()`
-- **Validation**: Guard clauses with `.Validate()`
+The package includes the source generator. Version 4.0 uses property declarations for both typed plans and portable catalogs. See [typed step plans](../../docs/src/content/docs/guide/typed-step-plans.md) for branches, loops, parallel paths, human review and migration checks.
 
 ## Documentation
 
@@ -65,4 +47,4 @@ MIT
 
 A local host can register a `LocalScheduleRestartPolicy` singleton for its compiled schedule delivery loop. The first fault within a window retries immediately. Later faults use the configured backoff. A zero backoff uses the normal polling interval after the first restart. When the restart budget is exhausted, the schedule loop stops and writes an error. The loaded schedule cursor and delivery receipts remain available for inspection in the journal.
 
-A compiled local schedule host can opt in to `AddStrategosLocalScheduleRetention` for exact service, tenant and schedule scopes. The background sweep moves a bounded batch of confirmed deliveries out of the mutable dispatch index after their admission deadlines. It keeps the configured number of newest automatic records and honors a separate manual retention period. The immutable archive preserves occurrence IDs, work receipts and manual replay markers for the life of the process. Archive storage grows with retained evidence.
+A compiled local schedule host can opt in to `AddBifrostLocalScheduleRetention` for exact service, tenant and schedule scopes. The background sweep moves a bounded batch of confirmed deliveries out of the mutable dispatch index after their admission deadlines. It keeps the configured number of newest automatic records and honors a separate manual retention period. The immutable archive preserves occurrence IDs, work receipts and manual replay markers for the life of the process. Archive storage grows with retained evidence.

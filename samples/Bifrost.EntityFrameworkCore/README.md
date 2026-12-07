@@ -1,6 +1,6 @@
 # Scoped EF Core handler
 
-This sample ports the Bifrost SQLite indexing caller to the Strategos local dispatcher.
+This sample ports the Bifrost SQLite indexing caller to the Bifrost local dispatcher.
 
 ```sh
 dotnet run -c Release --project samples/Bifrost.EntityFrameworkCore

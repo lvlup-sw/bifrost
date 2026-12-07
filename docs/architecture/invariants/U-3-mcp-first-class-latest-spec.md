@@ -1,6 +1,6 @@
 # U-3: MCP is first-class and tracks the latest protocol spec (2026-07-28)
 
-Strategos's MCP layer (`Strategos.Ontology.MCP`) targets the *current* MCP protocol spec and leverages its modern features: structured tool descriptors with `OutputSchema`, optional `Icons`, `_meta` envelopes on every response, `resultType` on every `CallToolResult`, `ToolAnnotations`, capability hints. It does not write to a lowest-common-denominator subset that older clients would also accept.
+Bifrost's MCP layer (`Bifrost.Ontology.MCP`) targets the *current* MCP protocol spec and leverages its modern features: structured tool descriptors with `OutputSchema`, optional `Icons`, `_meta` envelopes on every response, `resultType` on every `CallToolResult`, `ToolAnnotations`, capability hints. It does not write to a lowest-common-denominator subset that older clients would also accept.
 
 When the MCP spec advances, the project upgrades in full rather than maintaining a compatibility shim for the older spec.
 
@@ -31,9 +31,9 @@ When the MCP spec advances, the project upgrades in full rather than maintaining
 ## External grounding
 
 - [MCP specification](https://modelcontextprotocol.io/specification) — current revision 2026-07-28
-- Structured `_meta` envelopes, typed `OutputSchema` on tool descriptors, and richer capability advertisement arrived in the 2025-11-25 revision and carry forward unchanged into 2026-07-28; INV-3 mandates Strategos use all of these features rather than the implicit superset of older clients.
+- Structured `_meta` envelopes, typed `OutputSchema` on tool descriptors, and richer capability advertisement arrived in the 2025-11-25 revision and carry forward unchanged into 2026-07-28; INV-3 mandates Bifrost use all of these features rather than the implicit superset of older clients.
 - `ToolAnnotations` is the same shape in 2025-11-25 and 2026-07-28 (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), so moving the pin between those two revisions is a docstring change and not a code change.
-- `CallToolResult.resultType` is required in 2026-07-28 (`"complete"` | `"input_required"` | extension values). Servers MUST include it; clients treat an absent field as `"complete"` for older servers. Strategos always emits `"complete"` on constructed results (no MRTR `input_required` path).
+- `CallToolResult.resultType` is required in 2026-07-28 (`"complete"` | `"input_required"` | extension values). Servers MUST include it; clients treat an absent field as `"complete"` for older servers. Bifrost always emits `"complete"` on constructed results (no MRTR `input_required` path).
 - `Tool.icons` is optional presentation metadata in both 2025-11-25 and 2026-07-28. `OntologyToolDescriptor.Icons` is null when the source supplies none — an always-null placeholder icon is worse than an absent one, so discovery leaves it unset.
 
 ## Severity guide

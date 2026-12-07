@@ -1,6 +1,6 @@
-# Strategos 2.7.0 — GA closeout
+# Bifrost 2.7.0 — GA closeout
 
-**Date:** 2026-05-23 · **Milestone:** Strategos 2.7.0 — Agent Capabilities (GA) · **Tracks:** [#85](https://github.com/lvlup-sw/bifrost/issues/85), [#92](https://github.com/lvlup-sw/bifrost/issues/92), [#84](https://github.com/lvlup-sw/bifrost/issues/84), [#83](https://github.com/lvlup-sw/bifrost/issues/83), [#86](https://github.com/lvlup-sw/bifrost/issues/86), [#87](https://github.com/lvlup-sw/bifrost/issues/87), [#70](https://github.com/lvlup-sw/bifrost/issues/70); closes-as-superseded [#67](https://github.com/lvlup-sw/bifrost/issues/67), [#68](https://github.com/lvlup-sw/bifrost/issues/68), [#69](https://github.com/lvlup-sw/bifrost/issues/69)
+**Date:** 2026-05-23 · **Milestone:** Bifrost 2.7.0 — Agent Capabilities (GA) · **Tracks:** [#85](https://github.com/lvlup-sw/bifrost/issues/85), [#92](https://github.com/lvlup-sw/bifrost/issues/92), [#84](https://github.com/lvlup-sw/bifrost/issues/84), [#83](https://github.com/lvlup-sw/bifrost/issues/83), [#86](https://github.com/lvlup-sw/bifrost/issues/86), [#87](https://github.com/lvlup-sw/bifrost/issues/87), [#70](https://github.com/lvlup-sw/bifrost/issues/70); closes-as-superseded [#67](https://github.com/lvlup-sw/bifrost/issues/67), [#68](https://github.com/lvlup-sw/bifrost/issues/68), [#69](https://github.com/lvlup-sw/bifrost/issues/69)
 
 ## Problem Statement
 
@@ -21,9 +21,9 @@ Two of the open items carry real design content; the rest are mechanical. This d
 
 ### The gap
 
-`StrategosFunctionsChatClient.ResolveToolsAsync` propagates each source's exception **unchanged** — a deliberate contract shipped in PR #93 ("the failing source's own exception propagates UNCHANGED … this middleware does not reclassify"). The two in-tree adapters self-redact:
+`BifrostFunctionsChatClient.ResolveToolsAsync` propagates each source's exception **unchanged** — a deliberate contract shipped in PR #93 ("the failing source's own exception propagates UNCHANGED … this middleware does not reclassify"). The two in-tree adapters self-redact:
 
-- `McpToolSource` (`Strategos.Agents.Mcp`) → `AgentMcpException` (AGAG004) with `RedactedEndpoint` stripped of user-info credentials (DR-10).
+- `McpToolSource` (`Bifrost.Agents.Mcp`) → `AgentMcpException` (AGAG004) with `RedactedEndpoint` stripped of user-info credentials (DR-10).
 - `AgentToolSource` (in-process) → `AgentToolSourceException` (AGAG007).
 
 A **third-party `IToolSource`** is under no type-level obligation to redact. It can throw a raw `HttpRequestException` whose message embeds `https://user:pass@host/…`; the middleware then propagates it verbatim into logs and traces. The issue as filed proposes a doc-only contract ("adapters MUST redact"). A documented-by-convention contract is not a mitigation — it is unenforceable against the exact actor (a foreign adapter author) it targets.
@@ -40,7 +40,7 @@ This narrows #93's "propagate unchanged" contract to **`AgentException`-subtypes
 ### Technical design
 
 ```text
- StrategosFunctionsChatClient.ResolveToolsAsync
+ BifrostFunctionsChatClient.ResolveToolsAsync
    foreach (source in _toolSources):
      try:
        resolved = await source.GetToolsAsync(ct)
@@ -53,13 +53,13 @@ This narrows #93's "propagate unchanged" contract to **`AgentException`-subtypes
                  innerException: foreign)                   // AGAG007; inner kept for diagnosis
 ```
 
-`RedactUserInfo` is a small internal helper in `Strategos.Agents` (sibling to `McpToolSource.RedactEndpoint`'s intent, but operating on free-text messages, not a parsed `Uri`): it locates `scheme://…@` spans and elides the user-info segment. **Honest scope:** this redacts the URI user-info credential — the documented DR-10 threat — and does **not** claim to catch arbitrary secrets embedded in non-URI form. That boundary is stated in the XML doc so no false assurance is implied.
+`RedactUserInfo` is a small internal helper in `Bifrost.Agents` (sibling to `McpToolSource.RedactEndpoint`'s intent, but operating on free-text messages, not a parsed `Uri`): it locates `scheme://…@` spans and elides the user-info segment. **Honest scope:** this redacts the URI user-info credential — the documented DR-10 threat — and does **not** claim to catch arbitrary secrets embedded in non-URI form. That boundary is stated in the XML doc so no false assurance is implied.
 
 The `IToolSource` XML doc gains a `### Failure contract` note: in-tree/conforming adapters should throw an `AgentException` subtype with redaction applied in-adapter (propagated unchanged); foreign adapters that throw anything else are wrapped-and-redacted at the boundary. This is documentation of an **enforced** behavior, not a substitute for it.
 
 ### Design rationale — invariants & dimensions applied
 
-This design was audited against `/axiom:design` (DIM-1..8) and `/strategos-design-invariants` (INV-1..8) during ideation.
+This design was audited against `/axiom:design` (DIM-1..8) and `/bifrost-design-invariants` (INV-1..8) during ideation.
 
 | Decision | Governing invariant / dimension | Consequence |
 |---|---|---|
@@ -78,14 +78,14 @@ OpenTelemetry gen-ai semantic conventions model tool invocations as **span event
 ## Closeout — mechanical items
 
 - **#84** — Remove `AgentStepConfiguration<TState, TResult>.ChatClientConfigurator`. It is populated by the builder but never read by `AgentStepBase.ExecuteAsync` (the configurator is applied at compose-time inside `AgentStepBuilder.ComposeChatClient`). Dead data on an immutable record (DIM-5 / [[INV-6]]). Audit tests for references before deletion.
-- **#83** — Reconcile the DR-1/DR-2 diagram in `docs/designs/2026-05-17-strategos-agents-meai-10-5.md`: the shipped surface is `AgentStepBuilder.Build(IChatClient)`, not a no-arg `Build()` with `IChatClient` on the orchestrator ctor. Update the diagram to match code (DIM-8).
+- **#83** — Reconcile the DR-1/DR-2 diagram in `docs/designs/2026-05-17-bifrost-agents-meai-10-5.md`: the shipped surface is `AgentStepBuilder.Build(IChatClient)`, not a no-arg `Build()` with `IChatClient` on the orchestrator ctor. Update the diagram to match code (DIM-8).
 - **#86** — Document the `AgentStepBuilder` tool-list bound expectation.
 - **#87** — Document direct `ChatClientBuilder` use in `AgentStepBuilder.ComposeChatClient`.
 - **#67 / #68 / #69** — Close as **superseded**: these were the original A1–A3 generator subtasks (emit `CurrentAgentIdentity`, `InitializeIdentity` helper, e2e compile test). PR #81 implemented the identity seam differently — the generator emits `CurrentPhaseName` + the `IPhaseAwareSaga` base-list addition, validated by the shipped generator tests. Close each with a comment pointing to PR #81 as the superseding implementation.
 
 ## Sequence
 
-1. **PR α — agent closeout** (one PR): #85 redaction boundary + tests; #84 dead-field removal; #92 doc note; #83/#86/#87 docs. Audited by `/exarchos:review` + `/strategos-design-invariants`.
+1. **PR α — agent closeout** (one PR): #85 redaction boundary + tests; #84 dead-field removal; #92 doc note; #83/#86/#87 docs. Audited by `/exarchos:review` + `/bifrost-design-invariants`.
 2. **Issue housekeeping** (no PR): close #67/#68/#69 as superseded with PR #81 references.
 3. **PR β — release (#70)**: CHANGELOG (incl. the #85 "propagate-unchanged narrowed to `AgentException`-subtypes" note), bump to 2.7.0 GA per [[MinVer version override gotcha]] discipline, cut artifacts.
 

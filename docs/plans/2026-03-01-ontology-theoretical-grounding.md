@@ -265,7 +265,7 @@ Create `docs/reference/ontological-semantics/index.md` with:
 2. Copyright/usage notice
 3. Chapter listing with one-paragraph summaries
 4. Cross-reference links to each chapter file
-5. Note about which chapters are most relevant to the Strategos ontology layer
+5. Note about which chapters are most relevant to the Bifrost ontology layer
 
 **Dependencies:** 005-015 (all cleanup tasks complete)
 
@@ -285,7 +285,7 @@ Document structure:
 - Top 3-5 recommendations
 
 **2. Concept Mapping Table**
-Map each Strategos.Ontology primitive to Nirenburg & Raskin equivalents:
+Map each Bifrost.Ontology primitive to Nirenburg & Raskin equivalents:
 
 | Our Primitive | N&R Equivalent | Chapter/Section | Notes |
 |--------------|---------------|----------------|-------|

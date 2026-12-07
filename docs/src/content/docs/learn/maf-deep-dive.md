@@ -1,24 +1,24 @@
 ---
-title: "MAF Workflows vs Strategos: Framework Comparison"
+title: "MAF Workflows vs Bifrost: Framework Comparison"
 ---
 
-# MAF Workflows vs Strategos: Framework Comparison
+# MAF Workflows vs Bifrost: Framework Comparison
 
-> A detailed comparison of Microsoft Agent Framework Workflows and Strategos for production AI agent orchestration.
+> A detailed comparison of Microsoft Agent Framework Workflows and Bifrost for production AI agent orchestration.
 
 ---
 
 ## Executive Summary
 
-Microsoft Agent Framework (MAF) Workflows and Strategos both solve the fundamental challenge of building reliable AI agent systems, but they take fundamentally different approaches. MAF Workflows provides a **managed, Azure-native solution** with built-in multi-agent patterns and serverless hosting, while Strategos offers a **cloud-agnostic, event-sourced architecture** with intelligent agent selection and complete audit trails.
+Microsoft Agent Framework (MAF) Workflows and Bifrost both solve the fundamental challenge of building reliable AI agent systems, but they take fundamentally different approaches. MAF Workflows provides a **managed, Azure-native solution** with built-in multi-agent patterns and serverless hosting, while Bifrost offers a **cloud-agnostic, event-sourced architecture** with intelligent agent selection and complete audit trails.
 
 MAF Workflows excels in Azure-native environments where serverless scale-to-zero economics matter, and where pre-built multi-agent patterns (Group Chat, Handoff, Magentic) accelerate development. Its Bulk Synchronous Parallel (BSP) execution model provides deterministic, reproducible execution with automatic checkpointing at superstep boundaries.
 
-Strategos differentiates through its event-sourcing foundation, providing full audit trails that answer "what did the agent see?" at any point in history. Its Thompson Sampling agent selection learns optimal agent-to-task routing over time. The fluent DSL with compile-time source generation catches workflow errors before runtime, and the Wolverine/Marten infrastructure provides battle-tested durability without Azure lock-in.
+Bifrost differentiates through its event-sourcing foundation, providing full audit trails that answer "what did the agent see?" at any point in history. Its Thompson Sampling agent selection learns optimal agent-to-task routing over time. The fluent DSL with compile-time source generation catches workflow errors before runtime, and the Wolverine/Marten infrastructure provides battle-tested durability without Azure lock-in.
 
 ### Key Differentiators
 
-| Aspect | MAF Workflows | Strategos |
+| Aspect | MAF Workflows | Bifrost |
 |--------|---------------|------------------|
 | **Execution Model** | BSP supersteps (synchronized rounds) | Message-driven saga orchestration |
 | **State Persistence** | Checkpoint snapshots at superstep boundaries | Full event sourcing (every decision recorded) |
@@ -37,7 +37,7 @@ Strategos differentiates through its event-sourcing foundation, providing full a
 - Want pre-built multi-agent orchestration patterns
 - Human approvals may take hours/days (serverless economics)
 
-**Choose Strategos if:**
+**Choose Bifrost if:**
 - You need cloud portability or on-premises deployment
 - Complete audit trails are regulatory requirements
 - You want the system to learn optimal agent routing
@@ -50,7 +50,7 @@ Strategos differentiates through its event-sourcing foundation, providing full a
 
 ### 1. Execution Model
 
-| Dimension | MAF Workflows | Strategos |
+| Dimension | MAF Workflows | Bifrost |
 |-----------|---------------|------------------|
 | **Model** | Bulk Synchronous Parallel (BSP) | Message-driven Saga |
 | **Parallelism** | Synchronized supersteps (barrier at each round) | True async (steps run independently) |
@@ -64,7 +64,7 @@ Superstep N: All executors run → BARRIER → Checkpoint → Superstep N+1
 ```
 Every parallel path must complete before any can proceed to the next step.
 
-**Strategos Saga Model:**
+**Bifrost Saga Model:**
 ```
 Step A completes → Cascade message → Step B starts immediately
 Fork paths run independently, Join aggregates when all complete
@@ -73,7 +73,7 @@ No artificial synchronization barriers; natural async flow.
 
 ### 2. State Management
 
-| Dimension | MAF Workflows | Strategos |
+| Dimension | MAF Workflows | Bifrost |
 |-----------|---------------|------------------|
 | **Persistence Model** | Checkpoint snapshots | Event sourcing |
 | **What's Captured** | Current state at superstep boundary | Every state transition as event |
@@ -84,7 +84,7 @@ No artificial synchronization barriers; natural async flow.
 
 **Event Sourcing Advantage:**
 
-Strategos captures:
+Bifrost captures:
 - `WorkflowStarted` with initial state
 - `PhaseChanged` for every transition
 - `StepCompleted` with inputs/outputs
@@ -97,7 +97,7 @@ MAF captures checkpoint snapshots—sufficient for recovery but not for understa
 
 ### 3. Durability & Fault Tolerance
 
-| Dimension | MAF Workflows | Strategos |
+| Dimension | MAF Workflows | Bifrost |
 |-----------|---------------|------------------|
 | **Backend** | Durable Task Scheduler (Azure managed) | Wolverine + PostgreSQL |
 | **Exactly-Once** | Via DTS work item semantics | Via transactional outbox |
@@ -106,19 +106,19 @@ MAF captures checkpoint snapshots—sufficient for recovery but not for understa
 | **Operational Burden** | Managed (Azure handles it) | Self-managed (PostgreSQL required) |
 | **Lock-In** | Azure-specific | Cloud-agnostic |
 
-Both provide strong durability guarantees. The difference is operational: MAF is managed, Strategos is portable.
+Both provide strong durability guarantees. The difference is operational: MAF is managed, Bifrost is portable.
 
 ### 4. Workflow Definition
 
-| Dimension | MAF Workflows | Strategos |
+| Dimension | MAF Workflows | Bifrost |
 |-----------|---------------|------------------|
-| **Definition Style** | Declarative graph (nodes/edges) | Fluent DSL (prose-like) |
+| **Definition Style** | Declarative graph (nodes/edges) | Typed property declarations |
 | **Vocabulary** | Executors, Edges, Conditions | Steps, Branch, Fork/Join, Loop |
 | **Compile-Time Validation** | None (runtime errors) | 8 diagnostics via source generator |
 | **Generated Artifacts** | None | Phase enum, commands, events, saga, transitions |
 | **Reusability** | Executor classes | Step classes with DI |
 
-**Strategos Compile-Time Diagnostics:**
+**Bifrost Compile-Time Diagnostics:**
 
 | Code | Description |
 |------|-------------|
@@ -138,18 +138,31 @@ builder.AddNode<TriageExecutor>("triage");
 builder.AddConditionalEdge("triage", "billing", msg => msg.Type == "billing");
 builder.AddConditionalEdge("triage", "support", msg => msg.Type == "support");
 
-// Strategos (fluent DSL)
-Workflow<ClaimState>.Create("process-claim")
-    .StartWith<Triage>()
-    .Branch(state => state.ClaimType,
-        when: ClaimType.Billing, then: flow => flow.Then<BillingProcess>(),
-        when: ClaimType.Support, then: flow => flow.Then<SupportProcess>())
-    .Finally<Notify>();
+[Workflow("process-claim")]
+public static partial class ProcessClaimWorkflow
+{
+    public static StepPlan<ClaimState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<ClaimState, Triage>(),
+            new Choose<ClaimState, ClaimType>
+            {
+                Select = state => state.ClaimType,
+                Cases = [
+                    new() { Value = ClaimType.Billing, Steps = [new RunStep<ClaimState, BillingProcess>()] },
+                    new() { Value = ClaimType.Support, Steps = [new RunStep<ClaimState, SupportProcess>()] },
+                ],
+            },
+            new RunStep<ClaimState, Notify>(),
+        ],
+    };
+}
 ```
 
 ### 5. Multi-Agent Orchestration
 
-| Pattern | MAF Workflows | Strategos |
+| Pattern | MAF Workflows | Bifrost |
 |---------|---------------|------------------|
 | **Sequential** | Direct edges (A → B → C) | `.Then<A>().Then<B>().Then<C>()` |
 | **Parallel** | Fan-out/Fan-in executors | `.Fork(...).Join<Aggregator>()` |
@@ -164,19 +177,19 @@ Workflow<ClaimState>.Create("process-claim")
 - Handoff: Agents self-organize via dynamic routing
 - Magentic: Planner decomposes and delegates to specialists
 
-**Strategos's Composable Approach:**
+**Bifrost's Composable Approach:**
 The DSL primitives (Branch, Fork/Join, RepeatUntil) compose to build any pattern. No special constructs needed—patterns emerge from composition.
 
 ### 6. Intelligent Agent Selection
 
-| Dimension | MAF Workflows | Strategos |
+| Dimension | MAF Workflows | Bifrost |
 |-----------|---------------|------------------|
 | **Selection Method** | Manual (Group Chat manager) or declarative edges | Thompson Sampling (multi-armed bandit) |
 | **Learning** | None | Online learning from outcomes |
 | **Personalization** | None | Per-category beliefs |
 | **Exploration/Exploitation** | N/A | Automatic (Beta distribution sampling) |
 
-**Thompson Sampling in Strategos:**
+**Thompson Sampling in Bifrost:**
 
 ```csharp
 // Configure agent selection
@@ -202,7 +215,7 @@ The system learns which agents perform best for which task categories over time�
 
 ### 7. Human-in-the-Loop
 
-| Dimension | MAF Workflows | Strategos |
+| Dimension | MAF Workflows | Bifrost |
 |-----------|---------------|------------------|
 | **Pattern** | Request/Response (first-class) | AwaitApproval DSL |
 | **Wait Cost** | $0 (serverless scale-to-zero) | Minimal (saga persisted, no compute) |
@@ -219,19 +232,21 @@ response = await ctx.request_info(
 )
 ```
 
-**Strategos AwaitApproval:**
+**Bifrost AwaitApproval:**
 ```csharp
-.AwaitApproval<LegalTeam>(options => options
-    .WithTimeout(TimeSpan.FromDays(2))
-    .OnTimeout(flow => flow.Then<EscalateToManager>())
-    .OnRejection(flow => flow.Then<HandleRejection>()))
+new StepReview<DocumentState, LegalTeam>
+{
+    Timeout = TimeSpan.FromDays(2),
+    OnTimeout = [new RunStep<DocumentState, EscalateToManager>()],
+    OnRejection = [new RunStep<DocumentState, HandleRejection>()],
+}
 ```
 
 Both handle long-running human workflows well. MAF's serverless model provides true $0 wait cost.
 
 ### 8. Observability
 
-| Dimension | MAF Workflows | Strategos |
+| Dimension | MAF Workflows | Bifrost |
 |-----------|---------------|------------------|
 | **Tracing** | Native OpenTelemetry spans | OpenTelemetry via Wolverine |
 | **Dashboard** | DTS Dashboard (visual flow, history) | Custom (Marten projections) |
@@ -250,14 +265,14 @@ This is a significant MAF advantage—purpose-built debugging UI versus DIY proj
 
 ### 9. Resource Management
 
-| Dimension | MAF Workflows | Strategos |
+| Dimension | MAF Workflows | Bifrost |
 |-----------|---------------|------------------|
 | **Budget Enforcement** | Not built-in | IBudgetGuard abstraction |
 | **Token Tracking** | Manual via agent implementation | AgentDecisionEvent captures tokens |
 | **Loop Detection** | Not built-in | ILoopDetector with configurable thresholds |
 | **Cost Attribution** | Manual | Per-workflow event trail |
 
-**Strategos Budget Enforcement:**
+**Bifrost Budget Enforcement:**
 ```csharp
 public interface IBudgetGuard
 {
@@ -270,25 +285,29 @@ Prevents runaway agent costs—critical for production deployments.
 
 ### 10. Error Handling & Recovery
 
-| Dimension | MAF Workflows | Strategos |
+| Dimension | MAF Workflows | Bifrost |
 |-----------|---------------|------------------|
 | **Retry Policy** | Configurable in DTS | Wolverine retry policies |
-| **Compensation** | Manual (reverse event application) | `.Compensate<T>()` DSL with automatic ordering |
-| **Step-Level Handlers** | Not built-in | `.OnFailure(f => f.When<Exception>().Then<Handler>())` |
-| **Workflow-Level Fallback** | Via error edges | `.OnFailure(flow => flow.Then<Fallback>())` |
+| **Compensation** | Manual (reverse event application) | Typed compensation descriptors with automatic ordering |
+| **Step-Level Handlers** | Not built-in | Fork-arm failure paths |
+| **Workflow-Level Fallback** | Via error edges | `OnFailure<TState>.Steps` |
 
-**Strategos Compensation:**
+**Bifrost Compensation:**
 ```csharp
-.Then<ChargePayment>()
-    .Compensate<RefundPayment>()
-.Then<ReserveInventory>()
-    .Compensate<ReleaseInventory>()
+new RunStep<OrderState, ChargePayment>
+{
+    Options = new() { Compensation = new StepCompensation<OrderState, RefundPayment>() },
+},
+new RunStep<OrderState, ReserveInventory>
+{
+    Options = new() { Compensation = new StepCompensation<OrderState, ReleaseInventory>() },
+}
 ```
 On failure, compensations run in reverse order automatically.
 
 ### 11. Deployment & Hosting
 
-| Dimension | MAF Workflows | Strategos |
+| Dimension | MAF Workflows | Bifrost |
 |-----------|---------------|------------------|
 | **Hosting Options** | Azure Functions only | Any .NET host |
 | **Scaling** | Serverless (0 to thousands) | Application-dependent |
@@ -300,7 +319,7 @@ On failure, compensations run in reverse order automatically.
 
 ## Gap Analysis
 
-### MAF Features to Consider for Strategos
+### MAF Features to Consider for Bifrost
 
 | Feature | MAF Capability | Gap Severity | Recommendation |
 |---------|---------------|--------------|----------------|
@@ -311,7 +330,7 @@ On failure, compensations run in reverse order automatically.
 | **Request/Response Primitive** | First-class external wait | Low | AwaitApproval covers most cases |
 | **Serverless Economics** | $0 wait cost | Medium | Document cost comparison; saga pause is low-cost |
 
-### Strategos Advantages to Preserve
+### Bifrost Advantages to Preserve
 
 | Feature | Why It Matters |
 |---------|---------------|
@@ -322,7 +341,7 @@ On failure, compensations run in reverse order automatically.
 | **Budget Governance** | Resource control prevents runaway costs. Essential for enterprise. |
 | **Cloud-Agnostic** | Freedom from Azure lock-in. Deploy anywhere with PostgreSQL. |
 | **Confidence Routing** | Route low-confidence decisions to humans automatically. |
-| **Fluent DSL** | Reads like prose. Lower cognitive load than graph APIs. |
+| **Typed plans** | Ordered C# properties describe workflow steps and their policies. |
 | **Compensation Handlers** | Automatic reverse-order execution for rollback. |
 
 ---
@@ -356,7 +375,7 @@ On failure, compensations run in reverse order automatically.
    - DTS dashboard provides immediate value
    - Conversation history browsing required
 
-### Choose Strategos When:
+### Choose Bifrost When:
 
 1. **Cloud Portability Required**
    - Multi-cloud strategy
@@ -393,33 +412,33 @@ On failure, compensations run in reverse order automatically.
 
 1. **Hybrid Scenarios**
    - Azure for some workflows (human-heavy, visual debugging)
-   - Strategos for others (audit-critical, learning-based)
+   - Bifrost for others (audit-critical, learning-based)
 
 2. **Migration Path**
-   - Start with Strategos for control
+   - Start with Bifrost for control
    - Migrate specific workflows to MAF when Azure advantages apply
 
 3. **Pattern Inspiration**
-   - MAF patterns can inform Strategos orchestration templates
+   - MAF patterns can inform Bifrost orchestration templates
    - Both ecosystems evolving—cross-pollination valuable
 
 ---
 
 ## Summary Matrix
 
-| Capability | MAF Workflows | Strategos | Notes |
+| Capability | MAF Workflows | Bifrost | Notes |
 |------------|:-------------:|:----------------:|-------|
 | Durability | ✅ | ✅ | Both provide strong guarantees |
 | Event Sourcing | ❌ Snapshots | ✅ Full | Key differentiator |
-| Intelligent Selection | ❌ | ✅ Thompson | Unique to Strategos |
+| Intelligent Selection | ❌ | ✅ Thompson | Unique to Bifrost |
 | Visual Dashboard | ✅ DTS | ⚠️ DIY | MAF advantage |
-| Compile-Time Validation | ❌ | ✅ 8 diagnostics | Strategos advantage |
+| Compile-Time Validation | ❌ | ✅ 8 diagnostics | Bifrost advantage |
 | Built-in Multi-Agent Patterns | ✅ 5 patterns | ⚠️ Composable | MAF faster start |
-| Cloud Portability | ❌ Azure only | ✅ Any | Strategos advantage |
+| Cloud Portability | ❌ Azure only | ✅ Any | Bifrost advantage |
 | Serverless Economics | ✅ $0 wait | ⚠️ Low cost | MAF advantage |
-| Compensation Handlers | ⚠️ Manual | ✅ DSL | Strategos advantage |
-| Budget Governance | ❌ | ✅ | Unique to Strategos |
-| Loop Detection | ❌ | ✅ | Unique to Strategos |
+| Compensation Handlers | ⚠️ Manual | ✅ DSL | Bifrost advantage |
+| Budget Governance | ❌ | ✅ | Unique to Bifrost |
+| Loop Detection | ❌ | ✅ | Unique to Bifrost |
 | Human-in-Loop | ✅ First-class | ✅ DSL | Both strong |
 | OpenTelemetry | ✅ Native | ✅ Via Wolverine | Both strong |
 
@@ -433,11 +452,11 @@ On failure, compensations run in reverse order automatically.
 - [Multi-Agent Patterns](https://learn.microsoft.com/en-us/agent-framework/user-guide/workflows/multi-agent-patterns)
 - [Durable Task Scheduler](https://learn.microsoft.com/en-us/azure/azure-functions/durable/durable-task-scheduler/durable-task-scheduler)
 
-### Strategos
+### Bifrost
 - Design Document
 - Library Roadmap
 - Exploration-Exploitation Theory
 
 ---
 
-*Comparison based on MAF Workflows documentation (January 2026) and Strategos v2.0 design.*
+*Comparison based on MAF Workflows documentation (January 2026) and Bifrost v2.0 design.*

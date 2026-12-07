@@ -6,7 +6,7 @@ sidebar:
 
 `IActionDispatcher` is the runtime entry point for invoking ontology actions. A registered dispatcher receives an `ActionContext` (target identification) and a request payload, looks up the bound implementation (workflow or MCP tool), evaluates preconditions when configured to do so, and returns an `ActionResult` carrying success/error plus optional structured constraint feedback.
 
-Namespace: `Strategos.Ontology.Actions`. Source: `src/Bifrost.Ontology/Actions/`.
+Namespace: `Bifrost.Ontology.Actions`. Source: `src/Bifrost.Ontology/Actions/`.
 
 ## IActionDispatcher
 

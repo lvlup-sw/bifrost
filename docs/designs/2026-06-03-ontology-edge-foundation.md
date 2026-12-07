@@ -23,7 +23,7 @@ This foundation builds the smallest self-demonstrating core: a deterministic ins
 
 ## Approach (chosen): row substrate + reflection-free identity projector
 
-**Identity (DR-1).** A core `IObjectIdentityProjector` with `string ProjectId(ObjectTypeDescriptor descriptor, object instance)`. The descriptor gains a reflection-free id accessor: for a CLR descriptor it is a `Func<object, object?>` captured at the key-declaration site (the lambda *is* the accessor — no reflection); for a `SymbolKey`-only descriptor it is supplied by the `IOntologySource` that contributed the descriptor, operating on that source's instance representation. Composite keys format deterministically with a reserved separator; the single-key case is the norm. The projector lives in `Strategos.Ontology` core and reaches no Marten/Wolverine (INV-2). New surface is typed on the descriptor + an identity discriminator, never `Type` (INV-8).
+**Identity (DR-1).** A core `IObjectIdentityProjector` with `string ProjectId(ObjectTypeDescriptor descriptor, object instance)`. The descriptor gains a reflection-free id accessor: for a CLR descriptor it is a `Func<object, object?>` captured at the key-declaration site (the lambda *is* the accessor — no reflection); for a `SymbolKey`-only descriptor it is supplied by the `IOntologySource` that contributed the descriptor, operating on that source's instance representation. Composite keys format deterministically with a reserved separator; the single-key case is the norm. The projector lives in `Bifrost.Ontology` core and reaches no Marten/Wolverine (INV-2). New surface is typed on the descriptor + an identity discriminator, never `Type` (INV-8).
 
 **Storage (DR-2).** The in-memory provider keeps the existing `_items` (`ConcurrentDictionary<string, List<object>>`) for vertices and association objects, and adds a provider-local **relate-store** keyed `(srcDescriptorName, srcId, linkName)` → an ordered list of rows `(tgtDescriptorName, tgtId, associationObjectId?)`. Rows are read in ordinal-by-id order so replay and tests are deterministic (`ConcurrentDictionary` enumeration is not — INV-7's determinism concern). `RelateAsync(srcDesc, srcId, linkName, tgtDesc, tgtId, ct)` is an idempotent row insert; `UnrelateAsync(...)` removes a matching row and is a no-op when absent. Both live on the provider's write surface alongside `StoreAsync` (`IObjectSetWriter`), keeping storage in the provider (INV-2).
 
@@ -80,7 +80,7 @@ The relationship layer fails safely in-memory; the contract fixes a posture both
 
 | Invariant | How this design satisfies it |
 |---|---|
-| INV-2 (ontology self-contained) | Relate-store lives in the in-memory provider; the projector lives in core. No Wolverine/Marten reference enters `Strategos.Ontology*`. |
+| INV-2 (ontology self-contained) | Relate-store lives in the in-memory provider; the projector lives in core. No Wolverine/Marten reference enters `Bifrost.Ontology*`. |
 | INV-6 (sealed by default) | New `Association<T>` descriptor, endpoint, and builder types are `sealed`; extension via `IOntologySource`, not subclassing. |
 | INV-7 (immutable state) | Association objects are immutable records; relate/unrelate append/remove rows rather than mutate stored vertices; relate-store rows are read in a deterministic order for replay fidelity. |
 | INV-8 (polyglot identity) | Identity via captured selector (CLR) or source-provided accessor (`SymbolKey`-only); zero per-call reflection; no `Type`-typed identity API. |

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="424" viewBox="0 0 760 424" role="img" aria-labelledby="title desc">
+  <title id="title">How Bifrost runs work</title>
+  <desc id="desc">On-demand calls and schedules feed a bounded execution pool. Bifrost selects eligible work and runs a typed handler. Callers can recover receipts and track results. Durable workflows can branch, wait for approval, and resume from saved state.</desc>
+  <defs>
+    <style>
+      text { font-family: system-ui, sans-serif; fill: #212e5e; }
+      .title { font-size: 32px; font-family: Georgia, serif; }
+      .label { font-size: 20px; font-weight: 650; }
+      .detail { font-size: 16px; fill: #514e48; }
+      .paper { fill: #fcf9f4; stroke: #d8d4cd; }
+      .card { fill: #fffdf9; stroke: #b8b1a6; }
+      .accent { fill: #fff1e6; stroke: #b2764a; }
+      .flow { fill: none; stroke: #725542; stroke-width: 2; }
+      .tip { fill: #725542; }
+      @media (prefers-color-scheme: dark) {
+        text { fill: #fcf9f4; }
+        .detail { fill: #d6cec4; }
+        .paper { fill: #191b22; stroke: #4a4e5a; }
+        .card { fill: #24262f; stroke: #73717a; }
+        .accent { fill: #32251e; stroke: #c5885a; }
+        .flow { stroke: #dbad8c; }
+        .tip { fill: #dbad8c; }
+      }
+    </style>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path class="tip" d="M0 0L8 4L0 8Z"/>
+    </marker>
+  </defs>
+  <rect class="paper" x="1" y="1" width="758" height="422" rx="12"/>
+  <text class="title" x="28" y="49">How Bifrost runs work</text>
+
+  <g text-anchor="middle">
+    <rect class="card" x="28" y="76" width="335" height="50" rx="7"/>
+    <text class="label" x="195" y="108">On-demand calls</text>
+    <rect class="card" x="397" y="76" width="335" height="50" rx="7"/>
+    <text class="label" x="564" y="108">Schedules</text>
+    <path class="flow" d="M564 126v28" marker-end="url(#arrow)"/>
+    <path class="flow" d="M195 126v28" marker-end="url(#arrow)"/>
+
+    <rect class="accent" x="28" y="155" width="704" height="101" rx="7"/>
+    <text class="label" x="380" y="186">Bounded execution pool</text>
+    <text class="detail" x="380" y="213">Admission limits queued work. Dispatch selects the next eligible job.</text>
+    <text class="detail" x="380" y="237">A worker runs your typed handler when capacity is available.</text>
+
+    <path class="flow" d="M195 256v38" marker-end="url(#arrow)"/>
+    <path class="flow" d="M564 256v38" marker-end="url(#arrow)"/>
+    <rect class="card" x="28" y="295" width="335" height="101" rx="7"/>
+    <text class="label" x="195" y="328">Track a job</text>
+    <text class="detail" x="195" y="355">Recover a receipt with the delivery key.</text>
+    <text class="detail" x="195" y="379">Read the result by work ID.</text>
+    <rect class="accent" x="397" y="295" width="335" height="101" rx="7"/>
+    <text class="label" x="564" y="328">Coordinate a workflow</text>
+    <text class="detail" x="564" y="355">Branch, join steps, or wait for approval.</text>
+    <text class="detail" x="564" y="379">Resume from state stored in PostgreSQL.</text>
+
+  </g>
+</svg>

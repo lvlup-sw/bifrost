@@ -24,7 +24,7 @@ NOT a reference to DR-12's `JoinChainDepthBudget`.
   every tool descriptor carries `OutputSchema`. New result shapes extend the
   existing `_meta` envelope, never omit it.
 - Traversal-tool provenance keys go under `_meta` with the prefix
-  `sw.lvlup.strategos/` (never `mcp/` or any modelcontextprotocol-reserved key).
+  `sw.lvlup.bifrost/` (never `mcp/` or any modelcontextprotocol-reserved key).
 - Malformed tool args → `isError: true` CallToolResult (SEP-1303), NOT a thrown
   JSON-RPC protocol error.
 - Large subgraphs → a `resource_link` content block + opaque cursor (cursor has its
@@ -49,7 +49,7 @@ Closed-vocabulary inputs (link name ∈ graph, integer depth ≤ `MaxDepth`, dir
 enum). Builds `Root → RawFilter(anchor id) → TraverseLink(edge) → [RawFilter(edge
 attr)] → TraverseLink(role)` and executes via `ExecuteAsync<object>`. Opaque cursor;
 self-imposed row budget → `resource_link`; malformed args → `isError:true`;
-`_meta` provenance under `sw.lvlup.strategos/`. Edge-attribute filter parity with the
+`_meta` provenance under `sw.lvlup.bifrost/`. Edge-attribute filter parity with the
 in-process `ObjectSet` path (`ObjectSetTraversalTests` is the reference).
 
 ### T19 — Action-gated write path

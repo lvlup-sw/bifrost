@@ -1,12 +1,12 @@
-# Strategos.Generators
+# Bifrost.Generators
 
-Roslyn source generators for Strategos. They lower a fluent workflow definition into a Wolverine saga, Marten persistence and the dependency-injection registrations, at build time.
+Roslyn source generators for Bifrost. They lower a typed step plan into a Wolverine saga, Marten persistence and the dependency-injection registrations, at build time.
 
-The package is a build-time dependency. It adds no assembly to the output of an application.
+The generator runs in the compiler.
 
 ## What the generators emit
 
-From one `Workflow<TState>.Create(...)` definition, the generators emit:
+From a `[Workflow]` class with a `StepPlan<TState> Plan` property, the generators emit:
 
 - the Wolverine saga that runs the workflow,
 - the phase enum, the start command and the step events,
@@ -17,39 +17,30 @@ A `.workflow.json` file passed as an `AdditionalFiles` item enters the same lowe
 
 ## Service declarations
 
-Mark a static `Define(ServiceBuilder service)` method with `[Service("service-key")]`. You can also include a portable `.service.json` file. Both inputs produce the same graph digest for the same definition.
+Mark a static partial catalog class with `[Service("service-key")]`. You can also include a portable `.service.json` file. Both inputs produce the same graph digest for the same definition.
 
-Set `StrategosServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` in the host project. The generator emits that role's manifest, requirements, and job catalog. If you omit the role, the generator emits the graph digest.
+Set `BifrostServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` in the host project. The generator emits that role's manifest, requirements, and job catalog. If you omit the role, the generator emits the graph digest.
 
 ```xml
 <PropertyGroup>
-  <StrategosServiceRole>Worker</StrategosServiceRole>
+  <BifrostServiceRole>Worker</BifrostServiceRole>
 </PropertyGroup>
 <ItemGroup>
   <AdditionalFiles Include="exports.service.json" />
 </ItemGroup>
 ```
 
-Read the emitted artifacts with `Strategos.Generated.ServiceCatalog.For("service-key")` in the host assembly. Include imported service modules as `AdditionalFiles` with a `StrategosServiceModuleVersion` value. Declare their versions and digests in the service definition.
+Read the emitted artifacts with `Bifrost.Generated.ServiceCatalog.For("service-key")` in the host assembly. Include imported service modules as `AdditionalFiles` with a `BifrostServiceModuleVersion` value. Declare their versions and digests in the service definition.
 
 Run service builds with the .NET 10 SDK. Named IANA time zones use the time-zone data available to the compiler host.
 
 ## Installation
 
-Add the package. Set `PrivateAssets` so it does not flow to consumers.
-
-```bash
-dotnet add package LevelUp.Strategos.Generators
-```
-
-```xml
-<PackageReference Include="LevelUp.Strategos.Generators" Version="3.0.0"
-                  PrivateAssets="all" />
-```
+The `LevelUp.Bifrost` package includes the generator as a build-time analyzer. Typed Wolverine consumers also reference the Agents package and their host’s Wolverine dependencies. [Installation](../../docs/src/content/docs/guide/installation.md)
 
 ## Compile-time validation
 
-An invalid workflow fails the build. It does not fail at run time. Each failure has a stable `AGWF` identifier that names the construct and its position.
+An invalid workflow fails the build. It does not fail at run time. A missing or unsupported typed plan reports `BIFPLAN001`. The workflow analyzer also reports `AGWF` diagnostics for validation and binding failures.
 
 The catalog holds 43 codes. Some identifiers are gaps, and the gaps stay gaps: an identifier is never reused for a different meaning.
 
@@ -59,5 +50,5 @@ Read [the AGWF reference](https://lvlup-sw.github.io/bifrost/reference/diagnosti
 
 ## Related packages
 
-- `LevelUp.Strategos` — the workflow DSL these generators read.
-- `LevelUp.Strategos.Ontology.Generators` — the analyzers for ontology declarations.
+- `LevelUp.Bifrost` — the workflow declarations and generator.
+- `LevelUp.Bifrost.Knowledge` — the ontology declarations and optional analyzers.

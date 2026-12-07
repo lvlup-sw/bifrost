@@ -1,7 +1,7 @@
-# Implementation Plan: Strategos.Agents — streaming + in-process tool sources
+# Implementation Plan: Bifrost.Agents — streaming + in-process tool sources
 
 ## Source Design
-Link: [`docs/designs/2026-05-23-strategos-agents-streaming-toolsource.md`](../designs/2026-05-23-strategos-agents-streaming-toolsource.md)
+Link: [`docs/designs/2026-05-23-bifrost-agents-streaming-toolsource.md`](../designs/2026-05-23-bifrost-agents-streaming-toolsource.md)
 
 ## Scope
 **Target:** Full design (all 12 requirements: DR-1 through DR-12 — streaming DR-1..DR-5, tool sources DR-6..DR-10, cross-cutting DR-11..DR-12).
@@ -13,11 +13,11 @@ Link: [`docs/designs/2026-05-23-strategos-agents-streaming-toolsource.md`](../de
 - **Estimated test count:** 26+ (1 acceptance + ~21 unit/integration + cross-product smoke)
 - **Design coverage:** all sections (Problem, Chosen Approach, Design rationale table, Technical Design, Requirements DR-1..DR-12, Integration Points, Out of scope, Risks, Testing Strategy, Open Questions, Alternatives, References)
 
-**Toolchain reminders (Strategos conventions):**
+**Toolchain reminders (Bifrost conventions):**
 - Test runner: TUnit. Invocation MUST use `dotnet test --project <proj> -- --treenode-filter "/*/*/*/Name"` (NOT `dotnet test --filter`). See [[feedback_tunit_test_invocation]].
-- Mocking allowed only at the `IChatClient` boundary. Internal collaborators (`AgentStepBuilder`, `AgentToolSource`, `StrategosFunctionsChatClient`, `AgentStepConfiguration`) constructed real. See [[feedback_implementer_no_exarchos_mcp]].
+- Mocking allowed only at the `IChatClient` boundary. Internal collaborators (`AgentStepBuilder`, `AgentToolSource`, `BifrostFunctionsChatClient`, `AgentStepConfiguration`) constructed real. See [[feedback_implementer_no_exarchos_mcp]].
 - All new public types `sealed` ([[INV-6]]); value types are records ([[INV-7]]).
-- `AgentDiagnostics` lives at `src/Bifrost.Agents/Diagnostics/AgentDiagnostics.cs` (namespace `Strategos.Agents.Diagnostics`) — no separate Abstractions project; abstractions live under `src/Bifrost.Agents/Abstractions/`.
+- `AgentDiagnostics` lives at `src/Bifrost.Agents/Diagnostics/AgentDiagnostics.cs` (namespace `Bifrost.Agents.Diagnostics`) — no separate Abstractions project; abstractions live under `src/Bifrost.Agents/Abstractions/`.
 - **Clean break:** `IMcpToolSource`/`WithMcpToolSource` are *deleted*, not shimmed — no `[Obsolete]` ([[feedback_no_handwavy_mitigations]]).
 
 ## Spec Traceability
@@ -32,7 +32,7 @@ Link: [`docs/designs/2026-05-23-strategos-agents-streaming-toolsource.md`](../de
 | DR-6 `IToolSource` replaces `IMcpToolSource` | `IMcpToolSource` gone; port MCP-free; `McpToolSource:IToolSource` | T-004 |
 | DR-7 `McpToolSource` retargeted, full spec | full-spec resolve; AGAG004 redacted; `IAsyncDisposable`; version pin in CHANGELOG | T-005, T-017 |
 | DR-8 `AgentToolSource` reflection adapter | `FromObject` over `[AgentTool]`; `[Description]` flows; `FromDelegates`; empty→empty; AGAG007; sealed; no MCP ref | T-006, T-007, T-008 |
-| DR-9 `.WithToolSource` + multi-source merge | `WithMcpToolSource` gone; accumulate; precedence host>Strategos>source; resolve-once cache; lazy; AGAG003 dup | T-009, T-011, T-013 |
+| DR-9 `.WithToolSource` + multi-source merge | `WithMcpToolSource` gone; accumulate; precedence host>Bifrost>source; resolve-once cache; lazy; AGAG003 dup | T-009, T-011, T-013 |
 | DR-10 Migration & docs (clean break) | CHANGELOG BREAKING + recipe; README dual example; grep gate | T-017 |
 | DR-11 Diagnostics AGAG007–009 | consts; reflection over `AgentException` subclasses; README enumerates; grep gate | T-002, T-003, T-008, T-016, T-019 |
 | DR-12 Real-chain integration extension | streaming typed output + handler-before-apply ordering; AgentToolSource invoked; MCP resolves; two-source precedence; no category-skip; mock only at IChatClient | T-001, T-020 |
@@ -96,7 +96,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Description:** Introduce `IToolSource` (`Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken)`) in `src/Bifrost.Agents/Abstractions/`; delete `IMcpToolSource.cs`. Port stays MCP-dependency-free (INV-3 separation).
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-6
 
-1. [RED] Write test: `IToolSource_IsMcpFreePortWithSingleResolveMethod` + `IMcpToolSource_DoesNotExist` (reflection over the `Strategos.Agents` assembly; grep gate as backstop).
+1. [RED] Write test: `IToolSource_IsMcpFreePortWithSingleResolveMethod` + `IMcpToolSource_DoesNotExist` (reflection over the `Bifrost.Agents` assembly; grep gate as backstop).
    - File: `src/Bifrost.Agents.Tests/Unit/Abstractions/IToolSourceContractTests.cs` (rename from `IMcpToolSourceContractTests.cs`).
    - Expected failure: `IToolSource` missing / `IMcpToolSource` still present.
 2. [GREEN] Add `IToolSource.cs`; delete `IMcpToolSource.cs`.
@@ -109,7 +109,7 @@ Every DR → ≥1 task. Provenance chain complete.
 ---
 
 ### Task 5: Retarget `McpToolSource` onto `IToolSource` (DR-7)
-**Description:** `McpToolSource` (in `Strategos.Agents.Mcp`) implements `IToolSource`; keep handshake, endpoint redaction, AGAG004, `IAsyncDisposable` in the adapter.
+**Description:** `McpToolSource` (in `Bifrost.Agents.Mcp`) implements `IToolSource`; keep handshake, endpoint redaction, AGAG004, `IAsyncDisposable` in the adapter.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-7
 
 1. [RED] Update `McpToolSourceTests`: `McpToolSource_Implements_IToolSource`, retain `..._HandshakeFailure_ThrowsAgentMcpExceptionWithAGAG004Redacted`.
@@ -236,14 +236,14 @@ Every DR → ≥1 task. Provenance chain complete.
 
 ---
 
-### Task 13: `StrategosFunctionsChatClient` multi-`IToolSource` merge (DR-9)
-**Description:** Generalize `_mcpToolSource`→`_toolSources` (list), `ResolveMcpToolsAsync`→`ResolveToolsAsync` (resolve each once, cache, aggregate). Merge precedence unchanged: host > Strategos `WithTool` > tool-sources (registration order). Failure of any source wraps via that source's own exception (AGAG004 for MCP / AGAG007 for in-process) — propagate, don't reclassify.
+### Task 13: `BifrostFunctionsChatClient` multi-`IToolSource` merge (DR-9)
+**Description:** Generalize `_mcpToolSource`→`_toolSources` (list), `ResolveMcpToolsAsync`→`ResolveToolsAsync` (resolve each once, cache, aggregate). Merge precedence unchanged: host > Bifrost `WithTool` > tool-sources (registration order). Failure of any source wraps via that source's own exception (AGAG004 for MCP / AGAG007 for in-process) — propagate, don't reclassify.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-9
 
-1. [RED] Update `StrategosFunctionsChatClient*InjectionTests`: `TwoToolSources_BothResolved_MergedByPrecedence`, `ToolSource_ResolvedAtMostOnce_Cached`, `HostTool_WinsOverSourceTool_OnNameCollision`.
-   - Files: `src/Bifrost.Agents.Tests/Unit/Configuration/StrategosFunctionsChatClientMcpInjectionTests.cs` (+ rename to drop `Mcp`).
+1. [RED] Update `BifrostFunctionsChatClient*InjectionTests`: `TwoToolSources_BothResolved_MergedByPrecedence`, `ToolSource_ResolvedAtMostOnce_Cached`, `HostTool_WinsOverSourceTool_OnNameCollision`.
+   - Files: `src/Bifrost.Agents.Tests/Unit/Configuration/BifrostFunctionsChatClientMcpInjectionTests.cs` (+ rename to drop `Mcp`).
    - Expected failure: single-source shape.
-2. [GREEN] Edit `src/Bifrost.Agents/Configuration/StrategosFunctionsChatClient.cs` + `UseStrategosFunctions` signature (`IReadOnlyList<IToolSource>`).
+2. [GREEN] Edit `src/Bifrost.Agents/Configuration/BifrostFunctionsChatClient.cs` + `UseBifrostFunctions` signature (`IReadOnlyList<IToolSource>`).
 3. [REFACTOR] Keep `MergeToolsAsync` precedence logic; only the source-resolution loop changes.
 
 **Verification:** [ ] fail witnessed · [ ] resolve-once cache · [ ] precedence preserved · [ ] per-source exception not reclassified.

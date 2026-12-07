@@ -1,14 +1,14 @@
-# Strategos.Ontology.MCP
+# Bifrost.Ontology.MCP
 
-MCP tool surface for Strategos ontology. Exposes ontology exploration, querying, and action dispatch as MCP tools for AI agent integration.
+MCP tool surface for Bifrost ontology. Exposes ontology exploration, querying, and action dispatch as MCP tools for AI agent integration.
 
 ## Installation
 
 ```bash
-dotnet add package LevelUp.Strategos.Ontology.MCP
+dotnet add package LevelUp.Bifrost.Ontology.MCP
 ```
 
-Requires `Strategos.Ontology` (included as a dependency).
+Requires `Bifrost.Ontology` (included as a dependency).
 
 ## MCP Tools
 

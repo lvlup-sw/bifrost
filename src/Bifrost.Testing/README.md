@@ -1,4 +1,4 @@
-# Strategos Testing
+# Bifrost Testing
 
 Use `ExecutionHarness.Clock` as the host's `TimeProvider` in a test. Advance it only after the worker reaches the test barrier. `ControlledDelivery<T>` lets the test choose delivery order and replay the same message ID and body.
 

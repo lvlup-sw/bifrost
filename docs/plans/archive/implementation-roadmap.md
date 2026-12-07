@@ -1,4 +1,4 @@
-# Strategos Implementation Roadmap
+# Bifrost Implementation Roadmap
 
 **Status:** Milestone 11 Complete - 79% Design Document Coverage
 **Created:** 2025-11-30
@@ -9,14 +9,14 @@
 
 ## Overview
 
-This document captures the complete implementation roadmap for the Strategos library - a fluent DSL for deterministic agentic workflow orchestration with source-generated state machines.
+This document captures the complete implementation roadmap for the Bifrost library - a fluent DSL for deterministic agentic workflow orchestration with source-generated state machines.
 
 ## Project Structure
 
 ```
 src/
 ├── Bifrost/                         # Runtime library
-│   ├── Strategos.csproj
+│   ├── Bifrost.csproj
 │   ├── GlobalUsings.cs
 │   ├── Abstractions/                         # Core contracts
 │   │   ├── IWorkflowState.cs                 # Base state interface
@@ -62,7 +62,7 @@ src/
 │       └── ServiceCollectionExtensions.cs    # DI registration
 │
 ├── Bifrost.Generators/              # Source generator (netstandard2.0)
-│   ├── Strategos.Generators.csproj
+│   ├── Bifrost.Generators.csproj
 │   ├── WorkflowIncrementalGenerator.cs       # Main IIncrementalGenerator for [Workflow]
 │   ├── StateReducerIncrementalGenerator.cs   # IIncrementalGenerator for [WorkflowState] ✅
 │   ├── FluentDslParser.cs                    # Parse DSL method chains + state type extraction ✅
@@ -91,7 +91,7 @@ src/
 │       └── IsExternalInit.cs                 # netstandard2.0 polyfill
 │
 ├── Bifrost.Tests/                   # Unit tests (265 tests)
-│   ├── Strategos.Tests.csproj
+│   ├── Bifrost.Tests.csproj
 │   ├── GlobalUsings.cs
 │   ├── Abstractions/
 │   │   ├── IWorkflowStateTests.cs
@@ -117,7 +117,7 @@ src/
 │       └── TestSteps.cs
 │
 └── Bifrost.Generators.Tests/        # Generator tests (377 tests)
-    ├── Strategos.Generators.Tests.csproj
+    ├── Bifrost.Generators.Tests.csproj
     ├── GeneratorIntegrationTests.cs
     ├── FluentDslParserTests.cs                   # ✅ Extended for loop/branch extraction (8c)
     ├── DiagnosticTests.cs
@@ -341,7 +341,7 @@ src/
   - `Generator_PhaseEnum_HasJsonConverter`
 - **Implementation:**
   ```csharp
-  [GeneratedCode("Strategos.Generators", "1.0.0")]
+  [GeneratedCode("Bifrost.Generators", "1.0.0")]
   [JsonConverter(typeof(JsonStringEnumConverter))]
   public enum ProcessOrderPhase
   {
@@ -646,7 +646,7 @@ src/
   - Header/attribute tests
 - **Implementation:**
   ```csharp
-  [GeneratedCode("Strategos.Generators", "1.0.0")]
+  [GeneratedCode("Bifrost.Generators", "1.0.0")]
   public sealed record Start{PascalName}Command(
       Guid WorkflowId,
       {StateTypeName} InitialState);
@@ -660,7 +660,7 @@ src/
   - `Emit_LoopWorkflow_GeneratesPrefixedCommands`
 - **Implementation:**
   ```csharp
-  [GeneratedCode("Strategos.Generators", "1.0.0")]
+  [GeneratedCode("Bifrost.Generators", "1.0.0")]
   public sealed record Execute{StepName}Command(
       Guid WorkflowId,
       Guid StepExecutionId);
@@ -677,12 +677,12 @@ src/
   - `Emit_Events_ImportsProgressEventNamespace`
 - **Implementation:**
   ```csharp
-  [GeneratedCode("Strategos.Generators", "1.0.0")]
+  [GeneratedCode("Bifrost.Generators", "1.0.0")]
   public interface I{PascalName}Event : IProgressEvent
   {
   }
 
-  [GeneratedCode("Strategos.Generators", "1.0.0")]
+  [GeneratedCode("Bifrost.Generators", "1.0.0")]
   public sealed record {PascalName}Started(
       Guid WorkflowId,
       {StateTypeName} InitialState,
@@ -701,7 +701,7 @@ src/
 - **Implementation:**
   ```csharp
   // Full state included per design decision (not delta)
-  [GeneratedCode("Strategos.Generators", "1.0.0")]
+  [GeneratedCode("Bifrost.Generators", "1.0.0")]
   public sealed record {StepName}Completed(
       [property: SagaIdentity] Guid WorkflowId,
       Guid StepExecutionId,
@@ -718,7 +718,7 @@ src/
   - Header/namespace tests
 - **Implementation:**
   ```csharp
-  [GeneratedCode("Strategos.Generators", "1.0.0")]
+  [GeneratedCode("Bifrost.Generators", "1.0.0")]
   public static class {PascalName}Transitions
   {
       public static readonly IReadOnlyDictionary<{PascalName}Phase, {PascalName}Phase[]>
@@ -887,7 +887,7 @@ src/Bifrost.Generators/
 - **Implementation:**
   ```csharp
   // Generated for [WorkflowState] record with mixed properties
-  [GeneratedCode("Strategos.Generators", "1.0.0")]
+  [GeneratedCode("Bifrost.Generators", "1.0.0")]
   public static class OrderStateReducer
   {
       public static OrderState Reduce(OrderState current, OrderState update)
@@ -949,7 +949,7 @@ src/Bifrost.Generators/
       id: "AGSR001",
       title: "Append attribute on non-collection property",
       messageFormat: "Property '{0}' has [Append] attribute but type '{1}' does not implement IEnumerable<T>",
-      category: "Strategos.StateReducer",
+      category: "Bifrost.StateReducer",
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true);
 
@@ -958,7 +958,7 @@ src/Bifrost.Generators/
       id: "AGSR002",
       title: "Merge attribute on non-dictionary property",
       messageFormat: "Property '{0}' has [Merge] attribute but type '{1}' is not a dictionary type",
-      category: "Strategos.StateReducer",
+      category: "Bifrost.StateReducer",
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true);
   ```
@@ -1116,7 +1116,7 @@ The following critique items were deferred to future milestones:
 
 ##### Saga Class Structure
 ```csharp
-[GeneratedCode("Strategos.Generators", "1.0.0")]
+[GeneratedCode("Bifrost.Generators", "1.0.0")]
 public partial class ProcessOrderSaga : Saga
 {
     /// <summary>
@@ -1567,7 +1567,7 @@ public void Handle(SendConfirmationCompleted evt)
 **Solution:** Created `WorkerHandlerEmitter` that generates handler classes:
 
 ```csharp
-[GeneratedCode("Strategos.Generators", "1.0.0")]
+[GeneratedCode("Bifrost.Generators", "1.0.0")]
 public partial class ValidateOrderHandler(ValidateOrder step)
 {
     private readonly ValidateOrder _step = step;
@@ -1602,7 +1602,7 @@ public partial class ValidateOrderHandler(ValidateOrder step)
 **Solution:** Created `ExtensionsEmitter` that generates registration methods:
 
 ```csharp
-[GeneratedCode("Strategos.Generators", "1.0.0")]
+[GeneratedCode("Bifrost.Generators", "1.0.0")]
 public static partial class ProcessOrderWorkflowExtensions
 {
     public static IServiceCollection AddProcessOrderWorkflow(
@@ -2532,7 +2532,7 @@ The library is production-ready for:
 | Feature | Workaround |
 |---------|------------|
 | **Fork/Join** | Orchestrate parallel calls within a single step using `Task.WhenAll()` |
-| **AwaitApproval** | Use `IHumanApprovalHandler` from `Strategos` in step implementation |
+| **AwaitApproval** | Use `IHumanApprovalHandler` from `Bifrost` in step implementation |
 | **OnFailure** | Handle in generated `Failed` phase via partial class extension |
 | **Lambda Steps** | Create small step classes; trade-off is better testability |
 | **AgentStep** | Inherit from `IWorkflowStep<T>` and add agent-specific logic manually |
@@ -2542,6 +2542,6 @@ The library is production-ready for:
 
 | Test Suite | Count | Focus |
 |------------|-------|-------|
-| `Strategos.Tests` | 265 | Runtime library |
-| `Strategos.Generators.Tests` | 377 | Source generators |
+| `Bifrost.Tests` | 265 | Runtime library |
+| `Bifrost.Generators.Tests` | 377 | Source generators |
 | **Total** | **642** | |

@@ -1,24 +1,24 @@
-# Strategos.Ontology.MCP.Hosting
+# Bifrost.Ontology.MCP.Hosting
 
-MCP server hosting bridge for Strategos ontology. Adapts ontology tool descriptors into [ModelContextProtocol](https://www.nuget.org/packages/ModelContextProtocol) server tools and registers them on an MCP server builder.
+MCP server hosting bridge for Bifrost ontology. Adapts ontology tool descriptors into [ModelContextProtocol](https://www.nuget.org/packages/ModelContextProtocol) server tools and registers them on an MCP server builder.
 
 ## Installation
 
 ```bash
-dotnet add package LevelUp.Strategos.Ontology.MCP.Hosting
+dotnet add package LevelUp.Bifrost.Ontology.MCP.Hosting
 ```
 
-Brings in `LevelUp.Strategos.Ontology.MCP` (the SDK-free core) and the `ModelContextProtocol` server SDK.
+Brings in `LevelUp.Bifrost.Ontology.MCP` (the SDK-free core) and the `ModelContextProtocol` server SDK.
 
 ## Why a separate package
 
-The core `Strategos.Ontology.MCP` package stays free of any `ModelContextProtocol` dependency so it can be referenced by AOT-published and SDK-agnostic consumers. This companion package carries the server-SDK bridge.
+The core `Bifrost.Ontology.MCP` package stays free of any `ModelContextProtocol` dependency so it can be referenced by AOT-published and SDK-agnostic consumers. This companion package carries the server-SDK bridge.
 
 ## Usage
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Ontology.MCP.Hosting;
+using Bifrost.Ontology.MCP.Hosting;
 
 builder.Services
     .AddOntology(o => o.AddDomain<MyDomain>())   // registers OntologyGraph + IObjectSetProvider
@@ -66,7 +66,7 @@ MIT
 
 For a tenant-scoped MCP endpoint, use `AddScopedOntologyTools` with a map of
 tool names to required grants. The transport supplies one authenticated identity
-with one `strategos:tenant` claim and a consistent actor identifier. Bind services
+with one `bifrost:tenant` claim and a consistent actor identifier. Bind services
 for that tenant and actor. The scoped catalog requires
 `IScopedOntologyToolAuthorizer` and checks its live grant at discovery and execution.
 

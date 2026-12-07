@@ -1,0 +1,233 @@
+round,clients,keys,policy,kind,query,wait,count,exec_ms,plan_ms
+4,4,8,KeyedRelaxed,statement,capacity,,1083,9.242,45.064
+4,4,8,KeyedRelaxed,statement,commit,,1147,0.577,0.000
+4,4,8,KeyedRelaxed,statement,generation lock,,1211,23266.056,36.430
+4,4,8,KeyedRelaxed,statement,other,,7139,186.442,279.174
+4,4,8,KeyedRelaxed,statement,pool lock,,1083,8.100,19.722
+4,4,8,KeyedRelaxed,statement,select turn,,1083,360.417,793.989
+4,4,8,KeyedRelaxed,sample,generation lock,Lock,4643,,
+4,4,8,KeyedRelaxed,sample,select turn,executing,274,,
+4,4,8,KeyedRelaxed,sample,commit,IO,909,,
+4,4,8,KeyedRelaxed,sample,other,executing,165,,
+4,4,8,KeyedRelaxed,sample,commit,executing,10,,
+4,4,8,KeyedRelaxed,sample,capacity,executing,19,,
+4,4,8,KeyedRelaxed,sample,generation lock,executing,26,,
+4,4,8,KeyedRelaxed,sample,other,Client,10,,
+4,4,8,KeyedRelaxed,sample,pool lock,executing,14,,
+4,4,8,KeyedRelaxed,sample,select turn,Client,1,,
+4,4,8,KeyedRelaxed,sample,capacity,Client,1,,
+4,4,8,KeyedRelaxed,sample,commit,LWLock,2,,
+4,4,8,KeyedRelaxed,sample,commit,Client,1,,
+4,4,8,KeyedRelaxed,sample,pool lock,Client,2,,
+4,4,8,KeyedExact,statement,capacity,,788,5.397,34.870
+4,4,8,KeyedExact,statement,commit,,852,0.514,0.000
+4,4,8,KeyedExact,statement,generation lock,,916,16048.379,27.601
+4,4,8,KeyedExact,statement,other,,5372,169.408,228.558
+4,4,8,KeyedExact,statement,pool lock,,788,6.713,14.768
+4,4,8,KeyedExact,statement,select turn,,788,265.847,554.730
+4,4,8,KeyedExact,sample,commit,IO,587,,
+4,4,8,KeyedExact,sample,generation lock,Lock,3206,,
+4,4,8,KeyedExact,sample,select turn,executing,197,,
+4,4,8,KeyedExact,sample,other,executing,148,,
+4,4,8,KeyedExact,sample,pool lock,executing,10,,
+4,4,8,KeyedExact,sample,commit,Client,1,,
+4,4,8,KeyedExact,sample,generation lock,executing,14,,
+4,4,8,KeyedExact,sample,commit,executing,3,,
+4,4,8,KeyedExact,sample,capacity,executing,18,,
+4,4,8,KeyedExact,sample,other,Client,3,,
+4,4,8,KeyedExact,sample,select turn,Client,1,,
+4,4,8,KeyedExact,sample,capacity,Client,1,,
+4,4,8,KeyedExact,sample,generation lock,Client,1,,
+4,4,8,Keyed,statement,capacity,,187,1.520,9.077
+4,4,8,Keyed,statement,commit,,251,0.146,0.000
+4,4,8,Keyed,statement,generation lock,,315,4961.773,9.629
+4,4,8,Keyed,statement,other,,1766,95.554,103.836
+4,4,8,Keyed,statement,pool lock,,187,2.037,3.903
+4,4,8,Keyed,statement,select turn,,187,54.878,135.738
+4,4,8,Keyed,sample,commit,IO,181,,
+4,4,8,Keyed,sample,generation lock,Lock,987,,
+4,4,8,Keyed,sample,generation lock,executing,8,,
+4,4,8,Keyed,sample,select turn,executing,48,,
+4,4,8,Keyed,sample,other,executing,63,,
+4,4,8,Keyed,sample,pool lock,executing,4,,
+4,4,8,Keyed,sample,capacity,executing,6,,
+4,4,8,Keyed,sample,commit,executing,2,,
+4,4,8,Keyed,sample,other,Client,2,,
+4,16,8,KeyedRelaxed,statement,capacity,,1151,9.677,40.988
+4,16,8,KeyedRelaxed,statement,commit,,1215,0.475,0.000
+4,16,8,KeyedRelaxed,statement,generation lock,,1279,85896.796,36.408
+4,16,8,KeyedRelaxed,statement,other,,7547,208.193,267.145
+4,16,8,KeyedRelaxed,statement,pool lock,,1151,6.853,17.541
+4,16,8,KeyedRelaxed,statement,select turn,,1151,358.527,765.250
+4,16,8,KeyedRelaxed,sample,generation lock,Lock,17171,,
+4,16,8,KeyedRelaxed,sample,commit,IO,554,,
+4,16,8,KeyedRelaxed,sample,other,executing,188,,
+4,16,8,KeyedRelaxed,sample,select turn,executing,237,,
+4,16,8,KeyedRelaxed,sample,pool lock,executing,6,,
+4,16,8,KeyedRelaxed,sample,capacity,executing,22,,
+4,16,8,KeyedRelaxed,sample,generation lock,executing,29,,
+4,16,8,KeyedRelaxed,sample,other,Client,13,,
+4,16,8,KeyedRelaxed,sample,select turn,Client,2,,
+4,16,8,KeyedRelaxed,sample,commit,executing,8,,
+4,16,8,KeyedRelaxed,sample,commit,Client,1,,
+4,16,8,KeyedRelaxed,sample,generation lock,Client,2,,
+4,16,8,KeyedRelaxed,sample,pool lock,Client,2,,
+4,16,8,KeyedRelaxed,sample,capacity,Client,1,,
+4,16,8,Keyed,statement,capacity,,893,6.464,28.782
+4,16,8,Keyed,statement,commit,,957,0.332,0.000
+4,16,8,Keyed,statement,generation lock,,1021,58680.103,22.894
+4,16,8,Keyed,statement,other,,6014,141.173,186.943
+4,16,8,Keyed,statement,pool lock,,893,5.042,11.286
+4,16,8,Keyed,statement,select turn,,871,269.919,462.306
+4,16,8,Keyed,sample,select turn,executing,174,,
+4,16,8,Keyed,sample,generation lock,Lock,11732,,
+4,16,8,Keyed,sample,commit,IO,377,,
+4,16,8,Keyed,sample,other,executing,111,,
+4,16,8,Keyed,sample,capacity,Client,2,,
+4,16,8,Keyed,sample,capacity,executing,15,,
+4,16,8,Keyed,sample,generation lock,executing,13,,
+4,16,8,Keyed,sample,pool lock,executing,2,,
+4,16,8,Keyed,sample,other,Client,19,,
+4,16,8,Keyed,sample,select turn,Client,2,,
+4,16,8,Keyed,sample,pool lock,Client,4,,
+4,16,8,Keyed,sample,generation lock,Client,1,,
+4,16,8,Keyed,sample,commit,executing,2,,
+4,16,8,Keyed,sample,commit,Client,1,,
+4,16,8,KeyedExact,statement,capacity,,1073,6.644,36.911
+4,16,8,KeyedExact,statement,commit,,1137,0.436,0.000
+4,16,8,KeyedExact,statement,generation lock,,1201,67973.863,27.160
+4,16,8,KeyedExact,statement,other,,7094,154.847,229.645
+4,16,8,KeyedExact,statement,pool lock,,1073,7.172,14.549
+4,16,8,KeyedExact,statement,select turn,,1065,232.889,545.486
+4,16,8,KeyedExact,sample,select turn,executing,154,,
+4,16,8,KeyedExact,sample,generation lock,Lock,13592,,
+4,16,8,KeyedExact,sample,commit,IO,465,,
+4,16,8,KeyedExact,sample,other,executing,124,,
+4,16,8,KeyedExact,sample,generation lock,executing,16,,
+4,16,8,KeyedExact,sample,pool lock,executing,11,,
+4,16,8,KeyedExact,sample,capacity,executing,22,,
+4,16,8,KeyedExact,sample,commit,Client,3,,
+4,16,8,KeyedExact,sample,other,Client,4,,
+4,16,8,KeyedExact,sample,pool lock,Client,4,,
+4,16,8,KeyedExact,sample,generation lock,Client,2,,
+4,16,8,KeyedExact,sample,select turn,Client,1,,
+4,16,8,KeyedExact,sample,commit,executing,3,,
+5,4,8,KeyedExact,statement,capacity,,805,16.039,61.081
+5,4,8,KeyedExact,statement,commit,,869,1.000,0.000
+5,4,8,KeyedExact,statement,generation lock,,933,35762.984,51.027
+5,4,8,KeyedExact,statement,other,,5471,243.958,339.782
+5,4,8,KeyedExact,statement,pool lock,,805,11.888,28.072
+5,4,8,KeyedExact,statement,select turn,,805,351.712,912.388
+5,4,8,KeyedExact,sample,generation lock,Lock,7138,,
+5,4,8,KeyedExact,sample,select turn,executing,268,,
+5,4,8,KeyedExact,sample,other,executing,232,,
+5,4,8,KeyedExact,sample,commit,IO,1036,,
+5,4,8,KeyedExact,sample,generation lock,executing,21,,
+5,4,8,KeyedExact,sample,capacity,executing,31,,
+5,4,8,KeyedExact,sample,commit,executing,13,,
+5,4,8,KeyedExact,sample,pool lock,executing,15,,
+5,4,8,KeyedExact,sample,capacity,Client,1,,
+5,4,8,KeyedExact,sample,commit,LWLock,1,,
+5,4,8,KeyedExact,sample,generation lock,LWLock,1,,
+5,4,8,KeyedExact,sample,other,Client,5,,
+5,4,8,KeyedExact,sample,select turn,IO,1,,
+5,4,8,KeyedExact,sample,commit,Client,2,,
+5,4,8,KeyedExact,sample,pool lock,Client,1,,
+5,4,8,Keyed,statement,capacity,,902,11.180,61.396
+5,4,8,Keyed,statement,commit,,966,1.053,0.000
+5,4,8,Keyed,statement,generation lock,,1030,30440.087,51.388
+5,4,8,Keyed,statement,other,,6056,229.919,330.411
+5,4,8,Keyed,statement,pool lock,,902,12.134,29.789
+5,4,8,Keyed,statement,select turn,,902,495.553,734.634
+5,4,8,Keyed,sample,other,Client,12,,
+5,4,8,Keyed,sample,generation lock,Lock,6083,,
+5,4,8,Keyed,sample,commit,IO,900,,
+5,4,8,Keyed,sample,other,executing,216,,
+5,4,8,Keyed,sample,capacity,executing,38,,
+5,4,8,Keyed,sample,pool lock,executing,23,,
+5,4,8,Keyed,sample,select turn,executing,253,,
+5,4,8,Keyed,sample,generation lock,executing,30,,
+5,4,8,Keyed,sample,commit,executing,25,,
+5,4,8,Keyed,sample,generation lock,LWLock,6,,
+5,4,8,Keyed,sample,commit,LWLock,6,,
+5,4,8,Keyed,sample,select turn,Client,1,,
+5,4,8,Keyed,sample,generation lock,Client,2,,
+5,4,8,Keyed,sample,pool lock,Client,1,,
+5,4,8,Keyed,sample,capacity,Client,1,,
+5,4,8,KeyedRelaxed,statement,capacity,,717,6.442,43.522
+5,4,8,KeyedRelaxed,statement,commit,,781,0.512,0.000
+5,4,8,KeyedRelaxed,statement,generation lock,,845,16971.044,33.802
+5,4,8,KeyedRelaxed,statement,other,,4946,191.982,286.840
+5,4,8,KeyedRelaxed,statement,pool lock,,717,8.725,17.750
+5,4,8,KeyedRelaxed,statement,select turn,,717,238.441,615.888
+5,4,8,KeyedRelaxed,sample,commit,IO,589,,
+5,4,8,KeyedRelaxed,sample,generation lock,Lock,3382,,
+5,4,8,KeyedRelaxed,sample,other,executing,172,,
+5,4,8,KeyedRelaxed,sample,select turn,executing,197,,
+5,4,8,KeyedRelaxed,sample,capacity,executing,22,,
+5,4,8,KeyedRelaxed,sample,pool lock,executing,12,,
+5,4,8,KeyedRelaxed,sample,generation lock,executing,31,,
+5,4,8,KeyedRelaxed,sample,commit,executing,9,,
+5,4,8,KeyedRelaxed,sample,pool lock,Client,2,,
+5,4,8,KeyedRelaxed,sample,other,Client,6,,
+5,4,8,KeyedRelaxed,sample,commit,LWLock,3,,
+5,16,8,Keyed,statement,capacity,,882,7.783,30.903
+5,16,8,Keyed,statement,commit,,946,0.409,0.000
+5,16,8,Keyed,statement,generation lock,,1010,64896.868,26.383
+5,16,8,Keyed,statement,other,,5933,164.793,209.567
+5,16,8,Keyed,statement,pool lock,,882,5.505,13.689
+5,16,8,Keyed,statement,select turn,,879,264.787,560.566
+5,16,8,Keyed,sample,generation lock,Lock,12960,,
+5,16,8,Keyed,sample,other,executing,135,,
+5,16,8,Keyed,sample,commit,IO,370,,
+5,16,8,Keyed,sample,select turn,executing,177,,
+5,16,8,Keyed,sample,other,Client,11,,
+5,16,8,Keyed,sample,capacity,executing,20,,
+5,16,8,Keyed,sample,generation lock,executing,19,,
+5,16,8,Keyed,sample,pool lock,executing,6,,
+5,16,8,Keyed,sample,commit,executing,6,,
+5,16,8,Keyed,sample,capacity,Client,3,,
+5,16,8,Keyed,sample,pool lock,Client,1,,
+5,16,8,Keyed,sample,commit,LWLock,1,,
+5,16,8,Keyed,sample,commit,Client,2,,
+5,16,8,KeyedRelaxed,statement,capacity,,1178,18.429,82.536
+5,16,8,KeyedRelaxed,statement,commit,,1242,1.631,0.000
+5,16,8,KeyedRelaxed,statement,generation lock,,1306,190016.401,65.320
+5,16,8,KeyedRelaxed,statement,other,,7724,291.605,429.783
+5,16,8,KeyedRelaxed,statement,pool lock,,1178,18.055,41.450
+5,16,8,KeyedRelaxed,statement,select turn,,1174,377.646,917.785
+5,16,8,KeyedRelaxed,sample,commit,IO,1031,,
+5,16,8,KeyedRelaxed,sample,generation lock,Lock,37832,,
+5,16,8,KeyedRelaxed,sample,select turn,executing,300,,
+5,16,8,KeyedRelaxed,sample,other,executing,278,,
+5,16,8,KeyedRelaxed,sample,other,Client,34,,
+5,16,8,KeyedRelaxed,sample,capacity,executing,38,,
+5,16,8,KeyedRelaxed,sample,generation lock,executing,38,,
+5,16,8,KeyedRelaxed,sample,pool lock,executing,23,,
+5,16,8,KeyedRelaxed,sample,commit,executing,14,,
+5,16,8,KeyedRelaxed,sample,commit,Client,2,,
+5,16,8,KeyedRelaxed,sample,generation lock,Client,5,,
+5,16,8,KeyedRelaxed,sample,capacity,Client,6,,
+5,16,8,KeyedRelaxed,sample,pool lock,Client,2,,
+5,16,8,KeyedRelaxed,sample,commit,LWLock,4,,
+5,16,8,KeyedExact,statement,capacity,,1091,18.274,79.178
+5,16,8,KeyedExact,statement,commit,,1155,1.353,0.000
+5,16,8,KeyedExact,statement,generation lock,,1219,217106.722,64.971
+5,16,8,KeyedExact,statement,other,,7202,292.625,427.368
+5,16,8,KeyedExact,statement,pool lock,,1091,18.815,37.477
+5,16,8,KeyedExact,statement,select turn,,1091,367.699,896.544
+5,16,8,KeyedExact,sample,generation lock,Lock,43383,,
+5,16,8,KeyedExact,sample,commit,IO,1399,,
+5,16,8,KeyedExact,sample,select turn,executing,300,,
+5,16,8,KeyedExact,sample,commit,executing,20,,
+5,16,8,KeyedExact,sample,other,executing,236,,
+5,16,8,KeyedExact,sample,capacity,executing,41,,
+5,16,8,KeyedExact,sample,generation lock,executing,26,,
+5,16,8,KeyedExact,sample,capacity,Client,4,,
+5,16,8,KeyedExact,sample,pool lock,executing,17,,
+5,16,8,KeyedExact,sample,other,Client,24,,
+5,16,8,KeyedExact,sample,generation lock,Client,4,,
+5,16,8,KeyedExact,sample,commit,LWLock,11,,
+5,16,8,KeyedExact,sample,pool lock,Client,8,,
+5,16,8,KeyedExact,sample,commit,Client,1,,
+5,16,8,KeyedExact,sample,select turn,Client,2,,

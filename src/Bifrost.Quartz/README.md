@@ -1,12 +1,12 @@
-# Strategos Quartz
+# Bifrost Quartz
 
-Register the Strategos PostgreSQL schedule journal before calling `AddStrategosQuartzWake`. Apply the journal and allocation schema changes before host startup. Provision the Quartz schema through the deployment migration owner, or enable `ProvisionQuartzSchema` when initializing a test database.
+Register the Bifrost PostgreSQL schedule journal before calling `AddBifrostQuartzWake`. Apply the journal and allocation schema changes before host startup. Provision the Quartz schema through the deployment migration owner, or enable `ProvisionQuartzSchema` when initializing a test database.
 
-The adapter installs a clustered periodic wake job for the configured service. Use the same service identity, table prefix, and wake interval on every node. Each wake lets the Strategos journal reconcile its due cursors and record occurrences. The journal owns calendar rules, missed occurrences, and duplicate suppression. Register scheduled delivery through the durable package to admit recorded occurrences.
+The adapter installs a clustered periodic wake job for the configured service. Use the same service identity, table prefix, and wake interval on every node. Each wake lets the Bifrost journal reconcile its due cursors and record occurrences. The journal owns calendar rules, missed occurrences, and duplicate suppression. Register scheduled delivery through the durable package to admit recorded occurrences.
 
 For a compiled interval, `CadenceDefinition.Every(interval, jitter, minimumSpacing)` spreads the actual due times while keeping the nominal occurrence identities stable. The local and PostgreSQL journals apply the same rule. The fraction must be between zero and one. The minimum spacing must be positive and no longer than the interval.
 
-An application calendar uses `CadenceDefinition.Custom(id, version, payloadJson, minimumSpacing)` with the UTC time zone. Register the exact version with `AddStrategosScheduleCadence` in each process that runs the schedule journal, including the Quartz wake host. The payload text and spacing are part of the compiled graph. Keep each version deterministic and free of external effects because a wake can replay after a rollback. An incompatible binding or an invalid next instant leaves the cursor and occurrence journal unchanged. Applications with the compiled schedule manifest can validate its required bindings with `WorkflowScheduleCadences.Validate` during startup.
+An application calendar uses `CadenceDefinition.Custom(id, version, payloadJson, minimumSpacing)` with the UTC time zone. Register the exact version with `AddBifrostScheduleCadence` in each process that runs the schedule journal, including the Quartz wake host. The payload text and spacing are part of the compiled graph. Keep each version deterministic and free of external effects because a wake can replay after a rollback. An incompatible binding or an invalid next instant leaves the cursor and occurrence journal unchanged. Applications with the compiled schedule manifest can validate its required bindings with `WorkflowScheduleCadences.Validate` during startup.
 
 ## Recovery-protected scheduler
 

@@ -4,7 +4,7 @@
 **Status:** merged for 3.0.0 GA. Not yet released; this notice is written ahead of the
 `v3.0.0` tag so the four consumers can plan the one project-file change it needs.
 
-Strategos 3.0.0 closes the hole where a workflow binding whose action contract lived in a
+Bifrost 3.0.0 closes the hole where a workflow binding whose action contract lived in a
 **referenced assembly** was never proved and never reported. The mechanism is in
 [`docs/architecture/cross-assembly-proof.md`](../architecture/cross-assembly-proof.md);
 this file records who has to do what.
@@ -14,10 +14,10 @@ this file records who has to do what.
 ## The one change a consumer may need
 
 **A project that declares ontology action contracts with `BoundToWorkflow` must reference
-`LevelUp.Strategos.Generators`.**
+`LevelUp.Bifrost.Generators`.**
 
 ```xml
-<PackageReference Include="LevelUp.Strategos.Generators" Version="3.0.0">
+<PackageReference Include="LevelUp.Bifrost.Generators" Version="3.0.0">
   <PrivateAssets>all</PrivateAssets>
   <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 </PackageReference>
@@ -31,7 +31,7 @@ that declares no workflows, so the cost is a development-time package reference.
 
 ```xml
 <PropertyGroup>
-  <StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>
+  <BifrostProofRequireLocalBindings>true</BifrostProofRequireLocalBindings>
 </PropertyGroup>
 ```
 
@@ -57,7 +57,7 @@ silent and dangling on 3.0.0-rc.1. On 3.0.0 it is refused with AONT222.
 2. Expect the binding to be **proved** (or refuted) in whichever project lowers
    `knowledge-ingestion`. A refutation there is a real finding, not a migration artifact:
    it is the first time anything has checked that workflow against that contract.
-3. Set `StrategosProofRequireLocalBindings` in the host application.
+3. Set `BifrostProofRequireLocalBindings` in the host application.
 
 Also check every project file for a silenced **AGWF039** or **AGWF040**. Both are now
 `NotConfigurable`, so the suppression is inert — and it was very likely silencing exactly
@@ -81,7 +81,7 @@ none appears, there is nothing to do.
 ## What this notice does not claim
 
 - **It does not claim every deferred binding is proved somewhere.** Deferral is honest
-  about what a library can know, and `StrategosProofRequireLocalBindings` is the only
+  about what a library can know, and `BifrostProofRequireLocalBindings` is the only
   thing that turns "nobody claimed this" into an error. A consumer that does not set it in
   its leaf application keeps a gap this release does not close.
 - **It does not claim the manifest carries every contract.** An opaque predicate, and a

@@ -4,7 +4,7 @@ sidebar:
   order: 8
 ---
 
-The 2.5.0 release upgrades `Strategos.Ontology.MCP` to MCP spec revision 2025-11-25. Tool descriptors now carry a human-readable title, a JSON Schema for the result shape, and a set of behavior hints; every tool response carries a `_meta` envelope that threads the ontology graph version through to the client. Together the changes let external agents like Cursor, Copilot, and Codex auto-approve the read-only ontology tools and invalidate their schema caches when the graph mutates.
+The 2.5.0 release upgrades `Bifrost.Ontology.MCP` to MCP spec revision 2025-11-25. Tool descriptors now carry a human-readable title, a JSON Schema for the result shape, and a set of behavior hints; every tool response carries a `_meta` envelope that threads the ontology graph version through to the client. Together the changes let external agents like Cursor, Copilot, and Codex auto-approve the read-only ontology tools and invalidate their schema caches when the graph mutates.
 
 ## The descriptor shape
 
@@ -63,7 +63,7 @@ public sealed record ResponseMeta(
 
 `OntologyVersion` is a hash digest prefixed with the algorithm — for instance `sha256:e3b0c4...`. The underlying `OntologyGraph.Version` property returns bare hex; `ResponseMeta.ForGraph(graph)` applies the prefix idempotently so the wire format is stable regardless of whose `JsonSerializerOptions` is in play. The MCP SDK uses `JsonSerializerDefaults.Web`; the `[JsonPropertyName("ontologyVersion")]` attribute pins the wire key against case-mangling.
 
-Clients use the field to invalidate cached schema views when the graph mutates. Strategos 2.6.0 hybrid retrieval keys `IOntologyVersionedCache<TKey, TValue>` on this string; Exarchos's client-side schema cache compares the previous response's `_meta.ontologyVersion` against the fresh one and re-walks the schema on mismatch.
+Clients use the field to invalidate cached schema views when the graph mutates. Bifrost 2.6.0 hybrid retrieval keys `IOntologyVersionedCache<TKey, TValue>` on this string; Exarchos's client-side schema cache compares the previous response's `_meta.ontologyVersion` against the fresh one and re-walks the schema on mismatch.
 
 The shape is intentionally minimal in v1 — additional fields can land as init-only properties without breaking the wire contract. The 2.6.0 retrieval work will add `Hybrid`, `Reranked`, `CacheHit`, and a `Degraded` list per the retrieval design's compatibility model.
 

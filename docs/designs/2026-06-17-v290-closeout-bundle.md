@@ -3,7 +3,7 @@
 **Date:** 2026-06-17 · **Workflow:** `v290-closeout-bundle`
 **Addresses:** #143 (parity guard) · #142 (escape literal) · #141 (StartWith/Finally config) · #140 (OnFailure chain + Compensate interop) · #139 (multi-step OnLowConfidence) · #138 (EventSourced audit events) · #132 (batch schema bootstrap)
 **Builds on:** #135 / PR #137 (step-resilience lowering, `docs/designs/2026-06-17-step-resilience-lowering.md`, DR-1..DR-10) · #129 (v2.9.0 edge layer)
-**Invariant catalog:** `/strategos-design-invariants` (INV-1..INV-8)
+**Invariant catalog:** `/bifrost-design-invariants` (INV-1..INV-8)
 **Defers to v2.10.0:** #128 (chained identity) · #130 R3a/R4/R5/R6/R8 — both already owned by `docs/designs/2026-06-16-edge-layer-v2100-followons.md`
 
 ---
@@ -28,7 +28,7 @@ The bundle's keystone is **#143's declared↔lowered parity guard**. Under this 
 
 ---
 
-## Invariant constraints (from `/strategos-design-invariants`, verdict: **conditional**)
+## Invariant constraints (from `/bifrost-design-invariants`, verdict: **conditional**)
 
 | Invariant | Constraint this design adopts |
 |---|---|
@@ -36,7 +36,7 @@ The bundle's keystone is **#143's declared↔lowered parity guard**. Under this 
 | **INV-5** (HIGH, stable diagnostic IDs) | #143's "declared-but-inert" diagnostic takes the **next-free monotonic `AGWF022`** (live ceiling `AGWF021` in `AgwfCatalog.tsp`; ids single-sourced there → `AgwfCodes.g.cs` + `WorkflowDiagnostics.cs`). No id reused/renumbered. #132 adds no analyzer diagnostic (runtime API only); if one is wanted it takes next-free `AONT213` (live ceiling AONT212). |
 | **INV-6 / INV-7** (HIGH, sealed/immutable) | New IR/config records (#141 per-step config threaded onto `StartWith`/`Finally`; #139 multi-step handler chain model; #138 audit-event records; #132 any bootstrap result) are `sealed` `init`-only; each extends `InvariantGuardTests`. Retry/handler re-delivery keeps the same immutable envelope state (INV-7), unchanged from #137. |
 | **INV-8** (HIGH, polyglot identity) | #132's batch path keys on the **resolved descriptor name** via `IOntologyQuery.GetObjectTypeNames<T>()` / `OntologyGraph.ObjectTypes`, never `typeof`. #140/#139 step references stay FQN-string descriptors (consistent with `StepModel.StepTypeName`), never CLR `Type`. |
-| **INV-2** (HIGH, self-contained ontology) | #132 stays in `Strategos.Ontology` / `Strategos.Ontology.Npgsql`, raw Npgsql only — zero Marten/Wolverine. |
+| **INV-2** (HIGH, self-contained ontology) | #132 stays in `Bifrost.Ontology` / `Bifrost.Ontology.Npgsql`, raw Npgsql only — zero Marten/Wolverine. |
 | **INV-3/INV-4** | Do not bind (no MCP-spec change; no new DSL nomenclature beyond mirroring existing concrete verbs `StartWith`/`Finally`/`Then`). |
 
 ---
@@ -95,7 +95,7 @@ The design call: define their composition explicitly. A step's `Compensate<T>` i
 
 Make it **impossible to ship an `IStepConfiguration<TState>` member (or `StepConfigurationDefinition` field) that isn't lowered or explicitly, trackably deferred.** Two mechanisms:
 
-- **(A) Parity allowlist test** (forcing function) in `Strategos.Generators.Tests`: reflect over the public surface of `IStepConfiguration<TState>` and the fields of `StepConfigurationDefinition`, asserting every member is in exactly one explicit set — **lowered** (membership backed by an emit assertion *and* a compile-run-saga behavioral test) or **deferred** (annotated with a tracking issue). A new member that is neither fails the build.
+- **(A) Parity allowlist test** (forcing function) in `Bifrost.Generators.Tests`: reflect over the public surface of `IStepConfiguration<TState>` and the fields of `StepConfigurationDefinition`, asserting every member is in exactly one explicit set — **lowered** (membership backed by an emit assertion *and* a compile-run-saga behavioral test) or **deferred** (annotated with a tracking issue). A new member that is neither fails the build.
 - **(B) Generator "declared-but-inert" diagnostic** (`AGWF022`, INV-5): when the parser populates a `StepModel` config field that **no emitter consumes for that step kind**, report the diagnostic at consumer compile time — turning the silent no-op into the earliest-tier signal.
 
 Under Approach B the **lowered** set is the whole current surface (`WithRetry`/`WithTimeout`/`Compensate`/`RequireConfidence`/`OnLowConfidence`/`ValidateState`/`WithContext`, all lowered by #137 + CL-1..CL-5); the **deferred** set points only at the explicitly-out-of-scope v2.10.0 fork-path items (`RequireConfidence`/`OnLowConfidence` on fork branches, nested `RepeatUntil` in a branch — #134/v2.10.0 DR-17).
@@ -134,9 +134,9 @@ Under Approach B the **lowered** set is the whole current surface (`WithRetry`/`
 
 ## Testing Strategy
 
-- **Behavioral (mandatory, the #143 standard):** every lowering CL (CL-2 StartWith/Finally resilience, CL-3 OnFailure+compensation order, CL-4 multi-step/rejoin OnLowConfidence, CL-5 EventSourced stream events) gets a compile-run-saga test in `Strategos.Generators.Behavioral.Tests`, each **mutation-proven** to go RED when its lowering is removed. CL-5 needs a **new EventSourced host fixture** (current fixtures are document-mode).
+- **Behavioral (mandatory, the #143 standard):** every lowering CL (CL-2 StartWith/Finally resilience, CL-3 OnFailure+compensation order, CL-4 multi-step/rejoin OnLowConfidence, CL-5 EventSourced stream events) gets a compile-run-saga test in `Bifrost.Generators.Behavioral.Tests`, each **mutation-proven** to go RED when its lowering is removed. CL-5 needs a **new EventSourced host fixture** (current fixtures are document-mode).
 - **Generator/shape:** CL-1 (escaped literal compiles), CL-3 (single-`Handle` golden shape, no CS0111), CL-6 (the parity allowlist + `AGWF022` analyzer positive/negative).
-- **Ontology:** CL-7 against real Postgres+pgvector under `Strategos.Ontology.Npgsql.Tests` (DB-gated like the existing suites so the default build stays green without a database), asserting the two-registration bootstrap.
+- **Ontology:** CL-7 against real Postgres+pgvector under `Bifrost.Ontology.Npgsql.Tests` (DB-gated like the existing suites so the default build stays green without a database), asserting the two-registration bootstrap.
 - **Sealed-guard (INV-6):** `InvariantGuardTests` extended for every new record.
 - **No-config baseline:** the existing golden test still pins byte-for-byte-unchanged output for steps with no resilience config.
 - TUnit invocation is `-- --treenode-filter`, not `--filter` (repo convention).

@@ -3,7 +3,7 @@
 **Date:** 2026-05-15
 **Design:** `docs/designs/2026-05-15-ontology-2-6-0-hybrid-retrieval.md`
 **Feature ID:** `ontology-2-6-0-hybrid-retrieval`
-**Closes:** strategos#56, strategos#57, strategos#58; resolves milestone #47.
+**Closes:** bifrost#56, bifrost#57, bifrost#58; resolves milestone #47.
 **Iron Law:** **NO PRODUCTION CODE WITHOUT A FAILING TEST FIRST**
 
 > **2026-05-16 reconciliation note:** §6 (DBSF) of this plan describes the original algorithm (population stdev + clamping). That algorithm shipped, was caught at release-gate verification on 2026-05-16 as not matching real `qdrant-client==1.12.1`, and was reconciled to real-qdrant parity (sample stdev + no clamping) by issue #79 and the follow-up plan at [`docs/plans/2026-05-16-refactor-dbsf-qdrant-parity.md`](2026-05-16-refactor-dbsf-qdrant-parity.md). Task 18 and Task 19 references to clamping and a min-max baseline test are historical only; the current behavior matches the reconciliation plan, not this one.
@@ -29,11 +29,11 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 ## Conventions
 
 - **Test naming:** `Method_Scenario_Outcome` (e.g., `Reciprocal_UnweightedAgainstCormack2009Reference_BitIdentical`).
-- **Test framework:** TUnit (Strategos convention). Invocation:
+- **Test framework:** TUnit (Bifrost convention). Invocation:
   `dotnet test src/<TestProject>/<TestProject>.csproj -- --treenode-filter "/*/*/*/<TestName>"`.
 - **TDD discipline:** Each task starts with a failing test ([RED]), then minimum implementation ([GREEN]), then optional [REFACTOR].
 - **File paths:** absolute from repo root (e.g., `src/Bifrost.Ontology/Retrieval/...`).
-- **Project mapping:** New types live in `Strategos.Ontology` (project) under `Retrieval/` folder, namespace `Strategos.Ontology.Retrieval`. Tests in `Bifrost.Ontology.Tests/Retrieval/`. Wiring tests in `Bifrost.Ontology.MCP.Tests/`.
+- **Project mapping:** New types live in `Bifrost.Ontology` (project) under `Retrieval/` folder, namespace `Bifrost.Ontology.Retrieval`. Tests in `Bifrost.Ontology.Tests/Retrieval/`. Wiring tests in `Bifrost.Ontology.MCP.Tests/`.
 - **Public-API baseline:** Each public addition updates `PublicAPI.Unshipped.txt` if the file exists for the project; otherwise PR notes the addition.
 
 ---
@@ -49,7 +49,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 2. [RED] Add test `WithExpression_NewTopK_PreservesImmutability` asserting `with` semantics.
 3. [GREEN] Create `src/Bifrost.Ontology/Retrieval/KeywordSearchRequest.cs`:
    ```csharp
-   namespace Strategos.Ontology.Retrieval;
+   namespace Bifrost.Ontology.Retrieval;
 
    public sealed record KeywordSearchRequest(
        string Query,
@@ -168,7 +168,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Phase:** GREEN
 
 1. [GREEN] If `src/Bifrost.Ontology/PublicAPI.Unshipped.txt` exists, add the new public types. Otherwise note the addition in PR description.
-2. [GREEN] Sanity-build: `dotnet build src/Bifrost.Ontology/Strategos.Ontology.csproj` + `dotnet test src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj -- --treenode-filter "/*/*/*/Retrieval*"`.
+2. [GREEN] Sanity-build: `dotnet build src/Bifrost.Ontology/Bifrost.Ontology.csproj` + `dotnet test src/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj -- --treenode-filter "/*/*/*/Retrieval*"`.
 
 **Dependencies:** Tasks 1–8
 **Parallelizable:** No
@@ -638,7 +638,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-3 (DIM-3 hard gate — milestone-close criterion)
 **Phase:** GREEN
 
-1. [GREEN] Run full `Strategos.Ontology.MCP.Tests` and `Strategos.Ontology.Tests` suites. All pre-existing tests must pass without modification. If any test fails because of changed wire shape, regress to Task 27 / Task 29 and tighten the omit-null shape.
+1. [GREEN] Run full `Bifrost.Ontology.MCP.Tests` and `Bifrost.Ontology.Tests` suites. All pre-existing tests must pass without modification. If any test fails because of changed wire shape, regress to Task 27 / Task 29 and tighten the omit-null shape.
 
 **Dependencies:** Tasks 23–41
 **Parallelizable:** No

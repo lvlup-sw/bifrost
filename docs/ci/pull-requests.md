@@ -24,7 +24,7 @@ controller missed the original creation event or had yet to observe the
 candidate, post a fresh comment after reconciliation. Edited comments cannot
 authorize CI.
 
-GitHub lists **Buildkite / Strategos** as the required check. It links to
+GitHub lists **Buildkite / Bifrost** as the required check. It links to
 the admitted build and lists its jobs. Open or draft PRs can have a required
 check waiting for validation before Buildkite has started. An authenticated
 failure must be resolved before merging.
