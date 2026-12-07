@@ -53,7 +53,7 @@ public static partial class PostgresWorkDispatcherRegistration
                 async (grant, ct) =>
                 {
                     await using var scope = scopeFactory.CreateAsyncScope();
-                    return await handler(scope.ServiceProvider, grant, ct).ConfigureAwait(false);
+                    return await handler(scope.ServiceProvider, grant, ct);
                 },
                 resolved);
         });

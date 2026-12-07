@@ -18,15 +18,14 @@ public sealed partial class DurableCoordinator
             {
                 if (arm.End is { } armEnd)
                 {
-                    await this.StageEndAsync(context, execution, run with { State = arm.State }, armEnd, cancellationToken, dispatch: dispatch)
-                        .ConfigureAwait(false);
+                    await this.StageEndAsync(context, execution, run with { State = arm.State }, armEnd, cancellationToken, dispatch: dispatch);
                 }
             }
         }
 
         if (entry.Cursor.End is { } end)
         {
-            await this.StageEndAsync(context, execution, run, end, cancellationToken, approval, grant, dispatch, childCall).ConfigureAwait(false);
+            await this.StageEndAsync(context, execution, run, end, cancellationToken, approval, grant, dispatch, childCall);
         }
     }
 
