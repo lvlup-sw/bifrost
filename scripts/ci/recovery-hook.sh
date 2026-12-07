@@ -6,10 +6,9 @@ run=$(mktemp -d)
 trap 'rm -rf -- "$run"' EXIT
 version="3.0.0-r3.g$(git rev-parse --short=12 HEAD)"
 feed=${2:-"$run/feed"}
+feed=$(realpath -m -- "$feed")
 if [[ $# -lt 2 ]]; then
-    for project in eng/Bifrost.Recovery src/Bifrost.Schema src/Bifrost.Schema.Tool; do
-        dotnet pack "$project" -c Release -p:MinVerVersionOverride="$version" -o "$feed"
-    done
+    dotnet pack bifrost.slnx -c Release -m:1 -p:MinVerVersionOverride="$version" -o "$feed"
 fi
 git rev-parse HEAD
 for package in LevelUp.Bifrost.Recovery.Tool LevelUp.Bifrost.Schema LevelUp.Bifrost.Schema.Tool; do
@@ -19,8 +18,17 @@ for tool in LevelUp.Bifrost.Recovery.Tool LevelUp.Bifrost.Schema.Tool; do
     NUGET_PACKAGES="$run/packages" dotnet tool install "$tool" --version "$version" --source "$feed" --tool-path "$run/tool"
 done
 dotnet build tests/Bifrost.Recovery.Rehearsal -c Release -o "$run/rehearsal"
-dotnet build tests/Bifrost.Durable.Tests -m:1 -c Release
-cp -a tests/Bifrost.Durable.Tests/bin/Release/net10.0 "$run/inventory"
+# The physical rehearsal runs one inventory fixture against the candidate packages.
+mkdir "$run/probe"
+cp tests/installed-schema/Archive.csproj.in "$run/probe/Recovery.InventoryProbe.csproj"
+cp tests/installed-schema/NuGet.Config.in "$run/probe/NuGet.Config"
+cp tests/Bifrost.Durable.Tests/RecoveryInventoryAssemblyTests.cs "$run/probe/"
+export BIFROST_ARCHIVE_FEED="$feed"
+export BIFROST_ARCHIVE_DEPENDENCIES="${STRATEGOS_ROLE_DEPENDENCY_SOURCE:-https://api.nuget.org/v3/index.json}"
+dotnet restore "$run/probe/Recovery.InventoryProbe.csproj" --configfile "$run/probe/NuGet.Config" \
+    --packages "$run/inventory-packages" -p:CandidateVersion="$version"
+dotnet build "$run/probe/Recovery.InventoryProbe.csproj" -c Release --no-restore \
+    -p:CandidateVersion="$version" -o "$run/inventory"
 # Copy just the .NET host/runtime. Avoid exposing a home directory or an SDK to the container.
 runtime=$(dirname "$(readlink -f "$(command -v dotnet)")")
 mkdir -p "$run/runtime/shared"
