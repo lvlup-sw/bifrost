@@ -1,8 +1,8 @@
 using System.Globalization;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.AgentFramework;
+namespace Bifrost.AgentFramework;
 
 internal static class SampleReport
 {

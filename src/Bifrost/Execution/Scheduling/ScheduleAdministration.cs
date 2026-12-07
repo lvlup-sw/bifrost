@@ -1,8 +1,8 @@
 using Bifrost.Contracts;
 
-using Strategos.Services.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 /// <summary>Calendar creation and committed change history on a schedule store.</summary>
 public interface IWorkflowScheduleAdministration : IWorkflowScheduleOperations

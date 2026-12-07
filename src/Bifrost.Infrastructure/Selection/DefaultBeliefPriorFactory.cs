@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Selection;
+using Bifrost.Abstractions;
+using Bifrost.Selection;
 
-namespace Strategos.Infrastructure.Selection;
+namespace Bifrost.Infrastructure.Selection;
 
 /// <summary>
 /// Default implementation of <see cref="IBeliefPriorFactory"/> using configurable

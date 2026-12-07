@@ -6,7 +6,7 @@
 
 using System.IO;
 
-namespace Strategos.Generators.Tests.Docs;
+namespace Bifrost.Generators.Tests.Docs;
 
 /// <summary>
 /// Prose gate binding the published rollback-order rule to the emitted plan predicate.

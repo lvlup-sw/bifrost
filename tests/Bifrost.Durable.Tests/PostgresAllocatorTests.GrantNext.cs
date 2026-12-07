@@ -1,12 +1,12 @@
 using Npgsql;
 
-using Strategos.Durable.Allocation;
+using Bifrost.Durable.Allocation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
-    private static ValueTask<DateTimeOffset?> AuthorizeNative(Strategos.Execution.Continuation.DispatchAddress address,
+    private static ValueTask<DateTimeOffset?> AuthorizeNative(Bifrost.Execution.Continuation.DispatchAddress address,
         CancellationToken cancellationToken) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue);
 
     [Test]

@@ -1,10 +1,10 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.ObjectSets;
+namespace Bifrost.Ontology.Tests.ObjectSets;
 
 public class ObjectSetTests
 {

@@ -4,11 +4,11 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
 using Microsoft.CodeAnalysis;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Integration tests for OnFailure handler generation.
@@ -409,11 +409,11 @@ public class OnFailureIntegrationTests
     public async Task Generator_WorkflowWithNonTerminalOnFailure_DoesNotMarkCompleted()
     {
         const string nonTerminalSource = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 

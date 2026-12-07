@@ -11,12 +11,12 @@ using System.Text.Json;
 
 using BenchmarkDotNet.Attributes;
 
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Benchmarks.Subsystems.Durable;
+namespace Bifrost.Benchmarks.Subsystems.Durable;
 
 /// <summary>
 /// Benchmarks <see cref="WorkflowActivation"/> binding, <see cref="ContinuationPlanner"/> construction,

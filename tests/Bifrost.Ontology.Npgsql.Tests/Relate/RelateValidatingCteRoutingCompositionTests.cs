@@ -1,9 +1,9 @@
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.Npgsql.Schema;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Npgsql.Schema;
 
-namespace Strategos.Ontology.Npgsql.Tests.Relate;
+namespace Bifrost.Ontology.Npgsql.Tests.Relate;
 
 /// <summary>
 /// Integration regression for the load-bearing DR-11b ↔ DR-13 composition: the

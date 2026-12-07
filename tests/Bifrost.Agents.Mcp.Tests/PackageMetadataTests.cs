@@ -6,17 +6,17 @@
 
 using System.Reflection;
 
-namespace Strategos.Agents.Mcp.Tests;
+namespace Bifrost.Agents.Mcp.Tests;
 
 [Property("Category", "Unit")]
 public sealed class PackageMetadataTests
 {
-    // The core Strategos.Agents package must stay free of MCP dependencies
+    // The core Bifrost.Agents package must stay free of MCP dependencies
     // (port/adapter separation).
     [Test]
-    public async Task StrategosAgents_CoreAssembly_DoesNotReferenceModelContextProtocol()
+    public async Task BifrostAgents_CoreAssembly_DoesNotReferenceModelContextProtocol()
     {
-        var coreAssembly = typeof(Strategos.Agents.Abstractions.IAgentStep<,>).Assembly;
+        var coreAssembly = typeof(Bifrost.Agents.Abstractions.IAgentStep<,>).Assembly;
         var referenced = coreAssembly.GetReferencedAssemblies();
         foreach (var refName in referenced)
         {

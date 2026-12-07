@@ -7,9 +7,9 @@
 using System.Collections.Immutable;
 using System.Globalization;
 
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// End-to-end behavioral verification of generated <c>ReduceBatch</c>, <c>ReduceWithCheckpoints</c>,

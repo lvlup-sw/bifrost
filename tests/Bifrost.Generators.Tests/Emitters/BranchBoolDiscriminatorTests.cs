@@ -6,10 +6,10 @@
 
 using System.Text;
 
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Emission and compile proofs that a bool-discriminated branch with both
@@ -36,11 +36,11 @@ public sealed class BranchBoolDiscriminatorTests
     /// <see langword="false"/> cases, ahead of a declared terminal.
     /// </summary>
     private const string BoolBranchWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

@@ -6,11 +6,11 @@
 
 using System.Collections.Concurrent;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 using Microsoft.Extensions.Time.Testing;
 
-namespace Strategos.Testing;
+namespace Bifrost.Testing;
 
 /// <summary>Controls execution checkpoints and time in a local or durable test host.</summary>
 /// <param name="start">Initial UTC time for host and local timers.</param>
@@ -43,7 +43,7 @@ public sealed class ExecutionHarness(DateTimeOffset start) : ITransactionObserve
             return;
         }
 
-        if (!await barrier.WaitForReleaseAsync(cancellationToken).ConfigureAwait(false))
+        if (!await barrier.WaitForReleaseAsync(cancellationToken))
         {
             throw new CheckpointInterruptedException(checkpoint);
         }

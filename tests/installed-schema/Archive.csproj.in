@@ -10,13 +10,13 @@
     <PackageReference Include="TUnit" Version="1.2.11" />
     <PackageReference Include="LevelUp.Bifrost.Durable" Version="[$(CandidateVersion)]" />
   </ItemGroup>
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Strategos.Quartz.Tests'">
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Bifrost.Quartz.Tests'">
     <EmbeddedResource Include="Fixtures/*.sql" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.8" />
     <PackageReference Include="LevelUp.Bifrost.Quartz" Version="[$(CandidateVersion)]" />
     <PackageReference Include="LevelUp.Bifrost.Testing" Version="[$(CandidateVersion)]" />
   </ItemGroup>
-  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Strategos.Durable.Tests'">
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Bifrost.Durable.Tests'">
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <EmbeddedResource Include="ArchivedPortableJournal.sql" LogicalName="Archive.Portable.sql" />
     <EmbeddedResource Include="BifrostInboxRetention.sql" LogicalName="Archive.Legacy.sql" />

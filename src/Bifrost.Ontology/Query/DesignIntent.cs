@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 /// <summary>
 /// Describes a proposed change against the ontology — the affected nodes, the

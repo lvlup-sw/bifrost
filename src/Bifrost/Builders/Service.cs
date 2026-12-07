@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
-/// <summary>Starts a Strategos service declaration.</summary>
+/// <summary>Starts a Bifrost service declaration.</summary>
 internal static class Service
 {
     /// <summary>Creates an authoring builder for the specified stable service key.</summary>

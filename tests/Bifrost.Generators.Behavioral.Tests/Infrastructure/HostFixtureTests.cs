@@ -4,12 +4,12 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
-/// End-to-end behavioral test that compiles a Strategos workflow (the source
+/// End-to-end behavioral test that compiles a Bifrost workflow (the source
 /// generator emits its Wolverine+Marten saga) and RUNS it against a real
 /// PostgreSQL container, asserting happy-path completion.
 /// </summary>

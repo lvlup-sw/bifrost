@@ -5,21 +5,21 @@
 // =============================================================================
 
 using Microsoft.Extensions.AI;
-using Strategos.Agents.Abstractions;
+using Bifrost.Agents.Abstractions;
 
-namespace Strategos.Agents.Tests.Fixtures;
+namespace Bifrost.Agents.Tests.Fixtures;
 
 /// <summary>
 /// In-process hand-rolled fake implementing <see cref="IToolSource"/> for tests.
 /// Replaces NSubstitute mocks of the port — the project rule is that mocks live
 /// ONLY at the <see cref="IChatClient"/> boundary; every other collaborator
-/// (including Strategos-owned ports) is constructed real or via a hand-rolled
+/// (including Bifrost-owned ports) is constructed real or via a hand-rolled
 /// fake like this one.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Counts invocations of <see cref="GetToolsAsync(CancellationToken)"/> so the
-/// resolve-at-most-once cache contract on <c>StrategosFunctionsChatClient</c>
+/// resolve-at-most-once cache contract on <c>BifrostFunctionsChatClient</c>
 /// can be asserted against the fake directly.
 /// </para>
 /// <para>

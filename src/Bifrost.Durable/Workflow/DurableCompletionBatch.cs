@@ -1,9 +1,9 @@
 using Npgsql;
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 internal sealed class DurableCompletionBatch
 {
@@ -83,14 +83,14 @@ internal sealed class DurableCompletionBatch
                         if (item != first)
                         {
                             await context.EnlistChildScopeAsync(new(item.Address.Tenant, item.Address.Scope),
-                                item.Address.InvocationId, ct).ConfigureAwait(false);
+                                item.Address.InvocationId, ct);
                         }
 
-                        staged.Add(await item.Stage(context, ct).ConfigureAwait(false));
+                        staged.Add(await item.Stage(context, ct));
                     }
 
                     return staged;
-                }, first.Cancellation).ConfigureAwait(false);
+                }, first.Cancellation);
             for (int i = 0; i < entries.Count; i++)
             {
                 entries[i].Reply.SetResult(results[i]);
@@ -103,7 +103,7 @@ internal sealed class DurableCompletionBatch
             {
                 foreach (var entry in entries)
                 {
-                    await this.FlushAsync([entry]).ConfigureAwait(false);
+                    await this.FlushAsync([entry]);
                 }
 
                 return;

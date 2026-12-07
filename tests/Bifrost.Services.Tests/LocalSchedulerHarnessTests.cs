@@ -1,13 +1,13 @@
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
-using Strategos.Testing;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
+using Bifrost.Testing;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 public sealed class LocalSchedulerHarnessTests
 {

@@ -1,14 +1,14 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 
-using Strategos.Ontology.MCP.Internal;
+using Bifrost.Ontology.MCP.Internal;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
-/// The SOLE producer of the <see cref="OntologyAnswerUnion"/> (DR-11). Strategos's
+/// The SOLE producer of the <see cref="OntologyAnswerUnion"/> (DR-11). Bifrost's
 /// existing tools return result SETS, not answers; the composer is the primitive any
-/// answering surface (a future Strategos answer tool, or a host embedding the ontology
+/// answering surface (a future Bifrost answer tool, or a host embedding the ontology
 /// layer) builds on.
 /// </summary>
 /// <remarks>

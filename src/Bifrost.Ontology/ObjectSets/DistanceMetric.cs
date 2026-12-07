@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 /// <summary>
 /// Distance metric for similarity search. Maps to pgvector operators.

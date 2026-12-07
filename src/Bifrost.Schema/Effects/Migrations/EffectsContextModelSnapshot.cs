@@ -71,7 +71,7 @@ namespace Bifrost.Schema.Effects.Migrations
 
                     b.HasIndex("Tenant", "CaseId", "CaseRevision");
 
-                    b.ToTable("decision", "strategos_effects");
+                    b.ToTable("decision", "bifrost_effects");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Effects.Event", b =>
@@ -114,7 +114,7 @@ namespace Bifrost.Schema.Effects.Migrations
                     b.HasKey("Tenant", "CaseId", "Revision")
                         .HasName("event_pkey");
 
-                    b.ToTable("event", "strategos_effects");
+                    b.ToTable("event", "bifrost_effects");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Effects.Migration", b =>
@@ -126,7 +126,7 @@ namespace Bifrost.Schema.Effects.Migrations
                     b.HasKey("Version")
                         .HasName("migration_pkey");
 
-                    b.ToTable("migration", "strategos_effects");
+                    b.ToTable("migration", "bifrost_effects");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Effects.OutcomeEffect", b =>
@@ -171,7 +171,7 @@ namespace Bifrost.Schema.Effects.Migrations
 
                     b.HasIndex("Tenant", "CaseId", "CaseRevision");
 
-                    b.ToTable("outcome_effect", "strategos_effects", t =>
+                    b.ToTable("outcome_effect", "bifrost_effects", t =>
                         {
                             t.HasCheckConstraint("outcome_effect_generation_check", "(generation > 0)");
                         });
@@ -226,7 +226,7 @@ namespace Bifrost.Schema.Effects.Migrations
                     b.HasKey("Tenant", "CaseId")
                         .HasName("publication_anchor_pkey");
 
-                    b.ToTable("publication_anchor", "strategos_effects", t =>
+                    b.ToTable("publication_anchor", "bifrost_effects", t =>
                         {
                             t.HasCheckConstraint("publication_anchor_outcome_revision_check", "(outcome_revision > 0)");
 
@@ -361,7 +361,7 @@ namespace Bifrost.Schema.Effects.Migrations
 
                     NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "Tenant", "OccurrenceId", "ItemKey" }, "worker_effect_occurrence"), new[] { "C", null!, "C" });
 
-                    b.ToTable("review_case", "strategos_effects", t =>
+                    b.ToTable("review_case", "bifrost_effects", t =>
                         {
                             t.HasCheckConstraint("effect_case_fields", "(((kind = 0) AND (work_id IS NULL) AND (occurrence_id IS NULL) AND (first_send_at IS NULL)) OR ((kind = ANY (ARRAY[1, 2, 3])) AND (work_id IS NOT NULL) AND (occurrence_id IS NOT NULL) AND (item_key IS NOT NULL) AND (destination IS NOT NULL) AND (account IS NOT NULL) AND (adapter_version IS NOT NULL) AND (payload_digest IS NOT NULL) AND (replay_ticks IS NOT NULL) AND (first_send_at IS NOT NULL) AND (replay_until IS NOT NULL) AND (last_send_revision IS NOT NULL)))");
 

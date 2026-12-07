@@ -10,10 +10,10 @@ internal sealed class OccurrenceHistorySchema : Microsoft.EntityFrameworkCore.Mi
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.CreateIndex(
-            name: "occurrence_history", schema: "strategos_schedule", table: "occurrence",
+            name: "occurrence_history", schema: "bifrost_schedule", table: "occurrence",
             columns: ["service", "tenant", "schedule_key", "nominal_at", "id"]);
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 4, schema: "strategos_schedule");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 4, schema: "bifrost_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

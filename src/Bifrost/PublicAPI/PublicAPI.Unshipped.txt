@@ -1,81 +1,81 @@
 #nullable enable
-*REMOVED*Strategos.Builders.IApprovalBuilder<TState, TApprover>
-*REMOVED*Strategos.Builders.IApprovalBuilder<TState, TApprover>.Build() -> Strategos.Definitions.ApprovalDefinition!
-*REMOVED*Strategos.Builders.IApprovalBuilder<TState, TApprover>.OnRejection(System.Action<Strategos.Builders.IApprovalRejectionBuilder<TState!>!>! configure) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-*REMOVED*Strategos.Builders.IApprovalBuilder<TState, TApprover>.OnTimeout(System.Action<Strategos.Builders.IApprovalEscalationBuilder<TState!>!>! configure) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-*REMOVED*Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithContextFrom(System.Func<TState!, string!>! contextFactory) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-*REMOVED*Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithContext(string! context) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-*REMOVED*Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithMetadataFrom(string! key, System.Func<TState!, object!>! valueFactory) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-*REMOVED*Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithMetadata(string! key, object! value) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-*REMOVED*Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithOption(string! optionId, string! label, string! description, bool isDefault = false) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-*REMOVED*Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithTimeout(System.TimeSpan timeout) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-*REMOVED*Strategos.Builders.IApprovalEscalationBuilder<TState>
-*REMOVED*Strategos.Builders.IApprovalEscalationBuilder<TState>.Build() -> Strategos.Definitions.ApprovalEscalationDefinition!
-*REMOVED*Strategos.Builders.IApprovalEscalationBuilder<TState>.Complete() -> void
-*REMOVED*Strategos.Builders.IApprovalEscalationBuilder<TState>.EscalateTo<TNextApprover>(System.Action<Strategos.Builders.IApprovalBuilder<TState!, TNextApprover!>!>! configure) -> Strategos.Builders.IApprovalEscalationBuilder<TState!>!
-*REMOVED*Strategos.Builders.IApprovalEscalationBuilder<TState>.IsTerminal.get -> bool
-*REMOVED*Strategos.Builders.IApprovalEscalationBuilder<TState>.NestedApprovals.get -> System.Collections.Generic.IReadOnlyList<Strategos.Definitions.ApprovalDefinition!>!
-*REMOVED*Strategos.Builders.IApprovalEscalationBuilder<TState>.Steps.get -> System.Collections.Generic.IReadOnlyList<Strategos.Definitions.StepDefinition!>!
-*REMOVED*Strategos.Builders.IApprovalEscalationBuilder<TState>.Then<TStep>() -> Strategos.Builders.IApprovalEscalationBuilder<TState!>!
-*REMOVED*Strategos.Builders.IApprovalRejectionBuilder<TState>
-*REMOVED*Strategos.Builders.IApprovalRejectionBuilder<TState>.Build() -> Strategos.Definitions.ApprovalRejectionDefinition!
-*REMOVED*Strategos.Builders.IApprovalRejectionBuilder<TState>.Complete() -> void
-*REMOVED*Strategos.Builders.IApprovalRejectionBuilder<TState>.IsTerminal.get -> bool
-*REMOVED*Strategos.Builders.IApprovalRejectionBuilder<TState>.Steps.get -> System.Collections.Generic.IReadOnlyList<Strategos.Definitions.StepDefinition!>!
-*REMOVED*Strategos.Builders.IApprovalRejectionBuilder<TState>.Then<TStep>() -> Strategos.Builders.IApprovalRejectionBuilder<TState!>!
-*REMOVED*Strategos.Builders.IBranchBuilder<TState>
-*REMOVED*Strategos.Builders.IBranchBuilder<TState>.AwaitApproval<TApprover>(System.Action<Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!>! configure) -> Strategos.Builders.IBranchBuilder<TState!>!
-*REMOVED*Strategos.Builders.IBranchBuilder<TState>.Complete() -> void
-*REMOVED*Strategos.Builders.IBranchBuilder<TState>.RejoinMainFlow() -> Strategos.Builders.IBranchBuilder<TState!>!
-*REMOVED*Strategos.Builders.IBranchBuilder<TState>.Then<TStep>() -> Strategos.Builders.IBranchBuilder<TState!>!
-*REMOVED*Strategos.Builders.IBranchBuilder<TState>.Then<TStep>(string! instanceName) -> Strategos.Builders.IBranchBuilder<TState!>!
-*REMOVED*Strategos.Builders.IBranchBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IBranchBuilder<TState!>!
-*REMOVED*Strategos.Builders.IFailureBuilder<TState>
-*REMOVED*Strategos.Builders.IFailureBuilder<TState>.Complete() -> void
-*REMOVED*Strategos.Builders.IFailureBuilder<TState>.Then<TStep>() -> Strategos.Builders.IFailureBuilder<TState!>!
-*REMOVED*Strategos.Builders.IFailureBuilder<TState>.Then<TStep>(string! instanceName) -> Strategos.Builders.IFailureBuilder<TState!>!
-*REMOVED*Strategos.Builders.IFailureBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IFailureBuilder<TState!>!
-*REMOVED*Strategos.Builders.IForkJoinBuilder<TState>
-*REMOVED*Strategos.Builders.IForkJoinBuilder<TState>.Join<TJoinStep>() -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.ILoopBuilder<TState>
-*REMOVED*Strategos.Builders.ILoopBuilder<TState>.Branch<TDiscriminator>(System.Func<TState!, TDiscriminator>! discriminator, params Strategos.Definitions.BranchCase<TState!, TDiscriminator>![]! cases) -> Strategos.Builders.ILoopBuilder<TState!>!
-*REMOVED*Strategos.Builders.ILoopBuilder<TState>.Fork(params System.Action<Strategos.Builders.IForkPathBuilder<TState!>!>![]! paths) -> Strategos.Builders.ILoopForkJoinBuilder<TState!>!
-*REMOVED*Strategos.Builders.ILoopBuilder<TState>.RepeatUntil(System.Func<TState!, bool>! condition, string! loopName, System.Action<Strategos.Builders.ILoopBuilder<TState!>!>! body, int maxIterations = 100) -> Strategos.Builders.ILoopBuilder<TState!>!
-*REMOVED*Strategos.Builders.ILoopBuilder<TState>.Then<TStep>() -> Strategos.Builders.ILoopBuilder<TState!>!
-*REMOVED*Strategos.Builders.ILoopBuilder<TState>.Then<TStep>(string! instanceName) -> Strategos.Builders.ILoopBuilder<TState!>!
-*REMOVED*Strategos.Builders.ILoopBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.ILoopBuilder<TState!>!
-*REMOVED*Strategos.Builders.ILoopForkJoinBuilder<TState>
-*REMOVED*Strategos.Builders.ILoopForkJoinBuilder<TState>.Join<TJoinStep>() -> Strategos.Builders.ILoopBuilder<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.Compensate<TCompensation>() -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.OnLowConfidence(System.Action<Strategos.Builders.IBranchBuilder<TState!>!>! handler) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.RequireConfidence(double threshold) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.ValidateState(System.Linq.Expressions.Expression<System.Func<TState!, bool>!>! predicate, string! errorMessage) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.WithContext(System.Action<Strategos.Builders.IContextBuilder<TState!>!>! configure) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.WithRetry(int maxAttempts) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.WithRetry(int maxAttempts, System.TimeSpan initialDelay) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.WithTimeout(System.TimeSpan timeout) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.AwaitApproval<TApprover>(System.Action<Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!>! configure) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.Branch<TDiscriminator>(System.Func<TState!, TDiscriminator>! discriminator, params Strategos.Definitions.BranchCase<TState!, TDiscriminator>![]! cases) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.Finally<TStep>() -> Strategos.Definitions.WorkflowDefinition<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.Fork(params System.Action<Strategos.Builders.IForkPathBuilder<TState!>!>![]! paths) -> Strategos.Builders.IForkJoinBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.OnFailure(System.Action<Strategos.Builders.IFailureBuilder<TState!>!>! handler) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.RepeatUntil(System.Func<TState!, bool>! condition, string! loopName, System.Action<Strategos.Builders.ILoopBuilder<TState!>!>! body, int maxIterations = 100) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.StartWith<TStep>() -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(string! instanceName) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.Then(string! stepName, Strategos.Steps.StepDelegate<TState!>! stepDelegate) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.Then<TStep>() -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.Then<TStep>(string! instanceName) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IApprovalEscalationBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IApprovalEscalationBuilder<TState!>!
-*REMOVED*Strategos.Builders.IApprovalRejectionBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IApprovalRejectionBuilder<TState!>!
-*REMOVED*Strategos.Builders.IForkJoinBuilder<TState>.Join<TJoinStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.ILoopForkJoinBuilder<TState>.Join<TJoinStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.ILoopBuilder<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.Performs(Strategos.Definitions.WorkflowActionReference! action) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(Strategos.Definitions.WorkflowActionReference! inverseAction) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(Strategos.Definitions.WorkflowActionReference! inverseAction, System.TimeSpan timeout) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(System.TimeSpan timeout) -> Strategos.Builders.IStepConfiguration<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.Finally<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Definitions.WorkflowDefinition<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-*REMOVED*Strategos.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(string! instanceName, System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IApprovalBuilder<TState, TApprover>
+*REMOVED*Bifrost.Builders.IApprovalBuilder<TState, TApprover>.Build() -> Bifrost.Definitions.ApprovalDefinition!
+*REMOVED*Bifrost.Builders.IApprovalBuilder<TState, TApprover>.OnRejection(System.Action<Bifrost.Builders.IApprovalRejectionBuilder<TState!>!>! configure) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+*REMOVED*Bifrost.Builders.IApprovalBuilder<TState, TApprover>.OnTimeout(System.Action<Bifrost.Builders.IApprovalEscalationBuilder<TState!>!>! configure) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+*REMOVED*Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithContextFrom(System.Func<TState!, string!>! contextFactory) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+*REMOVED*Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithContext(string! context) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+*REMOVED*Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithMetadataFrom(string! key, System.Func<TState!, object!>! valueFactory) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+*REMOVED*Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithMetadata(string! key, object! value) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+*REMOVED*Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithOption(string! optionId, string! label, string! description, bool isDefault = false) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+*REMOVED*Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithTimeout(System.TimeSpan timeout) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+*REMOVED*Bifrost.Builders.IApprovalEscalationBuilder<TState>
+*REMOVED*Bifrost.Builders.IApprovalEscalationBuilder<TState>.Build() -> Bifrost.Definitions.ApprovalEscalationDefinition!
+*REMOVED*Bifrost.Builders.IApprovalEscalationBuilder<TState>.Complete() -> void
+*REMOVED*Bifrost.Builders.IApprovalEscalationBuilder<TState>.EscalateTo<TNextApprover>(System.Action<Bifrost.Builders.IApprovalBuilder<TState!, TNextApprover!>!>! configure) -> Bifrost.Builders.IApprovalEscalationBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IApprovalEscalationBuilder<TState>.IsTerminal.get -> bool
+*REMOVED*Bifrost.Builders.IApprovalEscalationBuilder<TState>.NestedApprovals.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Definitions.ApprovalDefinition!>!
+*REMOVED*Bifrost.Builders.IApprovalEscalationBuilder<TState>.Steps.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Definitions.StepDefinition!>!
+*REMOVED*Bifrost.Builders.IApprovalEscalationBuilder<TState>.Then<TStep>() -> Bifrost.Builders.IApprovalEscalationBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IApprovalRejectionBuilder<TState>
+*REMOVED*Bifrost.Builders.IApprovalRejectionBuilder<TState>.Build() -> Bifrost.Definitions.ApprovalRejectionDefinition!
+*REMOVED*Bifrost.Builders.IApprovalRejectionBuilder<TState>.Complete() -> void
+*REMOVED*Bifrost.Builders.IApprovalRejectionBuilder<TState>.IsTerminal.get -> bool
+*REMOVED*Bifrost.Builders.IApprovalRejectionBuilder<TState>.Steps.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Definitions.StepDefinition!>!
+*REMOVED*Bifrost.Builders.IApprovalRejectionBuilder<TState>.Then<TStep>() -> Bifrost.Builders.IApprovalRejectionBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IBranchBuilder<TState>
+*REMOVED*Bifrost.Builders.IBranchBuilder<TState>.AwaitApproval<TApprover>(System.Action<Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!>! configure) -> Bifrost.Builders.IBranchBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IBranchBuilder<TState>.Complete() -> void
+*REMOVED*Bifrost.Builders.IBranchBuilder<TState>.RejoinMainFlow() -> Bifrost.Builders.IBranchBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IBranchBuilder<TState>.Then<TStep>() -> Bifrost.Builders.IBranchBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IBranchBuilder<TState>.Then<TStep>(string! instanceName) -> Bifrost.Builders.IBranchBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IBranchBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IBranchBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IFailureBuilder<TState>
+*REMOVED*Bifrost.Builders.IFailureBuilder<TState>.Complete() -> void
+*REMOVED*Bifrost.Builders.IFailureBuilder<TState>.Then<TStep>() -> Bifrost.Builders.IFailureBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IFailureBuilder<TState>.Then<TStep>(string! instanceName) -> Bifrost.Builders.IFailureBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IFailureBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IFailureBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IForkJoinBuilder<TState>
+*REMOVED*Bifrost.Builders.IForkJoinBuilder<TState>.Join<TJoinStep>() -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.ILoopBuilder<TState>
+*REMOVED*Bifrost.Builders.ILoopBuilder<TState>.Branch<TDiscriminator>(System.Func<TState!, TDiscriminator>! discriminator, params Bifrost.Definitions.BranchCase<TState!, TDiscriminator>![]! cases) -> Bifrost.Builders.ILoopBuilder<TState!>!
+*REMOVED*Bifrost.Builders.ILoopBuilder<TState>.Fork(params System.Action<Bifrost.Builders.IForkPathBuilder<TState!>!>![]! paths) -> Bifrost.Builders.ILoopForkJoinBuilder<TState!>!
+*REMOVED*Bifrost.Builders.ILoopBuilder<TState>.RepeatUntil(System.Func<TState!, bool>! condition, string! loopName, System.Action<Bifrost.Builders.ILoopBuilder<TState!>!>! body, int maxIterations = 100) -> Bifrost.Builders.ILoopBuilder<TState!>!
+*REMOVED*Bifrost.Builders.ILoopBuilder<TState>.Then<TStep>() -> Bifrost.Builders.ILoopBuilder<TState!>!
+*REMOVED*Bifrost.Builders.ILoopBuilder<TState>.Then<TStep>(string! instanceName) -> Bifrost.Builders.ILoopBuilder<TState!>!
+*REMOVED*Bifrost.Builders.ILoopBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.ILoopBuilder<TState!>!
+*REMOVED*Bifrost.Builders.ILoopForkJoinBuilder<TState>
+*REMOVED*Bifrost.Builders.ILoopForkJoinBuilder<TState>.Join<TJoinStep>() -> Bifrost.Builders.ILoopBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.Compensate<TCompensation>() -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.OnLowConfidence(System.Action<Bifrost.Builders.IBranchBuilder<TState!>!>! handler) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.RequireConfidence(double threshold) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.ValidateState(System.Linq.Expressions.Expression<System.Func<TState!, bool>!>! predicate, string! errorMessage) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.WithContext(System.Action<Bifrost.Builders.IContextBuilder<TState!>!>! configure) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.WithRetry(int maxAttempts) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.WithRetry(int maxAttempts, System.TimeSpan initialDelay) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.WithTimeout(System.TimeSpan timeout) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.AwaitApproval<TApprover>(System.Action<Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!>! configure) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.Branch<TDiscriminator>(System.Func<TState!, TDiscriminator>! discriminator, params Bifrost.Definitions.BranchCase<TState!, TDiscriminator>![]! cases) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.Finally<TStep>() -> Bifrost.Definitions.WorkflowDefinition<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.Fork(params System.Action<Bifrost.Builders.IForkPathBuilder<TState!>!>![]! paths) -> Bifrost.Builders.IForkJoinBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.OnFailure(System.Action<Bifrost.Builders.IFailureBuilder<TState!>!>! handler) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.RepeatUntil(System.Func<TState!, bool>! condition, string! loopName, System.Action<Bifrost.Builders.ILoopBuilder<TState!>!>! body, int maxIterations = 100) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.StartWith<TStep>() -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(string! instanceName) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.Then(string! stepName, Bifrost.Steps.StepDelegate<TState!>! stepDelegate) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.Then<TStep>() -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.Then<TStep>(string! instanceName) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IApprovalEscalationBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IApprovalEscalationBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IApprovalRejectionBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IApprovalRejectionBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IForkJoinBuilder<TState>.Join<TJoinStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.ILoopForkJoinBuilder<TState>.Join<TJoinStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.ILoopBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.Performs(Bifrost.Definitions.WorkflowActionReference! action) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(Bifrost.Definitions.WorkflowActionReference! inverseAction) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(Bifrost.Definitions.WorkflowActionReference! inverseAction, System.TimeSpan timeout) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(System.TimeSpan timeout) -> Bifrost.Builders.IStepConfiguration<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.Finally<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Definitions.WorkflowDefinition<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+*REMOVED*Bifrost.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(string! instanceName, System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IWorkflowBuilder<TState!>!

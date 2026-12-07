@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// The <c>answerKind: "no_answer_recorded"</c> branch of <see cref="OntologyAnswerUnion"/>

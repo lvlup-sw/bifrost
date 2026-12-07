@@ -5,19 +5,19 @@ using Bifrost.Contracts;
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Enables durable producer operations with application-owned authorization and input metadata.</summary>
 public static class DurableProducerRegistration
 {
     /// <summary>Selects the durable dispatcher and its active, role-specific routes for an application producer.</summary>
-    /// <remarks>Configure PostgreSQL and the hosted roles with UseStrategosDurableWorkflow. The application owns the start policy.</remarks>
+    /// <remarks>Configure PostgreSQL and the hosted roles with UseBifrostDurableWorkflow. The application owns the start policy.</remarks>
     public static DurableJobProducerBuilder UseDurableExecution(this BifrostServiceBuilder builder,
         WorkflowActivationCatalog activations, DurableDispatchRoutes routes, TimeSpan? admissionWindow = null)
     {

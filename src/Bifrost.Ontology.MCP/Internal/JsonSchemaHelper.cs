@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Schema;
 using System.Text.Json.Serialization;
 
-namespace Strategos.Ontology.MCP.Internal;
+namespace Bifrost.Ontology.MCP.Internal;
 
 /// <summary>
 /// Generates JSON Schema documents (as <see cref="JsonElement"/>) for arbitrary

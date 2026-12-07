@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Events;
+namespace Bifrost.Ontology.Events;
 
 /// <summary>
 /// Provider for querying ontology event streams.

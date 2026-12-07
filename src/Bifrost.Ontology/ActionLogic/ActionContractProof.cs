@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.ActionLogic;
+namespace Bifrost.Ontology.ActionLogic;
 
 internal enum ActionContractProofKind
 {

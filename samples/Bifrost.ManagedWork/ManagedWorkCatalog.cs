@@ -1,7 +1,7 @@
-using Strategos.Services;
-using Strategos.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
-namespace Strategos.ManagedWork;
+namespace Bifrost.ManagedWork;
 
 [Service("managed-work")]
 internal static partial class ManagedWorkCatalog

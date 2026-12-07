@@ -1,13 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <AssemblyName>Strategos.Durable.Tests</AssemblyName>
+    <AssemblyName>Bifrost.Durable.Tests</AssemblyName>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="NSubstitute" />
-    <ProjectReference Include="../../../src/Bifrost.Durable/Strategos.Durable.csproj" />
+    <ProjectReference Include="../../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
   </ItemGroup>
 </Project>

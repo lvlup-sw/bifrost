@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Events;
+namespace Bifrost.Ontology.Events;
 
 /// <summary>
 /// Represents a domain event emitted by the ontology.

@@ -1,7 +1,7 @@
 using Microsoft.CodeAnalysis;
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public sealed class AONT215ActionFrameTests
 {
@@ -108,9 +108,9 @@ public sealed class AONT215ActionFrameTests
     }
 
     private static string Source(string body) => $$"""
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
 
         public sealed class Model
         {

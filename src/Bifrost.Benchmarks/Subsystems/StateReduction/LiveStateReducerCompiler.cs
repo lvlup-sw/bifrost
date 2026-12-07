@@ -10,9 +10,9 @@ using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-using Strategos.Abstractions;
+using Bifrost.Abstractions;
 
-namespace Strategos.Benchmarks.Subsystems.StateReduction;
+namespace Bifrost.Benchmarks.Subsystems.StateReduction;
 
 /// <summary>
 /// Delegate signature for generated span-based batch state reduction.
@@ -54,16 +54,16 @@ internal delegate (TState State, int CheckpointIndex, TState CheckpointState) Re
 /// </summary>
 internal static class LiveStateReducerCompiler
 {
-    private const string GeneratorTypeName = "Strategos.Generators.StateReducerIncrementalGenerator";
+    private const string GeneratorTypeName = "Bifrost.Generators.StateReducerIncrementalGenerator";
 
     private const string StateModelsSource = """
         using System;
         using System.Collections.Generic;
         using System.Collections.Immutable;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
 
-        namespace Strategos.Benchmarks.Subsystems.StateReduction;
+        namespace Bifrost.Benchmarks.Subsystems.StateReduction;
 
         [WorkflowState]
         public sealed record StateReductionAppendState : IWorkflowState
@@ -192,11 +192,11 @@ internal static class LiveStateReducerCompiler
             reducerCompileReferences.Add(MetadataReference.CreateFromFile(benchmarksAssemblyLocation));
         }
 
-        var strategosReference = MetadataReference.CreateFromFile(typeof(IWorkflowState).Assembly.Location);
-        if (!generatorInputReferences.Any(r => string.Equals(r.Display, strategosReference.Display, StringComparison.OrdinalIgnoreCase)))
+        var bifrostReference = MetadataReference.CreateFromFile(typeof(IWorkflowState).Assembly.Location);
+        if (!generatorInputReferences.Any(r => string.Equals(r.Display, bifrostReference.Display, StringComparison.OrdinalIgnoreCase)))
         {
-            generatorInputReferences.Add(strategosReference);
-            reducerCompileReferences.Add(strategosReference);
+            generatorInputReferences.Add(bifrostReference);
+            reducerCompileReferences.Add(bifrostReference);
         }
 
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
@@ -249,9 +249,9 @@ internal static class LiveStateReducerCompiler
         var compiledAssembly = new AssemblyLoadContext("StateReductionLiveReducersContext", isCollectible: false)
             .LoadFromStream(peStream);
 
-        const string appendReducerName = "Strategos.Benchmarks.Subsystems.StateReduction.StateReductionAppendStateReducer";
-        const string mergeReducerName = "Strategos.Benchmarks.Subsystems.StateReduction.StateReductionMergeStateReducer";
-        const string mixedReducerName = "Strategos.Benchmarks.Subsystems.StateReduction.StateReductionMixedStateReducer";
+        const string appendReducerName = "Bifrost.Benchmarks.Subsystems.StateReduction.StateReductionAppendStateReducer";
+        const string mergeReducerName = "Bifrost.Benchmarks.Subsystems.StateReduction.StateReductionMergeStateReducer";
+        const string mixedReducerName = "Bifrost.Benchmarks.Subsystems.StateReduction.StateReductionMixedStateReducer";
 
         var reduceAppend = BindReduceDelegate<StateReductionAppendState>(compiledAssembly, appendReducerName);
         var reduceMerge = BindReduceDelegate<StateReductionMergeState>(compiledAssembly, mergeReducerName);
@@ -379,7 +379,7 @@ internal static class LiveStateReducerCompiler
                     "bin",
                     "Release",
                     "netstandard2.0",
-                    "Strategos.Generators.dll");
+                    "Bifrost.Generators.dll");
                 if (File.Exists(releaseCandidate))
                 {
                     return releaseCandidate;
@@ -392,7 +392,7 @@ internal static class LiveStateReducerCompiler
                     "bin",
                     "Debug",
                     "netstandard2.0",
-                    "Strategos.Generators.dll");
+                    "Bifrost.Generators.dll");
                 if (File.Exists(debugCandidate))
                 {
                     return debugCandidate;
@@ -402,14 +402,14 @@ internal static class LiveStateReducerCompiler
             }
         }
 
-        var adjacentCandidate = Path.Combine(AppContext.BaseDirectory, "Strategos.Generators.dll");
+        var adjacentCandidate = Path.Combine(AppContext.BaseDirectory, "Bifrost.Generators.dll");
         if (File.Exists(adjacentCandidate))
         {
             return adjacentCandidate;
         }
 
         throw new FileNotFoundException(
-            "Could not locate Strategos.Generators.dll under src/Bifrost.Generators/bin/{Release,Debug}/netstandard2.0.");
+            "Could not locate Bifrost.Generators.dll under src/Bifrost.Generators/bin/{Release,Debug}/netstandard2.0.");
     }
 
     private sealed record CompiledReducers(

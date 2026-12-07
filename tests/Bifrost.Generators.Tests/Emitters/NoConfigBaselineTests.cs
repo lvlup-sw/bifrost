@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Golden baseline (DR-10): a step with NO resilience configuration must
@@ -42,11 +42,11 @@ public class NoConfigBaselineTests
     /// </summary>
     private const string WorkflowWithoutResilience = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

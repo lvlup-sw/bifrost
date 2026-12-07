@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Npgsql;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>An independent artifact registration that a workload can reference after the catalog commits it.</summary>
 /// <param name="Id">The stable receipt identifier for this workload, scope, and immutable version.</param>
@@ -29,14 +29,14 @@ public sealed partial class PostgresRecoveryCatalog
         ArgumentNullException.ThrowIfNull(workload);
         ArgumentNullException.ThrowIfNull(reference);
         var horizon = NormalizeCatalogTime(retainUntil);
-        var verification = await this.verifier.VerifyReferenceAsync(reference, horizon, cancellationToken).ConfigureAwait(false);
+        var verification = await this.verifier.VerifyReferenceAsync(reference, horizon, cancellationToken);
         if (verification.Failure is { } failure)
         {
             return new(null, failure);
         }
 
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        if (await ReadCatalogSystemAsync(connection, cancellationToken).ConfigureAwait(false) == workload.SystemIdentifier)
+        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        if (await ReadCatalogSystemAsync(connection, cancellationToken) == workload.SystemIdentifier)
         {
             return new(null, new("catalog-shares-workload-system", reference.Scope, reference.Kind));
         }
@@ -45,7 +45,7 @@ public sealed partial class PostgresRecoveryCatalog
         var id = ArtifactRegistrationId(workload, reference);
         await using (var command = new NpgsqlCommand("""
             WITH clock AS MATERIALIZED (SELECT clock_timestamp() AS now)
-            INSERT INTO strategos_recovery.artifact_registration (id, reference, retain_until, registered_at)
+            INSERT INTO bifrost_recovery.artifact_registration (id, reference, retain_until, registered_at)
             SELECT $1, $2, $3, clock.now FROM clock WHERE $3 > clock.now
             ON CONFLICT DO NOTHING
             RETURNING registered_at
@@ -54,24 +54,24 @@ public sealed partial class PostgresRecoveryCatalog
             command.Parameters.AddWithValue(id);
             command.Parameters.AddWithValue(payload);
             command.Parameters.AddWithValue(horizon);
-            if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is DateTime registeredAt)
+            if (await command.ExecuteScalarAsync(cancellationToken) is DateTime registeredAt)
             {
                 return new(new(id, reference, horizon, registeredAt), null);
             }
         }
 
         await using var existing = new NpgsqlCommand("""
-            SELECT reference, retain_until, registered_at FROM strategos_recovery.artifact_registration
+            SELECT reference, retain_until, registered_at FROM bifrost_recovery.artifact_registration
             WHERE id = $1 AND retain_until > clock_timestamp()
             """, connection);
         existing.Parameters.AddWithValue(id);
-        await using var row = await existing.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await row.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var row = await existing.ExecuteReaderAsync(cancellationToken);
+        if (!await row.ReadAsync(cancellationToken))
         {
             return new(null, new("artifact-retention-expired", reference.Scope, reference.Kind));
         }
 
-        var savedReference = await row.GetFieldValueAsync<byte[]>(0, cancellationToken).ConfigureAwait(false);
+        var savedReference = await row.GetFieldValueAsync<byte[]>(0, cancellationToken);
         if (!payload.AsSpan().SequenceEqual(savedReference))
         {
             return new(null, new("artifact-registration-conflict", reference.Scope, reference.Kind));
@@ -94,24 +94,24 @@ public sealed partial class PostgresRecoveryCatalog
             return false;
         }
 
-        await using var connection = await this.catalog.OpenConnectionAsync(ct).ConfigureAwait(false);
-        if (await ReadCatalogSystemAsync(connection, ct).ConfigureAwait(false) == workload.SystemIdentifier)
+        await using var connection = await this.catalog.OpenConnectionAsync(ct);
+        if (await ReadCatalogSystemAsync(connection, ct) == workload.SystemIdentifier)
         {
             return false;
         }
 
         await using var command = new NpgsqlCommand("""
-            SELECT reference, retain_until, registered_at FROM strategos_recovery.artifact_registration
+            SELECT reference, retain_until, registered_at FROM bifrost_recovery.artifact_registration
             WHERE id = $1 AND retain_until > clock_timestamp()
             """, connection);
         command.Parameters.AddWithValue(expected.Id);
-        await using var row = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        if (!await row.ReadAsync(ct).ConfigureAwait(false))
+        await using var row = await command.ExecuteReaderAsync(ct);
+        if (!await row.ReadAsync(ct))
         {
             return false;
         }
 
-        var payload = await row.GetFieldValueAsync<byte[]>(0, ct).ConfigureAwait(false);
+        var payload = await row.GetFieldValueAsync<byte[]>(0, ct);
         return payload.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(expected.Reference))
             && row.GetDateTime(1) == expected.RetainUntil.UtcDateTime && row.GetDateTime(2) == expected.RegisteredAt.UtcDateTime;
     }
@@ -119,7 +119,7 @@ public sealed partial class PostgresRecoveryCatalog
     internal async Task<bool> VerifySavedArtifactAsync(RecoveryPosition workload, RecoveryArtifactRegistration registration,
         bool recentlyVerified, CancellationToken ct)
     {
-        if (!await this.MatchesSnapshotRegistrationAsync(workload, registration, ct).ConfigureAwait(false))
+        if (!await this.MatchesSnapshotRegistrationAsync(workload, registration, ct))
         {
             return false;
         }
@@ -129,9 +129,9 @@ public sealed partial class PostgresRecoveryCatalog
             return true;
         }
 
-        var verified = await this.verifier.VerifyReferenceAsync(registration.Reference, registration.RetainUntil, ct).ConfigureAwait(false);
+        var verified = await this.verifier.VerifyReferenceAsync(registration.Reference, registration.RetainUntil, ct);
         return verified.Failure is null
-            && await this.MatchesSnapshotRegistrationAsync(workload, registration, ct).ConfigureAwait(false);
+            && await this.MatchesSnapshotRegistrationAsync(workload, registration, ct);
     }
 
     private static string ArtifactRegistrationId(RecoveryPosition workload, RecoveryReference reference)

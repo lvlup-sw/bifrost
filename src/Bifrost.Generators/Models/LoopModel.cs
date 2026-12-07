@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Polyfills;
-using Strategos.Generators.Utilities;
+using Bifrost.Generators.Polyfills;
+using Bifrost.Generators.Utilities;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Represents a loop construct within a workflow for code generation.

@@ -6,9 +6,9 @@ using Bifrost.Contracts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 
-using Strategos.Wolverine;
+using Bifrost.Wolverine;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -26,7 +26,7 @@ public sealed partial class WorkflowCoordinatorTests
         byte[] request = WireJson.Serialize(ToWire(visit));
         var boundary = new ProducerProcessBoundary(afterCommit);
         await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct, boundary.InvokeAsync);
-        var scratch = Directory.CreateTempSubdirectory("strategos-wolverine-cli-");
+        var scratch = Directory.CreateTempSubdirectory("bifrost-wolverine-cli-");
         string dbFile = Path.Combine(scratch.FullName, "producer.sqlite");
         string requestFile = Path.Combine(scratch.FullName, "issued-visit.json");
         var sqlite = new SqliteConnectionStringBuilder { DataSource = dbFile, Pooling = false }.ToString();
@@ -110,7 +110,7 @@ public sealed partial class WorkflowCoordinatorTests
         var run = fixture.NewRun();
         var visit = (await fixture.Coordinator.StartAsync(run, Json(27), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct);
-        var scratch = Directory.CreateTempSubdirectory("strategos-wolverine-rejected-");
+        var scratch = Directory.CreateTempSubdirectory("bifrost-wolverine-rejected-");
         string dbFile = Path.Combine(scratch.FullName, "producer.sqlite");
         string requestFile = Path.Combine(scratch.FullName, "issued-visit.json");
         var sqlite = new SqliteConnectionStringBuilder { DataSource = dbFile, Pooling = false }.ToString();

@@ -3,7 +3,7 @@ import "../Workflow/ForkTrigger.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * The runtime evidence VALUES a fork occurrence carries to justify itself

@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts;
+namespace Bifrost.Contracts;
 
 /// <summary>
-/// Stable assembly marker for the <c>LevelUp.Strategos.Contracts</c> package.
+/// Stable assembly marker for the <c>LevelUp.Bifrost.Contracts</c> package.
 /// Hand-authored (never emitted); gives reflection-based tooling and tests a
 /// fixed type to anchor on for assembly discovery.
 /// </summary>

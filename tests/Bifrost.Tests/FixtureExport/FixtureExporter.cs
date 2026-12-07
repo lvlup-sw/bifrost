@@ -5,9 +5,9 @@
 // =============================================================================
 
 using System.Text.Json;
-using Strategos.Contracts;
+using Bifrost.Contracts;
 
-namespace Strategos.Tests.FixtureExport;
+namespace Bifrost.Tests.FixtureExport;
 
 /// <summary>
 /// Exports the #53 builder-fixture corpus: each <see cref="WorkflowCorpus.Case"/>

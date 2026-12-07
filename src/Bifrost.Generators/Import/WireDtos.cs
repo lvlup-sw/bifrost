@@ -4,13 +4,13 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Generators.Import;
+namespace Bifrost.Generators.Import;
 
 // =============================================================================
 // DR-12 (#100) — internal wire-DTO twins for the JSON import front-end.
 //
-// Strategos.Generators is an isolated netstandard2.0 analyzer: it CANNOT
-// reference the Strategos.Contracts assembly or its System.Text.Json-attributed
+// Bifrost.Generators is an isolated netstandard2.0 analyzer: it CANNOT
+// reference the Bifrost.Contracts assembly or its System.Text.Json-attributed
 // records (the documented AgwfCodes.g.cs isolated-analyzer posture). So the
 // import reader cannot deserialize onto the real contract types. These twins are
 // hand-authored netstandard2.0-safe mirrors of the WorkflowDefinitionV1 wire
@@ -39,7 +39,7 @@ internal interface IWireContractDto
 }
 
 /// <summary>
-/// Wire-IR root twin for a serialized Strategos workflow (mirrors
+/// Wire-IR root twin for a serialized Bifrost workflow (mirrors
 /// <c>WorkflowDefinitionV1</c>). Carries every top-level slot the schema
 /// declares — including the constructs the import front-end will REJECT per
 /// DR-14 (branch points, loops) — so the bridge can observe and reject them

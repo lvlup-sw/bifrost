@@ -1,10 +1,10 @@
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Recovery;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Recovery;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -13,7 +13,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task RequeuedPendingAdmissionRecordsItsOriginalScopeAsAWorkflowWrite()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"pending-recovery-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(2, 1), recovery: new(gate, epoch));
@@ -32,7 +32,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(retained.AdmissionDeadline).IsEqualTo(overloaded.AdmissionDeadline);
 
         await using var permit = control.CreateCommand("""
-            SELECT id, mutation FROM strategos_recovery_control.permit
+            SELECT id, mutation FROM bifrost_recovery_control.permit
             WHERE installation = $1 AND tenant = $2 AND scope = $3 AND operation_id = $4
               AND workload_receipt AND disposition = 1
             """);
@@ -50,7 +50,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         await using var receipt = workload.CreateCommand("""
-            SELECT operation_id FROM strategos_allocation.workload_receipt
+            SELECT operation_id FROM bifrost_allocation.workload_receipt
             WHERE permit_id = $1 AND tenant = $2 AND scope = $3 AND mutation = 2
             """);
         receipt.Parameters.AddWithValue(permitId);
@@ -65,7 +65,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ProtectedOutcomeRequiresItsExactReceiptAfterRewind()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var original = await gate.InitializeAsync($"workload-receipts-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(recovery: new(gate, original));
@@ -81,7 +81,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(outcome.Status).IsEqualTo(OutcomeStatus.Applied);
 
         await using var uncertain = control.CreateCommand("""
-            UPDATE strategos_recovery_control.permit SET disposition = 3
+            UPDATE bifrost_recovery_control.permit SET disposition = 3
             WHERE installation = $1 AND tenant = $2 AND scope = $3 AND operation_id = $4
               AND mutation = 2 AND workload_receipt AND disposition = 1
             RETURNING id
@@ -100,7 +100,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await gate.ReadUnsettledScopeAsync(current, scope)).IsEmpty();
 
         await using var corrupt = workload.CreateCommand("""
-            UPDATE strategos_allocation.workload_receipt SET mutation = 1 WHERE permit_id = $1
+            UPDATE bifrost_allocation.workload_receipt SET mutation = 1 WHERE permit_id = $1
             """);
         corrupt.Parameters.AddWithValue(permit);
         await Assert.That(await corrupt.ExecuteNonQueryAsync()).IsEqualTo(1);
@@ -109,7 +109,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(changed.Reasons).Contains("The restored workload mutation receipt differs from its independent permit.");
 
         await using var rewind = workload.CreateCommand("""
-            DELETE FROM strategos_allocation.workload_receipt WHERE permit_id = $1
+            DELETE FROM bifrost_allocation.workload_receipt WHERE permit_id = $1
             """);
         rewind.Parameters.AddWithValue(permit);
         await Assert.That(await rewind.ExecuteNonQueryAsync()).IsEqualTo(1);

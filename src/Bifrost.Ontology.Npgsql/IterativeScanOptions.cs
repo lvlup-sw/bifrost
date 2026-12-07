@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Npgsql;
+namespace Bifrost.Ontology.Npgsql;
 
 /// <summary>
 /// Per-query pgvector ITERATIVE-SCAN knobs (DR-13/R8, a pgvector 0.8.0 feature).

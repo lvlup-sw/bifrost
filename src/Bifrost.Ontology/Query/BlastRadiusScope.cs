@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 /// <summary>
 /// Classifies the impact of a proposed ontology change after blast-radius

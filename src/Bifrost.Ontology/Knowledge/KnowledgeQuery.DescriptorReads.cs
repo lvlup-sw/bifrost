@@ -2,10 +2,10 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
 
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Knowledge;
+namespace Bifrost.Ontology.Knowledge;
 
 public sealed partial class KnowledgeQuery
 {

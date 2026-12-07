@@ -6,7 +6,7 @@
 
 using System.Runtime.CompilerServices;
 
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>
 /// 128-bit declaration-surface fingerprint for a <see cref="Compilation"/> that remains invariant

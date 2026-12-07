@@ -1,7 +1,7 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 public interface IObjectTypeBuilder<T>
     where T : class

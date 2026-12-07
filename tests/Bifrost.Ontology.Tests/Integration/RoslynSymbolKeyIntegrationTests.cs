@@ -3,17 +3,17 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Tests.TestInfrastructure;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Tests.TestInfrastructure;
 
 using TUnit.Core;
 
-namespace Strategos.Ontology.Tests.Integration;
+namespace Bifrost.Ontology.Tests.Integration;
 
 /// <summary>
 /// DR-9 (Task 22): Roslyn round-trip integration test guarding against
-/// drift between Strategos test fixtures and the basileus production
+/// drift between Bifrost test fixtures and the basileus production
 /// SCIP ingester. Compiles a small C# source string, extracts a named
 /// type symbol, serializes its identity into the descriptor
 /// <see cref="ObjectTypeDescriptor.SymbolKey"/>, and verifies the
@@ -76,7 +76,7 @@ public class RoslynSymbolKeyIntegrationTests
     /// Verifies that the Roslyn-derived symbol identity put on an
     /// ingested <see cref="ObjectTypeDescriptor"/> survives the
     /// <see cref="IOntologySource"/> drain, <see cref="OntologyBuilder.ApplyDelta"/>,
-    /// and graph-freeze unchanged. Guards against drift between Strategos
+    /// and graph-freeze unchanged. Guards against drift between Bifrost
     /// test fixtures and the basileus production SCIP ingester.
     /// </summary>
     [Test]

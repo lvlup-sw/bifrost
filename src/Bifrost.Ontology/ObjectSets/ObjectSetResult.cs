@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 /// <summary>
 /// Result of materializing an object set query.

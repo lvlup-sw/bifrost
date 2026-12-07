@@ -6,7 +6,7 @@
 
 using System.Text.Json.Serialization;
 
-namespace Strategos.Agents.Models;
+namespace Bifrost.Agents.Models;
 
 /// <summary>
 /// Defines the types of blockers that prevent a specialist from completing a task.

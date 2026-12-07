@@ -1,9 +1,9 @@
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests.Traversal;
+namespace Bifrost.Ontology.Npgsql.Tests.Traversal;
 
 /// <summary>
 /// DR-12 (#131, T8): a POLYMORPHIC hop routes through the DR-11b UNION fan-out

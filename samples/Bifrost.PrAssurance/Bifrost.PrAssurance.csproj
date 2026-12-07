@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <BifrostServiceRole>Coordinator</BifrostServiceRole>
+    <BifrostServiceSchemaVersion>2</BifrostServiceSchemaVersion>
+    <BifrostAnalyzeOntology>true</BifrostAnalyzeOntology>
+  </PropertyGroup>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="BifrostServiceRole" />
+    <CompilerVisibleProperty Include="BifrostServiceSchemaVersion" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology/Bifrost.Ontology.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Ontology.Generators/Bifrost.Ontology.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <EmbeddedResource Include="Viewer/*.html;Viewer/*.css;Viewer/*.js" />
+    <None Update="*.bifrost.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

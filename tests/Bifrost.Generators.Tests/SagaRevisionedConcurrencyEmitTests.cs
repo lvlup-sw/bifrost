@@ -6,9 +6,9 @@
 
 using System.Text.RegularExpressions;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Structural guard on the one property that decides whether a generated saga's
@@ -51,11 +51,11 @@ public class SagaRevisionedConcurrencyEmitTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace RevisionProbe.Linear;
 
@@ -102,11 +102,11 @@ public class SagaRevisionedConcurrencyEmitTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace RevisionProbe.Branch;
 
@@ -166,11 +166,11 @@ public class SagaRevisionedConcurrencyEmitTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace RevisionProbe.Fork;
 

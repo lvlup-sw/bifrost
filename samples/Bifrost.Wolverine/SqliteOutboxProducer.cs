@@ -13,7 +13,7 @@ using Wolverine.EntityFrameworkCore;
 using Wolverine.ErrorHandling;
 using Wolverine.Sqlite;
 
-namespace Strategos.Wolverine;
+namespace Bifrost.Wolverine;
 
 public static class SqliteOutboxProducer
 {

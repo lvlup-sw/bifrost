@@ -9,12 +9,12 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {

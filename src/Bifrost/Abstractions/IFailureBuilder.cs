@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
 /// <summary>
 /// Fluent builder interface for constructing failure handler paths within a workflow.

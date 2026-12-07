@@ -7,7 +7,7 @@
 using System.Globalization;
 using static System.FormattableString;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static class CampaignSvg
 {

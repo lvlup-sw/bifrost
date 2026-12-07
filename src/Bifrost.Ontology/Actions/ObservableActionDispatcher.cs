@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>
 /// Decorator that fans dispatch results out to a set of <see cref="IActionDispatchObserver"/>

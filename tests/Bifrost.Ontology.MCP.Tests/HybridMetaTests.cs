@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// PR-C Task 26: <see cref="HybridMeta"/> sub-record — defaults & JSON wire shape.

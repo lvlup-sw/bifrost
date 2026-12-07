@@ -1,7 +1,7 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Builder;
+namespace Bifrost.Ontology.Tests.Builder;
 
 // ---------------------------------------------------------------------------
 // Test domain types for the association builder (DR-4)

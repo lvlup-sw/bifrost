@@ -6,7 +6,7 @@
 
 using System.Runtime.CompilerServices;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Value-equatable structural wrapper around an <see cref="ImmutableArray{T}"/> for incremental generator caching.

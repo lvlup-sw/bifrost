@@ -1,6 +1,6 @@
 // Copyright (c) Levelup Software. All rights reserved.
 
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>
 /// Aggregates unsatisfied or indeterminate precondition evaluations for a single dispatched

@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Npgsql;
+namespace Bifrost.Ontology.Npgsql;
 
 /// <summary>
 /// Configuration options for the pgvector-backed object set provider.
@@ -40,9 +40,9 @@ public sealed class PgVectorOptions
     /// <summary>
     /// The row limit applied to a structural read (<c>ExecuteAsync</c> /
     /// <c>StreamAsync</c>) that is not wrapped in a
-    /// <see cref="Strategos.Ontology.ObjectSets.PageExpression"/>. Defaults to 100;
+    /// <see cref="Bifrost.Ontology.ObjectSets.PageExpression"/>. Defaults to 100;
     /// must be at least 1. Read larger sets page by page with a
-    /// <see cref="Strategos.Ontology.ObjectSets.PageExpression"/>.
+    /// <see cref="Bifrost.Ontology.ObjectSets.PageExpression"/>.
     /// </summary>
     public int DefaultReadLimit { get; set; } = Internal.SqlGenerator.DefaultSelectLimit;
 }

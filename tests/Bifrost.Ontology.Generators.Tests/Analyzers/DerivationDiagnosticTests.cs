@@ -1,6 +1,6 @@
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public class DerivationDiagnosticTests
 {
@@ -8,8 +8,8 @@ public class DerivationDiagnosticTests
     public async Task AONT022_DerivedFromUndeclaredProperty_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel
 {
@@ -40,8 +40,8 @@ public class TestDomain : DomainOntology
     public async Task AONT022_DeclaredProperty_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel
 {
@@ -73,8 +73,8 @@ public class TestDomain : DomainOntology
     public async Task AONT023_DerivedFromNonComputed_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel
 {
@@ -108,8 +108,8 @@ public class TestDomain : DomainOntology
     public async Task AONT023_DerivedFromComputed_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel
 {
@@ -143,8 +143,8 @@ public class TestDomain : DomainOntology
     public async Task AONT026_ComputedNoDerivedFrom_ReportsInfo()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel
 {
@@ -174,8 +174,8 @@ public class TestDomain : DomainOntology
     public async Task AONT026_ComputedWithDerivedFrom_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel
 {
@@ -207,8 +207,8 @@ public class TestDomain : DomainOntology
     public async Task AONT024_DerivationCycle_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel
 {
@@ -240,8 +240,8 @@ public class TestDomain : DomainOntology
     public async Task AONT024_NoCycle_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel
 {
@@ -275,8 +275,8 @@ public class TestDomain : DomainOntology
     public async Task AONT025_DerivedFromExternal_ReportsWarning()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel
 {
@@ -306,8 +306,8 @@ public class TestDomain : DomainOntology
     public async Task AONT025_LocalDerivedFrom_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel
 {

@@ -3,9 +3,9 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
 
-using Strategos.Ontology.ActionLogic;
+using Bifrost.Ontology.ActionLogic;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 internal static partial class ActionCalculusProofKernel
 {

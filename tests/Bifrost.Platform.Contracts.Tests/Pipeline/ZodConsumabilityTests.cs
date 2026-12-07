@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts.Tests.Pipeline;
+namespace Bifrost.Contracts.Tests.Pipeline;
 
 /// <summary>
 /// T12 — Zod-consumability. The emitted event JSON Schemas must pass through

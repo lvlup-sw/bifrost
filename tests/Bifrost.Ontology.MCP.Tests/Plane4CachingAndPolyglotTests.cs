@@ -1,12 +1,12 @@
 using Microsoft.Extensions.Logging.Abstractions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.MCP.Internal;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.MCP.Internal;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// Regression and caching tests for Plane 4 MCP schema caches, tool discovery caches,

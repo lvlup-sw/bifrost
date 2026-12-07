@@ -10,10 +10,10 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 
-using Strategos.Contracts;
-using Strategos.Generators;
+using Bifrost.Contracts;
+using Bifrost.Generators;
 
-namespace Strategos.Tests.FixtureExport;
+namespace Bifrost.Tests.FixtureExport;
 
 /// <summary>
 /// Task 019 (#100), DR-15 + DR-3 — the CAPSTONE round-trip partition gate. Proves the
@@ -44,9 +44,9 @@ namespace Strategos.Tests.FixtureExport;
 /// The operational test of bucket (a) is "the bridge lowered a <c>*Saga.g.cs</c>" — the tractable
 /// per-fixture proxy for "importable". Actual saga COMPILATION for the importable families is proven
 /// separately on a real host by the round-trip behavioral twins
-/// (<c>Strategos.Generators.Behavioral.Tests.RoundTripBehavioralTests</c>) and by the
-/// <c>Strategos.Generators.Behavioral.Tests</c> BUILD, and field-for-field JSON→model IR fidelity
-/// by <c>Strategos.Generators.Tests.Import.RoundTripIrFidelityTests</c>.
+/// (<c>Bifrost.Generators.Behavioral.Tests.RoundTripBehavioralTests</c>) and by the
+/// <c>Bifrost.Generators.Behavioral.Tests</c> BUILD, and field-for-field JSON→model IR fidelity
+/// by <c>Bifrost.Generators.Tests.Import.RoundTripIrFidelityTests</c>.
 /// </para>
 /// <para>
 /// The generator is driven over an in-memory host compilation that declares public step types whose
@@ -120,9 +120,9 @@ public sealed class RoundTripEquivalenceTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
+        using Bifrost.Abstractions;
 
-        namespace Strategos.Tests.RoundTrip.Generated;
+        namespace Bifrost.Tests.RoundTrip.Generated;
 
         public sealed record RoundTripState : IWorkflowState
         {
@@ -418,7 +418,7 @@ public sealed class RoundTripEquivalenceTests
             }
         }
 
-        var abstractions = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
+        var abstractions = typeof(Bifrost.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(abstractions.Location))
         {
             references.Add(MetadataReference.CreateFromFile(abstractions.Location));

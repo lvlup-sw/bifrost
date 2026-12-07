@@ -9,10 +9,10 @@ using System.Globalization;
 
 using BenchmarkDotNet.Attributes;
 
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Benchmarks.Subsystems.Compilation;
+namespace Bifrost.Benchmarks.Subsystems.Compilation;
 
 /// <summary>
 /// Measures service graph normalization, validation, role artifact emission, and runtime transition lookup.

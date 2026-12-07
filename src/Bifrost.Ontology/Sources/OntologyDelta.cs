@@ -1,6 +1,6 @@
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 /// <summary>
 /// Abstract base of the ontology event vocabulary emitted by

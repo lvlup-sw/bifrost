@@ -11,16 +11,16 @@ using System.Text;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -66,8 +66,8 @@ public sealed partial class WorkflowCoordinatorTests
                 services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());
                 services.AddSingleton(RemoteJobInput.Create(key, job.InputSchema, FixtureFairnessJson.Default.Int32));
                 services.AddDurableJobStarts(compiled.JobsFor(ServiceRole.Worker));
-                services.AddStrategosRetainedBifrostJournal<ImportedStopPolicy>(archive, "bifrost_durable");
-                services.AddStrategosDurableWorkStop<FixtureStopAccess>();
+                services.AddBifrostRetainedBifrostJournal<ImportedStopPolicy>(archive, "bifrost_durable");
+                services.AddBifrostDurableWorkStop<FixtureStopAccess>();
                 services.AddSingleton<IImportedWorkStopAccess>(approvals);
                 services.AddDurableImportedWorkStop<ImportedStopPolicy>(_ => bindings);
             });

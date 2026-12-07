@@ -2,13 +2,12 @@ using System.Net.Http.Headers;
 
 using Bifrost.Contracts;
 
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Wolverine;
 using Microsoft.Data.Sqlite;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Wolverine;
-
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -38,7 +37,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             return next(context);
         });
-        var scratch = Directory.CreateTempSubdirectory("strategos-invoice-cli-");
+        var scratch = Directory.CreateTempSubdirectory("bifrost-invoice-cli-");
         string dbFile = Path.Combine(scratch.FullName, "producer.sqlite");
         string requestFile = Path.Combine(scratch.FullName, "issued-invoice.json");
         var sqlite = new SqliteConnectionStringBuilder { DataSource = dbFile, Pooling = false }.ToString();

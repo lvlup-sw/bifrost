@@ -6,9 +6,9 @@
 
 using System.Text;
 
-using Strategos.Generators.Models;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Shared helper for emitting state application logic in saga handlers.

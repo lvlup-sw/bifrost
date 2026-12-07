@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Infrastructure.Ledgers;
-using Strategos.Orchestration.Ledgers;
+using Bifrost.Infrastructure.Ledgers;
+using Bifrost.Orchestration.Ledgers;
 
-namespace Strategos.Infrastructure.Tests.Ledgers;
+namespace Bifrost.Infrastructure.Tests.Ledgers;
 
 /// <summary>
 /// Unit tests for <see cref="ProgressLedger.GetRecentEntries"/> verifying

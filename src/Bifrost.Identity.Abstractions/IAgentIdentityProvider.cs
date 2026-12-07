@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Identity.Abstractions;
+namespace Bifrost.Identity.Abstractions;
 
 /// <summary>
 /// Port that derives a per-step <see cref="AgentIdentity"/> from a
@@ -12,9 +12,9 @@ namespace Strategos.Identity.Abstractions;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Strategos owns this port; basileus is the SPIFFE-shaped adapter. The
+/// Bifrost owns this port; basileus is the SPIFFE-shaped adapter. The
 /// derivation is keyed on <c>phaseName</c> (not numeric step ordinal) because
-/// the Strategos saga's authoritative step identifier is <c>Phase.ToString()</c>
+/// the Bifrost saga's authoritative step identifier is <c>Phase.ToString()</c>
 /// — workflows with forks, branches, and failure handlers do not have stable
 /// numeric ordinals.
 /// </para>

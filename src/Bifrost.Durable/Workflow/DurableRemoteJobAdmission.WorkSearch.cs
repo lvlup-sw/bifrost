@@ -3,10 +3,10 @@ using System.Text;
 
 using Bifrost.Contracts;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Checks the application's current authority to discover work within an exact workflow scope.</summary>
 /// <remarks>Use a scope discovery grant from the application. Permission to read one visit does not grant discovery.</remarks>
@@ -37,14 +37,14 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         if (searchAccess is null || query.Job.Service != activations.Current.Manifest.Service ||
-            !await searchAccess.AllowsAsync(principal, query.Job, query.Scope, query.Generation, cancellationToken).ConfigureAwait(false))
+            !await searchAccess.AllowsAsync(principal, query.Job, query.Scope, query.Generation, cancellationToken))
         {
             return null;
         }
 
         var selection = new RetainedWorkSelection(query.Job, query.Scope, query.Generation, query.AdmittedFrom,
             query.AdmittedBefore, query.Limit, query.State);
-        return await this.SearchVisibleWorkAsync(principal, selection, query.AfterWorkId, cancellationToken).ConfigureAwait(false);
+        return await this.SearchVisibleWorkAsync(principal, selection, query.AfterWorkId, cancellationToken);
     }
 
     private async ValueTask<WorkflowWorkSearchPage?> SearchVisibleWorkAsync(RemoteJobPrincipal principal,
@@ -53,8 +53,8 @@ internal sealed partial class DurableRemoteJobAdmission
         AllocationReceipt? cursor = null;
         if (afterWorkId is { } workId)
         {
-            var visit = await this.ResolveWorkAsync(principal, selection.Job, workId, cancellationToken).ConfigureAwait(false);
-            var status = await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken).ConfigureAwait(false);
+            var visit = await this.ResolveWorkAsync(principal, selection.Job, workId, cancellationToken);
+            var status = await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken);
             if (status is null)
             {
                 return null;
@@ -67,12 +67,11 @@ internal sealed partial class DurableRemoteJobAdmission
         Guid? lastVisible = null;
         for (int scanned = 0; scanned < SearchScanBudget; scanned += SearchBatchSize)
         {
-            var receipts = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken).ConfigureAwait(false);
+            var receipts = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken);
             foreach (var receipt in receipts)
             {
-                var visit = await this.ResolveLinkedVisitAsync(principal, selection.Job, receipt.WorkId, receipt.InvocationId, cancellationToken)
-                    .ConfigureAwait(false);
-                var status = await this.ReadSearchStatusAsync(visit, selection, receipt.WorkId, cancellationToken).ConfigureAwait(false);
+                var visit = await this.ResolveLinkedVisitAsync(principal, selection.Job, receipt.WorkId, receipt.InvocationId, cancellationToken);
+                var status = await this.ReadSearchStatusAsync(visit, selection, receipt.WorkId, cancellationToken);
                 if (visit is null || status is null)
                 {
                     continue;
@@ -101,20 +100,20 @@ internal sealed partial class DurableRemoteJobAdmission
             cursor = receipts[^1];
         }
 
-        var overflow = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken, limit: 1).ConfigureAwait(false);
+        var overflow = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken, limit: 1);
         return overflow.Count == 0 ? new(visible, null) : new([], null, WindowTooBroad: true);
     }
 
     private async Task<IReadOnlyList<AllocationReceipt>> ReadSearchBatchAsync(
         string tenant, RetainedWorkSelection selection, AllocationReceipt? cursor, CancellationToken ct, int limit = SearchBatchSize)
     {
-        await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         return selection.Generation is { } generation
             ? await PostgresAllocator.FindRetainedScopePageAsync(transaction, tenant, selection.Key, generation,
-                selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, ct).ConfigureAwait(false)
+                selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, ct)
             : await PostgresAllocator.FindRetainedPoolPageAsync(transaction, tenant, selection.Key,
-                selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, ct).ConfigureAwait(false);
+                selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, ct);
     }
 
     private async Task<AllocationStatusSnapshot?> ReadSearchStatusAsync(
@@ -125,7 +124,7 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        var status = await this.ReadStatusAsync(visit, ct).ConfigureAwait(false);
+        var status = await this.ReadStatusAsync(visit, ct);
         return status?.Receipt.WorkId == workId && status.Receipt.AdmittedAt >= selection.AdmittedFrom &&
             status.Receipt.AdmittedAt < selection.AdmittedBefore ? status : null;
     }

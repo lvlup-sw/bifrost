@@ -1,4 +1,4 @@
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>The priority classes supported by the tenant-rotation policy.</summary>
 public enum PoolWorkClass

@@ -7,21 +7,21 @@
 using System.Threading;
 using System.Xml;
 
-using Strategos.Abstractions;
-using Strategos.Builders;
-using Strategos.Contracts;
-using Strategos.Definitions;
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Import;
-using Strategos.Generators.Models;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Builders;
+using Bifrost.Contracts;
+using Bifrost.Definitions;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Import;
+using Bifrost.Generators.Models;
+using Bifrost.Steps;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 // =============================================================================
 // Task 019 (#100), DR-15 — the IR-fidelity half of the capstone round-trip gate.
 //
-// The partition gate (Strategos.Tests.RoundTripEquivalenceTests) proves each #53
+// The partition gate (Bifrost.Tests.RoundTripEquivalenceTests) proves each #53
 // corpus fixture lands in exactly one bucket. This suite proves the OTHER DR-15
 // obligation for the importable bucket: across the importable shape space the
 // bridge's WorkflowModel matches the exported JSON FIELD-FOR-FIELD — steps,
@@ -30,7 +30,7 @@ namespace Strategos.Generators.Tests.Import;
 // It exercises the SAME machinery as the corpus: the fluent Workflow<T> builder,
 // WorkflowDefinitionProjection.ToContract(), the contracts canonical serializer,
 // the generator's WireWorkflowReader, and WireToModelBridge. Because the #53
-// WorkflowCorpus is internal to Strategos.Tests (and the WorkflowModel is internal
+// WorkflowCorpus is internal to Bifrost.Tests (and the WorkflowModel is internal
 // to the generator, homed here per the task's InternalsVisibleTo guidance), the
 // importable partition is rebuilt here from the real builder + projection over
 // distinct-typed step shapes, so every step's identity in the model corresponds

@@ -6,7 +6,7 @@
 
 using System.Text;
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// Blanks out the parts of a source file a code-coupling scan must ignore (comments and

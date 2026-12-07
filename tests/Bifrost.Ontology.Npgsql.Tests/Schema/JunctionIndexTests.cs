@@ -1,7 +1,7 @@
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.Npgsql.Schema;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Npgsql.Schema;
 
-namespace Strategos.Ontology.Npgsql.Tests.Schema;
+namespace Bifrost.Ontology.Npgsql.Tests.Schema;
 
 /// <summary>
 /// DR-13 (R1, #130): unit tests for the REVERSE junction index. The junction

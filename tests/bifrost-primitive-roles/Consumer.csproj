@@ -7,7 +7,7 @@
     <IsTestProject>true</IsTestProject>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <NoWarn>$(NoWarn);TUnitAssertions0005</NoWarn>
-    <RootNamespace>Strategos.Quartz.Tests</RootNamespace>
+    <RootNamespace>Bifrost.Quartz.Tests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="LevelUp.Bifrost.Testing" VersionOverride="[$(PrimitiveVersion)]" />

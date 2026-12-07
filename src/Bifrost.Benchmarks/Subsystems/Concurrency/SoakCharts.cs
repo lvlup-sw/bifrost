@@ -5,9 +5,9 @@
 // =============================================================================
 
 using static System.FormattableString;
-using static Strategos.Benchmarks.Subsystems.Concurrency.CampaignSvg;
+using static Bifrost.Benchmarks.Subsystems.Concurrency.CampaignSvg;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static class SoakCharts
 {

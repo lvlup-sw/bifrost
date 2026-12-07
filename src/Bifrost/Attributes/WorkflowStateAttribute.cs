@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Attributes;
+namespace Bifrost.Attributes;
 
 /// <summary>
 /// Marks a record or class as a workflow state type for reducer generation.

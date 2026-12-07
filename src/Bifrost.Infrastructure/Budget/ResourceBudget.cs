@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Orchestration.Budget;
+using Bifrost.Abstractions;
+using Bifrost.Orchestration.Budget;
 
-namespace Strategos.Infrastructure.Budget;
+namespace Bifrost.Infrastructure.Budget;
 
 /// <summary>
 /// Represents the budget state for a single resource type.

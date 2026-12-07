@@ -1,5 +1,5 @@
-CREATE SCHEMA IF NOT EXISTS strategos_recovery;
-CREATE TABLE IF NOT EXISTS strategos_recovery.point (
+CREATE SCHEMA IF NOT EXISTS bifrost_recovery;
+CREATE TABLE IF NOT EXISTS bifrost_recovery.point (
     system_identifier text NOT NULL,
     timeline bigint NOT NULL CHECK (timeline > 0),
     position pg_lsn NOT NULL,
@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS strategos_recovery.point (
     PRIMARY KEY (system_identifier, timeline, position),
     CHECK (retain_until > sealed_at)
 );
-CREATE TABLE IF NOT EXISTS strategos_recovery.artifact_registration (
+CREATE TABLE IF NOT EXISTS bifrost_recovery.artifact_registration (
     id text PRIMARY KEY CHECK (length(id) = 64),
     reference bytea NOT NULL,
     retain_until timestamptz NOT NULL,

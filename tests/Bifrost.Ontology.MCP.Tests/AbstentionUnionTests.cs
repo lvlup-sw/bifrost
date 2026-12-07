@@ -1,10 +1,10 @@
 using System.Reflection;
 using System.Text.Json;
 
-using Strategos.Ontology.MCP;
-using Strategos.Ontology.MCP.Internal;
+using Bifrost.Ontology.MCP;
+using Bifrost.Ontology.MCP.Internal;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// DR-11 (#152): the closed abstention response union (<see cref="OntologyAnswerUnion"/>)
@@ -236,7 +236,7 @@ public sealed class AbstentionUnionTests
     // ---- Dependency set unchanged: no Contracts reference leaked in (DR-11 independence) ----
 
     // DR-11 lands independently of the Contracts twin (DR-16): the ontology layer
-    // must NOT take a dependency on Strategos.Contracts.
+    // must NOT take a dependency on Bifrost.Contracts.
     [Test]
     public async Task CoreMcpAssembly_DoesNotReferenceContracts()
     {
@@ -244,7 +244,7 @@ public sealed class AbstentionUnionTests
 
         foreach (var refName in referenced)
         {
-            var leaks = refName.Name?.Contains("Strategos.Contracts", StringComparison.OrdinalIgnoreCase) ?? false;
+            var leaks = refName.Name?.Contains("Bifrost.Contracts", StringComparison.OrdinalIgnoreCase) ?? false;
             await Assert.That(leaks).IsFalse();
         }
     }

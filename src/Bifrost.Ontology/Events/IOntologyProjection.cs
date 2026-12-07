@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Events;
+namespace Bifrost.Ontology.Events;
 
 /// <summary>
 /// Marker interface for ontology projection registration.

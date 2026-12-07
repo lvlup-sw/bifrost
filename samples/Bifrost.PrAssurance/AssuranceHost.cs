@@ -11,19 +11,19 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine;
-using Strategos.Ontology.Configuration;
+using Bifrost.Ontology.Configuration;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 [Flags]
 internal enum AssuranceRole
@@ -80,7 +80,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                 options.Services.AddSingleton(controls);
                 if (publication is not null)
                 {
-                    options.Services.AddStrategosWorkflowEffects([publication]);
+                    options.Services.AddBifrostWorkflowEffects([publication]);
                 }
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
@@ -94,14 +94,14 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                 {
                     options.Services.AddOntology(ontology => ontology.AddDomain<AssuranceOntology>());
                     AssuranceProducer.Register(options.Services);
-                    options.AddStrategosDurableRole(Check(RoleArtifacts.Requirements(service.Coordinator), catalog.Current.Manifest.Identity));
+                    options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(service.Coordinator), catalog.Current.Manifest.Identity));
                     options.Services.AddScoped<DurableCoordinator>();
                     options.CodeGeneration.AlwaysUseServiceLocationFor<DurableCoordinator>();
                 }
 
                 if (role.HasFlag(AssuranceRole.Dispatcher))
                 {
-                    options.AddStrategosDurableRole(Check(RoleArtifacts.Requirements(service.Dispatcher), catalog.Current.Manifest.Identity));
+                    options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(service.Dispatcher), catalog.Current.Manifest.Identity));
                     options.Services.AddScoped<DurableDispatcher>();
                     options.Services.AddScoped(services => new AssuranceAdmissions(
                         services.GetRequiredService<DurableDispatcher>(), controls));
@@ -115,12 +115,12 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                         options.Services.AddSingleton(limits ?? throw new ArgumentNullException(nameof(limits)));
                         if (automaticPolling)
                         {
-                            options.UseStrategosWorkflowSupervisor(new SupervisorPollingPolicy(TimeSpan.FromSeconds(1),
+                            options.UseBifrostWorkflowSupervisor(new SupervisorPollingPolicy(TimeSpan.FromSeconds(1),
                                 maxOwned: Math.Min(poolCapacity, 16), scanBatch: 64));
                         }
                         else
                         {
-                            options.UseStrategosWorkflowSupervisor();
+                            options.UseBifrostWorkflowSupervisor();
                         }
                     }
                 }
@@ -135,14 +135,14 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
         {
             if (migrate)
             {
-                await host.Services.MigrateStrategosWorkflowStorageAsync(cancellationToken).ConfigureAwait(false);
-                await host.Services.MigrateStrategosWorkflowEffectsAsync(cancellationToken).ConfigureAwait(false);
-                await new AdvisorySlots(dataSource).MigrateAsync().ConfigureAwait(false);
+                await host.Services.MigrateBifrostWorkflowStorageAsync(cancellationToken);
+                await host.Services.MigrateBifrostWorkflowEffectsAsync(cancellationToken);
+                await new AdvisorySlots(dataSource).MigrateAsync();
             }
 
             if (start)
             {
-                await host.StartAsync(cancellationToken).ConfigureAwait(false);
+                await host.StartAsync(cancellationToken);
             }
 
             return new(host, dataSource, service, controls);
@@ -150,7 +150,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
         catch
         {
             host.Dispose();
-            await dataSource.DisposeAsync().ConfigureAwait(false);
+            await dataSource.DisposeAsync();
             throw;
         }
     }
@@ -165,13 +165,13 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            await host.StopAsync(timeout.Token).ConfigureAwait(false);
+            await host.StopAsync(timeout.Token);
         }
         finally
         {
-            await this.scope.DisposeAsync().ConfigureAwait(false);
+            await this.scope.DisposeAsync();
             host.Dispose();
-            await this.DataSource.DisposeAsync().ConfigureAwait(false);
+            await this.DataSource.DisposeAsync();
         }
     }
 
@@ -211,7 +211,7 @@ internal sealed class AssuranceIngress(IServiceScopeFactory scopes)
         var authorityForStart = scope.ServiceProvider.GetRequiredService<AssuranceProducer>();
         authorityForStart.Authorize(snapshot, authenticatedActor ?? "assurance-intake");
         var result = await scope.ServiceProvider.GetRequiredService<IWorkflowClient>().StartWorkflowAsync(
-            AssuranceDefinition.Workflows.ReviewGenerationV1, state, authorityForStart.Delivery, cancellationToken).ConfigureAwait(false);
+            AssuranceDefinition.Workflows.ReviewGenerationV1, state, authorityForStart.Delivery, cancellationToken);
         return result switch
         {
             WorkflowStartResult.Accepted accepted => (snapshot, accepted.Receipt),
@@ -234,22 +234,22 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentS
     internal async Task<bool> IsCurrentAsync(ReviewSnapshot review, CancellationToken cancellationToken)
     {
         await using var command = database.CreateCommand(
-            "SELECT generation = $3 FROM strategos_allocation.generation WHERE tenant = $1 AND scope = $2");
+            "SELECT generation = $3 FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2");
         command.Parameters.AddWithValue(review.Tenant);
         command.Parameters.AddWithValue(review.Scope);
         command.Parameters.AddWithValue(review.Generation);
-        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     internal async Task<ReviewState?> ReadAsync(ReviewSnapshot review, CancellationToken cancellationToken)
-        => (await this.ReadPublicationAsync(review, cancellationToken).ConfigureAwait(false))?.State;
+        => (await this.ReadPublicationAsync(review, cancellationToken))?.State;
 
     internal async Task<(WorkflowRunIdentity Run, ReviewState State)?> ReadPublicationAsync(
         ReviewSnapshot review, CancellationToken cancellationToken)
     {
         var expected = AssuranceDefinition.Run(review, graphDigest);
         await using var read = documents.QuerySession();
-        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(expected), cancellationToken).ConfigureAwait(false);
+        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(expected), cancellationToken);
         if (row is null || row.Run.Tenant != expected.Tenant || row.Run.Scope != expected.Scope ||
             row.Run.Workflow != expected.Workflow || row.Run.Generation != expected.Generation)
         {
@@ -265,7 +265,7 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentS
     {
         var key = current with { Generation = generation };
         await using var read = documents.QuerySession();
-        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(key), cancellationToken).ConfigureAwait(false);
+        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(key), cancellationToken);
         if (row is null || row.Run.Tenant != key.Tenant || row.Run.Scope != key.Scope ||
             row.Run.Workflow != key.Workflow || row.Run.Generation != generation)
         {
@@ -278,7 +278,7 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentS
 
     internal async Task<ReviewSnapshot?> ReadPinnedSnapshotAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
-        var row = await this.LoadRunAsync(run, cancellationToken).ConfigureAwait(false);
+        var row = await this.LoadRunAsync(run, cancellationToken);
         return row is null ? null : AssuranceJson.Read<ReviewState>(row.State).Snapshot;
     }
 
@@ -286,14 +286,14 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentS
     {
         var handle = AssuranceDefinition.Workflows.RepairFindingV1;
         var run = new WorkflowRunIdentity(snapshot.Tenant, snapshot.Scope, snapshot.Generation, new(handle.Workflow, handle.Version), graphDigest);
-        var row = await this.LoadRunAsync(run, ct).ConfigureAwait(false);
+        var row = await this.LoadRunAsync(run, ct);
         return row is not null && AssuranceJson.Read<RepairState>(row.State).Snapshot == snapshot ? row : null;
     }
 
     private async Task<WorkflowRunDocument?> LoadRunAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
         await using var read = documents.QuerySession();
-        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken).ConfigureAwait(false);
+        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken);
         return row is not null && (run.ActivationId is null ? row.Run with { ActivationId = null } == run : row.Run == run)
             ? row : null;
     }
@@ -301,7 +301,7 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentS
     internal async Task<WorkflowVisitDocument?> ReadVisitAsync(Guid invocation, CancellationToken cancellationToken)
     {
         await using var read = documents.QuerySession();
-        return await read.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken).ConfigureAwait(false);
+        return await read.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken);
     }
 }
 

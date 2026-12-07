@@ -6,10 +6,10 @@
 
 using System.Text.Json;
 
-using Strategos.Builders;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 /// <summary>Exercises the deployment profile and readiness diagnostics used by CI and hosts.</summary>
 public sealed class HostActivationPreflightTests

@@ -6,7 +6,7 @@
 
 using System.Text.Json.Serialization;
 
-namespace Strategos.Orchestration.Budget;
+namespace Bifrost.Orchestration.Budget;
 
 /// <summary>
 /// Indicates the scarcity level for a resource within a workflow budget.

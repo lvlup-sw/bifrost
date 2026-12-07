@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>The outcome of checking whether one action contract refines another.</summary>
 public enum ActionRefinementStatus

@@ -3,7 +3,7 @@ using Bifrost.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
-using Strategos.Durable.Workflow;
+using Bifrost.Durable.Workflow;
 
 internal static class PerVisitExternalPolicy
 {
@@ -21,12 +21,12 @@ internal static class PerVisitExternalPolicy
         var changed = DurableExternalWorkBinding.Create(graph, job, WorkerJson.Default.Int32, _ =>
             throw new InvalidOperationException("An issued visit reevaluated a deployed policy."));
         using var producer = build(original, false);
-        await producer.Services.MigrateStrategosWorkflowStorageAsync(ct);
+        await producer.Services.MigrateBifrostWorkflowStorageAsync(ct);
         await producer.StartAsync(ct);
         await using var actor = producer.Services.CreateAsyncScope();
         var client = actor.ServiceProvider.GetRequiredService<IJobClient>();
-        var history = actor.ServiceProvider.GetRequiredService<Strategos.Execution.IRemoteJobDependencyHistory>();
-        var principal = actor.ServiceProvider.GetRequiredService<Strategos.Execution.RemoteJobPrincipal>();
+        var history = actor.ServiceProvider.GetRequiredService<Bifrost.Execution.IRemoteJobDependencyHistory>();
+        var principal = actor.ServiceProvider.GetRequiredService<Bifrost.Execution.RemoteJobPrincipal>();
         async Task<JobDependencyHistoryV1> Page(Guid id, long after = 0, int take = 200) =>
             await history.FindDependencyHistoryAsync(principal, job.Key, id, after, take, ct) ?? throw new InvalidOperationException("Missing work history.");
         async Task<Guid> Submit(int value) =>
@@ -87,7 +87,7 @@ internal static class PerVisitExternalPolicy
         await started(5002);
         release(5001);
         foreach (var work in new[] { retained, claimed, follower }) await Until(work, JobStateV1.Succeeded);
-        var timeline = actor.ServiceProvider.GetRequiredService<Strategos.Execution.IRemoteJobWorkHistory>();
+        var timeline = actor.ServiceProvider.GetRequiredService<Bifrost.Execution.IRemoteJobWorkHistory>();
         var all = (await timeline.FindWorkHistoryAsync(principal, job.Key, retained, 0, 200, ct))!;
         if (!all.RecordedFromAdmission || all.Entries[0].Kind != "admitted" ||
             !all.Entries.Any(e => e is { Kind: "external-wait", WaitCount: > 0, DependencyPermitHeld: true, ExternalDeadline: not null }) ||
@@ -106,7 +106,7 @@ internal static class PerVisitExternalPolicy
                 i.admitted_at + CASE WHEN i.work_id=$2 THEN interval '1 microsecond' WHEN i.work_id=$3 THEN interval '90 seconds' ELSE interval '24 seconds' END)
                 AND count(l.id)=3 AND bool_and(l.id IS NULL OR (l.data->'Request'->'DurableProgress'->>'ExternalDeadline')::timestamptz =
                     (v.data->>'ExternalDeadline')::timestamptz)
-            FROM strategos_allocation.intent i JOIN {physicalPool}doc.mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
+            FROM bifrost_allocation.intent i JOIN {physicalPool}doc.mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
             LEFT JOIN {physicalPool}doc.mt_doc_workflowsupervisorlaunch l ON (l.data->>'WorkId')::uuid=i.work_id
             WHERE i.pool=$1
             """, read);

@@ -6,7 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 using Wolverine.EntityFrameworkCore;
 
-namespace Strategos.Wolverine;
+namespace Bifrost.Wolverine;
 
 public static partial class ApprovedInvoiceProducer
 {
@@ -21,16 +21,16 @@ public static partial class ApprovedInvoiceProducer
             .Where(invoice => invoice.Phase == ApprovedInvoicePhase.Waiting && invoice.WorkId != null
                 && store.ApprovedInvoiceAdoptions.Any(adoption => adoption.InvocationId == invoice.InvocationId))
             .Select(invoice => new CheckApprovedInvoice(invoice.InvocationId, invoice.CheckNumber))
-            .ToListAsync(ct).ConfigureAwait(false);
+            .ToListAsync(ct);
 
         foreach (var check in pending)
         {
-            await outbox.SendAsync(check).ConfigureAwait(false);
+            await outbox.SendAsync(check);
         }
 
         if (pending.Count > 0)
         {
-            await outbox.SaveChangesAndFlushMessagesAsync(ct).ConfigureAwait(false);
+            await outbox.SaveChangesAndFlushMessagesAsync(ct);
         }
     }
 
@@ -46,7 +46,7 @@ public static partial class ApprovedInvoiceProducer
             ct.ThrowIfCancellationRequested();
             try
             {
-                await AdoptRerunOnceAsync(services, invocationId, childWorkId, ct).ConfigureAwait(false);
+                await AdoptRerunOnceAsync(services, invocationId, childWorkId, ct);
                 return;
             }
             catch (DbUpdateConcurrencyException) when (retriesRemaining > 0)

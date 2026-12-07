@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Response envelope for the ontology_validate MCP tool. Wraps a

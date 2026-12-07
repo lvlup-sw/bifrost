@@ -6,7 +6,7 @@
 
 using System;
 
-namespace Strategos.Identity.Abstractions;
+namespace Bifrost.Identity.Abstractions;
 
 /// <summary>
 /// Shared validation for identity record values.

@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, IReadOnlyList<(string Pool, TimeSpan Interval)> plans,
     TimeProvider clock, ILogger<LocalAutoscalingHost> logger) : IHostedService, IAsyncDisposable

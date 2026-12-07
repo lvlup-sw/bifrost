@@ -11,7 +11,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
-namespace Strategos.Agents.Workers;
+namespace Bifrost.Agents.Workers;
 
 /// <summary>Executes typed inference without advancing the workflow or holding an outcome transaction open.</summary>
 public sealed class AgentWorker<TRequest, TEvidence, TResult>
@@ -102,16 +102,16 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var (evidence, references) = await this.ReadEvidenceAsync(input, attempt, cancellationToken).ConfigureAwait(false);
+        var (evidence, references) = await this.ReadEvidenceAsync(input, attempt, cancellationToken);
         var session = new AgentToolSession(attempt, this.tools, this.sortedTools, this.limits, this.authorizer, this.audit, cancellationToken);
         AgentInferenceResult<TResult> result;
         try
         {
-            result = await this.provider.InferAsync(new(input, evidence, session), cancellationToken).ConfigureAwait(false);
+            result = await this.provider.InferAsync(new(input, evidence, session), cancellationToken);
         }
         finally
         {
-            await session.CloseAsync().ConfigureAwait(false);
+            await session.CloseAsync();
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -132,9 +132,9 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
         TRequest input, AgentAttempt attempt, IAgentFinalOutputStore<TResult> store, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
-        var candidate = await this.RunAsync(input, attempt, cancellationToken).ConfigureAwait(false);
+        var candidate = await this.RunAsync(input, attempt, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        return candidate is null ? null : await store.CommitFinalAsync(candidate, cancellationToken).ConfigureAwait(false);
+        return candidate is null ? null : await store.CommitFinalAsync(candidate, cancellationToken);
     }
 
     private static string ComputeSha256HexLower(ReadOnlySpan<byte> encoded)
@@ -158,7 +158,7 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
         foreach (var source in this.sources)
         {
             var request = new AgentEvidenceRequest<TRequest>(input, attempt, this.limits.EvidenceItems - evidence.Count, remaining);
-            await foreach (var item in source.ReadAsync(request, cancellationToken).WithCancellation(cancellationToken).ConfigureAwait(false))
+            await foreach (var item in source.ReadAsync(request, cancellationToken).WithCancellation(cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 ArgumentException.ThrowIfNullOrWhiteSpace(item.Source);

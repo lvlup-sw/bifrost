@@ -10,12 +10,12 @@ using AgenticCoder.Steps;
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Abstractions;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Routes;
-using Strategos.Services.Compilation;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
+using Bifrost.Services.Compilation;
+using Bifrost.Steps;
 
 namespace AgenticCoder;
 
@@ -33,7 +33,7 @@ internal static class CoderJobs
         Bind(CoderCatalog.Review, new ReviewResults());
         Bind(CoderCatalog.Complete, new Complete());
 
-        services.AddStrategosLocalExecution(compiled, worker.Build(), new Dictionary<string, LocalPoolLimits>
+        services.AddBifrostLocalExecution(compiled, worker.Build(), new Dictionary<string, LocalPoolLimits>
         {
             [CoderCatalog.Coding.Key] = new(16, 16, 1, TimeSpan.Zero),
         });

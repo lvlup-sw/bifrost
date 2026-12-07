@@ -2,12 +2,12 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 using Npgsql;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>The application validates normalized state and grants each authenticated workflow delivery, including replay.</summary>
 public interface IDurableWorkflowStartPolicy
@@ -50,8 +50,7 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
         }
 
         var key = new VersionedKey(workflow.Workflow, workflow.Version);
-        var grant = await policy.AuthorizeAsync(principal, workflow.Service, key, workflow.StateSchema, state, deliveryKey, cancellationToken)
-            .ConfigureAwait(false);
+        var grant = await policy.AuthorizeAsync(principal, workflow.Service, key, workflow.StateSchema, state, deliveryKey, cancellationToken);
         if (grant.Access != JobStartAccess.Allowed)
         {
             return new WorkflowStartResult.Rejected(grant.Access == JobStartAccess.Forbidden ? JobStartFailure.Forbidden : JobStartFailure.NotFound);
@@ -62,7 +61,7 @@ public sealed class DurableWorkflowClient(DurableCoordinator coordinator, IDurab
             return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
         }
 
-        return await coordinator.StartProducerAsync(principal, job, key, workflow.StateSchema, state, deliveryKey, grant, cancellationToken).ConfigureAwait(false);
+        return await coordinator.StartProducerAsync(principal, job, key, workflow.StateSchema, state, deliveryKey, grant, cancellationToken);
     }
 }
 
@@ -88,11 +87,11 @@ public sealed partial class DurableCoordinator
                 await using var deliveryLock = new NpgsqlCommand("select pg_advisory_xact_lock(hashtextextended($1, 0))",
                     context.Transaction.Connection, context.Transaction);
                 deliveryLock.Parameters.AddWithValue($"workflow-delivery-{delivery:N}");
-                await deliveryLock.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-                var saved = await context.Documents.LoadAsync<WorkflowDeliveryDocument>(delivery, token).ConfigureAwait(false);
+                await deliveryLock.ExecuteNonQueryAsync(token);
+                var saved = await context.Documents.LoadAsync<WorkflowDeliveryDocument>(delivery, token);
                 if (saved is not null)
                 {
-                    var prior = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), token).ConfigureAwait(false);
+                    var prior = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), token);
                     return prior?.ProducerOrigin == origin && saved.Run.Tenant == principal.TenantId && saved.Run.Workflow == key &&
                         saved.Run.Scope == scope && saved.Run.Generation == grant.Generation &&
                         saved.Service == job.Service && JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(prior.InitialState), state)
@@ -105,18 +104,18 @@ public sealed partial class DurableCoordinator
                     return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
                 }
 
-                var generation = await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, grant.Generation, token).ConfigureAwait(false);
-                var occupied = await context.Documents.LoadAsync<WorkflowRunDocument>(id, token).ConfigureAwait(false);
+                var generation = await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, grant.Generation, token);
+                var occupied = await context.Documents.LoadAsync<WorkflowRunDocument>(id, token);
                 if (!generation.Active || occupied is not null)
                 {
                     return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
                 }
 
                 await using var clock = new NpgsqlCommand("select clock_timestamp()", context.Transaction.Connection, context.Transaction);
-                var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token).ConfigureAwait(false))!);
+                var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(token))!);
                 var facts = grant.Facts;
                 var first = await this.StartCoreAsync(context, id, run, state, WorkflowActivationInputs.Capture(now, facts),
-                    principal.ActorId, token, origin, generation).ConfigureAwait(false);
+                    principal.ActorId, token, origin, generation);
                 context.Documents.Insert(new WorkflowDeliveryDocument(delivery, run, deliveryKey, stateSchema, job.Service));
                 return new WorkflowStartResult.Accepted(Receipt(run, job.Service, first?.InvocationId), false);
             }, ct);

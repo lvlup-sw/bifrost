@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Chunking;
+namespace Bifrost.Ontology.Chunking;
 
 /// <summary>
 /// Abstraction for splitting text into chunks suitable for embedding.

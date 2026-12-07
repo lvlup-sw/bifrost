@@ -7,7 +7,7 @@
 using System.Collections;
 using System.Runtime.CompilerServices;
 
-namespace Strategos.Infrastructure.Ledgers;
+namespace Bifrost.Infrastructure.Ledgers;
 
 /// <summary>
 /// Persistent append-optimized read-only list backed by immutable 32-element chunks,

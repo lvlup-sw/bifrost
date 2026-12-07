@@ -1,12 +1,12 @@
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
 
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Diagnostics;
-using Strategos.Ontology.Internal;
-using Strategos.Ontology.Merge;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Diagnostics;
+using Bifrost.Ontology.Internal;
+using Bifrost.Ontology.Merge;
 
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
 {

@@ -4,11 +4,11 @@ using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Composes the declared job catalog with application-owned typed handlers and authorization.</summary>
 public static class BifrostRegistration

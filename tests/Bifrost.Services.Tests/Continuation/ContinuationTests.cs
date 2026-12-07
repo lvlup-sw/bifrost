@@ -7,13 +7,13 @@
 using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Testing;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Testing;
 
-namespace Strategos.Services.Tests.Continuation;
+namespace Bifrost.Services.Tests.Continuation;
 
 /// <summary>Exercises real compiled dispatch transitions with transaction-controlled storage.</summary>
 public sealed class ContinuationTests
@@ -309,7 +309,7 @@ public sealed class ContinuationTests
     private static (WorkflowTransitionTable Table, ContinuationPlanner Planner, WorkflowRunIdentity Run) Compile(
         FixtureBindings bindings, bool explicitReview = false)
     {
-        var service = Strategos.Builders.Service.Create("order-export");
+        var service = Bifrost.Builders.Service.Create("order-export");
         var pool = service.Pool("exports").PerTenantConcurrency(1);
         var input = new Schema<ExportRequest>(InputSchema);
         var result = new Schema<ExportResult>(ResultSchema);

@@ -68,6 +68,7 @@ for style in fluent property; do
     feed=$baseline
     git -C "$repo" show "$frozen:Directory.Packages.props" > "$probe/$style/Directory.Packages.props"
     git -C "$repo" show "$frozen:tests/package-consumers/step-migration/Workflow.cs" > "$probe/$style/Workflow.cs"
+    sed -i 's/\bBifrost\./Strategos./g' "$probe/$style/Program.cs"
     options+=(-p:DefineConstants=FLUENT)
   fi
   # Isolate restores even when both feeds use the same package version.
@@ -84,6 +85,8 @@ for style in fluent property; do
   if [[ "$style" == fluent ]]; then
     cp "$probe/$style/Directory.Packages.props" "$portable/"
     git -C "$repo" show "$frozen:tests/Bifrost.Services.Tests/OrderExportDeclaration.cs" > "$portable/Orders.cs"
+    # The portable comparison shares a driver with the renamed candidate.
+    sed -i '/^using Bifrost\.Contracts;$/!s/\bBifrost\./Strategos./g' "$portable/Program.cs"
   else
     cp "$repo/tests/Bifrost.Generators.Tests/Services/RouteFixtures/OrderExportRoutes.cs.txt" "$portable/Orders.cs"
   fi
@@ -124,11 +127,13 @@ def contract(style):
 
 def artifacts(style):
     files = {p.name: p.read_bytes() for p in (probe/style/'obj/generated').rglob('*.cs')}
-    if sys.argv[2] != sys.argv[3]:
-        # Separate generator builds stamp their own informational version on each type.
-        stamp = re.compile(rb'(?m)^(\s*\[global::System\.CodeDom\.Compiler\.GeneratedCode\("LevelUp\.Strategos", ")[^"\r\n]+("\)\])$')
-        return {name: stamp.sub(rb'\g<1>@version\2', data) for name, data in files.items()}
-    return files
+    # Compare generated behavior across the namespace and generator stamp rename.
+    brand = re.compile(rb'\bStrategos\b')
+    stamp = re.compile(rb'(?m)^(\s*\[global::System\.CodeDom\.Compiler\.GeneratedCode\("LevelUp\.Bifrost", ")[^"\r\n]+("\)\])$')
+    return {
+        name: stamp.sub(rb'\g<1>@version\2', brand.sub(b'Bifrost', data))
+        for name, data in files.items()
+    }
 
 def equal(name, before, after):
     if before != after:

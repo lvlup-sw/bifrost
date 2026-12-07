@@ -12,14 +12,14 @@
         "positionId"
     ],
     "description": "Input carried by the contract-authored position inspection action.",
-    "x-strategos-idempotent": true,
-    "x-strategos-read-only": true,
-    "x-strategos-confirm": false,
-    "x-strategos-clients": [
+    "x-bifrost-idempotent": true,
+    "x-bifrost-read-only": true,
+    "x-bifrost-confirm": false,
+    "x-bifrost-clients": [
         "mcp",
         "web"
     ],
-    "x-strategos-ensures-v1": [
+    "x-bifrost-ensures-v1": [
         {
             "predicate": {
                 "kind": "relation-holds",
@@ -32,7 +32,7 @@
             "description": "The ownership relation remains established."
         }
     ],
-    "x-strategos-requires-v1": [
+    "x-bifrost-requires-v1": [
         {
             "predicate": {
                 "kind": "property-comparison",
@@ -64,10 +64,10 @@
             "expression": "principal -[owner]-> Portfolio"
         }
     ],
-    "x-strategos-authority": "position.reader",
-    "x-strategos-action-name": "inspectPosition",
-    "x-strategos-action-description": "Inspect a position visible through its owning portfolio.",
-    "x-strategos-domain": "Trading",
-    "x-strategos-object": "Position",
-    "x-strategos-object-kind": "entity"
+    "x-bifrost-authority": "position.reader",
+    "x-bifrost-action-name": "inspectPosition",
+    "x-bifrost-action-description": "Inspect a position visible through its owning portfolio.",
+    "x-bifrost-domain": "Trading",
+    "x-bifrost-object": "Position",
+    "x-bifrost-object-kind": "entity"
 }

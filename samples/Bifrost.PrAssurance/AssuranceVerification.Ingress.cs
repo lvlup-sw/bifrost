@@ -7,10 +7,10 @@ using System.Text;
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Durable.Workflow;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal static partial class AssuranceVerification
 {
@@ -25,7 +25,7 @@ internal static partial class AssuranceVerification
         var authority = new AssuranceAuthority(Tenant, Installation, [Repository], [AssuranceIngress.Grant]);
         var settings = new AssuranceIngressTls(IPAddress.Loopback, 0, server, client.GetCertHashString(HashAlgorithmName.SHA256), actor, authority);
         await using var host = await AssuranceHost.StartAsync(database, compiled, AssuranceRole.Coordinator,
-            new AssuranceControls(), poolCapacity: 1, cancellationToken: ct, ingressTls: settings).ConfigureAwait(false);
+            new AssuranceControls(), poolCapacity: 1, cancellationToken: ct, ingressTls: settings);
         var address = host.IngressAddress ?? throw new InvalidOperationException("The HTTPS ingress has no listener.");
         using var approved = Client(address, client);
         using var denied = Client(address, stranger);
@@ -36,7 +36,7 @@ internal static partial class AssuranceVerification
         bool rejected = false;
         try
         {
-            using var response = await denied.PostAsJsonAsync(path, contribution, AssuranceJson.Options, ct).ConfigureAwait(false);
+            using var response = await denied.PostAsJsonAsync(path, contribution, AssuranceJson.Options, ct);
             rejected = response.StatusCode == HttpStatusCode.Forbidden;
         }
         catch (HttpRequestException)
@@ -46,38 +46,38 @@ internal static partial class AssuranceVerification
 
         Require(rejected, "An unpinned client certificate reached the assurance intake.");
         using var foreign = await approved.PostAsJsonAsync(path, contribution with { Repository = "fixture/other" },
-            AssuranceJson.Options, ct).ConfigureAwait(false);
+            AssuranceJson.Options, ct);
         Require(foreign.StatusCode == HttpStatusCode.Forbidden, "A pinned sender escaped its installation repository grant.");
 
         using var oversized = new StringContent(new string('x', (16 * 1024) + 1), Encoding.UTF8, "application/json");
-        using var oversizedResponse = await approved.PostAsync(path, oversized, ct).ConfigureAwait(false);
+        using var oversizedResponse = await approved.PostAsync(path, oversized, ct);
         Require(oversizedResponse.StatusCode == HttpStatusCode.RequestEntityTooLarge, "The assurance intake accepted an oversized body.");
 
-        using var accepted = await approved.PostAsJsonAsync(path, contribution, AssuranceJson.Options, ct).ConfigureAwait(false);
+        using var accepted = await approved.PostAsJsonAsync(path, contribution, AssuranceJson.Options, ct);
         Require(accepted.StatusCode == HttpStatusCode.Accepted && accepted.Headers.CacheControl?.NoStore == true,
             "The authenticated intake did not acknowledge a durable workflow start.");
-        var receipt = await accepted.Content.ReadFromJsonAsync<AssuranceIntakeReceipt>(AssuranceJson.Options, ct).ConfigureAwait(false);
+        var receipt = await accepted.Content.ReadFromJsonAsync<AssuranceIntakeReceipt>(AssuranceJson.Options, ct);
         Require(receipt is { InvocationId: var invocation } && invocation != Guid.Empty, "The intake receipt lost its original invocation.");
 
-        using var replay = await approved.PostAsJsonAsync(path, contribution, AssuranceJson.Options, ct).ConfigureAwait(false);
+        using var replay = await approved.PostAsJsonAsync(path, contribution, AssuranceJson.Options, ct);
         Require(replay.StatusCode == HttpStatusCode.Accepted &&
-            await replay.Content.ReadFromJsonAsync<AssuranceIntakeReceipt>(AssuranceJson.Options, ct).ConfigureAwait(false) == receipt,
+            await replay.Content.ReadFromJsonAsync<AssuranceIntakeReceipt>(AssuranceJson.Options, ct) == receipt,
             "The authenticated replay did not return the original invocation.");
         using var conflict = await approved.PostAsJsonAsync(path, contribution with { Summary = "altered" },
-            AssuranceJson.Options, ct).ConfigureAwait(false);
+            AssuranceJson.Options, ct);
         Require(conflict.StatusCode == HttpStatusCode.Conflict, "A changed replay overwrote the immutable intake event.");
 
         var verified = receipt!;
         await using var session = host.Services.GetRequiredService<IDocumentStore>().QuerySession();
         var run = AssuranceDefinition.Run(verified.Snapshot, compiled.Digest);
-        var saved = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct).ConfigureAwait(false);
+        var saved = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
         Require(saved?.IngressActor == actor && saved.FirstInvocation == verified.InvocationId,
             "The coordinator did not retain the TLS-authenticated actor and original visit.");
 
         using var advanced = await approved.PostAsJsonAsync(path, contribution with { Generation = 3, Head = CurrentHead },
-            AssuranceJson.Options, ct).ConfigureAwait(false);
+            AssuranceJson.Options, ct);
         using var stale = await approved.PostAsJsonAsync(path, contribution with { Generation = 2 },
-            AssuranceJson.Options, ct).ConfigureAwait(false);
+            AssuranceJson.Options, ct);
         Require(advanced.StatusCode == HttpStatusCode.Accepted && stale.StatusCode == HttpStatusCode.Conflict,
             "An unseen older transport event crossed the coordinator's generation fence.");
         Console.WriteLine("PR Assurance HTTPS intake verified a pinned sender, repository scope, durable replay, and generation fencing.");

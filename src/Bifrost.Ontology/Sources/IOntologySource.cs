@@ -1,4 +1,4 @@
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 /// <summary>
 /// Extension point enabling ontology graph contributions from sources
@@ -7,7 +7,7 @@ namespace Strategos.Ontology;
 /// by <see cref="OntologyGraphBuilder"/>.
 /// </summary>
 /// <remarks>
-/// DR-3 (Task 7). The Strategos 2.5.0 consumer ships the <see cref="LoadAsync"/>
+/// DR-3 (Task 7). The Bifrost 2.5.0 consumer ships the <see cref="LoadAsync"/>
 /// drain; <see cref="SubscribeAsync"/> is part of the surface contract for
 /// forward compatibility with live invalidation (v2.6.0+), and may
 /// complete immediately for static sources.

@@ -5,11 +5,11 @@
 // =============================================================================
 
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents.Abstractions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Configuration;
+namespace Bifrost.Agents.Configuration;
 
 /// <summary>
 /// Immutable configuration consumed by <c>AgentStepBase&lt;TState, TResult&gt;</c>.

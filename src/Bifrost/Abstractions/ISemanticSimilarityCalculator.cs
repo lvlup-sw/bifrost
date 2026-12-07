@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Abstractions;
+namespace Bifrost.Abstractions;
 
 /// <summary>
 /// Calculates semantic similarity between text outputs for loop detection.

@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Telemetry;
+using Bifrost.Agents.Telemetry;
 
-namespace Strategos.Agents.Tests.Telemetry;
+namespace Bifrost.Agents.Tests.Telemetry;
 
 /// <summary>
 /// Unit tests for <see cref="WorkflowTelemetry"/> covering constants and helper methods.
@@ -22,7 +22,7 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task SourceName_HasExpectedValue()
     {
-        await Assert.That(WorkflowTelemetry.SourceName).IsEqualTo("Strategos.Steps");
+        await Assert.That(WorkflowTelemetry.SourceName).IsEqualTo("Bifrost.Steps");
     }
 
     // Assert
@@ -33,7 +33,7 @@ public class WorkflowTelemetryTests
     [Test]
     public async Task MeterName_HasExpectedValue()
     {
-        await Assert.That(WorkflowTelemetry.MeterName).IsEqualTo("Strategos.Steps");
+        await Assert.That(WorkflowTelemetry.MeterName).IsEqualTo("Bifrost.Steps");
     }
 
     // Assert
@@ -45,7 +45,7 @@ public class WorkflowTelemetryTests
     public async Task StepSource_IsInitialized()
     {
         await Assert.That(WorkflowTelemetry.StepSource).IsNotNull();
-        await Assert.That(WorkflowTelemetry.StepSource.Name).IsEqualTo("Strategos.Steps");
+        await Assert.That(WorkflowTelemetry.StepSource.Name).IsEqualTo("Bifrost.Steps");
     }
 
     // Assert
@@ -57,7 +57,7 @@ public class WorkflowTelemetryTests
     public async Task StepMeter_IsInitialized()
     {
         await Assert.That(WorkflowTelemetry.StepMeter).IsNotNull();
-        await Assert.That(WorkflowTelemetry.StepMeter.Name).IsEqualTo("Strategos.Steps");
+        await Assert.That(WorkflowTelemetry.StepMeter.Name).IsEqualTo("Bifrost.Steps");
     }
 
     // Assert

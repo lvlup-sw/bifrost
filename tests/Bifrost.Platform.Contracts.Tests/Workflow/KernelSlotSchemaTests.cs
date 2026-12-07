@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Workflow;
+namespace Bifrost.Contracts.Tests.Workflow;
 
 /// <summary>
 /// #209 (#193 stage a) — the workflow-definition kernel, frozen as additive
@@ -151,7 +151,7 @@ public sealed class KernelSlotSchemaTests
 
     /// <summary>
     /// The authority lattice crosses the wire. Before 0.13.0 only the
-    /// <c>x-strategos-authority</c> NAME string did, so a consumer holding two
+    /// <c>x-bifrost-authority</c> NAME string did, so a consumer holding two
     /// authorities could not tell whether one dominated the other.
     /// </summary>
     [Test]

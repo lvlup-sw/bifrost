@@ -7,7 +7,7 @@
 using System.Buffers;
 using System.Runtime.InteropServices;
 
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 /// <summary>
 /// Weighted Reciprocal Rank Fusion (Cormack 2009 generalized).

@@ -1,8 +1,8 @@
 using System.Runtime.CompilerServices;
 
-using Strategos.Ontology;
+using Bifrost.Ontology;
 
-namespace Strategos.Ontology.Tests.Sources;
+namespace Bifrost.Ontology.Tests.Sources;
 
 /// <summary>
 /// DR-3 (Task 7): contract tests for the <see cref="IOntologySource"/>

@@ -4,12 +4,12 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Steps;
 
-namespace Strategos.Generators.Behavioral.Tests.Workflows;
+namespace Bifrost.Generators.Behavioral.Tests.Workflows;
 
 // =============================================================================
 // FIX-5 (M10, DR-14 bucket a) — the CONTEXT-FREE approval importable family's
@@ -26,7 +26,7 @@ namespace Strategos.Generators.Behavioral.Tests.Workflows;
 //
 // The Behavioral.Tests BUILD compiling that generated saga is the REAL semantic
 // check (parse-only trees miss compile errors — the whole point of the fix). The
-// generated approval saga references Strategos.Models.ApprovalDecision (the resume
+// generated approval saga references Bifrost.Models.ApprovalDecision (the resume
 // command's discriminant), so compiling it also exercises that runtime type. The
 // Docker-free RoundTripApprovalImportCompileTests references the generated surface
 // (the saga, the start command, and the DERIVED-name resume command) so a revert of

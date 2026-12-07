@@ -1,12 +1,12 @@
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.MCP.Tests.Tools;
+namespace Bifrost.Ontology.MCP.Tests.Tools;
 
 /// <summary>
 /// DR-8 Task 32: <see cref="OntologyQueryService.FindObjectType"/> — invoked

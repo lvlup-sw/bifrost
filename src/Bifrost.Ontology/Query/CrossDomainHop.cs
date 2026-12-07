@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 /// <summary>
 /// Records a traversal step that crosses a domain boundary while walking the

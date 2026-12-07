@@ -11,7 +11,7 @@
 #     of a typed AgentException, e.g. `throw new AgentMcpException(...)`).
 #
 # This mirrors the post-T-010 catch ordering in AgentStepBase.cs and
-# StrategosFunctionsChatClient.cs — both files catch Exception only at
+# BifrostFunctionsChatClient.cs — both files catch Exception only at
 # explicit translator boundaries and immediately rethrow, which is the
 # DR-10 pattern.
 #

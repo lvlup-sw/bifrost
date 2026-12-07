@@ -5,20 +5,20 @@
 // =============================================================================
 
 using Microsoft.CodeAnalysis.Operations;
-using Strategos.Generators.ServiceModel;
-using Strategos.Generators.ServiceModel.Compilation;
+using Bifrost.Generators.ServiceModel;
+using Bifrost.Generators.ServiceModel.Compilation;
 
-namespace Strategos.Generators.Services;
+namespace Bifrost.Generators.Services;
 
 internal sealed partial class DeclarationInterpreter
 {
-    private const string Routes = "Strategos.Services.Routes.";
+    private const string Routes = "Bifrost.Services.Routes.";
     private readonly Dictionary<ISymbol, JobBuilder<object, object>> routeJobs = new(SymbolEqualityComparer.Default);
 
     internal ServiceCompilation CompileRoutes(INamedTypeSymbol catalog, AttributeData[] inclusions,
         IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules)
     {
-        var key = this.Attribute(catalog, "Strategos.Services.ServiceAttribute", 1).ConstructorArguments[0];
+        var key = this.Attribute(catalog, "Bifrost.Services.ServiceAttribute", 1).ConstructorArguments[0];
         var service = new ServiceBuilder((string)key.Value!);
         if (!catalog.IsStatic || catalog.Arity != 0 || catalog.ContainingType is not null ||
             !catalog.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is ClassDeclarationSyntax c && c.Modifiers.Any(SyntaxKind.PartialKeyword)) ||

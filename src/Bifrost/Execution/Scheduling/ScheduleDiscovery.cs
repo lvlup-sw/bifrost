@@ -1,8 +1,8 @@
 using System.Globalization;
 using Bifrost.Contracts;
-using Strategos.Services.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 /// <summary>Reads committed descriptors in ordinal key order within an exact tenant and service.</summary>
 public interface IWorkflowScheduleDiscovery

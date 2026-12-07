@@ -2,7 +2,7 @@ using System.Buffers;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>Catalog evidence from a successful independent backup verification and an isolated, paused restore.</summary>
 /// <param name="BackupId">The immutable base backup used for the restore.</param>
@@ -108,8 +108,7 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
         {
             for (int index = 0; index < ordered.Length; index++)
             {
-                var verification = await this.VerifyReferenceAsync(ordered[index], buffer, hash, requiredRetention, cancellationToken)
-                    .ConfigureAwait(false);
+                var verification = await this.VerifyReferenceAsync(ordered[index], buffer, hash, requiredRetention, cancellationToken);
                 if (verification.Failure is { } failure)
                 {
                     failures.Add(failure);
@@ -131,7 +130,7 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         try
         {
-            return await this.VerifyReferenceAsync(reference, buffer, hash, requiredRetention, ct).ConfigureAwait(false);
+            return await this.VerifyReferenceAsync(reference, buffer, hash, requiredRetention, ct);
         }
         finally
         {
@@ -146,7 +145,7 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
 
         try
         {
-            var read = await this.artifacts.OpenVerifiedVersionAsync(reference, ct).ConfigureAwait(false);
+            var read = await this.artifacts.OpenVerifiedVersionAsync(reference, ct);
             switch (read)
             {
                 case RecoveryArtifactRead.Available { Content: not null } available:
@@ -164,7 +163,7 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
                             retainedThrough = retention.RetainedThrough;
                         }
 
-                        return await MatchesAsync(content, reference, buffer, hash, ct).ConfigureAwait(false)
+                        return await MatchesAsync(content, reference, buffer, hash, ct)
                             ? (null, retainedThrough)
                             : Failure("artifact-integrity-mismatch");
                     }
@@ -238,7 +237,7 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
     {
         long remaining = reference.Size;
         int count;
-        while ((count = await content.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) != 0)
+        while ((count = await content.ReadAsync(buffer.AsMemory(), ct)) != 0)
         {
             if (count > remaining)
             {

@@ -6,7 +6,7 @@
 
 using System.Reflection;
 
-namespace Strategos.Identity.Abstractions.Tests;
+namespace Bifrost.Identity.Abstractions.Tests;
 
 /// <summary>
 /// Verifies the public shape of <see cref="IPhaseAwareSaga"/>.

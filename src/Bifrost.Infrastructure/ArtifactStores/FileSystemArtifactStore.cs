@@ -6,9 +6,9 @@
 
 using Microsoft.Extensions.Logging;
 
-using Strategos.Infrastructure.Configuration;
+using Bifrost.Infrastructure.Configuration;
 
-namespace Strategos.Infrastructure.ArtifactStores;
+namespace Bifrost.Infrastructure.ArtifactStores;
 
 /// <summary>
 /// File system implementation of <see cref="IArtifactStore"/> for local deployments.

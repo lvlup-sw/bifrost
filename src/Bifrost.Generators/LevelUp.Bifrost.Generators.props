@@ -1,0 +1,7 @@
+<Project>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="BifrostServiceRole" />
+    <CompilerVisibleProperty Include="BifrostServiceSchemaVersion" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="BifrostServiceModuleVersion" />
+  </ItemGroup>
+</Project>

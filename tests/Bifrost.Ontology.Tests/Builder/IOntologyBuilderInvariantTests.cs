@@ -1,12 +1,12 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.Actions;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.Actions;
 
-namespace Strategos.Ontology.Tests.Builder;
+namespace Bifrost.Ontology.Tests.Builder;
 
 /// <summary>
 /// DR-6 + DR-10 (Task 16): the AONT205 invariant fires at delta-apply

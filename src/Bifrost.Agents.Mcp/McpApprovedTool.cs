@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Agents.Mcp;
+namespace Bifrost.Agents.Mcp;
 
 /// <summary>Local authorization and schema contract for one peer tool.</summary>
 public sealed class McpApprovedTool

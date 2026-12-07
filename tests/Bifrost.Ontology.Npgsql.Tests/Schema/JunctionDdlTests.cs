@@ -1,7 +1,7 @@
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.Npgsql.Schema;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Npgsql.Schema;
 
-namespace Strategos.Ontology.Npgsql.Tests.Schema;
+namespace Bifrost.Ontology.Npgsql.Tests.Schema;
 
 /// <summary>
 /// DR-11 (junction posture, #128): unit tests for the per-<c>(link,

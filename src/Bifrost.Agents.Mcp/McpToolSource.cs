@@ -12,15 +12,15 @@ using System.Text.Json;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Exceptions;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Exceptions;
 
-namespace Strategos.Agents.Mcp;
+namespace Bifrost.Agents.Mcp;
 
 /// <summary>
 /// Default <see cref="IToolSource"/> implementation wrapping the official C# MCP SDK
 /// (<c>ModelContextProtocol.Client</c>). Resolves <see cref="AIFunction"/>s from a remote
-/// MCP server so Strategos agents can consume external skill providers.
+/// MCP server so Bifrost agents can consume external skill providers.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -175,10 +175,10 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                     return [];
                 }
 
-                var client = await GetOrCreateClientAsync(cts.Token).ConfigureAwait(false);
+                var client = await GetOrCreateClientAsync(cts.Token);
                 _access?.CheckPeer(client);
 
-                var tools = await client.ListToolsAsync(options: null, cancellationToken: cts.Token).ConfigureAwait(false);
+                var tools = await client.ListToolsAsync(options: null, cancellationToken: cts.Token);
                 if (tools.Count == 0)
                 {
                     return [];
@@ -302,7 +302,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             return existing;
         }
 
-        await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _lifecycleGate.WaitAsync(cancellationToken);
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -312,7 +312,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                     _createTransport(cancellationToken),
                     clientOptions: null,
                     loggerFactory: null,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    cancellationToken: cancellationToken);
                 Volatile.Write(ref _client, created);
             }
 
@@ -335,7 +335,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         McpClient? client;
-        await _lifecycleGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        await _lifecycleGate.WaitAsync(CancellationToken.None);
         try
         {
             if (_disposed)
@@ -356,7 +356,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         {
             try
             {
-                await client.DisposeAsync().ConfigureAwait(false);
+                await client.DisposeAsync();
             }
             catch (Exception ex)
             {
@@ -558,7 +558,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             deadline.CancelAfter(timeout);
             {
                 access.CheckPeer(client);
-                var current = await client.ListToolsAsync(options: null, cancellationToken: deadline.Token).ConfigureAwait(false);
+                var current = await client.ListToolsAsync(options: null, cancellationToken: deadline.Token);
                 McpClientTool? matched = null;
                 int matchCount = 0;
                 for (int i = 0; i < current.Count; i++)
@@ -585,7 +585,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                         Name = name,
                         Arguments = callArguments,
                     },
-                    deadline.Token).ConfigureAwait(false);
+                    deadline.Token);
                 return ReadOutput(result, contract);
             }
         }

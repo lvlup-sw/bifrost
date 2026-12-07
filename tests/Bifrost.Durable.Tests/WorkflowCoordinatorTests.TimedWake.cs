@@ -1,8 +1,8 @@
-using Strategos.Durable.Allocation;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -60,6 +60,6 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.FindReceiptAsync(waiting)).IsNull();
 
         async Task<long> PendingAsync() => (long)(await fixture.ExecuteEffectFixtureSqlAsync(
-            "SELECT count(*) FROM strategos_allocation.workflow_pending WHERE tenant = $1", tenant))!;
+            "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE tenant = $1", tenant))!;
     }
 }

@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Discriminated base for the shapes <c>OntologyQueryTool</c> can return.

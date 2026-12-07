@@ -6,9 +6,9 @@ using System.Runtime.InteropServices;
 using Npgsql;
 using NpgsqlTypes;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 /// <summary>An admitted workflow allocation and its optional initial worker lease.</summary>
 /// <param name="Tenant">Authorized tenant that owns the work.</param>
@@ -58,37 +58,37 @@ public sealed partial class PostgresAllocator
 {
     internal const string GrantBatchSql = """
         SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at
-        FROM strategos_allocation.grant_workflow_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        FROM bifrost_allocation.grant_workflow_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         """;
 
     internal const string CompleteBatchSql = """
         SELECT tenant, work_id, revision, recorded_at
-        FROM strategos_allocation.complete_workflow_batch($1, $2, $3, $4, $5, $6)
+        FROM bifrost_allocation.complete_workflow_batch($1, $2, $3, $4, $5, $6)
         """;
 
     internal const string HandoffBatchSql = """
         SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at
-        FROM strategos_allocation.handoff_workflow_batch(
+        FROM bifrost_allocation.handoff_workflow_batch(
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
         """;
 
     internal const string EnsurePoolShardsSql = """
-        SELECT strategos_allocation.ensure_pool_shards($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        SELECT bifrost_allocation.ensure_pool_shards($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         """;
 
     internal const string GrantRelaxedShardSql = """
         SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at, dispatch_rank, assigned_shard
-        FROM strategos_allocation.grant_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8)
+        FROM bifrost_allocation.grant_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8)
         """;
 
     internal const string CompleteRelaxedShardSql = """
         SELECT tenant, work_id, revision, recorded_at
-        FROM strategos_allocation.complete_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7)
+        FROM bifrost_allocation.complete_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7)
         """;
 
     internal const string HandoffRelaxedShardSql = """
         SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at, dispatch_rank, assigned_shard
-        FROM strategos_allocation.handoff_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        FROM bifrost_allocation.handoff_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         """;
 
     /// <summary>Grants up to <paramref name="maxCount"/> eligible workflow reservations in policy order.</summary>
@@ -371,10 +371,10 @@ public sealed partial class PostgresAllocator
         AddGrantParameters(command, pool, maxCount, limits, topology, leaseDuration);
         try
         {
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             var grants = new List<AllocatedWorkGrant>(Math.Min(maxCount, 64));
             bool hasLease = leaseDuration.HasValue;
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            while (await reader.ReadAsync(cancellationToken))
             {
                 grants.Add(ReadBatchGrantRow(reader, 0, hasLease));
             }
@@ -418,9 +418,9 @@ public sealed partial class PostgresAllocator
                 reasons.AsSpan(0, count));
             await using var command = new NpgsqlCommand(CompleteBatchSql, connection, transaction);
             AddCompletionSegmentParameters(command, count, tenants, workIds, leaseIds, kinds, results, reasons);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             var applied = new List<AppliedOutcomeItem>(count);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            while (await reader.ReadAsync(cancellationToken))
             {
                 applied.Add(new AppliedOutcomeItem(
                     reader.GetString(0),
@@ -488,11 +488,11 @@ public sealed partial class PostgresAllocator
             AddPoolPolicyParameters(command, limits, topology, leaseDuration);
             try
             {
-                await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 var completed = new List<AppliedOutcomeItem>(count);
                 var granted = new List<AllocatedWorkGrant>(Math.Min(maxGrants, 64));
                 bool hasLease = leaseDuration.HasValue;
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                while (await reader.ReadAsync(cancellationToken))
                 {
                     if (reader.GetBoolean(0))
                     {

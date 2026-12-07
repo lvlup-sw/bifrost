@@ -1,6 +1,6 @@
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 internal sealed class LifecycleStateBuilder(string name) : ILifecycleStateBuilder
 {

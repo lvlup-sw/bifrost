@@ -2,14 +2,14 @@ import "@typespec/json-schema";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Wire projection of the authority product lattice (#165, #193 kernel).
  *
  * The lattice itself is CLR-only today — the `AuthorityLattice` type under
- * `Strategos.Ontology.Descriptors`, with its axes, descriptors and
- * requirement. Only the `x-strategos-authority` NAME string crosses the wire
+ * `Bifrost.Ontology.Descriptors`, with its axes, descriptors and
+ * requirement. Only the `x-bifrost-authority` NAME string crosses the wire
  * today, so a consumer that
  * receives an action contract cannot tell whether one authority dominates
  * another. These models carry the lattice itself, so the dominance test is

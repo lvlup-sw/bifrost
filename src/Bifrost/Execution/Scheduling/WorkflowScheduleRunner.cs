@@ -1,8 +1,8 @@
 using System.Diagnostics.Metrics;
 
-using Strategos.Services.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 /// <summary>Lets a journal reconcile a batch with its own eligibility and paging rules.</summary>
 public interface IBatchedWorkflowScheduleJournal : IWorkflowScheduleJournal
@@ -40,16 +40,16 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
         var now = this.clock.GetUtcNow();
         if (this.journal is IBatchedWorkflowScheduleJournal batched)
         {
-            int count = await batched.ReconcileDueAsync(service, now, limit, cancellationToken).ConfigureAwait(false);
+            int count = await batched.ReconcileDueAsync(service, now, limit, cancellationToken);
             RecordWake("batched", count);
             return count;
         }
 
-        var due = await this.journal.ReadDueAsync(service, now, limit, cancellationToken).ConfigureAwait(false);
+        var due = await this.journal.ReadDueAsync(service, now, limit, cancellationToken);
         int occurrences = 0;
         foreach (var wake in due)
         {
-            int count = await this.journal.ReconcileAsync(wake, now, cancellationToken).ConfigureAwait(false);
+            int count = await this.journal.ReconcileAsync(wake, now, cancellationToken);
             RecordWake("per-schedule", count, now - wake.DueAt);
             occurrences += count;
         }

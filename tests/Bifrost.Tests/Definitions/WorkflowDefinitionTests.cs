@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Definitions;
+using Bifrost.Definitions;
 
-namespace Strategos.Tests.Definitions;
+namespace Bifrost.Tests.Definitions;
 
 /// <summary>
 /// Unit tests for <see cref="WorkflowDefinition{TState}"/>.

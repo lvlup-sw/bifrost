@@ -1,10 +1,10 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
-using Strategos.Services;
+using Bifrost.Execution;
+using Bifrost.Services;
 
-namespace Strategos.EntityFrameworkCore;
+namespace Bifrost.EntityFrameworkCore;
 
 internal static class IndexSweep
 {

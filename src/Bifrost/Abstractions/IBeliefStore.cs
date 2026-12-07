@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Primitives;
-using Strategos.Selection;
+using Bifrost.Primitives;
+using Bifrost.Selection;
 
-namespace Strategos.Abstractions;
+namespace Bifrost.Abstractions;
 
 /// <summary>
 /// Contract for persisting agent belief states for Thompson Sampling agent selection.

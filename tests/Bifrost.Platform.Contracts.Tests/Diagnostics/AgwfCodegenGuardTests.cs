@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts.Tests.Diagnostics;
+namespace Bifrost.Contracts.Tests.Diagnostics;
 
 /// <summary>
 /// T7 — the AGWF artifacts are emitter-owned (DIM-6): the catalog JSON, the
@@ -73,7 +73,7 @@ public sealed class AgwfCodegenGuardTests
         {
             var codegenProj = Path.Combine(
                 RepoLayout.RepoRoot, "src", "Bifrost.Contracts.Codegen",
-                "Strategos.Contracts.Codegen.csproj");
+                "Bifrost.Contracts.Codegen.csproj");
             var schemasDir = Path.Combine(RepoLayout.ContractsProjectDir, "schemas", "json-schema");
 
             var run = await Cli.RunAsync(

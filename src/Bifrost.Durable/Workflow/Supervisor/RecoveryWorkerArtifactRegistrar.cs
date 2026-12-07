@@ -3,10 +3,10 @@ using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 /// <summary>The independently retained object version and its minimum object and key retention.</summary>
 public sealed record WorkerRecoveryArtifact(RecoveryReference Reference, DateTimeOffset RetainUntil);
@@ -30,8 +30,8 @@ public sealed class RecoveryWorkerArtifactRegistrar(
     /// <summary>Verifies the actual workload writer and the pre-provisioned independent catalog.</summary>
     public async Task VerifyAsync(CancellationToken cancellationToken = default)
     {
-        var position = await this.ReadWorkloadPositionAsync(cancellationToken).ConfigureAwait(false);
-        await this.catalog.VerifyIndependentAsync(position, cancellationToken).ConfigureAwait(false);
+        var position = await this.ReadWorkloadPositionAsync(cancellationToken);
+        await this.catalog.VerifyIndependentAsync(position, cancellationToken);
     }
 
     /// <summary>Verifies object metadata and bytes before returning the committed independent receipt.</summary>
@@ -40,7 +40,7 @@ public sealed class RecoveryWorkerArtifactRegistrar(
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(artifact);
-        var metadata = await this.source.FindAsync(request, artifact, cancellationToken).ConfigureAwait(false);
+        var metadata = await this.source.FindAsync(request, artifact, cancellationToken);
         if (metadata?.Reference is not { } reference)
         {
             return new(null, new("worker-artifact-retention-unavailable", request.Address.Tenant, RecoveryReferenceKind.Object));
@@ -51,15 +51,15 @@ public sealed class RecoveryWorkerArtifactRegistrar(
             return new(null, new("worker-artifact-retention-mismatch", request.Address.Tenant, RecoveryReferenceKind.Object));
         }
 
-        var position = await this.ReadWorkloadPositionAsync(cancellationToken).ConfigureAwait(false);
-        return await this.catalog.RegisterArtifactAsync(position, reference, metadata.RetainUntil, cancellationToken).ConfigureAwait(false);
+        var position = await this.ReadWorkloadPositionAsync(cancellationToken);
+        return await this.catalog.RegisterArtifactAsync(position, reference, metadata.RetainUntil, cancellationToken);
     }
 
     internal async Task<bool> IsRegistrationCurrentAsync(RecoveryArtifactRegistration registration, bool recentlyVerified,
         CancellationToken cancellationToken)
     {
-        var position = await this.ReadWorkloadPositionAsync(cancellationToken).ConfigureAwait(false);
-        return await this.catalog.VerifySavedArtifactAsync(position, registration, recentlyVerified, cancellationToken).ConfigureAwait(false);
+        var position = await this.ReadWorkloadPositionAsync(cancellationToken);
+        return await this.catalog.VerifySavedArtifactAsync(position, registration, recentlyVerified, cancellationToken);
     }
 
     internal static bool Matches(DispatchAddress address, WorkerResultArtifact artifact, RecoveryReference reference) =>
@@ -78,8 +78,8 @@ public sealed class RecoveryWorkerArtifactRegistrar(
             SELECT (pg_catalog.pg_control_system()).system_identifier::text,
                    left(pg_catalog.pg_walfile_name(lsn), 8), lsn::text FROM position
             """);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ||
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken) ||
             !uint.TryParse(reader.GetString(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var timeline))
         {
             throw new RecoveryGateException("Worker artifact registration requires the current writable workflow database.");
@@ -93,7 +93,7 @@ public sealed class RecoveryWorkerArtifactRegistrar(
 public static class RecoveryWorkerArtifactRegistration
 {
     /// <summary>Uses the host's own workflow database and the separately provisioned recovery catalog.</summary>
-    public static IServiceCollection AddStrategosRecoveryWorkerArtifacts(this IServiceCollection services,
+    public static IServiceCollection AddBifrostRecoveryWorkerArtifacts(this IServiceCollection services,
         PostgresRecoveryCatalog catalog, IWorkerRecoveryArtifactSource source)
     {
         ArgumentNullException.ThrowIfNull(services);

@@ -1,5 +1,5 @@
-using Strategos.Samples.RuntimeParity;
-using Strategos.Services;
+using Bifrost.Samples.RuntimeParity;
+using Bifrost.Services;
 
 if (args is not (["memory"] or ["memory", "full"] or ["postgres"] or ["postgres", "full"]))
 {
@@ -8,7 +8,7 @@ if (args is not (["memory"] or ["memory", "full"] or ["postgres"] or ["postgres"
 }
 
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-var key = new OperationKey(Environment.GetEnvironmentVariable("STRATEGOS_PARITY_REQUEST_ID") ?? Guid.NewGuid().ToString("N"));
+var key = new OperationKey(Environment.GetEnvironmentVariable("BIFROST_PARITY_REQUEST_ID") ?? Guid.NewGuid().ToString("N"));
 var scenario = new ParityScenario(key.Value, args.Length == 2);
 if (args[0] == "memory")
 {
@@ -16,8 +16,8 @@ if (args[0] == "memory")
 }
 else
 {
-    string connection = Environment.GetEnvironmentVariable("STRATEGOS_PARITY_POSTGRES")
-        ?? throw new InvalidOperationException("Set STRATEGOS_PARITY_POSTGRES to a disposable PostgreSQL database connection.");
+    string connection = Environment.GetEnvironmentVariable("BIFROST_PARITY_POSTGRES")
+        ?? throw new InvalidOperationException("Set BIFROST_PARITY_POSTGRES to a disposable PostgreSQL database connection.");
     await scenario.RunPostgresAsync(connection, timeout.Token);
 }
 

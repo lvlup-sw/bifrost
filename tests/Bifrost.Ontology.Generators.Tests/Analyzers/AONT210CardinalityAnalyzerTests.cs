@@ -1,8 +1,8 @@
 using Microsoft.CodeAnalysis;
 
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 /// <summary>
 /// DR-6 (#121) — AONT210 association endpoint-cardinality analyzer trigger tests.
@@ -40,9 +40,9 @@ public class AONT210CardinalityAnalyzerTests
     public async Task Analyze_AssociationWithInvalidEndpointCardinality_FiresAONT210()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
 
 public sealed record AssocPerson(string Id);
 public sealed record AssocCompany(string Id);
@@ -80,9 +80,9 @@ public class TestDomain : DomainOntology
     public async Task Analyze_ConformantManyToManyAssociation_DoesNotFireAONT210()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
 
 public sealed record AssocPerson(string Id);
 public sealed record AssocCompany(string Id);

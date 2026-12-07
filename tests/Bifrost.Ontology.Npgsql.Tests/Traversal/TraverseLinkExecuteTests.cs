@@ -1,9 +1,9 @@
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests.Traversal;
+namespace Bifrost.Ontology.Npgsql.Tests.Traversal;
 
 /// <summary>
 /// DR-12 (#131, T5): a <c>Where(...).TraverseLink&lt;T&gt;("link")</c> expression
@@ -76,7 +76,7 @@ public class TraverseLinkExecuteTests
 
     // -----------------------------------------------------------------------
     // DB-gated lowering smoke — SKIPS in the default lane (no Postgres), RUNS only
-    // when STRATEGOS_PG_TEST_CONN is provisioned (DR-9 gate). This pins that the
+    // when BIFROST_PG_TEST_CONN is provisioned (DR-9 gate). This pins that the
     // lowering the public path produces is non-empty and anchored; it does NOT
     // drive ExecuteAsync<T> against a live datasource (no row-level execution
     // parity is asserted here). End-to-end live execution parity is the cross-

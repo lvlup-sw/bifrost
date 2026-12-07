@@ -3,7 +3,7 @@
 
 using System.Globalization;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static class PairedQueueSummary
 {

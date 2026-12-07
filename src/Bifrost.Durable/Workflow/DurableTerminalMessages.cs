@@ -5,15 +5,15 @@ using System.Text.Json.Serialization.Metadata;
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Strategos.Durable.Allocation;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 using Wolverine;
 using Wolverine.Configuration;
 using Wolverine.Runtime;
 using Wolverine.Postgresql.Transport;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Committed JSON and provenance for one named End occurrence.</summary>
 public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completion, string Schema, int MessageVersion,
@@ -35,7 +35,7 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
         Guid emissionId, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var receipt = await context.Documents.LoadAsync<WorkflowEmissionReceipt>(emissionId, cancellationToken).ConfigureAwait(false);
+        var receipt = await context.Documents.LoadAsync<WorkflowEmissionReceipt>(emissionId, cancellationToken);
         if (receipt is null || receipt.Completion.EmissionId != emissionId ||
             receipt.PayloadDigest != Convert.ToHexStringLower(SHA256.HashData(body.Span)) ||
             !body.Span.SequenceEqual(Encoding.UTF8.GetBytes(receipt.Payload)))
@@ -44,8 +44,7 @@ public sealed record WorkflowEmissionReceipt(Guid Id, CompletionReceipt Completi
         }
 
         var run = receipt.Completion;
-        var current = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, cancellationToken)
-            .ConfigureAwait(false);
+        var current = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, cancellationToken);
         return current == run.Generation ? receipt : null;
     }
 }
@@ -109,19 +108,19 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
             Convert.ToHexStringLower(SHA256.HashData(bytes)), Encoding.UTF8.GetString(bytes)));
         if (context.RecordHistory)
         {
-            var at = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false);
+            var at = await DurableCoordinator.DatabaseNowAsync(context, ct);
             context.Record(run.Run, "TerminalEmitted", arrival.End, at, id, detail: codec.Schema);
         }
 
-        await context.ObserveWriteAsync("terminal-receipt", ct).ConfigureAwait(false);
-        await context.Outbox.SendAsync(message, new DeliveryOptions()).ConfigureAwait(false);
+        await context.ObserveWriteAsync("terminal-receipt", ct);
+        await context.Outbox.SendAsync(message, new DeliveryOptions());
         var envelope = context.Outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));
         if (envelope.Destination != endpoint.Uri || !bytes.AsSpan().SequenceEqual(envelope.Body.Span))
         {
             throw new InvalidDataException("The staged Wolverine envelope differs from the pinned terminal codec or route.");
         }
 
-        await context.ObserveWriteAsync("terminal-envelope", ct).ConfigureAwait(false);
+        await context.ObserveWriteAsync("terminal-envelope", ct);
     }
 
     private (TerminalMessageCodec Codec, Endpoint Endpoint) Resolve(WorkflowActivation activation, TerminalEmission emission)
@@ -163,11 +162,11 @@ internal sealed class TerminalMessagePreflight(IServiceProvider services, IEnume
         }
 
         await using var documents = services.GetRequiredService<IDocumentStore>().QuerySession();
-        _ = await documents.Query<WorkflowEmissionReceipt>().AnyAsync(cancellationToken).ConfigureAwait(false);
+        _ = await documents.Query<WorkflowEmissionReceipt>().AnyAsync(cancellationToken);
         var messages = services.GetRequiredService<DurableTerminalMessages>();
         var runtime = services.GetRequiredService<IWolverineRuntime>();
         var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
-        await transport.ConfigureAsync(runtime).ConfigureAwait(false);
+        await transport.ConfigureAsync(runtime);
         foreach (var activation in emitting)
         {
             messages.Validate(activation);

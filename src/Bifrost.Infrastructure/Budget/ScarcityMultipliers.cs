@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.Budget;
+using Bifrost.Orchestration.Budget;
 
-namespace Strategos.Infrastructure.Budget;
+namespace Bifrost.Infrastructure.Budget;
 
 /// <summary>
 /// Provides scarcity multipliers for budget-aware action scoring.

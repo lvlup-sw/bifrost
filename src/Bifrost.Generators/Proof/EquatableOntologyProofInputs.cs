@@ -6,10 +6,10 @@
 
 using System.Runtime.CompilerServices;
 
-using Strategos.Analyzers.Proof;
-using Strategos.Generators.Helpers;
+using Bifrost.Analyzers.Proof;
+using Bifrost.Generators.Helpers;
 
-namespace Strategos.Generators.Proof;
+namespace Bifrost.Generators.Proof;
 
 /// <summary>
 /// Value-equatable, symbol-free snapshot of local ontology action contracts, authority lattices,
@@ -495,7 +495,7 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
 }
 
 /// <summary>
-/// Value-equatable wrapper for a referenced assembly's <c>[StrategosProofCatalog]</c> attribute payload.
+/// Value-equatable wrapper for a referenced assembly's <c>[BifrostProofCatalog]</c> attribute payload.
 /// </summary>
 /// <param name="AssemblyName">The referenced assembly's simple name.</param>
 /// <param name="RawJson">The raw <c>ProofCatalogV1</c> JSON string used for fast value equality.</param>

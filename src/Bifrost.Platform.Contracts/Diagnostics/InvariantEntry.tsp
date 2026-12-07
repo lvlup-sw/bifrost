@@ -4,7 +4,7 @@ import "./InvariantVocabulary.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * A single invariant-catalog entry (#98), v3. Carries the v2 fields plus the

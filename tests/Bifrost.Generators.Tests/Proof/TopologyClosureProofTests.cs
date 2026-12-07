@@ -6,9 +6,9 @@
 
 using Microsoft.CodeAnalysis;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Proof;
+namespace Bifrost.Generators.Tests.Proof;
 
 /// <summary>
 /// Verifies that workflow binding proof fails closed when fluent topology is not fully extracted.
@@ -398,7 +398,7 @@ public sealed class TopologyClosureProofTests
             "nested Workflow<TState> construction outside the selected fluent chain");
     }
 
-    /// <summary>A homonymous non-Strategos Branch cannot spoof extracted topology.</summary>
+    /// <summary>A homonymous non-Bifrost Branch cannot spoof extracted topology.</summary>
     [Test]
     public async Task HomonymousBranchInsideDefinition_ReportsAgwf042()
     {
@@ -423,7 +423,7 @@ public sealed class TopologyClosureProofTests
                 """));
 
         await Assert.That(diagnostic.GetMessage()).Contains(
-            "model-affecting call 'Branch' that does not resolve to the Strategos DSL");
+            "model-affecting call 'Branch' that does not resolve to the Bifrost DSL");
     }
 
     /// <summary>A genuine Branch on a captured separate builder is not outer workflow topology.</summary>
@@ -449,7 +449,7 @@ public sealed class TopologyClosureProofTests
                 """));
 
         await Assert.That(diagnostic.GetMessage()).Contains(
-            "model-affecting Strategos call 'Branch' that is not rooted in an owned inline builder callback");
+            "model-affecting Bifrost call 'Branch' that is not rooted in an owned inline builder callback");
     }
 
     /// <summary>A workflow failure method group must not be silently omitted.</summary>
@@ -630,7 +630,7 @@ public sealed class TopologyClosureProofTests
                 """));
 
         await Assert.That(diagnostic.GetMessage()).Contains(
-            "model-affecting call 'RejoinMainFlow' that does not resolve to the Strategos DSL");
+            "model-affecting call 'RejoinMainFlow' that does not resolve to the Bifrost DSL");
     }
 
     /// <summary>An approval configured by method group must not be reduced to a bare checkpoint.</summary>
@@ -880,13 +880,13 @@ public sealed class TopologyClosureProofTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps;
 
         namespace BindingProof;
 

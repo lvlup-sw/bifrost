@@ -10,25 +10,25 @@ internal sealed class WorkflowPending : Microsoft.EntityFrameworkCore.Migrations
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.AddColumn<int>(
-            name: "workflow_capacity", schema: "strategos_allocation", table: "pool",
+            name: "workflow_capacity", schema: "bifrost_allocation", table: "pool",
             type: "integer", nullable: true);
 
         migrationBuilder.AddColumn<int>(
-            name: "workflow_tenant_capacity", schema: "strategos_allocation", table: "pool",
+            name: "workflow_tenant_capacity", schema: "bifrost_allocation", table: "pool",
             type: "integer", nullable: true);
 
         migrationBuilder.AddColumn<string>(
-            name: "last_workflow_tenant", schema: "strategos_allocation", table: "pool",
+            name: "last_workflow_tenant", schema: "bifrost_allocation", table: "pool",
             type: "text", nullable: true, collation: "C");
 
-        migrationBuilder.AddCheckConstraint(name: "pool_workflow_capacity_check", schema: "strategos_allocation", table: "pool", sql: "(workflow_capacity > 0)");
+        migrationBuilder.AddCheckConstraint(name: "pool_workflow_capacity_check", schema: "bifrost_allocation", table: "pool", sql: "(workflow_capacity > 0)");
 
-        migrationBuilder.AddCheckConstraint(name: "pool_workflow_tenant_capacity_check", schema: "strategos_allocation", table: "pool", sql: "(workflow_tenant_capacity > 0)");
+        migrationBuilder.AddCheckConstraint(name: "pool_workflow_tenant_capacity_check", schema: "bifrost_allocation", table: "pool", sql: "(workflow_tenant_capacity > 0)");
 
-        migrationBuilder.AddCheckConstraint(name: "pool_check", schema: "strategos_allocation", table: "pool", sql: "((workflow_capacity IS NULL) = (workflow_tenant_capacity IS NULL))");
+        migrationBuilder.AddCheckConstraint(name: "pool_check", schema: "bifrost_allocation", table: "pool", sql: "((workflow_capacity IS NULL) = (workflow_tenant_capacity IS NULL))");
 
         migrationBuilder.CreateTable(
-            name: "workflow_pending", schema: "strategos_allocation",
+            name: "workflow_pending", schema: "bifrost_allocation",
             columns: table => new
             {
                 tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -43,21 +43,21 @@ internal sealed class WorkflowPending : Microsoft.EntityFrameworkCore.Migrations
                 table.ForeignKey(
                     name: "workflow_pending_pool_fkey",
                     columns: x => x.pool,
-                    principalSchema: "strategos_allocation", principalTable: "pool",
+                    principalSchema: "bifrost_allocation", principalTable: "pool",
                     principalColumns: ["pool"]);
                 table.ForeignKey(
                     name: "workflow_pending_tenant_invocation_id_fkey",
                     columns: x => new { x.tenant, x.invocation_id },
-                    principalSchema: "strategos_allocation", principalTable: "intent",
+                    principalSchema: "bifrost_allocation", principalTable: "intent",
                     principalColumns: ["tenant", "invocation_id"]);
             });
 
         migrationBuilder.CreateIndex(
-            name: "workflow_pending_pool_order", schema: "strategos_allocation", table: "workflow_pending",
+            name: "workflow_pending_pool_order", schema: "bifrost_allocation", table: "workflow_pending",
             columns: ["pool", "tenant", "priority", "position"],
             descending: [false, false, true, false]);
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 3, schema: "strategos_allocation");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 3, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Smoke test for the <see cref="EventSourcedHostFixture"/> (#138 G-5 Task 5.1):

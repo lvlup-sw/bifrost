@@ -1,10 +1,10 @@
 using System.Globalization;
 using System.Text.Json;
 
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>
 /// Evaluates relation preconditions through provider-neutral object-set

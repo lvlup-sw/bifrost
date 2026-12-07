@@ -6,15 +6,15 @@
 
 using System.Buffers.Binary;
 using System.Globalization;
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
 using System.Security.Cryptography;
 #endif
 using System.Text;
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Scheduling;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Scheduling;
 #else
-namespace Strategos.Services.Scheduling;
+namespace Bifrost.Services.Scheduling;
 #endif
 
 internal static class IntervalScheduleJitter
@@ -91,7 +91,7 @@ internal static class IntervalScheduleJitter
         return CalendarMath.Add(nominal, TimeSpan.FromTicks(offset * PortablePlatform.TicksPerMicrosecond)) ?? nominal;
     }
 
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
     private static ulong SampleDigestUInt64(WorkflowSchedule schedule, DateTimeOffset nominal, long period)
     {
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];

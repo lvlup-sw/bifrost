@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Construct that owns a path-end or in-path successor entry.

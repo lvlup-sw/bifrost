@@ -1,4 +1,4 @@
-using Strategos.Samples.OrderExport;
+using Bifrost.Samples.OrderExport;
 
 if (args is ["--print-definition"])
 {
@@ -14,10 +14,10 @@ if (args is ["--check-definition"])
 
 if (args is ["--verify"])
 {
-    var connection = Environment.GetEnvironmentVariable("STRATEGOS_SAMPLE_POSTGRES");
+    var connection = Environment.GetEnvironmentVariable("BIFROST_SAMPLE_POSTGRES");
     if (string.IsNullOrWhiteSpace(connection))
     {
-        Console.Error.WriteLine("Set STRATEGOS_SAMPLE_POSTGRES to a disposable PostgreSQL test database.");
+        Console.Error.WriteLine("Set BIFROST_SAMPLE_POSTGRES to a disposable PostgreSQL test database.");
         return 2;
     }
 

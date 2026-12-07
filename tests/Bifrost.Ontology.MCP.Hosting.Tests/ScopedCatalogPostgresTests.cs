@@ -8,15 +8,15 @@ using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.Npgsql;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.Npgsql;
+using Bifrost.Ontology.ObjectSets;
 
 using TUnit.Core;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 public sealed partial class ProviderBoundDispatchTests
 {
@@ -198,7 +198,7 @@ public sealed partial class ProviderBoundDispatchTests
 
     internal sealed class SkipIfNoPostgresAttribute() : SkipAttribute("Requires the scoped PostgreSQL test database.")
     {
-        public const string ConnectionVariable = "STRATEGOS_PG_TEST_CONN";
+        public const string ConnectionVariable = "BIFROST_PG_TEST_CONN";
 
         public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
             Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ConnectionVariable)));

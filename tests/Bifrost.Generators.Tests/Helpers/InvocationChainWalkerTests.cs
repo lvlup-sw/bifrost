@@ -4,14 +4,14 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Helpers;
+using Bifrost.Generators.Helpers;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
 using TUnit.Assertions.Enums;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// Unit tests for <see cref="InvocationChainWalker"/>.
@@ -286,7 +286,7 @@ public class InvocationChainWalkerTests
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
         var compilation = CSharpCompilation.Create(
-            "Strategos.Generators.Tests",
+            "Bifrost.Generators.Tests",
             new[] { syntaxTree },
             new[] { MetadataReference.CreateFromFile(typeof(object).Assembly.Location) },
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));

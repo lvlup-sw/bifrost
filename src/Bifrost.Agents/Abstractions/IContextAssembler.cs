@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Agents.Models;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents.Models;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Abstractions;
+namespace Bifrost.Agents.Abstractions;
 
 /// <summary>
 /// Assembles runtime context for agent step execution.

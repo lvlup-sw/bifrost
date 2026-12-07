@@ -1,7 +1,7 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Npgsql.Internal;
 
-namespace Strategos.Ontology.Npgsql.Tests;
+namespace Bifrost.Ontology.Npgsql.Tests;
 
 /// <summary>
 /// DR-7/DR-8 (Ontology Edge Foundation, t9): unit tests for the Postgres

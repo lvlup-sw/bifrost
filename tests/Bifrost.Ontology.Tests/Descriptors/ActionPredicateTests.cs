@@ -1,7 +1,7 @@
 using System.Numerics;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Descriptors;
+namespace Bifrost.Ontology.Tests.Descriptors;
 
 public class ActionPredicateTests
 {

@@ -1,6 +1,6 @@
 using TUnit.Core;
 
-namespace Strategos.Infrastructure.Tests;
+namespace Bifrost.Infrastructure.Tests;
 
 public sealed class DependencyTests
 {

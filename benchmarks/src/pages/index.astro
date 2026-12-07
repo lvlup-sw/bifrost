@@ -1,0 +1,126 @@
+---
+import Layout from '../layouts/Layout.astro';
+import MicrobenchmarkChart from '../components/MicrobenchmarkChart.astro';
+import SchedulingProbeChart from '../components/SchedulingProbeChart.astro';
+import SoakCampaignChart from '../components/SoakCampaignChart.astro';
+import TrendChart from '../components/TrendChart.astro';
+import runsCatalogData from '../data/runs.json';
+import type { RunsCatalog } from '../lib/types';
+
+const catalog = runsCatalogData as RunsCatalog;
+const latestRun = catalog.runs[catalog.runs.length - 1];
+const soakHeldCount = latestRun.campaigns.soak?.runs.filter((r) => r.starvationBoundHeld).length ?? 0;
+const soakTotalCount = latestRun.campaigns.soak?.runs.length ?? 0;
+---
+
+<Layout title="Bifrost Benchmarks Explorer">
+  <section class="hero">
+    <div class="hero-copy">
+      <p class="eyebrow">Bifrost · .NET 10 Work Orchestration &amp; Durable Workflows</p>
+      <h1>Performance &amp; Regression Explorer</h1>
+      <p class="lead">
+        Interactive BenchmarkDotNet latency and allocation suites, scheduling overhead probes, and bounded-pool soak
+        campaigns for Bifrost, tracked continuously on Buildkite and Bencher.
+      </p>
+    </div>
+    <div class="kpi-grid">
+      <article class="kpi-card">
+        <span class="kpi-label">Latest Commit</span>
+        <strong class="kpi-value"><code>{latestRun.metadata.shortSha}</code></strong>
+        <span class="kpi-sub">{latestRun.metadata.branch} · {latestRun.metadata.source}</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Runtime &amp; Host</span>
+        <strong class="kpi-value">{latestRun.metadata.host?.runtimeVersion ?? '.NET 10'}</strong>
+        <span class="kpi-sub">
+          {latestRun.metadata.host?.processorName ?? 'CPU'} ({latestRun.metadata.host?.logicalCoreCount ?? '—'} cores)
+        </span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Benchmarks Indexed</span>
+        <strong class="kpi-value">{latestRun.benchmarks.length}</strong>
+        <span class="kpi-sub">{latestRun.suites.length} BDN suites · {catalog.runs.length} recorded runs</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Soak Starvation Bound</span>
+        <strong class="kpi-value">{soakTotalCount > 0 ? `${soakHeldCount}/${soakTotalCount} Held` : 'N/A'}</strong>
+        <span class="kpi-sub">
+          {latestRun.campaigns.soak?.synthetic ? 'Sample fixture dataset' : 'Verified soak campaign'}
+        </span>
+      </article>
+    </div>
+  </section>
+
+  <MicrobenchmarkChart run={latestRun} />
+  <SchedulingProbeChart probe={latestRun.campaigns.schedulingOverhead} />
+  <SoakCampaignChart soak={latestRun.campaigns.soak} />
+  <TrendChart runs={catalog.runs} />
+</Layout>
+
+<style>
+  .hero {
+    padding: 1.5rem 0 0.5rem;
+  }
+
+  .eyebrow {
+    margin: 0 0 0.45rem;
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ember);
+  }
+
+  .hero h1 {
+    margin: 0;
+    font-size: clamp(1.75rem, 3.2vw, 2.4rem);
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.08;
+  }
+
+  .lead {
+    margin: 0.7rem 0 1.35rem;
+    max-width: 72ch;
+    color: var(--muted);
+  }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 0.9rem;
+  }
+
+  .kpi-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1rem 1.1rem;
+  }
+
+  .kpi-label {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+
+  .kpi-value {
+    font-size: 1.18rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+
+  .kpi-sub {
+    font-size: 0.8rem;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>

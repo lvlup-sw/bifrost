@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>The state of a process-local dispatch attempt.</summary>
 public enum LocalWorkState

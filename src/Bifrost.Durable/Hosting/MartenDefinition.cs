@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Marten;
 
-namespace Strategos.Durable.Hosting;
+namespace Bifrost.Durable.Hosting;
 
 /// <summary>Declares the document mappings applied to a durable PostgreSQL host.</summary>
 public sealed class MartenDefinition(string schema)

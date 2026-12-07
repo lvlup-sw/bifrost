@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 internal static class PortableScheduleSourceIdentity
 {

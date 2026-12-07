@@ -1,11 +1,11 @@
 using System.Text.Json;
 using Npgsql;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
@@ -27,14 +27,14 @@ public sealed partial class ScheduleJournalTests
         var route = new DurableJobRoute(Digest, Job, "lock-" + Guid.NewGuid().ToString("N"), new(2, 2));
         var payload = JsonSerializer.SerializeToElement("authorized input");
         await using var blocker = await source.OpenConnectionAsync(ct);
-        await using (var create = new NpgsqlCommand("INSERT INTO strategos_allocation.pool(pool) VALUES($1)", blocker))
+        await using (var create = new NpgsqlCommand("INSERT INTO bifrost_allocation.pool(pool) VALUES($1)", blocker))
         {
             create.Parameters.AddWithValue(route.Pool);
             await create.ExecuteNonQueryAsync(ct);
         }
 
         await using var tx = await blocker.BeginTransactionAsync(ct);
-        await using (var take = new NpgsqlCommand("SELECT pool FROM strategos_allocation.pool WHERE pool=$1 FOR UPDATE", blocker, tx))
+        await using (var take = new NpgsqlCommand("SELECT pool FROM bifrost_allocation.pool WHERE pool=$1 FOR UPDATE", blocker, tx))
         {
             take.Parameters.AddWithValue(route.Pool);
             await take.ExecuteScalarAsync(ct);
@@ -51,7 +51,7 @@ public sealed partial class ScheduleJournalTests
         ScheduleDeliveryClaim next;
         try
         {
-            await using (var probe = new NpgsqlCommand("SELECT id FROM strategos_schedule.occurrence WHERE id=$1 FOR UPDATE NOWAIT", observer))
+            await using (var probe = new NpgsqlCommand("SELECT id FROM bifrost_schedule.occurrence WHERE id=$1 FOR UPDATE NOWAIT", observer))
             {
                 probe.Parameters.AddWithValue(claim.Occurrence.Id);
                 await Assert.That((string?)await probe.ExecuteScalarAsync(ct)).IsEqualTo(claim.Occurrence.Id);

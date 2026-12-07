@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>
 /// Identifies the authenticated principal requesting an ontology action.

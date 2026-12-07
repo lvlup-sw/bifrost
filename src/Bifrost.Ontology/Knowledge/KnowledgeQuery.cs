@@ -1,9 +1,9 @@
 using System.Linq.Expressions;
 
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Knowledge;
+namespace Bifrost.Ontology.Knowledge;
 
 /// <summary>Opens immutable, query-only object sets with an explicit authorization policy.</summary>
 public sealed partial class KnowledgeQuery

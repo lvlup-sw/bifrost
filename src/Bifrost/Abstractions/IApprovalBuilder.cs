@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Definitions;
-using Strategos.Models;
+using Bifrost.Definitions;
+using Bifrost.Models;
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
 /// <summary>
 /// Fluent builder interface for constructing approval checkpoints within a workflow.

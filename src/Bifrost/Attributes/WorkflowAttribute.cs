@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Attributes;
+namespace Bifrost.Attributes;
 
 /// <summary>
 /// Marks a typed step plan for Wolverine saga generation.

@@ -9,10 +9,10 @@ internal sealed class AllocationAndRetention : Microsoft.EntityFrameworkCore.Mig
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.EnsureSchema("strategos_allocation");
+        migrationBuilder.EnsureSchema("bifrost_allocation");
 
         migrationBuilder.CreateTable(
-            name: "migration", schema: "strategos_allocation",
+            name: "migration", schema: "bifrost_allocation",
             columns: table => new
             {
                 version = table.Column<int>(type: "integer", nullable: false),
@@ -23,7 +23,7 @@ internal sealed class AllocationAndRetention : Microsoft.EntityFrameworkCore.Mig
             });
 
         migrationBuilder.CreateTable(
-            name: "generation", schema: "strategos_allocation",
+            name: "generation", schema: "bifrost_allocation",
             columns: table => new
             {
                 tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -37,7 +37,7 @@ internal sealed class AllocationAndRetention : Microsoft.EntityFrameworkCore.Mig
             });
 
         migrationBuilder.CreateTable(
-            name: "pool", schema: "strategos_allocation",
+            name: "pool", schema: "bifrost_allocation",
             columns: table => new
             {
                 pool = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -48,7 +48,7 @@ internal sealed class AllocationAndRetention : Microsoft.EntityFrameworkCore.Mig
             });
 
         migrationBuilder.CreateTable(
-            name: "intent", schema: "strategos_allocation",
+            name: "intent", schema: "bifrost_allocation",
             columns: table => new
             {
                 tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -84,7 +84,7 @@ internal sealed class AllocationAndRetention : Microsoft.EntityFrameworkCore.Mig
                 table.ForeignKey(
                     name: "intent_tenant_scope_fkey",
                     columns: x => new { x.tenant, x.scope },
-                    principalSchema: "strategos_allocation", principalTable: "generation",
+                    principalSchema: "bifrost_allocation", principalTable: "generation",
                     principalColumns: ["tenant", "scope"]);
                 table.CheckConstraint(name: "intent_outcome_kind", sql: "((outcome_kind IS NULL) OR ((work_id IS NOT NULL) AND ((outcome_kind >= 1) AND (outcome_kind <= 5))))");
                 table.CheckConstraint(name: "intent_pruned_payload", sql: "((payload IS NULL) = (pruned_at IS NOT NULL))");
@@ -92,12 +92,12 @@ internal sealed class AllocationAndRetention : Microsoft.EntityFrameworkCore.Mig
             });
 
         migrationBuilder.CreateIndex(
-            name: "intent_open_pool", schema: "strategos_allocation", table: "intent",
+            name: "intent_open_pool", schema: "bifrost_allocation", table: "intent",
             columns: ["pool", "tenant"],
             filter: "((work_id IS NOT NULL) AND (outcome_kind IS NULL))");
 
         migrationBuilder.CreateTable(
-            name: "outcome", schema: "strategos_allocation",
+            name: "outcome", schema: "bifrost_allocation",
             columns: table => new
             {
                 tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -127,12 +127,12 @@ internal sealed class AllocationAndRetention : Microsoft.EntityFrameworkCore.Mig
                 table.ForeignKey(
                     name: "outcome_tenant_work_id_fkey",
                     columns: x => new { x.tenant, x.work_id },
-                    principalSchema: "strategos_allocation", principalTable: "intent",
+                    principalSchema: "bifrost_allocation", principalTable: "intent",
                     principalColumns: ["tenant", "work_id"]);
                 table.CheckConstraint(name: "outcome_kind_check", sql: "((outcome_kind >= 1) AND (outcome_kind <= 5))");
             });
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 2, schema: "strategos_allocation");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 2, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

@@ -4,16 +4,16 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Steps;
 
-namespace Strategos.Generators.Behavioral.Tests.Workflows;
+namespace Bifrost.Generators.Behavioral.Tests.Workflows;
 
 /// <summary>Ontology-only subject used to prove the authored inverse deadline.</summary>
 public sealed class CompensationDeadlineOrder

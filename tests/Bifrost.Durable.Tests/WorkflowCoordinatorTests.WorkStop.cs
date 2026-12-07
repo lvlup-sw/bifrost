@@ -12,14 +12,14 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -55,10 +55,10 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddSingleton(bridge.ServiceProvider.GetRequiredService<WorkflowTransactions>());
         builder.Services.AddSingleton<IRemoteWorkflowActionAuditAccess>(visits);
         builder.Services.AddSingleton<IRemoteWorkflowWorkStopAccess>(stopPolicy);
-        builder.Services.AddStrategosDurableWorkActionAudit<FixtureAuditAccess>();
-        builder.Services.AddStrategosDurableWorkStop<FixtureStopAccess>();
+        builder.Services.AddBifrostDurableWorkActionAudit<FixtureAuditAccess>();
+        builder.Services.AddBifrostDurableWorkStop<FixtureStopAccess>();
         builder.Services.AddSingleton<ILegacyWorkStatusAliasResolver>(aliases);
-        builder.Services.AddStrategosDurableLegacyWorkStopAudit<FixtureAuditAccess>();
+        builder.Services.AddBifrostDurableLegacyWorkStopAudit<FixtureAuditAccess>();
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);

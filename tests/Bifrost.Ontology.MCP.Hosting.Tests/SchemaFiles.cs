@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 /// <summary>
 /// Resolves the directory the Contracts TypeSpec emitter writes JSON Schema into
@@ -6,7 +6,7 @@ namespace Strategos.Ontology.MCP.Hosting.Tests;
 /// assembly's output directory to the repo root (the directory holding
 /// <c>bifrost.slnx</c>). The abstained-event schema is loaded as a FILE so the
 /// hosting test validates against the emitted contract without the ontology
-/// core/hosting taking a Strategos.Contracts dependency (DR-16 independence).
+/// core/hosting taking a Bifrost.Contracts dependency (DR-16 independence).
 /// </summary>
 internal static class SchemaFiles
 {

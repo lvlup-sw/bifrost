@@ -6,11 +6,11 @@
 
 using System.Reflection;
 
-using Strategos.Benchmarks.Subsystems.LargeScale;
+using Bifrost.Benchmarks.Subsystems.LargeScale;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Tests;
+namespace Bifrost.Benchmarks.Tests;
 
 /// <summary>
 /// Validation tests for large-scale benchmark classes.

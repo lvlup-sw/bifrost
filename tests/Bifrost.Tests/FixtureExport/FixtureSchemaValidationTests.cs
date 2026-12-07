@@ -6,7 +6,7 @@
 
 using NJsonSchema;
 
-namespace Strategos.Tests.FixtureExport;
+namespace Bifrost.Tests.FixtureExport;
 
 /// <summary>
 /// T23 — the equivalence gate (the design's projection-drift surface). Every

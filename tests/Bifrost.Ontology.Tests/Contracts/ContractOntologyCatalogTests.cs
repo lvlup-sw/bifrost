@@ -1,10 +1,10 @@
 using System.Collections.Immutable;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Contracts;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Tests.TestInfrastructure;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Contracts;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Tests.TestInfrastructure;
 
-namespace Strategos.Ontology.Tests.Contracts;
+namespace Bifrost.Ontology.Tests.Contracts;
 
 /// <summary>#170 contract-to-graph round-trip.</summary>
 public sealed class ContractOntologyCatalogTests

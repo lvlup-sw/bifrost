@@ -1,6 +1,6 @@
-using Strategos.Ontology.Extensions;
+using Bifrost.Ontology.Extensions;
 
-namespace Strategos.Ontology.Tests.Extensions;
+namespace Bifrost.Ontology.Tests.Extensions;
 
 public class WorkflowOntologyExtensionsTests
 {

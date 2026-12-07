@@ -4,15 +4,15 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>
 /// Extracts diagnostic-fork models from a workflow definition (DR-9, #151).

@@ -6,7 +6,7 @@
 
 using System.Runtime.CompilerServices;
 
-namespace Strategos.Infrastructure.Selection;
+namespace Bifrost.Infrastructure.Selection;
 
 /// <summary>
 /// High-throughput zero-allocation Beta(alpha, beta) sampler using Marsaglia-Tsang Gamma

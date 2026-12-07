@@ -8,16 +8,16 @@ using ModelContextProtocol.Server;
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.MCP.Hosting;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.MCP.Hosting;
+using Bifrost.Ontology.ObjectSets;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
-/// Registration extensions that bridge the Strategos ontology onto an MCP server builder.
+/// Registration extensions that bridge the Bifrost ontology onto an MCP server builder.
 /// </summary>
 public static class OntologyMcpServerBuilderExtensions
 {
@@ -50,7 +50,7 @@ public static class OntologyMcpServerBuilderExtensions
     /// Discovers the four ontology tools from the <see cref="OntologyGraph"/> registered in
     /// <paramref name="builder"/>'s service collection and registers them as provider-bound MCP
     /// server tools. Each tool dispatches against the host's DI-resolved
-    /// <see cref="Strategos.Ontology.ObjectSets.IObjectSetProvider"/> at call time (DR-14, #113),
+    /// <see cref="Bifrost.Ontology.ObjectSets.IObjectSetProvider"/> at call time (DR-14, #113),
     /// so the host configures the backing provider once via DI rather than re-binding tools.
     /// </summary>
     /// <param name="builder">The MCP server builder (from <c>services.AddMcpServer()</c>).</param>

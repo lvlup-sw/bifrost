@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel;
 #else
-namespace Strategos.Models;
+namespace Bifrost.Models;
 #endif
 
 /// <summary>

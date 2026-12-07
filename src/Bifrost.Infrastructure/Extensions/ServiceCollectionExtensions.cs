@@ -4,16 +4,16 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Configuration;
-using Strategos.Infrastructure.ArtifactStores;
-using Strategos.Infrastructure.Budget;
-using Strategos.Infrastructure.Configuration;
-using Strategos.Infrastructure.ExecutionLedgers;
-using Strategos.Infrastructure.LoopDetection;
-using Strategos.Selection;
+using Bifrost.Abstractions;
+using Bifrost.Configuration;
+using Bifrost.Infrastructure.ArtifactStores;
+using Bifrost.Infrastructure.Budget;
+using Bifrost.Infrastructure.Configuration;
+using Bifrost.Infrastructure.ExecutionLedgers;
+using Bifrost.Infrastructure.LoopDetection;
+using Bifrost.Selection;
 
-namespace Strategos.Infrastructure.Extensions;
+namespace Bifrost.Infrastructure.Extensions;
 
 /// <summary>
 /// Extension methods for registering workflow infrastructure services with dependency injection.

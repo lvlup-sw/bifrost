@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Identity.Abstractions.Tests;
+namespace Bifrost.Identity.Abstractions.Tests;
 
 /// <summary>
 /// Behavior tests for <see cref="AgentIdentity"/>. Mirrors WorkflowIdentityTests

@@ -1,0 +1,244 @@
+---
+import type { SchedulingOverheadCampaign } from '../lib/types';
+
+interface Props {
+  probe: SchedulingOverheadCampaign | null;
+}
+
+const { probe } = Astro.props;
+const payloadJson = JSON.stringify(probe);
+---
+
+<section id="scheduling" class="panel">
+  <div class="panel-header">
+    <div>
+      <h2>Scheduling Overhead Probe</h2>
+      <p class="panel-subtitle">
+        Local replay, contention (hot vs independent keys), and calendar catch-up across backlogs from
+        <code>--schedule-overhead</code>.
+      </p>
+    </div>
+    {
+      probe && (
+        <div class="controls-row">
+          <select id="sched-view" class="control-select" aria-label="Select scheduling probe view">
+            <option value="calendar">Calendar Catch-Up (Cron vs Interval)</option>
+            <option value="contention">Concurrent Replay Contention (p50 vs p99)</option>
+            <option value="uncontended">Uncontended Replay Across Repeats</option>
+          </select>
+        </div>
+      )
+    }
+  </div>
+  {
+    probe ? (
+      <div id="sched-chart" class="chart-box" />
+    ) : (
+      <p class="panel-subtitle">No scheduling probe data present in the selected run.</p>
+    )
+  }
+</section>
+
+<script id="sched-payload" type="application/json" set:html={payloadJson}></script>
+
+<script>
+  import type { SchedulingOverheadCampaign } from '../lib/types';
+  import { mountChart } from '../lib/echarts';
+
+  const payloadEl = document.getElementById('sched-payload');
+  const viewEl = document.getElementById('sched-view') as HTMLSelectElement | null;
+  const chartEl = document.getElementById('sched-chart');
+
+  if (payloadEl && viewEl && chartEl) {
+    const probe = JSON.parse(payloadEl.textContent || 'null') as SchedulingOverheadCampaign | null;
+    if (probe) {
+      const meanBy = <T,>(items: T[], selector: (item: T) => number) => {
+        if (items.length === 0) {
+          return 0;
+        }
+        return items.reduce((acc, item) => acc + selector(item), 0) / items.length;
+      };
+
+      const mounted = mountChart(chartEl, (palette) => {
+        const view = viewEl.value;
+        if (view === 'uncontended') {
+          const repeats = probe.uncontendedRegistrationReplay.map((r) => `Repeat ${r.repeat}`);
+          const nsValues = probe.uncontendedRegistrationReplay.map((r) => r.nanosecondsPerRegistration);
+          const byteValues = probe.uncontendedRegistrationReplay.map((r) => r.bytesPerRegistration);
+          return {
+            backgroundColor: 'transparent',
+            textStyle: { color: palette.text },
+            grid: { left: 68, right: 64, top: 44, bottom: 44 },
+            toolbox: {
+              feature: { saveAsImage: { name: 'bifrost-scheduling-uncontended', title: 'Export PNG' } },
+              iconStyle: { borderColor: palette.muted },
+            },
+            tooltip: {
+              trigger: 'axis',
+              backgroundColor: palette.tooltipBg,
+              borderColor: palette.border,
+              textStyle: { color: palette.text },
+            },
+            legend: { top: 6, textStyle: { color: palette.muted } },
+            xAxis: {
+              type: 'category',
+              data: repeats,
+              axisLabel: { color: palette.muted },
+              axisLine: { lineStyle: { color: palette.border } },
+            },
+            yAxis: [
+              {
+                type: 'value',
+                name: 'ns / reg',
+                nameTextStyle: { color: palette.muted },
+                splitLine: { lineStyle: { color: palette.splitLine } },
+                axisLabel: { color: palette.muted },
+              },
+              {
+                type: 'value',
+                name: 'B / reg',
+                nameTextStyle: { color: palette.muted },
+                splitLine: { show: false },
+                axisLabel: { color: palette.muted },
+              },
+            ],
+            series: [
+              {
+                name: 'Latency (ns/reg)',
+                type: 'bar',
+                data: nsValues,
+                itemStyle: { color: palette.primary, borderRadius: [6, 6, 0, 0] },
+              },
+              {
+                name: 'Allocated (B/reg)',
+                type: 'line',
+                yAxisIndex: 1,
+                data: byteValues,
+                itemStyle: { color: palette.secondary },
+                symbolSize: 8,
+              },
+            ],
+          };
+        }
+
+        if (view === 'contention') {
+          const scopes = [...new Set(probe.concurrentRegistrationReplay.map((r) => r.scope))];
+          const p50 = scopes.map((scope) =>
+            meanBy(
+              probe.concurrentRegistrationReplay.filter((r) => r.scope === scope),
+              (r) => r.p50Microseconds,
+            ),
+          );
+          const p99 = scopes.map((scope) =>
+            meanBy(
+              probe.concurrentRegistrationReplay.filter((r) => r.scope === scope),
+              (r) => r.p99Microseconds,
+            ),
+          );
+          return {
+            backgroundColor: 'transparent',
+            textStyle: { color: palette.text },
+            grid: { left: 68, right: 24, top: 44, bottom: 44 },
+            toolbox: {
+              feature: { saveAsImage: { name: 'bifrost-scheduling-contention', title: 'Export PNG' } },
+              iconStyle: { borderColor: palette.muted },
+            },
+            tooltip: {
+              trigger: 'axis',
+              backgroundColor: palette.tooltipBg,
+              borderColor: palette.border,
+              textStyle: { color: palette.text },
+            },
+            legend: { top: 6, textStyle: { color: palette.muted } },
+            xAxis: {
+              type: 'category',
+              data: scopes,
+              axisLabel: { color: palette.muted },
+              axisLine: { lineStyle: { color: palette.border } },
+            },
+            yAxis: {
+              type: 'value',
+              name: 'us',
+              nameTextStyle: { color: palette.muted },
+              splitLine: { lineStyle: { color: palette.splitLine } },
+              axisLabel: { color: palette.muted, formatter: '{value} us' },
+            },
+            series: [
+              {
+                name: 'P50 Mean (us)',
+                type: 'bar',
+                data: p50,
+                itemStyle: { color: palette.primary, borderRadius: [6, 6, 0, 0] },
+              },
+              {
+                name: 'P99 Mean (us)',
+                type: 'bar',
+                data: p99,
+                itemStyle: { color: palette.secondary, borderRadius: [6, 6, 0, 0] },
+              },
+            ],
+          };
+        }
+
+        const backlogs = [...new Set(probe.localCalendarCatchUp.map((r) => r.backlog))].sort((a, b) => a - b);
+        const cronSeries = backlogs.map((backlog) =>
+          meanBy(
+            probe.localCalendarCatchUp.filter((r) => r.cadence === 'cron' && r.backlog === backlog),
+            (r) => r.milliseconds,
+          ),
+        );
+        const intervalSeries = backlogs.map((backlog) =>
+          meanBy(
+            probe.localCalendarCatchUp.filter((r) => r.cadence === 'interval' && r.backlog === backlog),
+            (r) => r.milliseconds,
+          ),
+        );
+        return {
+          backgroundColor: 'transparent',
+          textStyle: { color: palette.text },
+          grid: { left: 68, right: 24, top: 44, bottom: 44 },
+          toolbox: {
+            feature: { saveAsImage: { name: 'bifrost-scheduling-calendar', title: 'Export PNG' } },
+            iconStyle: { borderColor: palette.muted },
+          },
+          tooltip: {
+            trigger: 'axis',
+            backgroundColor: palette.tooltipBg,
+            borderColor: palette.border,
+            textStyle: { color: palette.text },
+          },
+          legend: { top: 6, textStyle: { color: palette.muted } },
+          xAxis: {
+            type: 'category',
+            data: backlogs.map((b) => b.toLocaleString()),
+            axisLabel: { color: palette.muted },
+            axisLine: { lineStyle: { color: palette.border } },
+          },
+          yAxis: {
+            type: 'value',
+            name: 'ms',
+            nameTextStyle: { color: palette.muted },
+            splitLine: { lineStyle: { color: palette.splitLine } },
+            axisLabel: { color: palette.muted, formatter: '{value} ms' },
+          },
+          series: [
+            {
+              name: 'Cron Catch-Up (ms)',
+              type: 'bar',
+              data: cronSeries,
+              itemStyle: { color: palette.primary, borderRadius: [6, 6, 0, 0] },
+            },
+            {
+              name: 'Interval Catch-Up (ms)',
+              type: 'bar',
+              data: intervalSeries,
+              itemStyle: { color: palette.accent, borderRadius: [6, 6, 0, 0] },
+            },
+          ],
+        };
+      });
+
+      viewEl.addEventListener('change', () => mounted.refresh());
+    }
+  }
+</script>

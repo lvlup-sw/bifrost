@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Steps;
+using Bifrost.Steps;
 
-namespace Strategos.Tests.Abstractions;
+namespace Bifrost.Tests.Abstractions;
 
 /// <summary>
 /// Unit tests for <see cref="IWorkflowStep{TState}"/>.

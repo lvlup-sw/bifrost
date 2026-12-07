@@ -4,12 +4,12 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Generators.ServiceModel.Compilation;
+using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace Strategos.Generators.Services;
+namespace Bifrost.Generators.Services;
 
 internal sealed partial class DeclarationInterpreter
 {

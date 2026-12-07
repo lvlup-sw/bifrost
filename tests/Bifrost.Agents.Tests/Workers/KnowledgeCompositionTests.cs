@@ -1,16 +1,16 @@
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Agents.Workers;
-using Strategos.Ontology;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Agents.Workers;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Agents.Tests.Workers;
+namespace Bifrost.Agents.Tests.Workers;
 
 public sealed class KnowledgeCompositionTests
 {

@@ -1,8 +1,8 @@
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.Npgsql.Temporal;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Npgsql.Temporal;
 
-namespace Strategos.Ontology.Npgsql.Tests.Temporal;
+namespace Bifrost.Ontology.Npgsql.Tests.Temporal;
 
 /// <summary>
 /// DR-16 (T20, #126): the XTDB-style bitemporal quartet
@@ -14,7 +14,7 @@ namespace Strategos.Ontology.Npgsql.Tests.Temporal;
 /// <remarks>
 /// Asserts generated DDL / SQL SHAPE only — no live database (INV-2: raw Npgsql +
 /// pgvector, no Marten/Wolverine). The live-execution variant is gated by the
-/// repo's existing <c>STRATEGOS_PG_TEST_CONN</c> DB-gate and runs only in a
+/// repo's existing <c>BIFROST_PG_TEST_CONN</c> DB-gate and runs only in a
 /// provisioned lane. Transaction-time is DERIVED from the append-only event
 /// stream (INV-7): the projection NEVER adds a mutation surface — a retraction is
 /// an appended CLOSE event that sets <c>system_to</c>, never a physical delete

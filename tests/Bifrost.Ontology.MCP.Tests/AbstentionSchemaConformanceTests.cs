@@ -3,9 +3,9 @@ using System.Text.Json;
 using NJsonSchema;
 using NJsonSchema.Validation;
 
-using Strategos.Ontology.MCP;
+using Bifrost.Ontology.MCP;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// Task 022 (DR-16 parity half, #152) — the MECHANICAL cross-check that the C#
@@ -30,7 +30,7 @@ namespace Strategos.Ontology.MCP.Tests;
 /// is caught even though JSON Schema tolerates extra properties by default.</item>
 /// </list>
 /// The schema is loaded as a FILE from <c>src/Bifrost.Platform.Contracts/schemas/json-schema/</c>
-/// (so cross-file <c>$ref</c>s resolve); the ontology CORE keeps NO Strategos.Contracts
+/// (so cross-file <c>$ref</c>s resolve); the ontology CORE keeps NO Bifrost.Contracts
 /// dependency — only this TEST project references NJsonSchema (asserted below).
 /// </remarks>
 public sealed class AbstentionSchemaConformanceTests
@@ -152,7 +152,7 @@ public sealed class AbstentionSchemaConformanceTests
     // ---- Dependency posture: NJsonSchema/Contracts stay in the TEST project ----
 
     /// <summary>
-    /// Adding NJsonSchema to this TEST project must NOT leak Strategos.Contracts (or
+    /// Adding NJsonSchema to this TEST project must NOT leak Bifrost.Contracts (or
     /// NJsonSchema) into the ontology CORE assembly — the whole point of validating
     /// against the emitted schema FILE rather than a shared type. The core dependency
     /// set is unchanged.
@@ -165,8 +165,8 @@ public sealed class AbstentionSchemaConformanceTests
         foreach (var referenced in core.GetReferencedAssemblies())
         {
             var name = referenced.Name ?? string.Empty;
-            await Assert.That(name.Contains("Strategos.Contracts", StringComparison.OrdinalIgnoreCase)).IsFalse()
-                .Because("the ontology core must not reference Strategos.Contracts (DR-16 independence).");
+            await Assert.That(name.Contains("Bifrost.Contracts", StringComparison.OrdinalIgnoreCase)).IsFalse()
+                .Because("the ontology core must not reference Bifrost.Contracts (DR-16 independence).");
             await Assert.That(name.Contains("NJsonSchema", StringComparison.OrdinalIgnoreCase)).IsFalse()
                 .Because("NJsonSchema belongs to the TEST project, never the ontology core.");
         }

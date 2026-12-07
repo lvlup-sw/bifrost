@@ -8,17 +8,17 @@ using System.Threading.Tasks;
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using R = Strategos.Services.Routes;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using R = Bifrost.Services.Routes;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
 // The handler timed out. A timeout waiting for the smoke case itself fails the probe.
 var compiled = RuntimeProbe.CompiledService;
 var portable = Require(ServiceCompiler.CompileJson(compiled.PortableJson));
-var generated = Strategos.Generated.ServiceCatalog.For(RuntimeProbe.Name);
+var generated = Bifrost.Generated.ServiceCatalog.For(RuntimeProbe.Name);
 Check(portable.Digest == compiled.Digest && generated.GraphDigest == compiled.Digest && generated.Role == "Worker",
     "Installed generator and portable runtime compiled different service identities.");
 var dispatcher = RoleArtifacts.ReadDispatcher(RoleArtifacts.Write(portable.Dispatcher), 1, generated.GraphDigest);
@@ -187,7 +187,7 @@ var definition = dispatcher.Schedules.Single();
 var once = new WorkflowSchedule(scope, definition, compiled.Digest, RuntimeProbe.Now.AddMinutes(-1),
     TimeSpan.Zero, TimeSpan.FromMinutes(1));
 var calendarServices = new ServiceCollection();
-calendarServices.AddStrategosScheduleCadence(_ => new ProbeCadence());
+calendarServices.AddBifrostScheduleCadence(_ => new ProbeCadence());
 using var calendars = calendarServices.BuildServiceProvider();
 var journal = new InMemoryWorkflowScheduleJournal(new(), calendars.GetRequiredService<WorkflowScheduleCadences>());
 Check(await journal.RegisterAsync(once) == ScheduleRegistrationOutcome.Registered &&
@@ -244,7 +244,7 @@ internal sealed class ProbeClock : TimeProvider
     public override DateTimeOffset GetUtcNow() => RuntimeProbe.Now;
 }
 
-[Strategos.Services.Service("native-runtime-probe")]
+[Bifrost.Services.Service("native-runtime-probe")]
 public static partial class RuntimeProbe
 {
     public const string Name = "native-runtime-probe";

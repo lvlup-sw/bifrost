@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 /// <summary>
 /// Reports how much of a <see cref="DesignIntent"/>'s affected node set is

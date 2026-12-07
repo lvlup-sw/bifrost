@@ -1,4 +1,4 @@
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 internal sealed partial class StepPlanLowerer
 {

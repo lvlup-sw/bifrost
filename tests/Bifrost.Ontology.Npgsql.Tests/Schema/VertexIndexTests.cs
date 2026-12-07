@@ -1,8 +1,8 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests.Schema;
+namespace Bifrost.Ontology.Npgsql.Tests.Schema;
 
 /// <summary>
 /// DR-13 (R2, #130): unit tests for the vertex KEY-PROPERTY unique expression

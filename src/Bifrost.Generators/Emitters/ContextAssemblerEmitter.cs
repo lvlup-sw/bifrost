@@ -7,11 +7,11 @@
 using System.Collections.Generic;
 using System.Text;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters;
+namespace Bifrost.Generators.Emitters;
 
 /// <summary>
 /// Emits context assembler classes for workflow steps that have context configuration.
@@ -59,10 +59,10 @@ internal static class ContextAssemblerEmitter
             "System.Linq",
             "System.Threading",
             "System.Threading.Tasks",
-            "Strategos.Agents.Abstractions",
-            "Strategos.Agents.Models",
-            "Strategos.Ontology.ObjectSets",
-            "Strategos.Steps");
+            "Bifrost.Agents.Abstractions",
+            "Bifrost.Agents.Models",
+            "Bifrost.Ontology.ObjectSets",
+            "Bifrost.Steps");
 
         FileHeaderHelper.AppendNamespace(sb, model.Namespace);
 

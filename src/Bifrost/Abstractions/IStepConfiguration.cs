@@ -6,7 +6,7 @@
 
 using System.Linq.Expressions;
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
 /// <summary>
 /// Fluent builder interface for configuring workflow step behavior.

@@ -1,11 +1,11 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.Tests.Actions;
+namespace Bifrost.Ontology.Tests.Actions;
 
 public sealed class RelationAuthorizationTests
 {

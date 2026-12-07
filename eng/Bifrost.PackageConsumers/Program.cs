@@ -168,7 +168,7 @@ internal static class Program
             bool runTests = role is "Bifrost.Agents" or "Bifrost.Knowledge" or "Bifrost.Mcp" or "Bifrost.Testing" or "Bifrost.Quartz" or "Bifrost.AspNetCore";
             var project = new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
                 new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0"), new XElement("OutputType", "Exe"),
-                    new XElement("StrategosServiceRole", "Worker"), new XElement("TreatWarningsAsErrors", true),
+                    new XElement("BifrostServiceRole", "Worker"), new XElement("TreatWarningsAsErrors", true),
                     runTests ? new XElement("IsTestProject", true) : null,
                     runTests ? new XElement("ImplicitUsings", "enable") : null,
                     runTests ? new XElement("Nullable", "enable") : null),
@@ -179,7 +179,7 @@ internal static class Program
                     role == "Bifrost.Quartz" ? Reference("Microsoft.Extensions.TimeProvider.Testing", Version("Microsoft.Extensions.TimeProvider.Testing")) : null,
                     role == "Bifrost.Knowledge" ? Reference("NSubstitute", Version("NSubstitute")) : null,
                     role == "Bifrost.Knowledge" ? new XElement("Using", new XAttribute("Include", "NSubstitute")) : null,
-                    new XElement("CompilerVisibleProperty", new XAttribute("Include", "StrategosServiceRole"))));
+                    new XElement("CompilerVisibleProperty", new XAttribute("Include", "BifrostServiceRole"))));
             project.Save(Path.Combine(folder, "Consumer.csproj"));
         }
 
@@ -207,7 +207,7 @@ internal static class Program
             }
         }
 
-        var dependencySource = Environment.GetEnvironmentVariable("STRATEGOS_ROLE_DEPENDENCY_SOURCE") ?? "https://api.nuget.org/v3/index.json";
+        var dependencySource = Environment.GetEnvironmentVariable("BIFROST_ROLE_DEPENDENCY_SOURCE") ?? "https://api.nuget.org/v3/index.json";
         new XElement("configuration",
             new XElement("packageSources", new XElement("clear"), Source("candidate", archives), Source("dependency", dependencySource)),
             new XElement("packageSourceMapping", new XElement("packageSource", new XAttribute("key", "candidate"), packages.Keys.Select(Pattern)),

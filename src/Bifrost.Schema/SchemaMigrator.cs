@@ -51,10 +51,10 @@ public static class SchemaMigrator
         }
 
         var mutex = target is null ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
-        await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}({store.LockKey})", ct).ConfigureAwait(false);
+        await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}({store.LockKey})", ct);
         if (store.Name == "control")
         {
-            await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}(628919204063929531)", ct).ConfigureAwait(false);
+            await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}(628919204063929531)", ct);
         }
 
         await using var context = store.Open(connection);
@@ -66,9 +66,9 @@ public static class SchemaMigrator
             throw new InvalidOperationException($"The migration catalog for {store.Name} is inconsistent.");
         }
 
-        var recorded = await ReadHistoryAsync(tx, store, ct).ConfigureAwait(false);
+        var recorded = await ReadHistoryAsync(tx, store, ct);
         var applied = recorded ?? [];
-        var known = await ReadShapeAsync(tx, store, ct).ConfigureAwait(false);
+        var known = await ReadShapeAsync(tx, store, ct);
         if (recorded is not null && (applied.Length == 0 || applied.Length != known || !steps.Take(known).Select(step => step.Id).SequenceEqual(applied)))
         {
             throw new InvalidOperationException($"EF history contradicts the installed {store.Name} schema.");
@@ -81,7 +81,7 @@ public static class SchemaMigrator
 
         if (recorded is null && known > 0)
         {
-            await LegacyStoreData.VerifyAsync(tx, store, known, ct).ConfigureAwait(false);
+            await LegacyStoreData.VerifyAsync(tx, store, known, ct);
         }
 
         var adopt = steps.Skip(applied.Length).Take(known - applied.Length).Select(step => step.Id).ToArray();
@@ -93,10 +93,10 @@ public static class SchemaMigrator
             return plan;
         }
 
-        await ExecuteSqlAsync(tx, history.GetCreateIfNotExistsScript(), ct).ConfigureAwait(false);
+        await ExecuteSqlAsync(tx, history.GetCreateIfNotExistsScript(), ct);
         foreach (var id in adopt)
         {
-            await RecordAsync(tx, history, id, ct).ConfigureAwait(false);
+            await RecordAsync(tx, history, id, ct);
         }
 
         for (int i = known; i < end; i++)
@@ -110,15 +110,15 @@ public static class SchemaMigrator
                     throw new InvalidOperationException("Store migrations must be transactional.");
                 }
 
-                await ExecuteSqlAsync(tx, command.CommandText, ct).ConfigureAwait(false);
+                await ExecuteSqlAsync(tx, command.CommandText, ct);
             }
 
-            if (await ReadShapeAsync(tx, store, ct).ConfigureAwait(false) != i + 1)
+            if (await ReadShapeAsync(tx, store, ct) != i + 1)
             {
                 throw new InvalidOperationException($"Migration {id} did not produce its recorded schema.");
             }
 
-            await RecordAsync(tx, history, id, ct).ConfigureAwait(false);
+            await RecordAsync(tx, history, id, ct);
         }
 
         return plan;
@@ -132,11 +132,11 @@ public static class SchemaMigrator
         var table = store.HistorySchema + ".history";
         await using var exists = new NpgsqlCommand("SELECT pg_catalog.to_regclass($1) IS NOT NULL", tx.Connection, tx);
         exists.Parameters.AddWithValue(table);
-        if (await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
+        if (await exists.ExecuteScalarAsync(ct) is not true)
         {
             await using var schema = new NpgsqlCommand("SELECT to_regnamespace($1) IS NOT NULL", tx.Connection, tx);
             schema.Parameters.AddWithValue(store.HistorySchema);
-            if (await schema.ExecuteScalarAsync(ct).ConfigureAwait(false) is true)
+            if (await schema.ExecuteScalarAsync(ct) is true)
             {
                 throw new InvalidOperationException($"The {store.Name} EF history schema is missing its history table.");
             }
@@ -145,9 +145,9 @@ public static class SchemaMigrator
         }
 
         await using var read = new NpgsqlCommand($"SELECT \"MigrationId\" FROM {table} ORDER BY \"MigrationId\" COLLATE \"C\"", tx.Connection, tx);
-        await using var reader = await read.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        await using var reader = await read.ExecuteReaderAsync(ct);
         var items = new List<string>();
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        while (await reader.ReadAsync(ct))
         {
             items.Add(reader.GetString(0));
         }
@@ -161,20 +161,20 @@ public static class SchemaMigrator
     {
         await using var exists = new NpgsqlCommand("SELECT to_regnamespace($1) IS NOT NULL", tx.Connection, tx);
         exists.Parameters.AddWithValue(store.Schema);
-        if (await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
+        if (await exists.ExecuteScalarAsync(ct) is not true)
         {
             return 0;
         }
 
         await using var getPath = new NpgsqlCommand("SHOW search_path", tx.Connection, tx);
-        var path = (string)(await getPath.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
-        await ExecuteSqlAsync(tx, "SET LOCAL search_path = pg_catalog", ct).ConfigureAwait(false);
+        var path = (string)(await getPath.ExecuteScalarAsync(ct))!;
+        await ExecuteSqlAsync(tx, "SET LOCAL search_path = pg_catalog", ct);
         await using var fingerprint = new NpgsqlCommand(ShapeQuery, tx.Connection, tx);
         fingerprint.Parameters.AddWithValue(store.Schema);
-        var digest = (string?)await fingerprint.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        var digest = (string?)await fingerprint.ExecuteScalarAsync(ct);
         await using var restore = new NpgsqlCommand("SELECT pg_catalog.set_config('search_path',$1,true)", tx.Connection, tx);
         restore.Parameters.AddWithValue(path);
-        await restore.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await restore.ExecuteNonQueryAsync(ct);
         int count = Array.FindIndex(store.History, step => step.Digest == digest) + 1;
         if (count == 0)
         {
@@ -185,7 +185,7 @@ public static class SchemaMigrator
         {
             await using var read = new NpgsqlCommand($"SELECT array_agg(version ORDER BY version) FROM {store.Schema}.migration", tx.Connection, tx);
             int[] expected = store.History.Take(count).Select(step => int.Parse(step.Id.AsSpan(10, 4), CultureInfo.InvariantCulture)).ToArray();
-            if (await read.ExecuteScalarAsync(ct).ConfigureAwait(false) is not int[] actual || !expected.SequenceEqual(actual))
+            if (await read.ExecuteScalarAsync(ct) is not int[] actual || !expected.SequenceEqual(actual))
             {
                 throw new InvalidOperationException($"Legacy migration history contradicts the {store.Name} schema.");
             }
@@ -197,7 +197,7 @@ public static class SchemaMigrator
     private static async Task ExecuteSqlAsync(NpgsqlTransaction tx, string sql, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(sql, tx.Connection, tx);
-        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     private static string ReadShapeQuery()

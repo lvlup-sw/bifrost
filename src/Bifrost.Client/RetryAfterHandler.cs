@@ -31,7 +31,7 @@ public sealed class RetryAfterHandler : DelegatingHandler
             request.Method == HttpMethod.Options || request.Method == HttpMethod.Trace);
         for (var retries = 0; ; retries++)
         {
-            var response = await base.SendAsync(request, operation.Token).ConfigureAwait(false);
+            var response = await base.SendAsync(request, operation.Token);
             if (!canReplay || retries == this.maxRetries ||
                 response.StatusCode is not (HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable))
             {
@@ -49,7 +49,7 @@ public sealed class RetryAfterHandler : DelegatingHandler
             operation.Token.ThrowIfCancellationRequested();
             if (delay.Value > TimeSpan.Zero)
             {
-                await Task.Delay(delay.Value, this.clock, operation.Token).ConfigureAwait(false);
+                await Task.Delay(delay.Value, this.clock, operation.Token);
             }
         }
     }

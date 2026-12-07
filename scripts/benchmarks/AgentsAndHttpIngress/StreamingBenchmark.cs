@@ -7,10 +7,10 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Abstractions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Steps;
 
 namespace AgentsAndHttpIngress.Benchmarks;
 
@@ -60,7 +60,7 @@ internal static class StreamingBenchmark
 
         for (int warmup = 0; warmup < 5; warmup++)
         {
-            await RunConcurrentBatchAsync(step, states, contexts, cancellationToken).ConfigureAwait(false);
+            await RunConcurrentBatchAsync(step, states, contexts, cancellationToken);
         }
 
         var concurrentMicros = new double[Samples];
@@ -77,7 +77,7 @@ internal static class StreamingBenchmark
             long start = Stopwatch.GetTimestamp();
             for (int batch = 0; batch < BatchesPerSample; batch++)
             {
-                await RunConcurrentBatchAsync(step, states, contexts, cancellationToken).ConfigureAwait(false);
+                await RunConcurrentBatchAsync(step, states, contexts, cancellationToken);
             }
 
             double elapsedMicros = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
@@ -88,7 +88,7 @@ internal static class StreamingBenchmark
 
         for (int warmup = 0; warmup < 200; warmup++)
         {
-            _ = await step.ExecuteAsync(states[0], contexts[0], cancellationToken).ConfigureAwait(false);
+            _ = await step.ExecuteAsync(states[0], contexts[0], cancellationToken);
         }
 
         var seqMicros = new double[Samples];
@@ -99,7 +99,7 @@ internal static class StreamingBenchmark
             long start = Stopwatch.GetTimestamp();
             for (int i = 0; i < SequentialIterations; i++)
             {
-                _ = await step.ExecuteAsync(states[0], contexts[0], cancellationToken).ConfigureAwait(false);
+                _ = await step.ExecuteAsync(states[0], contexts[0], cancellationToken);
             }
 
             double elapsedMicros = Stopwatch.GetElapsedTime(start).TotalMicroseconds;

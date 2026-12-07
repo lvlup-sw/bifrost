@@ -8,7 +8,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Pipeline;
+namespace Bifrost.Contracts.Tests.Pipeline;
 
 /// <summary>
 /// S2 (issue #64) — the shared response-envelope <c>_meta</c> block. The S-series
@@ -182,7 +182,7 @@ public sealed class IntentEnvelopeTests
 
     internal static Type? ResolveGenerated(string simpleName) =>
         typeof(ContractsMarker).Assembly
-            .GetType($"Strategos.Contracts.Generated.{simpleName}");
+            .GetType($"Bifrost.Contracts.Generated.{simpleName}");
 
     internal static bool IsInitOnly(PropertyInfo prop)
     {

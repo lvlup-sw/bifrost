@@ -15,8 +15,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Primitives;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -220,7 +220,7 @@ public static partial class JobHttpEndpoints
 
         var ct = context.RequestAborted;
         JobRequestV1 request;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, ct).ConfigureAwait(false);
+        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, ct);
         try
         {
             if (pooledBody.IsTooLarge)
@@ -271,8 +271,8 @@ public static partial class JobHttpEndpoints
                 job.Authorize(principal, JobHttpOperation.Lookup) &&
                 services.GetRequiredService<IJobAdmissionStore>() is RemoteJobHttpStore remote)
             {
-                var retained = await remote.RecoverValidatedReceiptAsync(principal, request, ct).ConfigureAwait(false);
-                await RespondAsync(response, operation, request, retained, ct).ConfigureAwait(false);
+                var retained = await remote.RecoverValidatedReceiptAsync(principal, request, ct);
+                await RespondAsync(response, operation, request, retained, ct);
                 return;
             }
 
@@ -282,22 +282,22 @@ public static partial class JobHttpEndpoints
 
         if (operation == JobHttpOperation.Status)
         {
-            await ReadStatusAsync(context, principal, request).ConfigureAwait(false);
+            await ReadStatusAsync(context, principal, request);
             return;
         }
 
         var store = services.GetRequiredService<IJobAdmissionStore>();
         var decision = operation == JobHttpOperation.Submit
-            ? await store.SubmitAsync(principal, request, ct).ConfigureAwait(false)
-            : await store.FindReceiptAsync(principal, request, ct).ConfigureAwait(false);
-        await RespondAsync(response, operation, request, decision, ct).ConfigureAwait(false);
+            ? await store.SubmitAsync(principal, request, ct)
+            : await store.FindReceiptAsync(principal, request, ct);
+        await RespondAsync(response, operation, request, decision, ct);
     }
 
     private static async Task ReadStatusAsync(HttpContext context, JobHttpPrincipal principal, JobRequestV1 request)
     {
         var reader = context.RequestServices.GetService<IRemoteJobStatus>();
         var status = reader is null ? null : await reader.FindStatusAsync(new(principal.TenantId, principal.ActorId),
-            request, context.RequestAborted).ConfigureAwait(false);
+            request, context.RequestAborted);
         if (status is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -309,8 +309,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned status outside the requested admission scope.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(status), context.RequestAborted)
-            .ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(status), context.RequestAborted);
     }
 
     private static async Task ReadWorkStatusAsync(HttpContext context, JobKeyV1 job, Guid workId)
@@ -321,8 +320,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobStatusByWorkId>();
-        var status = await reader.FindStatusByWorkIdAsync(new(principal.TenantId, principal.ActorId), job, workId, context.RequestAborted)
-            .ConfigureAwait(false);
+        var status = await reader.FindStatusByWorkIdAsync(new(principal.TenantId, principal.ActorId), job, workId, context.RequestAborted);
         if (status is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -334,8 +332,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned status outside the requested admission scope.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(status), context.RequestAborted)
-            .ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(status), context.RequestAborted);
     }
 
     private static async Task ReadWorkHistoryAsync(HttpContext context, JobKeyV1 job, Guid workId)
@@ -352,8 +349,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobOutcomeHistory>();
-        var page = await reader.FindOutcomeHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted)
-            .ConfigureAwait(false);
+        var page = await reader.FindOutcomeHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -365,8 +361,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned outcomes outside the requested admission scope.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), context.RequestAborted)
-            .ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), context.RequestAborted);
     }
 
     private static async Task ReadAttemptHistoryAsync(HttpContext context, JobKeyV1 job, Guid workId)
@@ -383,8 +378,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobAttemptHistory>();
-        var page = await reader.FindAttemptHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted)
-            .ConfigureAwait(false);
+        var page = await reader.FindAttemptHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -396,8 +390,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned attempt history outside the requested admission scope.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), context.RequestAborted)
-            .ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), context.RequestAborted);
     }
 
     private static async Task ReadAttemptHistoryV2Async(HttpContext context, JobKeyV1 job, Guid workId)
@@ -414,8 +407,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobAttemptHistoryV2>();
-        var page = await reader.FindAttemptHistoryV2Async(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted)
-            .ConfigureAwait(false);
+        var page = await reader.FindAttemptHistoryV2Async(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -427,8 +419,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned attempt history outside the requested admission scope.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), context.RequestAborted)
-            .ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), context.RequestAborted);
     }
 
     private static bool TryReadHistoryPage(HttpRequest request, out long after, out int limit)
@@ -482,7 +473,7 @@ public static partial class JobHttpEndpoints
             }
 
             var code = operation == JobHttpOperation.Submit ? StatusCodes.Status202Accepted : StatusCodes.Status200OK;
-            await WriteJsonAsync(response, code, WireJson.Serialize(receipt), cancellationToken).ConfigureAwait(false);
+            await WriteJsonAsync(response, code, WireJson.Serialize(receipt), cancellationToken);
             return;
         }
 
@@ -494,7 +485,7 @@ public static partial class JobHttpEndpoints
         if (decision.Disposition == JobHttpAdmissionDisposition.OperationKeyCollision)
         {
             await WriteJsonAsync(response, StatusCodes.Status409Conflict,
-                WireJson.Serialize(JobHttpProtocol.OperationKeyCollision(request)), cancellationToken).ConfigureAwait(false);
+                WireJson.Serialize(JobHttpProtocol.OperationKeyCollision(request)), cancellationToken);
             return;
         }
 
@@ -515,7 +506,7 @@ public static partial class JobHttpEndpoints
         response.StatusCode = status;
         response.ContentType = "application/json";
         response.Headers.CacheControl = NoStoreHeaderValue;
-        await response.Body.WriteAsync(body.AsMemory(), cancellationToken).ConfigureAwait(false);
+        await response.Body.WriteAsync(body.AsMemory(), cancellationToken);
     }
 
     private static async ValueTask<PooledRequestBody> ReadPooledRequestAsync(
@@ -557,7 +548,7 @@ public static partial class JobHttpEndpoints
                         byte[] probe = ArrayPool<byte>.Shared.Rent(1);
                         try
                         {
-                            int extra = await request.Body.ReadAsync(probe.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
+                            int extra = await request.Body.ReadAsync(probe.AsMemory(0, 1), cancellationToken);
                             if (extra == 0)
                             {
                                 break;
@@ -581,7 +572,7 @@ public static partial class JobHttpEndpoints
                     space = limitCapacity - total;
                 }
 
-                int read = await request.Body.ReadAsync(buffer.AsMemory(total, space), cancellationToken).ConfigureAwait(false);
+                int read = await request.Body.ReadAsync(buffer.AsMemory(total, space), cancellationToken);
                 if (read == 0)
                 {
                     break;

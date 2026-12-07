@@ -6,14 +6,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.Builders;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Builders;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 public sealed class ScheduleExecutionTests
 {
@@ -236,8 +236,8 @@ public sealed class ScheduleExecutionTests
         var options = new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(10, 10, 1, TimeSpan.Zero) };
 
         var missing = Host.CreateApplicationBuilder();
-        missing.Services.AddStrategosHostProfile(HostProfile.Development);
-        missing.Services.AddStrategosLocalExecution(compiled, worker, options);
+        missing.Services.AddBifrostHostProfile(HostProfile.Development);
+        missing.Services.AddBifrostLocalExecution(compiled, worker, options);
         var missingHost = missing.Build();
         await using (var owner = (IAsyncDisposable)missingHost)
         {
@@ -248,8 +248,8 @@ public sealed class ScheduleExecutionTests
         var bound = new LocalScheduleBindings(compiled.Dispatcher, [LocalScheduleBinding.Create("daily", "report.request", typedJob, Project)]);
         var normal = Host.CreateApplicationBuilder();
         normal.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(now));
-        normal.Services.AddStrategosHostProfile(HostProfile.Development);
-        normal.Services.AddStrategosLocalExecution(compiled, worker, options, schedules: bound);
+        normal.Services.AddBifrostHostProfile(HostProfile.Development);
+        normal.Services.AddBifrostLocalExecution(compiled, worker, options, schedules: bound);
         var host = normal.Build();
         await using var running = (IAsyncDisposable)host;
         var scope = new ScheduleScope("scheduled-local", "tenant", "daily");
@@ -289,8 +289,8 @@ public sealed class ScheduleExecutionTests
             [LocalScheduleBinding.Create("daily", "report.request", typedJob, Project)]);
         var app = Host.CreateApplicationBuilder();
         app.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(now));
-        app.Services.AddStrategosHostProfile(HostProfile.Development);
-        app.Services.AddStrategosLocalExecution(compiled, worker,
+        app.Services.AddBifrostHostProfile(HostProfile.Development);
+        app.Services.AddBifrostLocalExecution(compiled, worker,
             new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) }, schedules: bindings);
         var host = app.Build();
         await using var running = (IAsyncDisposable)host;

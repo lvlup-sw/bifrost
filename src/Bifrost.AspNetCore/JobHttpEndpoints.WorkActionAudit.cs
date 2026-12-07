@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -35,8 +35,7 @@ public static partial class JobHttpEndpoints
         }
 
         var store = context.RequestServices.GetRequiredService<IRemoteJobActionAudit>();
-        var audit = await store.FindActionAuditAsync(new(principal.TenantId, principal.ActorId), job, workId, decisionId, context.RequestAborted)
-            .ConfigureAwait(false);
+        var audit = await store.FindActionAuditAsync(new(principal.TenantId, principal.ActorId), job, workId, decisionId, context.RequestAborted);
         if (audit is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -48,7 +47,6 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned a decision outside the requested admission scope.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(audit), context.RequestAborted)
-            .ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(audit), context.RequestAborted);
     }
 }

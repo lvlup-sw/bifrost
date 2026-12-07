@@ -1,6 +1,6 @@
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 public class DesignIntentTypesTests
 {

@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>The closed structural variants of a mechanically derived rollback plan.</summary>
 public enum ActionRollbackPlanKind

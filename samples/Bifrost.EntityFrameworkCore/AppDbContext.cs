@@ -1,6 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 
-namespace Strategos.EntityFrameworkCore;
+namespace Bifrost.EntityFrameworkCore;
 
 internal sealed class Document
 {

@@ -7,9 +7,9 @@
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
-using Strategos.Generators.Diagnostics;
+using Bifrost.Generators.Diagnostics;
 
-namespace Strategos.Generators.Tests.Diagnostics;
+namespace Bifrost.Generators.Tests.Diagnostics;
 
 /// <summary>
 /// T11 — the AGWF catalog metadata-parity gate (INV-5). The diagnostic code

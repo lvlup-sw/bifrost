@@ -12,10 +12,10 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
-using Strategos.Analyzers.Proof;
-using Strategos.Ontology.ActionLogic;
+using Bifrost.Analyzers.Proof;
+using Bifrost.Ontology.ActionLogic;
 
-namespace Strategos.Generators.Proof;
+namespace Bifrost.Generators.Proof;
 
 // =============================================================================
 // ProofCatalogV1 emission (#204).

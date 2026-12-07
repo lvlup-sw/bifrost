@@ -1,14 +1,14 @@
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -71,7 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             await Assert.That(uncertain).IsTrue();
             var rolledBack = await fixture.ExecuteEffectFixtureSqlAsync("""
-                SELECT count(*)=4 FROM strategos_allocation.intent WHERE
+                SELECT count(*)=4 FROM bifrost_allocation.intent WHERE
                     (work_id=ANY($1) AND outcome_kind IS NULL AND lease_id IS NOT NULL) OR
                     (invocation_id=ANY($2) AND work_id IS NULL)
                 """, work.ToArray(), replacements.ToArray());
@@ -86,7 +86,7 @@ public sealed partial class WorkflowCoordinatorTests
         foreach (var result in await Task.WhenAll(first, second))
             await Assert.That(result.Status).IsEqualTo(OutcomeStatus.Applied);
         var singleCommit = await fixture.ExecuteEffectFixtureSqlAsync("""
-            SELECT count(*)=4 AND count(DISTINCT xmin::text)=1 FROM strategos_allocation.intent
+            SELECT count(*)=4 AND count(DISTINCT xmin::text)=1 FROM bifrost_allocation.intent
             WHERE (work_id=ANY($1) AND outcome_kind IS NOT NULL)
                 OR (invocation_id=ANY($2) AND work_id IS NOT NULL AND outcome_kind IS NULL)
             """, work.ToArray(), replacements.ToArray());
@@ -270,7 +270,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task GrantNextCommitsClaimPermitForTheActualWinner()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"grant-next-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(pending: new(4, 4), allocationLimits: new(1, 1), recovery: new(gate, epoch));
@@ -281,7 +281,7 @@ public sealed partial class WorkflowCoordinatorTests
         foreach (var intent in new[] { winner, source })
         {
             await using var query = control.CreateCommand("""
-                SELECT id FROM strategos_recovery_control.permit WHERE installation=$1 AND tenant=$2 AND scope=$3
+                SELECT id FROM bifrost_recovery_control.permit WHERE installation=$1 AND tenant=$2 AND scope=$3
                     AND operation_id=$4 AND mutation=$5 AND workload_receipt AND disposition=1
                 """);
             query.Parameters.AddWithValue(epoch.Installation);
@@ -291,7 +291,7 @@ public sealed partial class WorkflowCoordinatorTests
             query.Parameters.AddWithValue((short)RecoveryMutation.Claim);
             var permit = (Guid)(await query.ExecuteScalarAsync())!;
             await using var receipt = workload.CreateCommand("""
-                SELECT operation_id FROM strategos_allocation.workload_receipt WHERE permit_id=$1 AND tenant=$2 AND scope=$3 AND mutation=$4
+                SELECT operation_id FROM bifrost_allocation.workload_receipt WHERE permit_id=$1 AND tenant=$2 AND scope=$3 AND mutation=$4
                 """);
             receipt.Parameters.AddWithValue(permit);
             receipt.Parameters.AddWithValue(intent.Run.Tenant);

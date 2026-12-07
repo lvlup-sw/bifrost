@@ -5,9 +5,9 @@
 // =============================================================================
 
 using System.Text.Json;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Pipeline;
+namespace Bifrost.Contracts.Tests.Pipeline;
 
 /// <summary>
 /// DR-18 (consumer-safety half): the emitted closed-enum converters stay STRICT.

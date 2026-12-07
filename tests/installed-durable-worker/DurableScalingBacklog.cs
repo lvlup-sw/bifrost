@@ -2,10 +2,10 @@ using Bifrost.Contracts;
 using Bifrost.Durable;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
 internal static class DurableScalingBacklog
 {
@@ -33,7 +33,7 @@ internal static class DurableScalingBacklog
         var supervisor = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
         foreach (var id in claims)
         {
-            await using var lookup = new NpgsqlCommand("SELECT tenant,scope,generation,invocation_id FROM strategos_allocation.intent WHERE work_id=$1", connection);
+            await using var lookup = new NpgsqlCommand("SELECT tenant,scope,generation,invocation_id FROM bifrost_allocation.intent WHERE work_id=$1", connection);
             lookup.Parameters.AddWithValue(id);
             DispatchAddress address;
             await using (var row = await lookup.ExecuteReaderAsync(ct))

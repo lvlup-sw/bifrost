@@ -1,10 +1,10 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Tests.TestInfrastructure;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Tests.TestInfrastructure;
 
-namespace Strategos.Ontology.Tests.TestInfrastructure;
+namespace Bifrost.Ontology.Tests.TestInfrastructure;
 
 /// <summary>
 /// DR-9 (Task 20): contract tests for the <see cref="TestOntologySource"/>

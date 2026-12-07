@@ -1,7 +1,7 @@
 using AgenticCoder.State;
 using AgenticCoder.Steps;
-using Strategos.Models;
-using Strategos.Services.Routes;
+using Bifrost.Models;
+using Bifrost.Services.Routes;
 
 namespace AgenticCoder;
 

@@ -1,7 +1,7 @@
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Merge;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Merge;
 
-namespace Strategos.Ontology.Tests.Merge;
+namespace Bifrost.Ontology.Tests.Merge;
 
 /// <summary>
 /// Task 14 — MergeTwo lattice identity field tests (DR-6 lateral rule).

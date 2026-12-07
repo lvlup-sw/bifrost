@@ -6,7 +6,7 @@
 
 using System.Collections.Immutable;
 
-namespace Strategos.Definitions;
+namespace Bifrost.Definitions;
 
 /// <summary>
 /// Immutable definition of context assembly for a workflow step.

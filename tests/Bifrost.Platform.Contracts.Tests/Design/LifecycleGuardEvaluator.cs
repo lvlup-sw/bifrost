@@ -7,9 +7,9 @@
 using System.Globalization;
 using System.Numerics;
 using System.Text.RegularExpressions;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Design;
+namespace Bifrost.Contracts.Tests.Design;
 
 /// <summary>
 /// Evaluates a guard of the design unit lifecycle table over the facts of one
@@ -21,7 +21,7 @@ namespace Strategos.Contracts.Tests.Design;
 /// reads as true or as false.
 /// </summary>
 /// <remarks>
-/// <c>Strategos.Ontology</c> has an evaluator of the full language, but it is
+/// <c>Bifrost.Ontology</c> has an evaluator of the full language, but it is
 /// internal, reads the runtime predicate model and not the contract records,
 /// and the Contracts tests do not reference the ontology. This one stays in the
 /// test project.

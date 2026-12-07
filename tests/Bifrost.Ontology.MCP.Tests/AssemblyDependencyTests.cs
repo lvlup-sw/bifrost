@@ -1,11 +1,11 @@
 using System.Reflection;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
-/// INV-2: the core <c>Strategos.Ontology.MCP</c> assembly must stay free of any
+/// INV-2: the core <c>Bifrost.Ontology.MCP</c> assembly must stay free of any
 /// ModelContextProtocol SDK dependency. All SDK-typed code lives in the companion
-/// <c>Strategos.Ontology.MCP.Hosting</c> package, preserving the core as an
+/// <c>Bifrost.Ontology.MCP.Hosting</c> package, preserving the core as an
 /// SDK-agnostic, AOT-friendly surface.
 /// </summary>
 public sealed class AssemblyDependencyTests

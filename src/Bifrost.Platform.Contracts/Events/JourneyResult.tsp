@@ -5,7 +5,7 @@ import "../Workflow/WorkflowRef.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * The outcome status of a journey run (#63). Member names are PascalCase; wire

@@ -9,7 +9,7 @@ using System.Globalization;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.StateReduction;
+namespace Bifrost.Benchmarks.Subsystems.StateReduction;
 
 /// <summary>
 /// Single-step, empty-delta, unmodified-with, and same-instance benchmarks for <c>StateReducerEmitter</c>.

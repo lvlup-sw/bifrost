@@ -1,6 +1,6 @@
-using Strategos.Ontology.Actions;
+using Bifrost.Ontology.Actions;
 
-namespace Strategos.Ontology.Tests.Actions;
+namespace Bifrost.Ontology.Tests.Actions;
 
 /// <summary>
 /// Verifies the immutable ontology action-principal contract.

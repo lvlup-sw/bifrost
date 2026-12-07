@@ -1,11 +1,11 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Tests.TestInfrastructure;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Tests.TestInfrastructure;
 
-namespace Strategos.Ontology.Tests.Diagnostics;
+namespace Bifrost.Ontology.Tests.Diagnostics;
 
 /// <summary>
 /// DR-7 (Task 27): AONT205 also fires at graph-freeze as a defensive

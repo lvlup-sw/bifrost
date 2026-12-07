@@ -6,14 +6,14 @@
 
 using System.Text;
 
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Models;
-using Strategos.Generators.Tests.Emitters;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Tests.Emitters;
+using Bifrost.Generators.Tests.Fixtures;
 
 using TUnit.Core;
 
-namespace Strategos.Generators.Tests.Emitters.Saga;
+namespace Bifrost.Generators.Tests.Emitters.Saga;
 
 /// <summary>
 /// Unit tests for <see cref="SagaStepHandlersEmitter"/>.
@@ -714,11 +714,11 @@ public class SagaStepHandlersEmitterTests
     /// corpus had, and the only shape that can tell a chain that advances from one that truncates.
     /// </summary>
     private const string MultiStepRejectionChainWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -803,11 +803,11 @@ public class SagaStepHandlersEmitterTests
     /// so the chain resumes the main flow instead of ending the workflow.
     /// </summary>
     private const string ResumingRejectionChainWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -873,11 +873,11 @@ public class SagaStepHandlersEmitterTests
     /// nor its last — the shape no fork fixture in the corpus had.
     /// </summary>
     private const string MultiStepForkPathWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

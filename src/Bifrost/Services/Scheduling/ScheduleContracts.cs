@@ -6,16 +6,16 @@
 
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
-#if STRATEGOS_ANALYZER
-using Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+using Bifrost.Generators.ServiceModel;
 #else
-using Strategos.Services;
+using Bifrost.Services;
 #endif
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Scheduling;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Scheduling;
 #else
-namespace Strategos.Services.Scheduling;
+namespace Bifrost.Services.Scheduling;
 #endif
 
 /// <summary>The service and tenant that own a logical schedule.</summary>

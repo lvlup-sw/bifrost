@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Unit tests for the <see cref="ContextAssemblerEmitter"/> class.
@@ -156,9 +156,9 @@ public class ContextAssemblerEmitterTests
 
         var source = ContextAssemblerEmitter.Emit(model);
 
-        await Assert.That(source).Contains("using Strategos.Agents.Models;");
-        await Assert.That(source).Contains("using Strategos.Ontology.ObjectSets;");
-        await Assert.That(source).Contains("using Strategos.Steps;");
+        await Assert.That(source).Contains("using Bifrost.Agents.Models;");
+        await Assert.That(source).Contains("using Bifrost.Ontology.ObjectSets;");
+        await Assert.That(source).Contains("using Bifrost.Steps;");
     }
 
     // Arrange

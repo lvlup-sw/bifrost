@@ -1,6 +1,6 @@
-using static Strategos.Ontology.Chunking.ChunkingUtilities;
+using static Bifrost.Ontology.Chunking.ChunkingUtilities;
 
-namespace Strategos.Ontology.Chunking;
+namespace Bifrost.Ontology.Chunking;
 
 /// <summary>
 /// Splits text into fixed-size chunks based on approximate token count, splitting at word boundaries.

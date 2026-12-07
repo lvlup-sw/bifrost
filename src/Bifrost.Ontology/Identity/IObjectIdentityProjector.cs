@@ -1,6 +1,6 @@
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Identity;
+namespace Bifrost.Ontology.Identity;
 
 /// <summary>
 /// Projects a domain instance to its stable, deterministic string id using

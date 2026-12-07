@@ -1,7 +1,7 @@
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Generators.Tests.Services;
+namespace Bifrost.Generators.Tests.Services;
 
 public sealed partial class ServiceDeclarationTests
 {
@@ -32,7 +32,7 @@ public sealed partial class ServiceDeclarationTests
     public async Task EmptyPropertyCatalogMatchesAnEmptyPortableService()
     {
         const string source = """
-            [Strategos.Services.Service("catalog-shared")]
+            [Bifrost.Services.Service("catalog-shared")]
             internal static partial class EmptyCatalog;
             """;
         var routes = Run(source);
@@ -45,8 +45,8 @@ public sealed partial class ServiceDeclarationTests
     public async Task ExplicitlyAbsentCatalogOptionsMatchOmittedOptions()
     {
         const string source = """
-            using Strategos.Services;
-            using Strategos.Services.Routes;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
             [Service("absent")]
             internal static partial class Catalog
             {

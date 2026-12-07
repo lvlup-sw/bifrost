@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Strategos.Ontology.Npgsql.Internal;
+namespace Bifrost.Ontology.Npgsql.Internal;
 
 /// <summary>
 /// Maps CLR type names to PostgreSQL-friendly snake_case identifiers.

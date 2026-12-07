@@ -1,4 +1,4 @@
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 /// <summary>Continues a page of delivery evidence for the same original portable schedule revision.</summary>
 public sealed record PortableScheduleDeliveryCursor(PortableScheduleSource Source, string OccurrenceId);

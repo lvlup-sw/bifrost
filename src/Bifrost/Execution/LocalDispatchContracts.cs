@@ -1,7 +1,7 @@
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Deployment supplies bounded pending and active capacity for one declared pool.</summary>
 /// <param name="Pending">The maximum jobs waiting across all tenants.</param>

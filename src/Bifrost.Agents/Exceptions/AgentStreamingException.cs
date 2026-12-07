@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Diagnostics;
+using Bifrost.Agents.Diagnostics;
 
-namespace Strategos.Agents.Exceptions;
+namespace Bifrost.Agents.Exceptions;
 
 /// <summary>
 /// Thrown when a streaming response handler fails mid-stream (DR-8).

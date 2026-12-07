@@ -1,7 +1,7 @@
 using System.Reflection;
-using Strategos.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Npgsql.Internal;
 
-namespace Strategos.Ontology.Npgsql.Tests.Internal;
+namespace Bifrost.Ontology.Npgsql.Tests.Internal;
 
 public class TypeMapperTests
 {

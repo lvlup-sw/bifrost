@@ -10,9 +10,9 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
-using Strategos.Durable.Workflow;
+using Bifrost.Durable.Workflow;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 /// <summary>Registers hosted <see cref="PostgresWorkDispatcher"/> instances in dependency injection.</summary>
 public static partial class PostgresWorkDispatcherRegistration
@@ -24,7 +24,7 @@ public static partial class PostgresWorkDispatcherRegistration
     /// <param name="handler">The worker callback invoked for each granted allocation.</param>
     /// <param name="options">Optional batching, prefetch, shard-session, and lease settings.</param>
     /// <returns>The same service collection for chaining.</returns>
-    public static IServiceCollection AddStrategosPostgresWorkDispatcher(
+    public static IServiceCollection AddBifrostPostgresWorkDispatcher(
         this IServiceCollection services,
         string pool,
         AllocationLimits limits,
@@ -53,7 +53,7 @@ public static partial class PostgresWorkDispatcherRegistration
                 async (grant, ct) =>
                 {
                     await using var scope = scopeFactory.CreateAsyncScope();
-                    return await handler(scope.ServiceProvider, grant, ct).ConfigureAwait(false);
+                    return await handler(scope.ServiceProvider, grant, ct);
                 },
                 resolved);
         });
@@ -78,7 +78,7 @@ public static partial class PostgresWorkDispatcherRegistration
             {
                 try
                 {
-                    await dispatcher.RunAsync(stoppingToken).ConfigureAwait(false);
+                    await dispatcher.RunAsync(stoppingToken);
                     return;
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -88,7 +88,7 @@ public static partial class PostgresWorkDispatcherRegistration
                 catch (Exception error)
                 {
                     LogDispatcherFault(logger, pool, error);
-                    await Task.Delay(backoff, stoppingToken).ConfigureAwait(false);
+                    await Task.Delay(backoff, stoppingToken);
                 }
             }
         }

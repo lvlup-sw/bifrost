@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Reads one exact committed work decision after current operator authorization.</summary>
 public interface IRemoteJobActionAudit

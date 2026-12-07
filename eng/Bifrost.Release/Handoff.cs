@@ -9,9 +9,9 @@ namespace Bifrost.Release;
 
 internal static partial class Program
 {
-    private const string ManifestFile = "strategos-release-manifest.json";
-    private const string PackagesFile = "strategos-packages.json";
-    private const string Pipeline = "strategos-release";
+    private const string ManifestFile = "bifrost-release-manifest.json";
+    private const string PackagesFile = "bifrost-packages.json";
+    private const string Pipeline = "bifrost-release";
 
     private static string Uuid(string value)
     {
@@ -96,7 +96,7 @@ internal static partial class Program
         Require(Digest(raw) == io.Env("RELEASE_MANIFEST_SHA256"), "Handoff digest differs.");
         var manifest = ReleaseIO.Json(raw);
         Require(raw.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Ordered(manifest).ToJsonString(Canonical) + "\n"))
-            && Field(manifest, "schema") == "lvlup-strategos-release-manifest/v1" && Field(manifest, "repository") == io.Env("GITHUB_REPOSITORY")
+            && Field(manifest, "schema") == "lvlup-bifrost-release-manifest/v1" && Field(manifest, "repository") == io.Env("GITHUB_REPOSITORY")
             && (long?)manifest["repository_id"] == 1128754495 && Field(manifest, "tag") == tag && Field(manifest, "commit") == commit
             && Field(manifest, "tag_object") == io.Run("git", "rev-parse", tagRef) && Field(manifest, "version") == version
             && Field(manifest, "profile") == profile && Field(manifest, "release_class") == (version.Contains('-') ? "prerelease" : "stable"), "Handoff release identity differs.");

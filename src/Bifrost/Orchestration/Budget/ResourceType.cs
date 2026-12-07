@@ -6,7 +6,7 @@
 
 using System.Text.Json.Serialization;
 
-namespace Strategos.Orchestration.Budget;
+namespace Bifrost.Orchestration.Budget;
 
 /// <summary>
 /// Defines the types of resources tracked in workflow budgets.

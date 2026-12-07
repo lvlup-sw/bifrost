@@ -6,9 +6,9 @@
 
 using System.Text.Json;
 
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Workflow;
+namespace Bifrost.Contracts.Tests.Workflow;
 
 /// <summary>
 /// T16 — the approval, failure, and configuration sub-definitions of the
@@ -78,7 +78,7 @@ public class ApprovalFailureConfigTests
         await Assert.That(compensationStepType.GetProperty("pattern").GetString()).IsEqualTo(@"\S")
             .Because("minLength alone admits a whitespace-only moniker. That the schema, the "
                 + "generated DTO and the vendored importer reader reach the SAME verdict on every "
-                + "blank form is proven by Strategos.Generators.Tests.Import."
+                + "blank form is proven by Bifrost.Generators.Tests.Import."
                 + "CompensationIdentityCorpusTests, not asserted here.");
         await Assert.That(comp.GetProperty("properties").GetProperty("inverseAction")
             .GetProperty("$ref").GetString()).IsEqualTo("ActionReferenceV1.json")

@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts;
+namespace Bifrost.Contracts;
 
 /// <summary>
 /// The typed outcome of resolving a catalog <see cref="CatalogWorkflowRef"/> against a

@@ -6,10 +6,10 @@
 
 using Microsoft.CodeAnalysis;
 
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Diagnostics;
+namespace Bifrost.Generators.Diagnostics;
 
 /// <summary>
 /// Decides, at emission time, whether a workflow's main flow actually ends at the termination

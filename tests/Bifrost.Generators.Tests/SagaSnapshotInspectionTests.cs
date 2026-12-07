@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// T10: programmatic equivalent of snapshot regeneration. The project has no
@@ -21,7 +21,7 @@ namespace Strategos.Generators.Tests;
 /// <list type="number">
 ///   <item><description>The base list reads <c>: Saga, IPhaseAwareSaga</c> — additive only.</description></item>
 ///   <item><description>The CurrentPhaseName property is emitted exactly once.</description></item>
-///   <item><description>The Strategos.Identity.Abstractions using is present.</description></item>
+///   <item><description>The Bifrost.Identity.Abstractions using is present.</description></item>
 ///   <item><description>No DR-7 negated token appears (descoped Option C state).</description></item>
 /// </list>
 /// <para>
@@ -84,7 +84,7 @@ public class SagaSnapshotInspectionTests
             @"public string CurrentPhaseName => Phase\.ToString\(\);").Count;
         await Assert.That(currentPhaseNameOccurrences).IsEqualTo(1);
 
-        await Assert.That(sagaSource).Contains("using Strategos.Identity.Abstractions;");
+        await Assert.That(sagaSource).Contains("using Bifrost.Identity.Abstractions;");
 
         await Assert.That(sagaSource).DoesNotContain("new long Version");
         await Assert.That(sagaSource).DoesNotContain("[Version]");

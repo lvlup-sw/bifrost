@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Generators.Diagnostics;
+namespace Bifrost.Generators.Diagnostics;
 
 /// <summary>
 /// Defines diagnostic descriptors for the workflow source generator.
@@ -24,7 +24,7 @@ internal static class WorkflowDiagnostics
     /// <summary>
     /// Diagnostic category for all workflow generator diagnostics.
     /// </summary>
-    public const string Category = "Strategos";
+    public const string Category = "Bifrost";
 
     /// <summary>
     /// Empty workflow name.

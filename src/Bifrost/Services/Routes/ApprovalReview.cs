@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
-using Strategos.Models;
+using Bifrost.Models;
 
-namespace Strategos.Services.Routes;
+namespace Bifrost.Services.Routes;
 
 /// <summary>Describes a review in the authoring application and associates its marker with a stable reviewer ID.</summary>
 public abstract class ApprovalReview

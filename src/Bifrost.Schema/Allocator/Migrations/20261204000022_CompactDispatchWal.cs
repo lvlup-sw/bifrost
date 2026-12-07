@@ -11,22 +11,22 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
     {
         migrationBuilder.DropUniqueConstraint(
             name: "attempt_event_outcome_once",
-            schema: "strategos_allocation",
+            schema: "bifrost_allocation",
             table: "attempt_event");
 
         migrationBuilder.DropUniqueConstraint(
             name: "outcome_tenant_work_id_decision_id_key",
-            schema: "strategos_allocation",
+            schema: "bifrost_allocation",
             table: "outcome");
 
         migrationBuilder.DropUniqueConstraint(
             name: "outcome_tenant_work_id_lease_id_key",
-            schema: "strategos_allocation",
+            schema: "bifrost_allocation",
             table: "outcome");
 
         migrationBuilder.CreateIndex(
             name: "attempt_event_outcome_once",
-            schema: "strategos_allocation",
+            schema: "bifrost_allocation",
             table: "attempt_event",
             columns: ["tenant", "work_id", "outcome_revision"],
             unique: true,
@@ -34,7 +34,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
 
         migrationBuilder.CreateIndex(
             name: "outcome_tenant_work_id_decision_id_key",
-            schema: "strategos_allocation",
+            schema: "bifrost_allocation",
             table: "outcome",
             columns: ["tenant", "work_id", "decision_id"],
             unique: true,
@@ -42,24 +42,24 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
 
         migrationBuilder.CreateIndex(
             name: "outcome_tenant_work_id_lease_id_key",
-            schema: "strategos_allocation",
+            schema: "bifrost_allocation",
             table: "outcome",
             columns: ["tenant", "work_id", "lease_id"],
             unique: true,
             filter: "(lease_id IS NOT NULL)");
 
         migrationBuilder.Sql("""
-            ALTER TABLE strategos_allocation.intent SET (fillfactor = 70);
+            ALTER TABLE bifrost_allocation.intent SET (fillfactor = 70);
 
-            UPDATE strategos_allocation.intent AS i
+            UPDATE bifrost_allocation.intent AS i
             SET fast_claim = false
             WHERE i.fast_claim
               AND EXISTS (
                   SELECT 1
-                  FROM strategos_allocation.work_history AS h
+                  FROM bifrost_allocation.work_history AS h
                   WHERE h.tenant = i.tenant AND h.work_id = i.work_id);
 
-            CREATE FUNCTION strategos_allocation.work_uuid_v7(
+            CREATE FUNCTION bifrost_allocation.work_uuid_v7(
                 p_at timestamptz,
                 p_seq bigint DEFAULT 0)
             RETURNS uuid
@@ -71,7 +71,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     'hex')::uuid
             $$;
 
-            CREATE FUNCTION strategos_allocation.materialize_fast_claim_history(
+            CREATE FUNCTION bifrost_allocation.materialize_fast_claim_history(
                 p_tenant text,
                 p_work uuid)
             RETURNS void
@@ -79,16 +79,16 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
             BEGIN
                 IF EXISTS (
                     SELECT 1
-                    FROM strategos_allocation.work_history AS h
+                    FROM bifrost_allocation.work_history AS h
                     WHERE h.tenant = p_tenant AND h.work_id = p_work) THEN
                     RETURN;
                 END IF;
 
-                INSERT INTO strategos_allocation.work_history
+                INSERT INTO bifrost_allocation.work_history
                     (tenant, work_id, revision, kind, recorded_at, snapshot, from_admission, decision_id, actor, evidence)
                 SELECT i.tenant, i.work_id, v.rev, v.kind, v.recorded_at, v.snap, true, v.decision_id, v.actor, v.evidence
-                FROM strategos_allocation.intent AS i
-                LEFT JOIN strategos_allocation.outcome AS o
+                FROM bifrost_allocation.intent AS i
+                LEFT JOIN bifrost_allocation.outcome AS o
                     ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = 1 AND o.lease_id IS NOT NULL
                 CROSS JOIN LATERAL (
                     SELECT 1::bigint AS rev, 'admitted'::text AS kind, i.admitted_at AS recorded_at,
@@ -119,14 +119,14 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
             END
             $$;
 
-            CREATE FUNCTION strategos_allocation.read_work_history(
+            CREATE FUNCTION bifrost_allocation.read_work_history(
                 p_tenant text,
                 p_work uuid)
-            RETURNS SETOF strategos_allocation.work_history
+            RETURNS SETOF bifrost_allocation.work_history
             LANGUAGE sql STABLE PARALLEL SAFE AS $$
                 SELECT i.tenant, i.work_id, v.rev, v.kind, v.recorded_at, v.snap, true, v.decision_id, v.actor, v.evidence
-                FROM strategos_allocation.intent AS i
-                LEFT JOIN strategos_allocation.outcome AS o
+                FROM bifrost_allocation.intent AS i
+                LEFT JOIN bifrost_allocation.outcome AS o
                     ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = 1 AND o.lease_id IS NOT NULL
                 CROSS JOIN LATERAL (
                     SELECT 1::bigint AS rev, 'admitted'::text AS kind, i.admitted_at AS recorded_at,
@@ -155,14 +155,14 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 WHERE i.tenant = p_tenant AND i.work_id = p_work AND i.fast_claim
                 UNION ALL
                 SELECT h.*
-                FROM strategos_allocation.work_history AS h
-                JOIN strategos_allocation.intent AS i
+                FROM bifrost_allocation.work_history AS h
+                JOIN bifrost_allocation.intent AS i
                     ON i.tenant = h.tenant AND i.work_id = h.work_id
                 WHERE h.tenant = p_tenant AND h.work_id = p_work AND NOT i.fast_claim
                 ORDER BY 3
             $$;
 
-            CREATE OR REPLACE FUNCTION strategos_allocation.record_work_history(
+            CREATE OR REPLACE FUNCTION bifrost_allocation.record_work_history(
                 p_tenant text,
                 p_work uuid,
                 p_kind text,
@@ -175,24 +175,24 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
             RETURNS void LANGUAGE plpgsql AS $$
             DECLARE
                 was_fast boolean;
-                previous strategos_allocation.work_history%ROWTYPE;
+                previous bifrost_allocation.work_history%ROWTYPE;
                 next_snapshot jsonb;
             BEGIN
                 SELECT i.fast_claim INTO was_fast
-                FROM strategos_allocation.intent AS i
+                FROM bifrost_allocation.intent AS i
                 WHERE i.tenant = p_tenant AND i.work_id = p_work
                 FOR NO KEY UPDATE;
                 IF NOT FOUND THEN
                     RAISE EXCEPTION 'Work history requires an issued work receipt';
                 END IF;
                 IF was_fast THEN
-                    PERFORM strategos_allocation.materialize_fast_claim_history(p_tenant, p_work);
-                    UPDATE strategos_allocation.intent
+                    PERFORM bifrost_allocation.materialize_fast_claim_history(p_tenant, p_work);
+                    UPDATE bifrost_allocation.intent
                     SET fast_claim = false
                     WHERE tenant = p_tenant AND work_id = p_work;
                 END IF;
                 SELECT * INTO previous
-                FROM strategos_allocation.work_history
+                FROM bifrost_allocation.work_history
                 WHERE tenant = p_tenant AND work_id = p_work
                 ORDER BY revision DESC
                 LIMIT 1;
@@ -204,13 +204,13 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     AND (p_kind <> 'outcome' OR NOT (next_snapshot ? 'launch')) THEN
                     next_snapshot := next_snapshot || jsonb_build_object('failures', (next_snapshot->>'failures')::bigint + 1);
                 END IF;
-                INSERT INTO strategos_allocation.work_history
+                INSERT INTO bifrost_allocation.work_history
                 VALUES (p_tenant, p_work, coalesce(previous.revision, 0) + 1,
                     p_kind, p_at, next_snapshot, coalesce(previous.from_admission, p_kind = 'admitted'), p_decision, p_actor, p_evidence);
             END
             $$;
 
-            CREATE OR REPLACE FUNCTION strategos_allocation.log_admitted_work() RETURNS trigger LANGUAGE plpgsql AS $$
+            CREATE OR REPLACE FUNCTION bifrost_allocation.log_admitted_work() RETURNS trigger LANGUAGE plpgsql AS $$
             DECLARE
                 rec record;
             BEGIN
@@ -219,7 +219,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     FROM (SELECT tenant, invocation_id FROM old_rows WHERE work_id IS NULL) AS o
                     JOIN (SELECT tenant, invocation_id FROM new_rows WHERE work_id IS NOT NULL AND NOT fast_claim) AS n
                         USING (tenant, invocation_id)) THEN
-                    INSERT INTO strategos_allocation.work_history (tenant, work_id, revision, kind, recorded_at, snapshot, from_admission)
+                    INSERT INTO bifrost_allocation.work_history (tenant, work_id, revision, kind, recorded_at, snapshot, from_admission)
                     SELECT n.tenant, n.work_id, 1, 'admitted', n.admitted_at,
                         jsonb_build_object('state', 'pending', 'attempts', 0, 'failures', 0, 'waits', 0, 'permit', false, 'eligible', n.first_grant_after),
                         true
@@ -234,7 +234,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     JOIN (SELECT tenant, invocation_id, work_id FROM new_rows WHERE NOT fast_claim AND work_id IS NOT NULL) AS n
                         USING (tenant, invocation_id)
                 LOOP
-                    PERFORM strategos_allocation.materialize_fast_claim_history(rec.tenant, rec.work_id);
+                    PERFORM bifrost_allocation.materialize_fast_claim_history(rec.tenant, rec.work_id);
                 END LOOP;
 
                 IF EXISTS (
@@ -242,7 +242,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     FROM (SELECT tenant, invocation_id, pool, dispatch_shard FROM old_rows WHERE outcome_kind IS NULL AND dispatch_shard IS NOT NULL) AS o
                     JOIN (SELECT tenant, invocation_id FROM new_rows WHERE outcome_kind IS NOT NULL AND dispatch_shard IS NOT NULL) AS n
                         USING (tenant, invocation_id)) THEN
-                    UPDATE strategos_allocation.pool_shard AS ps
+                    UPDATE bifrost_allocation.pool_shard AS ps
                     SET active_count = greatest(0, ps.active_count - d.cnt)
                     FROM (
                         SELECT o.pool, o.dispatch_shard::integer AS shard, count(*)::integer AS cnt
@@ -254,7 +254,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     ) AS d
                     WHERE ps.pool = d.pool AND ps.shard = d.shard;
 
-                    UPDATE strategos_allocation.pool_shard_key AS psk
+                    UPDATE bifrost_allocation.pool_shard_key AS psk
                     SET active_count = greatest(0, psk.active_count - d.cnt)
                     FROM (
                         SELECT o.pool, o.dispatch_shard::integer AS shard, o.tenant, coalesce(o.fairness_key, '') AS key, count(*)::integer AS cnt
@@ -271,7 +271,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
             END
             $$;
 
-            CREATE OR REPLACE FUNCTION strategos_allocation.log_work_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
+            CREATE OR REPLACE FUNCTION bifrost_allocation.log_work_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
             DECLARE
                 rec record;
             BEGIN
@@ -280,7 +280,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     FROM new_rows AS nr
                     WHERE nr.kind = 2
                        OR (nr.kind = 1 AND (nr.sequence > 1 OR nr.attempt > 1 OR NOT EXISTS (
-                           SELECT 1 FROM strategos_allocation.intent AS i
+                           SELECT 1 FROM bifrost_allocation.intent AS i
                            WHERE i.tenant = nr.tenant AND i.work_id = nr.work_id AND i.fast_claim)))) THEN
                     RETURN NULL;
                 END IF;
@@ -291,19 +291,19 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     WHERE nr.kind IN (1, 2)
                       AND (nr.sequence > 1 OR nr.attempt > 1)
                       AND NOT EXISTS (
-                          SELECT 1 FROM strategos_allocation.work_history AS h
+                          SELECT 1 FROM bifrost_allocation.work_history AS h
                           WHERE h.tenant = nr.tenant AND h.work_id = nr.work_id)
                       AND EXISTS (
-                          SELECT 1 FROM strategos_allocation.attempt_event AS a
+                          SELECT 1 FROM bifrost_allocation.attempt_event AS a
                           WHERE a.tenant = nr.tenant AND a.work_id = nr.work_id AND a.sequence = 1 AND a.kind = 1)
                 LOOP
-                    PERFORM strategos_allocation.materialize_fast_claim_history(rec.tenant, rec.work_id);
-                    UPDATE strategos_allocation.intent
+                    PERFORM bifrost_allocation.materialize_fast_claim_history(rec.tenant, rec.work_id);
+                    UPDATE bifrost_allocation.intent
                     SET fast_claim = false
                     WHERE tenant = rec.tenant AND work_id = rec.work_id AND fast_claim;
                 END LOOP;
 
-                INSERT INTO strategos_allocation.work_history (tenant, work_id, revision, kind, recorded_at, snapshot, from_admission)
+                INSERT INTO bifrost_allocation.work_history (tenant, work_id, revision, kind, recorded_at, snapshot, from_admission)
                 SELECT n.tenant, n.work_id,
                     coalesce(prev.revision, 0) + row_number() OVER (PARTITION BY n.tenant, n.work_id ORDER BY n.sequence),
                     CASE n.kind WHEN 1 THEN 'lease-granted' ELSE 'lease-expired' END,
@@ -319,13 +319,13 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 FROM (
                     SELECT nr.*
                     FROM new_rows AS nr
-                    JOIN strategos_allocation.intent AS i ON i.tenant = nr.tenant AND i.work_id = nr.work_id
+                    JOIN bifrost_allocation.intent AS i ON i.tenant = nr.tenant AND i.work_id = nr.work_id
                     WHERE nr.kind IN (1, 2)
                       AND NOT (nr.kind = 1 AND nr.sequence = 1 AND nr.attempt = 1 AND i.fast_claim)
                 ) AS n
                 LEFT JOIN LATERAL (
                     SELECT h.revision, h.snapshot, h.from_admission
-                    FROM strategos_allocation.work_history AS h
+                    FROM bifrost_allocation.work_history AS h
                     WHERE h.tenant = n.tenant AND h.work_id = n.work_id
                     ORDER BY h.revision DESC
                     LIMIT 1
@@ -335,14 +335,14 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
             END
             $$;
 
-            CREATE OR REPLACE FUNCTION strategos_allocation.log_work_outcome() RETURNS trigger LANGUAGE plpgsql AS $$
+            CREATE OR REPLACE FUNCTION bifrost_allocation.log_work_outcome() RETURNS trigger LANGUAGE plpgsql AS $$
             DECLARE
                 rec record;
             BEGIN
                 IF NOT EXISTS (
                     SELECT 1
                     FROM new_rows AS nr
-                    LEFT JOIN strategos_allocation.intent AS i ON i.tenant = nr.tenant AND i.work_id = nr.work_id
+                    LEFT JOIN bifrost_allocation.intent AS i ON i.tenant = nr.tenant AND i.work_id = nr.work_id
                     WHERE NOT (coalesce(i.fast_claim, false) AND nr.lease_id IS NOT NULL AND nr.revision = 1)) THEN
                     RETURN NULL;
                 END IF;
@@ -350,17 +350,17 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 FOR rec IN
                     SELECT DISTINCT nr.tenant, nr.work_id
                     FROM new_rows AS nr
-                    JOIN strategos_allocation.intent AS i ON i.tenant = nr.tenant AND i.work_id = nr.work_id
+                    JOIN bifrost_allocation.intent AS i ON i.tenant = nr.tenant AND i.work_id = nr.work_id
                     WHERE i.fast_claim
                       AND NOT (nr.lease_id IS NOT NULL AND nr.revision = 1)
                 LOOP
-                    PERFORM strategos_allocation.materialize_fast_claim_history(rec.tenant, rec.work_id);
-                    UPDATE strategos_allocation.intent
+                    PERFORM bifrost_allocation.materialize_fast_claim_history(rec.tenant, rec.work_id);
+                    UPDATE bifrost_allocation.intent
                     SET fast_claim = false
                     WHERE tenant = rec.tenant AND work_id = rec.work_id AND fast_claim;
                 END LOOP;
 
-                INSERT INTO strategos_allocation.work_history
+                INSERT INTO bifrost_allocation.work_history
                     (tenant, work_id, revision, kind, recorded_at, snapshot, from_admission, decision_id, actor, evidence)
                 SELECT n.tenant, n.work_id,
                     coalesce(prev.revision, 0) + row_number() OVER (PARTITION BY n.tenant, n.work_id ORDER BY n.revision),
@@ -376,12 +376,12 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 FROM (
                     SELECT nr.*
                     FROM new_rows AS nr
-                    JOIN strategos_allocation.intent AS i ON i.tenant = nr.tenant AND i.work_id = nr.work_id
+                    JOIN bifrost_allocation.intent AS i ON i.tenant = nr.tenant AND i.work_id = nr.work_id
                     WHERE NOT (i.fast_claim AND nr.lease_id IS NOT NULL AND nr.revision = 1)
                 ) AS n
                 LEFT JOIN LATERAL (
                     SELECT h.revision, h.snapshot, h.from_admission
-                    FROM strategos_allocation.work_history AS h
+                    FROM bifrost_allocation.work_history AS h
                     WHERE h.tenant = n.tenant AND h.work_id = n.work_id
                     ORDER BY h.revision DESC
                     LIMIT 1
@@ -399,7 +399,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
             END
             $$;
 
-            CREATE OR REPLACE FUNCTION strategos_allocation.grant_workflow_batch(
+            CREATE OR REPLACE FUNCTION bifrost_allocation.grant_workflow_batch(
                 p_pool text,
                 p_wanted integer,
                 p_pool_cap integer,
@@ -426,7 +426,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 lease_expires_at timestamptz)
             LANGUAGE plpgsql AS $$
             DECLARE
-                rotation strategos_allocation.pool%ROWTYPE;
+                rotation bifrost_allocation.pool%ROWTYPE;
                 prior_tenant text;
                 prior_position bigint;
                 active_total integer;
@@ -476,7 +476,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
 
                 IF NOT p_skip_precheck THEN
                     SELECT p.* INTO rotation
-                    FROM strategos_allocation.pool AS p
+                    FROM bifrost_allocation.pool AS p
                     WHERE p.pool = p_pool;
                     IF NOT FOUND THEN
                         RETURN;
@@ -490,7 +490,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     END IF;
 
                     IF (SELECT count(*) FROM (
-                            SELECT 1 FROM strategos_allocation.intent AS i
+                            SELECT 1 FROM bifrost_allocation.intent AS i
                             WHERE i.pool = p_pool AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL
                             LIMIT p_pool_cap) AS open_rows) >= p_pool_cap THEN
                         RETURN;
@@ -498,7 +498,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 END IF;
 
                 SELECT p.* INTO rotation
-                FROM strategos_allocation.pool AS p
+                FROM bifrost_allocation.pool AS p
                 WHERE p.pool = p_pool
                 FOR UPDATE;
                 IF NOT FOUND THEN
@@ -517,7 +517,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
 
                 SELECT coalesce(array_agg(i.tenant), '{}'), coalesce(array_agg(coalesce(i.fairness_key, '')), '{}')
                 INTO busy_tenants, busy_lanes
-                FROM strategos_allocation.intent AS i
+                FROM bifrost_allocation.intent AS i
                 WHERE i.pool = p_pool AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL;
                 active_total := cardinality(busy_tenants);
                 room := least(p_wanted, p_pool_cap - active_total);
@@ -530,7 +530,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         WITH front AS MATERIALIZED (
                             SELECT p.tenant, p.dispatch_key AS lane_key, p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.dispatch_deadline AS deadline,
                                    row_number() OVER (ORDER BY p.position) AS ord
-                            FROM strategos_allocation.workflow_pending AS p
+                            FROM bifrost_allocation.workflow_pending AS p
                             WHERE p.pool = p_pool AND p.dispatch_stripe = -2
                             ORDER BY p.position
                             LIMIT room
@@ -538,10 +538,10 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             SELECT coalesce(bool_and(
                                 f.deadline > batch_now
                                 AND EXISTS (
-                                    SELECT 1 FROM strategos_allocation.generation AS g
+                                    SELECT 1 FROM bifrost_allocation.generation AS g
                                     WHERE g.tenant = f.tenant AND g.scope = f.scope AND g.generation = f.generation)
                                 AND EXISTS (
-                                    SELECT 1 FROM strategos_allocation.intent AS i
+                                    SELECT 1 FROM bifrost_allocation.intent AS i
                                     WHERE i.tenant = f.tenant AND i.invocation_id = f.invocation_id AND i.work_id IS NULL
                                       AND i.deadline > batch_now
                                       AND (p_max_window IS NULL OR (i.deadline - batch_now) <= p_max_window)
@@ -551,11 +551,11 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             SELECT f.tenant, f.lane_key, f.invocation_id, f.position, f.ord
                             FROM front AS f
                             CROSS JOIN valid_check AS vc
-                            JOIN strategos_allocation.generation AS g
+                            JOIN bifrost_allocation.generation AS g
                               ON g.tenant = f.tenant AND g.scope = f.scope AND g.generation = f.generation
-                            JOIN strategos_allocation.intent AS i
+                            JOIN bifrost_allocation.intent AS i
                               ON i.tenant = f.tenant AND i.invocation_id = f.invocation_id
-                            JOIN strategos_allocation.workflow_pending AS p
+                            JOIN bifrost_allocation.workflow_pending AS p
                               ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
                             WHERE vc.all_ok AND p.pool = p_pool
                             ORDER BY f.ord
@@ -579,7 +579,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         WITH front AS MATERIALIZED (
                             SELECT p.tenant, p.dispatch_key AS lane_key, p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.dispatch_deadline AS deadline,
                                    row_number() OVER (ORDER BY p.dispatch_rank, p.position) AS ord
-                            FROM strategos_allocation.workflow_pending AS p
+                            FROM bifrost_allocation.workflow_pending AS p
                             WHERE p.pool = p_pool AND p.dispatch_stripe = -1
                             ORDER BY p.dispatch_rank, p.position
                             LIMIT room
@@ -587,10 +587,10 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             SELECT coalesce(bool_and(
                                 f.deadline > batch_now
                                 AND EXISTS (
-                                    SELECT 1 FROM strategos_allocation.generation AS g
+                                    SELECT 1 FROM bifrost_allocation.generation AS g
                                     WHERE g.tenant = f.tenant AND g.scope = f.scope AND g.generation = f.generation)
                                 AND EXISTS (
-                                    SELECT 1 FROM strategos_allocation.intent AS i
+                                    SELECT 1 FROM bifrost_allocation.intent AS i
                                     WHERE i.tenant = f.tenant AND i.invocation_id = f.invocation_id AND i.work_id IS NULL
                                       AND i.deadline > batch_now
                                       AND (p_max_window IS NULL OR (i.deadline - batch_now) <= p_max_window)
@@ -600,11 +600,11 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             SELECT f.tenant, f.lane_key, f.invocation_id, f.position, f.ord
                             FROM front AS f
                             CROSS JOIN valid_check AS vc
-                            JOIN strategos_allocation.generation AS g
+                            JOIN bifrost_allocation.generation AS g
                               ON g.tenant = f.tenant AND g.scope = f.scope AND g.generation = f.generation
-                            JOIN strategos_allocation.intent AS i
+                            JOIN bifrost_allocation.intent AS i
                               ON i.tenant = f.tenant AND i.invocation_id = f.invocation_id
-                            JOIN strategos_allocation.workflow_pending AS p
+                            JOIN bifrost_allocation.workflow_pending AS p
                               ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
                             WHERE vc.all_ok AND p.pool = p_pool
                             ORDER BY f.ord
@@ -642,7 +642,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
 
                 IF room > 0 AND NOT is_fifo AND NOT is_pool_wide THEN
                     IF (SELECT count(*) FROM (
-                            SELECT 1 FROM strategos_allocation.workflow_key_turn AS t
+                            SELECT 1 FROM bifrost_allocation.workflow_key_turn AS t
                             WHERE t.pool = p_pool LIMIT 257) AS tc) <= 256 THEN
                         SELECT coalesce(array_agg(q.tenant ORDER BY q.ord), '{}'),
                                coalesce(array_agg(q.lane_key ORDER BY q.ord), '{}'),
@@ -657,10 +657,10 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                    coalesce(bt.t_cnt, 0)::integer AS t_cnt,
                                    coalesce(bk.k_cnt, 0)::integer AS k_cnt,
                                    row_number() OVER (ORDER BY t.tenant COLLATE "C", t.key COLLATE "C") AS ord
-                            FROM strategos_allocation.workflow_key_turn AS t
+                            FROM bifrost_allocation.workflow_key_turn AS t
                             CROSS JOIN LATERAL (
                                 SELECT p.position
-                                FROM strategos_allocation.workflow_pending AS p
+                                FROM bifrost_allocation.workflow_pending AS p
                                 WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
                                   AND p.dispatch_stripe >= 0
                                   AND (NOT rotate_keys OR p.dispatch_key <> '')
@@ -692,7 +692,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                 draw_origin := trunc((((1649316166 + prior_position * 1501065279) % 2147483647)::float8 * (1.0::float8 / 2147483647.0::float8)) * p_relaxed_stripes::float8)::integer;
                             ELSE
                                 SELECT s.a, s.b, s.origin INTO STRICT draw_a, draw_b, draw_origin
-                                FROM strategos_allocation.workflow_relaxed_draw_slow(prior_position, p_relaxed_stripes) AS s;
+                                FROM bifrost_allocation.workflow_relaxed_draw_slow(prior_position, p_relaxed_stripes) AS s;
                             END IF;
                         END IF;
 
@@ -729,14 +729,14 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                         (SELECT s.invocation_id, s.position, s.scope, s.generation
                                          FROM (
                                              (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.dispatch_rank AS rank
-                                              FROM strategos_allocation.workflow_pending AS p
+                                              FROM bifrost_allocation.workflow_pending AS p
                                               WHERE p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane AND p.dispatch_stripe = draw_a
                                                 AND p.dispatch_stripe >= 0 AND NOT (p.invocation_id = ANY(visits))
                                               ORDER BY p.dispatch_rank, p.position
                                               LIMIT 1)
                                              UNION ALL
                                              (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.dispatch_rank AS rank
-                                              FROM strategos_allocation.workflow_pending AS p
+                                              FROM bifrost_allocation.workflow_pending AS p
                                               WHERE draw_b <> draw_a
                                                 AND p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane AND p.dispatch_stripe = draw_b
                                                 AND p.dispatch_stripe >= 0 AND NOT (p.invocation_id = ANY(visits))
@@ -747,14 +747,14 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                          LIMIT 1)
                                         UNION ALL
                                         (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation
-                                         FROM strategos_allocation.workflow_pending AS p
+                                         FROM bifrost_allocation.workflow_pending AS p
                                          WHERE p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane
                                            AND p.dispatch_stripe >= draw_origin AND p.dispatch_stripe >= 0 AND NOT (p.invocation_id = ANY(visits))
                                          ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
                                          LIMIT 1)
                                         UNION ALL
                                         (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation
-                                         FROM strategos_allocation.workflow_pending AS p
+                                         FROM bifrost_allocation.workflow_pending AS p
                                          WHERE draw_origin > 0 AND p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane
                                            AND p.dispatch_stripe >= 0 AND p.dispatch_stripe < draw_origin AND NOT (p.invocation_id = ANY(visits))
                                          ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
@@ -764,7 +764,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                 ELSE
                                     SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation
                                     INTO cand_invocation, cand_position, cand_scope, cand_generation
-                                    FROM strategos_allocation.workflow_pending AS p
+                                    FROM bifrost_allocation.workflow_pending AS p
                                     WHERE p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane AND p.dispatch_stripe = 0
                                       AND NOT (p.invocation_id = ANY(visits))
                                     ORDER BY p.dispatch_rank, p.position
@@ -780,7 +780,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             EXIT WHEN best_idx = 0;
 
                             new_turn := CASE WHEN rotate_keys
-                                THEN nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+                                THEN nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position'))
                                 ELSE 0 END;
                             kt_turns[best_idx] := new_turn;
                             kt_k_busy[best_idx] := kt_k_busy[best_idx] + 1;
@@ -798,7 +798,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             IF rotate_keys THEN
                                 SELECT t.tenant, t.key
                                 INTO picked_tenant, picked_lane
-                                FROM strategos_allocation.workflow_key_turn AS t
+                                FROM bifrost_allocation.workflow_key_turn AS t
                                 LEFT JOIN (
                                     SELECT b.tn, count(*) AS t_cnt
                                     FROM unnest(busy_tenants) AS b(tn)
@@ -816,7 +816,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                 ) AS r ON r.tn = t.tenant AND r.ln = t.key
                                 CROSS JOIN LATERAL (
                                     SELECT p.position
-                                    FROM strategos_allocation.workflow_pending AS p
+                                    FROM bifrost_allocation.workflow_pending AS p
                                     WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
                                       AND p.dispatch_stripe >= 0 AND p.dispatch_key <> ''
                                       AND (r.max_tr IS NULL OR NOT (p.invocation_id = ANY(visits)))
@@ -831,7 +831,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             ELSE
                                 SELECT t.tenant, t.key
                                 INTO picked_tenant, picked_lane
-                                FROM strategos_allocation.workflow_key_turn AS t
+                                FROM bifrost_allocation.workflow_key_turn AS t
                                 LEFT JOIN (
                                     SELECT b.tn, count(*) AS t_cnt
                                     FROM unnest(busy_tenants) AS b(tn)
@@ -840,7 +840,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                 WHERE t.pool = p_pool
                                   AND (unconstrained OR coalesce(bt.t_cnt, 0) < p_tenant_cap)
                                   AND EXISTS (
-                                      SELECT 1 FROM strategos_allocation.workflow_pending AS p
+                                      SELECT 1 FROM bifrost_allocation.workflow_pending AS p
                                       WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = ''
                                         AND p.dispatch_stripe >= 0
                                         AND NOT (p.invocation_id = ANY(visits)))
@@ -856,14 +856,14 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                     (SELECT s.invocation_id, s.position, s.scope, s.generation
                                      FROM (
                                          (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.dispatch_rank AS rank
-                                          FROM strategos_allocation.workflow_pending AS p
+                                          FROM bifrost_allocation.workflow_pending AS p
                                           WHERE p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane AND p.dispatch_stripe = draw_a
                                             AND p.dispatch_stripe >= 0 AND NOT (p.invocation_id = ANY(visits))
                                           ORDER BY p.dispatch_rank, p.position
                                           LIMIT 1)
                                          UNION ALL
                                          (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.dispatch_rank AS rank
-                                          FROM strategos_allocation.workflow_pending AS p
+                                          FROM bifrost_allocation.workflow_pending AS p
                                           WHERE draw_b <> draw_a
                                             AND p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane AND p.dispatch_stripe = draw_b
                                             AND p.dispatch_stripe >= 0 AND NOT (p.invocation_id = ANY(visits))
@@ -874,14 +874,14 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                      LIMIT 1)
                                     UNION ALL
                                     (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation
-                                     FROM strategos_allocation.workflow_pending AS p
+                                     FROM bifrost_allocation.workflow_pending AS p
                                      WHERE p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane
                                        AND p.dispatch_stripe >= draw_origin AND p.dispatch_stripe >= 0 AND NOT (p.invocation_id = ANY(visits))
                                      ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
                                      LIMIT 1)
                                     UNION ALL
                                     (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation
-                                     FROM strategos_allocation.workflow_pending AS p
+                                     FROM bifrost_allocation.workflow_pending AS p
                                      WHERE draw_origin > 0 AND p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane
                                        AND p.dispatch_stripe >= 0 AND p.dispatch_stripe < draw_origin AND NOT (p.invocation_id = ANY(visits))
                                      ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
@@ -891,7 +891,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             ELSE
                                 SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation
                                 INTO cand_invocation, cand_position, cand_scope, cand_generation
-                                FROM strategos_allocation.workflow_pending AS p
+                                FROM bifrost_allocation.workflow_pending AS p
                                 WHERE p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane AND p.dispatch_stripe = 0
                                   AND NOT (p.invocation_id = ANY(visits))
                                 ORDER BY p.dispatch_rank, p.position
@@ -899,7 +899,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             END IF;
                             EXIT WHEN NOT FOUND;
                             new_turn := CASE WHEN rotate_keys
-                                THEN nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+                                THEN nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position'))
                                 ELSE 0 END;
                         END IF;
 
@@ -920,10 +920,10 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
 
                     SELECT bool_and(
                         EXISTS (
-                            SELECT 1 FROM strategos_allocation.generation AS g
+                            SELECT 1 FROM bifrost_allocation.generation AS g
                             WHERE g.tenant = s.tn AND g.scope = s.sc AND g.generation = s.gn)
                         AND EXISTS (
-                            SELECT 1 FROM strategos_allocation.intent AS i
+                            SELECT 1 FROM bifrost_allocation.intent AS i
                             WHERE i.tenant = s.tn AND i.invocation_id = s.vid AND i.work_id IS NULL
                               AND i.deadline > batch_now
                               AND (p_max_window IS NULL OR (i.deadline - batch_now) <= p_max_window)
@@ -938,11 +938,11 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         LEFT JOIN (
                             SELECT x.ord
                             FROM unnest(tenants, visits, scopes, generations) WITH ORDINALITY AS x(tn, vid, sc, gn, ord)
-                            JOIN strategos_allocation.generation AS g
+                            JOIN bifrost_allocation.generation AS g
                               ON g.tenant = x.tn AND g.scope = x.sc AND g.generation = x.gn
-                            JOIN strategos_allocation.intent AS i
+                            JOIN bifrost_allocation.intent AS i
                               ON i.tenant = g.tenant AND i.invocation_id = x.vid
-                            JOIN strategos_allocation.workflow_pending AS p
+                            JOIN bifrost_allocation.workflow_pending AS p
                               ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
                             WHERE p.pool = p_pool
                             ORDER BY x.ord
@@ -966,7 +966,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         prior_position := rotation.last_workflow_position;
                         SELECT coalesce(array_agg(i.tenant), '{}'), coalesce(array_agg(coalesce(i.fairness_key, '')), '{}')
                         INTO busy_tenants, busy_lanes
-                        FROM strategos_allocation.intent AS i
+                        FROM bifrost_allocation.intent AS i
                         WHERE i.pool = p_pool AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL;
                         tenants := '{}';
                         lanes := '{}';
@@ -981,14 +981,14 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         IF is_fifo THEN
                             SELECT p.tenant, p.dispatch_key, p.invocation_id, p.position, p.dispatch_scope, p.dispatch_generation
                             INTO picked_tenant, picked_lane, cand_invocation, cand_position, cand_scope, cand_generation
-                            FROM strategos_allocation.workflow_pending AS p
+                            FROM bifrost_allocation.workflow_pending AS p
                             WHERE p.pool = p_pool AND p.dispatch_stripe = -2 AND NOT (p.invocation_id = ANY(visits))
                               AND p.dispatch_deadline > batch_now
                               AND EXISTS (
-                                  SELECT 1 FROM strategos_allocation.generation AS g
+                                  SELECT 1 FROM bifrost_allocation.generation AS g
                                   WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
                               AND EXISTS (
-                                  SELECT 1 FROM strategos_allocation.intent AS i
+                                  SELECT 1 FROM bifrost_allocation.intent AS i
                                   WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                               AND (SELECT count(*) FROM unnest(busy_tenants) AS b(tn) WHERE b.tn = p.tenant) < p_tenant_cap
                               AND (p_key_cap = 0 OR (SELECT count(*) FROM unnest(busy_tenants, busy_lanes) AS b(tn, ln) WHERE b.tn = p.tenant AND b.ln = p.dispatch_key) < p_key_cap)
@@ -997,14 +997,14 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         ELSE
                             SELECT p.tenant, p.dispatch_key, p.invocation_id, p.position, p.dispatch_scope, p.dispatch_generation
                             INTO picked_tenant, picked_lane, cand_invocation, cand_position, cand_scope, cand_generation
-                            FROM strategos_allocation.workflow_pending AS p
+                            FROM bifrost_allocation.workflow_pending AS p
                             WHERE p.pool = p_pool AND p.dispatch_stripe = -1 AND NOT (p.invocation_id = ANY(visits))
                               AND p.dispatch_deadline > batch_now
                               AND EXISTS (
-                                  SELECT 1 FROM strategos_allocation.generation AS g
+                                  SELECT 1 FROM bifrost_allocation.generation AS g
                                   WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
                               AND EXISTS (
-                                  SELECT 1 FROM strategos_allocation.intent AS i
+                                  SELECT 1 FROM bifrost_allocation.intent AS i
                                   WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                               AND (SELECT count(*) FROM unnest(busy_tenants) AS b(tn) WHERE b.tn = p.tenant) < p_tenant_cap
                               AND (p_key_cap = 0 OR (SELECT count(*) FROM unnest(busy_tenants, busy_lanes) AS b(tn, ln) WHERE b.tn = p.tenant AND b.ln = p.dispatch_key) < p_key_cap)
@@ -1015,20 +1015,20 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     ELSE
                         SELECT t.tenant, t.key
                         INTO picked_tenant, picked_lane
-                        FROM strategos_allocation.workflow_key_turn AS t
+                        FROM bifrost_allocation.workflow_key_turn AS t
                         CROSS JOIN LATERAL (
                             SELECT p.position
-                            FROM strategos_allocation.workflow_pending AS p
+                            FROM bifrost_allocation.workflow_pending AS p
                             WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
                               AND p.dispatch_stripe >= 0
                               AND (NOT rotate_keys OR p.dispatch_key <> '')
                               AND NOT (p.invocation_id = ANY(visits))
                               AND p.dispatch_deadline > batch_now
                               AND EXISTS (
-                                  SELECT 1 FROM strategos_allocation.generation AS g
+                                  SELECT 1 FROM bifrost_allocation.generation AS g
                                   WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
                               AND EXISTS (
-                                  SELECT 1 FROM strategos_allocation.intent AS i
+                                  SELECT 1 FROM bifrost_allocation.intent AS i
                                   WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                             ORDER BY p.position
                             LIMIT 1
@@ -1051,7 +1051,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                 draw_origin := trunc((((1649316166 + prior_position * 1501065279) % 2147483647)::float8 * (1.0::float8 / 2147483647.0::float8)) * p_relaxed_stripes::float8)::integer;
                             ELSE
                                 SELECT s.a, s.b, s.origin INTO STRICT draw_a, draw_b, draw_origin
-                                FROM strategos_allocation.workflow_relaxed_draw_slow(prior_position, p_relaxed_stripes) AS s;
+                                FROM bifrost_allocation.workflow_relaxed_draw_slow(prior_position, p_relaxed_stripes) AS s;
                             END IF;
 
                             SELECT h.invocation_id, h.position, h.scope, h.generation
@@ -1060,30 +1060,30 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                 (SELECT s.invocation_id, s.position, s.scope, s.generation
                                  FROM (
                                      (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.dispatch_rank AS rank
-                                      FROM strategos_allocation.workflow_pending AS p
+                                      FROM bifrost_allocation.workflow_pending AS p
                                       WHERE p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane AND p.dispatch_stripe = draw_a
                                         AND p.dispatch_stripe >= 0 AND NOT (p.invocation_id = ANY(visits))
                                         AND p.dispatch_deadline > batch_now
                                         AND EXISTS (
-                                            SELECT 1 FROM strategos_allocation.generation AS g
+                                            SELECT 1 FROM bifrost_allocation.generation AS g
                                             WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
                                         AND EXISTS (
-                                            SELECT 1 FROM strategos_allocation.intent AS i
+                                            SELECT 1 FROM bifrost_allocation.intent AS i
                                             WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                                       ORDER BY p.dispatch_rank, p.position
                                       LIMIT 1)
                                      UNION ALL
                                      (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.dispatch_rank AS rank
-                                      FROM strategos_allocation.workflow_pending AS p
+                                      FROM bifrost_allocation.workflow_pending AS p
                                       WHERE draw_b <> draw_a
                                         AND p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane AND p.dispatch_stripe = draw_b
                                         AND p.dispatch_stripe >= 0 AND NOT (p.invocation_id = ANY(visits))
                                         AND p.dispatch_deadline > batch_now
                                         AND EXISTS (
-                                            SELECT 1 FROM strategos_allocation.generation AS g
+                                            SELECT 1 FROM bifrost_allocation.generation AS g
                                             WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
                                         AND EXISTS (
-                                            SELECT 1 FROM strategos_allocation.intent AS i
+                                            SELECT 1 FROM bifrost_allocation.intent AS i
                                             WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                                       ORDER BY p.dispatch_rank, p.position
                                       LIMIT 1)
@@ -1092,29 +1092,29 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                  LIMIT 1)
                                 UNION ALL
                                 (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation
-                                 FROM strategos_allocation.workflow_pending AS p
+                                 FROM bifrost_allocation.workflow_pending AS p
                                  WHERE p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane
                                    AND p.dispatch_stripe >= draw_origin AND p.dispatch_stripe >= 0 AND NOT (p.invocation_id = ANY(visits))
                                    AND p.dispatch_deadline > batch_now
                                    AND EXISTS (
-                                       SELECT 1 FROM strategos_allocation.generation AS g
+                                       SELECT 1 FROM bifrost_allocation.generation AS g
                                        WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
                                    AND EXISTS (
-                                       SELECT 1 FROM strategos_allocation.intent AS i
+                                       SELECT 1 FROM bifrost_allocation.intent AS i
                                        WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                                  ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
                                  LIMIT 1)
                                 UNION ALL
                                 (SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation
-                                 FROM strategos_allocation.workflow_pending AS p
+                                 FROM bifrost_allocation.workflow_pending AS p
                                  WHERE draw_origin > 0 AND p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane
                                    AND p.dispatch_stripe >= 0 AND p.dispatch_stripe < draw_origin AND NOT (p.invocation_id = ANY(visits))
                                    AND p.dispatch_deadline > batch_now
                                    AND EXISTS (
-                                       SELECT 1 FROM strategos_allocation.generation AS g
+                                       SELECT 1 FROM bifrost_allocation.generation AS g
                                        WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
                                    AND EXISTS (
-                                       SELECT 1 FROM strategos_allocation.intent AS i
+                                       SELECT 1 FROM bifrost_allocation.intent AS i
                                        WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                                  ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
                                  LIMIT 1)
@@ -1123,15 +1123,15 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         ELSE
                             SELECT p.invocation_id, p.position, p.dispatch_scope AS scope, p.dispatch_generation AS generation
                             INTO STRICT cand_invocation, cand_position, cand_scope, cand_generation
-                            FROM strategos_allocation.workflow_pending AS p
+                            FROM bifrost_allocation.workflow_pending AS p
                             WHERE p.pool = p_pool AND p.tenant = picked_tenant AND p.dispatch_key = picked_lane AND p.dispatch_stripe = 0
                               AND NOT (p.invocation_id = ANY(visits))
                               AND p.dispatch_deadline > batch_now
                               AND EXISTS (
-                                  SELECT 1 FROM strategos_allocation.generation AS g
+                                  SELECT 1 FROM bifrost_allocation.generation AS g
                                   WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
                               AND EXISTS (
-                                  SELECT 1 FROM strategos_allocation.intent AS i
+                                  SELECT 1 FROM bifrost_allocation.intent AS i
                                   WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL
                                     AND i.deadline > clock_timestamp()
                                     AND (p_max_window IS NULL OR (i.deadline - clock_timestamp()) <= p_max_window)
@@ -1142,10 +1142,10 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     END IF;
 
                     PERFORM 1
-                    FROM strategos_allocation.generation AS g
-                    JOIN strategos_allocation.intent AS i
+                    FROM bifrost_allocation.generation AS g
+                    JOIN bifrost_allocation.intent AS i
                       ON i.tenant = g.tenant AND i.scope = g.scope AND i.generation = g.generation
-                    JOIN strategos_allocation.workflow_pending AS p
+                    JOIN bifrost_allocation.workflow_pending AS p
                       ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
                     WHERE g.tenant = picked_tenant AND g.scope = cand_scope AND g.generation = cand_generation
                       AND i.invocation_id = cand_invocation AND p.pool = p_pool AND i.work_id IS NULL
@@ -1163,7 +1163,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     visits := array_append(visits, cand_invocation);
                     positions := array_append(positions, cand_position);
                     turns := array_append(turns, CASE WHEN rotate_keys
-                        THEN nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+                        THEN nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position'))
                         ELSE 0 END);
                     prior_tenant := picked_tenant;
                     prior_position := cand_position;
@@ -1176,13 +1176,13 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     SELECT clock_timestamp() AS admitted
                 ), plan AS MATERIALIZED (
                     SELECT s.tenant, s.lane_key, s.vid, s.pos, s.turn, s.ord,
-                           strategos_allocation.work_uuid_v7(t.admitted, s.ord) AS wid,
+                           bifrost_allocation.work_uuid_v7(t.admitted, s.ord) AS wid,
                            CASE WHEN p_claim THEN gen_random_uuid() END AS lid,
                            t.admitted
                     FROM unnest(tenants, lanes, visits, positions, turns) WITH ORDINALITY AS s(tenant, lane_key, vid, pos, turn, ord)
                     CROSS JOIN timing AS t
                 ), changed AS (
-                    UPDATE strategos_allocation.intent AS i
+                    UPDATE bifrost_allocation.intent AS i
                     SET work_id = p.wid,
                         admitted_at = p.admitted,
                         supervisor_waiting = false,
@@ -1195,16 +1195,16 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     WHERE i.tenant = p.tenant AND i.invocation_id = p.vid AND i.work_id IS NULL AND i.deadline > p.admitted
                     RETURNING i.tenant, i.invocation_id, i.work_id, i.admitted_at, i.lease_id, i.payload, i.lease_expires_at
                 ), log AS (
-                    INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
+                    INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
                     SELECT c.tenant, c.work_id, 1, 1, 1, c.admitted_at, sha256(uuid_send(c.lease_id))
                     FROM changed AS c
                     WHERE p_claim
                 ), retire AS (
-                    DELETE FROM strategos_allocation.workflow_pending AS q
+                    DELETE FROM bifrost_allocation.workflow_pending AS q
                     USING changed AS c
                     WHERE q.tenant = c.tenant AND q.invocation_id = c.invocation_id
                 ), rotate AS (
-                    UPDATE strategos_allocation.workflow_key_turn AS t
+                    UPDATE bifrost_allocation.workflow_key_turn AS t
                     SET last_turn = r.max_turn
                     FROM (
                         SELECT p.tenant, p.lane_key, max(p.turn) AS max_turn
@@ -1214,7 +1214,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     ) AS r
                     WHERE t.pool = p_pool AND t.tenant = r.tenant AND t.key = r.lane_key
                 ), advance AS (
-                    UPDATE strategos_allocation.pool
+                    UPDATE bifrost_allocation.pool
                     SET last_workflow_tenant = prior_tenant, last_workflow_position = prior_position
                     WHERE pool = p_pool
                 )
@@ -1230,7 +1230,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
             END
             $$;
 
-            CREATE OR REPLACE FUNCTION strategos_allocation.grant_relaxed_shard_core(
+            CREATE OR REPLACE FUNCTION bifrost_allocation.grant_relaxed_shard_core(
                 p_pool text,
                 p_owner_shard integer,
                 p_stripe_start integer,
@@ -1253,7 +1253,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 assigned_shard integer)
             LANGUAGE plpgsql AS $$
             DECLARE
-                sr strategos_allocation.pool_shard%ROWTYPE;
+                sr bifrost_allocation.pool_shard%ROWTYPE;
                 room integer;
                 pool_cap integer;
                 pool_open integer;
@@ -1269,17 +1269,17 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 rotate_keys boolean := (p_key_cap > 0);
             BEGIN
                 SELECT * INTO sr
-                FROM strategos_allocation.pool_shard AS ps
+                FROM bifrost_allocation.pool_shard AS ps
                 WHERE ps.pool = p_pool AND ps.shard = p_owner_shard
                 FOR UPDATE;
                 IF NOT FOUND THEN RETURN; END IF;
 
                 SELECT workflow_capacity INTO pool_cap
-                FROM strategos_allocation.pool
+                FROM bifrost_allocation.pool
                 WHERE pool = p_pool;
 
                 SELECT count(*)::integer INTO pool_open
-                FROM strategos_allocation.intent AS i
+                FROM bifrost_allocation.intent AS i
                 WHERE i.pool = p_pool AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL;
 
                 room := least(p_wanted, sr.capacity - sr.active_count, greatest(0, pool_cap - pool_open));
@@ -1291,9 +1291,9 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     draw_a := p_stripe_start;
                     draw_b := p_stripe_start;
                 ELSE
-                    h1 := strategos_allocation.dispatch_multiply((next_rng::bit(64)) # ((next_rng::bit(64)) >> 30), 13787848793156543929);
+                    h1 := bifrost_allocation.dispatch_multiply((next_rng::bit(64)) # ((next_rng::bit(64)) >> 30), 13787848793156543929);
                     draw_a := p_stripe_start + (((h1 # (h1 >> 31))::bigint) & (span - 1))::integer;
-                    h2 := strategos_allocation.dispatch_multiply(h1 # (h1 >> 27), 10723151780598845931);
+                    h2 := bifrost_allocation.dispatch_multiply(h1 # (h1 >> 27), 10723151780598845931);
                     draw_b := p_stripe_start + (((h2 # (h2 >> 31))::bigint) & (span - 1))::integer;
                 END IF;
 
@@ -1302,7 +1302,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     INTO tenant_count, sole_tenant
                     FROM (
                         SELECT wt.tenant
-                        FROM strategos_allocation.workflow_key_turn AS wt
+                        FROM bifrost_allocation.workflow_key_turn AS wt
                         WHERE wt.pool = p_pool AND wt.key = ''
                         LIMIT 2
                     ) AS t;
@@ -1318,7 +1318,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                 (SELECT ts.invocation_id, ts.position, ts.dispatch_rank, ts.dispatch_scope, ts.dispatch_generation, ts.dispatch_deadline
                                  FROM (
                                      (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation, p.dispatch_deadline
-                                      FROM strategos_allocation.workflow_pending AS p
+                                      FROM bifrost_allocation.workflow_pending AS p
                                       WHERE p.pool = p_pool AND p.tenant = sole_tenant AND p.dispatch_key = ''
                                         AND p.dispatch_stripe = draw_a AND p.dispatch_stripe >= 0
                                         AND p.dispatch_deadline > batch_now
@@ -1326,7 +1326,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                       LIMIT room)
                                      UNION ALL
                                      (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation, p.dispatch_deadline
-                                      FROM strategos_allocation.workflow_pending AS p
+                                      FROM bifrost_allocation.workflow_pending AS p
                                       WHERE draw_b <> draw_a AND p.pool = p_pool AND p.tenant = sole_tenant AND p.dispatch_key = ''
                                         AND p.dispatch_stripe = draw_b AND p.dispatch_stripe >= 0
                                         AND p.dispatch_deadline > batch_now
@@ -1337,7 +1337,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                  LIMIT room)
                                 UNION ALL
                                 (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation, p.dispatch_deadline
-                                 FROM strategos_allocation.workflow_pending AS p
+                                 FROM bifrost_allocation.workflow_pending AS p
                                  WHERE p.pool = p_pool AND p.tenant = sole_tenant AND p.dispatch_key = ''
                                    AND p.dispatch_stripe >= p_stripe_start AND p.dispatch_stripe <= p_stripe_end
                                    AND p.dispatch_stripe >= 0
@@ -1352,21 +1352,21 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             FROM front AS f
                         ), fences AS MATERIALIZED (
                             SELECT g.scope, g.generation
-                            FROM strategos_allocation.generation AS g
+                            FROM bifrost_allocation.generation AS g
                             JOIN scopes AS s ON g.tenant = sole_tenant AND g.scope = s.scope AND g.generation = s.generation
                             ORDER BY g.scope
                             FOR SHARE OF g SKIP LOCKED
                         ), locked AS MATERIALIZED (
                             SELECT f.invocation_id, f.position, f.dispatch_rank, f.ord,
-                                   strategos_allocation.work_uuid_v7(batch_now, f.ord) AS wid,
+                                   bifrost_allocation.work_uuid_v7(batch_now, f.ord) AS wid,
                                    CASE WHEN p_claim THEN gen_random_uuid() END AS lid,
                                    batch_now AS admitted
                             FROM front AS f
                             JOIN fences AS g
                               ON g.scope = f.dispatch_scope AND g.generation = f.dispatch_generation
-                            JOIN strategos_allocation.intent AS i
+                            JOIN bifrost_allocation.intent AS i
                               ON i.tenant = sole_tenant AND i.invocation_id = f.invocation_id
-                            JOIN strategos_allocation.workflow_pending AS p
+                            JOIN bifrost_allocation.workflow_pending AS p
                               ON p.tenant = sole_tenant AND p.invocation_id = f.invocation_id
                             WHERE p.pool = p_pool AND i.work_id IS NULL AND i.deadline > batch_now
                               AND (p_max_window IS NULL OR (i.deadline - batch_now) <= p_max_window)
@@ -1374,7 +1374,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             ORDER BY f.ord
                             FOR UPDATE OF i, p SKIP LOCKED
                         ), changed AS MATERIALIZED (
-                            UPDATE strategos_allocation.intent AS i
+                            UPDATE bifrost_allocation.intent AS i
                             SET work_id = l.wid,
                                 admitted_at = l.admitted,
                                 supervisor_waiting = false,
@@ -1388,16 +1388,16 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             WHERE i.tenant = sole_tenant AND i.invocation_id = l.invocation_id AND i.work_id IS NULL
                             RETURNING i.tenant, i.invocation_id, i.work_id, i.admitted_at, i.lease_id, i.payload, i.lease_expires_at, l.dispatch_rank, l.ord
                         ), log AS (
-                            INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
+                            INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
                             SELECT c.tenant, c.work_id, 1, 1, 1, c.admitted_at, sha256(uuid_send(c.lease_id))
                             FROM changed AS c
                             WHERE p_claim
                         ), retire AS (
-                            DELETE FROM strategos_allocation.workflow_pending AS q
+                            DELETE FROM bifrost_allocation.workflow_pending AS q
                             USING changed AS c
                             WHERE q.tenant = c.tenant AND q.invocation_id = c.invocation_id
                         ), upd_shard AS (
-                            UPDATE strategos_allocation.pool_shard AS ps
+                            UPDATE bifrost_allocation.pool_shard AS ps
                             SET active_count = ps.active_count + (SELECT count(*)::integer FROM changed),
                                 rng_state = next_rng
                             WHERE ps.pool = p_pool AND ps.shard = p_owner_shard
@@ -1412,12 +1412,12 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 RETURN QUERY
                 WITH tenant_totals AS MATERIALIZED (
                     SELECT psk.tenant, sum(psk.active_count)::integer AS tenant_active
-                    FROM strategos_allocation.pool_shard_key AS psk
+                    FROM bifrost_allocation.pool_shard_key AS psk
                     WHERE psk.pool = p_pool AND psk.shard = p_owner_shard
                     GROUP BY psk.tenant
                 ), pool_key_totals AS MATERIALIZED (
                     SELECT psk.tenant, psk.key, sum(psk.active_count)::integer AS pool_active
-                    FROM strategos_allocation.pool_shard_key AS psk
+                    FROM bifrost_allocation.pool_shard_key AS psk
                     WHERE psk.pool = p_pool
                     GROUP BY psk.tenant, psk.key
                 ), eligible_keys AS MATERIALIZED (
@@ -1428,12 +1428,12 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                            h.position AS head_pos,
                            tt.tenant_active,
                            coalesce(pkt.pool_active, psk.active_count)::integer AS pool_key_active
-                    FROM strategos_allocation.pool_shard_key AS psk
+                    FROM bifrost_allocation.pool_shard_key AS psk
                     JOIN tenant_totals AS tt ON tt.tenant = psk.tenant
                     LEFT JOIN pool_key_totals AS pkt ON pkt.tenant = psk.tenant AND pkt.key = psk.key
                     CROSS JOIN LATERAL (
                         SELECT p.position
-                        FROM strategos_allocation.workflow_pending AS p
+                        FROM bifrost_allocation.workflow_pending AS p
                         WHERE p.pool = p_pool AND p.tenant = psk.tenant AND p.dispatch_key = psk.key
                           AND p.dispatch_stripe >= p_stripe_start AND p.dispatch_stripe <= p_stripe_end
                           AND p.dispatch_stripe >= 0
@@ -1482,7 +1482,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             (SELECT ts.invocation_id, ts.position, ts.dispatch_rank, ts.dispatch_scope, ts.dispatch_generation, ts.dispatch_deadline
                              FROM (
                                  (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation, p.dispatch_deadline
-                                  FROM strategos_allocation.workflow_pending AS p
+                                  FROM bifrost_allocation.workflow_pending AS p
                                   WHERE p.pool = p_pool AND p.tenant = rk.tenant AND p.dispatch_key = rk.key
                                     AND p.dispatch_stripe = draw_a AND p.dispatch_stripe >= 0
                                     AND p.dispatch_deadline > batch_now
@@ -1490,7 +1490,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                   LIMIT q.quota)
                                  UNION ALL
                                  (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation, p.dispatch_deadline
-                                  FROM strategos_allocation.workflow_pending AS p
+                                  FROM bifrost_allocation.workflow_pending AS p
                                   WHERE draw_b <> draw_a AND p.pool = p_pool AND p.tenant = rk.tenant AND p.dispatch_key = rk.key
                                     AND p.dispatch_stripe = draw_b AND p.dispatch_stripe >= 0
                                     AND p.dispatch_deadline > batch_now
@@ -1501,7 +1501,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                              LIMIT q.quota)
                             UNION ALL
                             (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation, p.dispatch_deadline
-                             FROM strategos_allocation.workflow_pending AS p
+                             FROM bifrost_allocation.workflow_pending AS p
                              WHERE p.pool = p_pool AND p.tenant = rk.tenant AND p.dispatch_key = rk.key
                                AND p.dispatch_stripe >= p_stripe_start AND p.dispatch_stripe <= p_stripe_end
                                AND p.dispatch_stripe >= 0
@@ -1529,21 +1529,21 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     FROM front AS f
                 ), fences AS MATERIALIZED (
                     SELECT g.tenant, g.scope, g.generation
-                    FROM strategos_allocation.generation AS g
+                    FROM bifrost_allocation.generation AS g
                     JOIN scopes AS s ON g.tenant = s.tenant AND g.scope = s.scope AND g.generation = s.generation
                     ORDER BY g.tenant, g.scope
                     FOR SHARE OF g SKIP LOCKED
                 ), locked AS MATERIALIZED (
                     SELECT f.tenant, f.key, f.invocation_id, f.position, f.dispatch_rank, f.ord,
-                           strategos_allocation.work_uuid_v7(batch_now, f.ord) AS wid,
+                           bifrost_allocation.work_uuid_v7(batch_now, f.ord) AS wid,
                            CASE WHEN p_claim THEN gen_random_uuid() END AS lid,
                            batch_now AS admitted
                     FROM front AS f
                     JOIN fences AS g
                       ON g.tenant = f.tenant AND g.scope = f.dispatch_scope AND g.generation = f.dispatch_generation
-                    JOIN strategos_allocation.intent AS i
+                    JOIN bifrost_allocation.intent AS i
                       ON i.tenant = f.tenant AND i.invocation_id = f.invocation_id
-                    JOIN strategos_allocation.workflow_pending AS p
+                    JOIN bifrost_allocation.workflow_pending AS p
                       ON p.tenant = f.tenant AND p.invocation_id = f.invocation_id
                     WHERE p.pool = p_pool AND i.work_id IS NULL AND i.deadline > batch_now
                       AND (p_max_window IS NULL OR (i.deadline - batch_now) <= p_max_window)
@@ -1551,7 +1551,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     ORDER BY f.ord
                     FOR UPDATE OF i, p SKIP LOCKED
                 ), changed AS MATERIALIZED (
-                    UPDATE strategos_allocation.intent AS i
+                    UPDATE bifrost_allocation.intent AS i
                     SET work_id = l.wid,
                         admitted_at = l.admitted,
                         supervisor_waiting = false,
@@ -1565,19 +1565,19 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     WHERE i.tenant = l.tenant AND i.invocation_id = l.invocation_id AND i.work_id IS NULL
                     RETURNING i.tenant, l.key, i.invocation_id, i.work_id, i.admitted_at, i.lease_id, i.payload, i.lease_expires_at, l.dispatch_rank, l.ord
                 ), log AS (
-                    INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
+                    INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
                     SELECT c.tenant, c.work_id, 1, 1, 1, c.admitted_at, sha256(uuid_send(c.lease_id))
                     FROM changed AS c
                     WHERE p_claim
                 ), retire AS (
-                    DELETE FROM strategos_allocation.workflow_pending AS q
+                    DELETE FROM bifrost_allocation.workflow_pending AS q
                     USING changed AS c
                     WHERE q.tenant = c.tenant AND q.invocation_id = c.invocation_id
                 ), upd_key AS (
-                    UPDATE strategos_allocation.pool_shard_key AS psk
+                    UPDATE bifrost_allocation.pool_shard_key AS psk
                     SET active_count = psk.active_count + g.cnt,
                         last_turn = CASE WHEN rotate_keys
-                            THEN nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+                            THEN nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position'))
                             ELSE psk.last_turn END
                     FROM (
                         SELECT c.tenant, c.key, count(*)::integer AS cnt, max(c.ord) AS last_ord
@@ -1587,7 +1587,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     ) AS g
                     WHERE psk.pool = p_pool AND psk.shard = p_owner_shard AND psk.tenant = g.tenant AND psk.key = g.key
                 ), upd_shard AS (
-                    UPDATE strategos_allocation.pool_shard AS ps
+                    UPDATE bifrost_allocation.pool_shard AS ps
                     SET active_count = ps.active_count + (SELECT count(*)::integer FROM changed),
                         rng_state = next_rng
                     WHERE ps.pool = p_pool AND ps.shard = p_owner_shard
@@ -1598,7 +1598,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
             END
             $$;
 
-            CREATE OR REPLACE FUNCTION strategos_allocation.handoff_relaxed_shard_batch(
+            CREATE OR REPLACE FUNCTION bifrost_allocation.handoff_relaxed_shard_batch(
                 p_tenants text[],
                 p_work_ids uuid[],
                 p_lease_ids uuid[],
@@ -1628,7 +1628,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 assigned_shard integer)
             LANGUAGE plpgsql AS $$
             DECLARE
-                sr strategos_allocation.pool_shard%ROWTYPE;
+                sr bifrost_allocation.pool_shard%ROWTYPE;
                 span integer;
                 next_rng bigint;
                 h1 bit(64);
@@ -1647,13 +1647,13 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 rec record;
             BEGIN
                 SELECT * INTO sr
-                FROM strategos_allocation.pool_shard AS ps
+                FROM bifrost_allocation.pool_shard AS ps
                 WHERE ps.pool = p_pool AND ps.shard = p_shard
                 FOR UPDATE;
                 IF NOT FOUND THEN
                     RETURN QUERY
                     SELECT true, c.tenant, NULL::uuid, c.work_id, c.revision, c.recorded_at, NULL::uuid, NULL::text, NULL::timestamptz, 0::bigint, 0
-                    FROM strategos_allocation.complete_relaxed_shard_batch(
+                    FROM bifrost_allocation.complete_relaxed_shard_batch(
                         p_tenants, p_work_ids, p_lease_ids, p_kinds, p_results, p_reasons, p_pool) AS c;
                     RETURN;
                 END IF;
@@ -1661,7 +1661,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 IF p_wanted <= 0 THEN
                     RETURN QUERY
                     SELECT true, c.tenant, NULL::uuid, c.work_id, c.revision, c.recorded_at, NULL::uuid, NULL::text, NULL::timestamptz, 0::bigint, 0
-                    FROM strategos_allocation.complete_relaxed_shard_batch(
+                    FROM bifrost_allocation.complete_relaxed_shard_batch(
                         p_tenants, p_work_ids, p_lease_ids, p_kinds, p_results, p_reasons, p_pool) AS c;
                     RETURN;
                 END IF;
@@ -1672,9 +1672,9 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     draw_a := sr.stripe_start;
                     draw_b := sr.stripe_start;
                 ELSE
-                    h1 := strategos_allocation.dispatch_multiply((next_rng::bit(64)) # ((next_rng::bit(64)) >> 30), 13787848793156543929);
+                    h1 := bifrost_allocation.dispatch_multiply((next_rng::bit(64)) # ((next_rng::bit(64)) >> 30), 13787848793156543929);
                     draw_a := sr.stripe_start + (((h1 # (h1 >> 31))::bigint) & (span - 1))::integer;
-                    h2 := strategos_allocation.dispatch_multiply(h1 # (h1 >> 27), 10723151780598845931);
+                    h2 := bifrost_allocation.dispatch_multiply(h1 # (h1 >> 27), 10723151780598845931);
                     draw_b := sr.stripe_start + (((h2 # (h2 >> 31))::bigint) & (span - 1))::integer;
                 END IF;
 
@@ -1683,7 +1683,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     INTO tenant_count, sole_tenant
                     FROM (
                         SELECT wt.tenant
-                        FROM strategos_allocation.workflow_key_turn AS wt
+                        FROM bifrost_allocation.workflow_key_turn AS wt
                         WHERE wt.pool = p_pool AND wt.key = ''
                         LIMIT 2
                     ) AS t;
@@ -1692,7 +1692,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 IF tenant_count = 0 THEN
                     RETURN QUERY
                     SELECT true, c.tenant, NULL::uuid, c.work_id, c.revision, c.recorded_at, NULL::uuid, NULL::text, NULL::timestamptz, 0::bigint, 0
-                    FROM strategos_allocation.complete_relaxed_shard_batch(
+                    FROM bifrost_allocation.complete_relaxed_shard_batch(
                         p_tenants, p_work_ids, p_lease_ids, p_kinds, p_results, p_reasons, p_pool) AS c;
                     RETURN;
                 END IF;
@@ -1705,9 +1705,9 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             NULLIF(a.res, '') AS result_ref, NULLIF(a.rsn, '') AS reason
                         FROM unnest(p_tenants, p_work_ids, p_lease_ids, p_kinds, p_results, p_reasons)
                             WITH ORDINALITY AS a(tn, wid, lid, kd, res, rsn, ord)
-                        JOIN strategos_allocation.intent AS i
+                        JOIN bifrost_allocation.intent AS i
                           ON i.tenant = a.tn AND i.work_id = a.wid
-                        JOIN strategos_allocation.generation AS g
+                        JOIN bifrost_allocation.generation AS g
                           ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                         WHERE a.lid <> '00000000-0000-0000-0000-000000000000'::uuid
                           AND a.kd IN (1, 2, 4)
@@ -1719,10 +1719,10 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     ), comp_scopes AS MATERIALIZED (
                         SELECT DISTINCT i.tenant, i.scope, i.generation
                         FROM comp_inputs AS a
-                        JOIN strategos_allocation.intent AS i ON i.tenant = a.tenant AND i.work_id = a.work_id
+                        JOIN bifrost_allocation.intent AS i ON i.tenant = a.tenant AND i.work_id = a.work_id
                     ), comp_fences AS MATERIALIZED (
                         SELECT g.tenant, g.scope, g.generation
-                        FROM strategos_allocation.generation AS g
+                        FROM bifrost_allocation.generation AS g
                         JOIN comp_scopes AS s ON g.tenant = s.tenant AND g.scope = s.scope AND g.generation = s.generation
                         ORDER BY g.tenant, g.scope
                         FOR SHARE OF g
@@ -1731,7 +1731,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                i.lease_expires_at,
                                a.kind, a.result_ref, a.reason, a.lease_id
                         FROM comp_inputs AS a
-                        JOIN strategos_allocation.intent AS i ON i.tenant = a.tenant AND i.work_id = a.work_id
+                        JOIN bifrost_allocation.intent AS i ON i.tenant = a.tenant AND i.work_id = a.work_id
                         JOIN comp_fences AS g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                         WHERE i.pool = p_pool AND i.outcome_kind IS NULL
                           AND i.lease_id = a.lease_id
@@ -1758,7 +1758,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             (SELECT ts.invocation_id, ts.position, ts.dispatch_rank, ts.dispatch_scope, ts.dispatch_generation
                              FROM (
                                  (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation
-                                  FROM strategos_allocation.workflow_pending AS p
+                                  FROM bifrost_allocation.workflow_pending AS p
                                   WHERE gr.room > 0 AND p.pool = p_pool AND p.tenant = sole_tenant AND p.dispatch_key = ''
                                     AND p.dispatch_stripe = draw_a AND p.dispatch_stripe >= 0
                                     AND p.dispatch_deadline > batch_now
@@ -1766,7 +1766,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                   LIMIT gr.room)
                                  UNION ALL
                                  (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation
-                                  FROM strategos_allocation.workflow_pending AS p
+                                  FROM bifrost_allocation.workflow_pending AS p
                                   WHERE gr.room > 0 AND draw_b <> draw_a AND p.pool = p_pool AND p.tenant = sole_tenant AND p.dispatch_key = ''
                                     AND p.dispatch_stripe = draw_b AND p.dispatch_stripe >= 0
                                     AND p.dispatch_deadline > batch_now
@@ -1777,7 +1777,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                              LIMIT gr.room)
                             UNION ALL
                             (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation
-                             FROM strategos_allocation.workflow_pending AS p
+                             FROM bifrost_allocation.workflow_pending AS p
                              WHERE gr.room > 0 AND p.pool = p_pool AND p.tenant = sole_tenant AND p.dispatch_key = ''
                                AND p.dispatch_stripe >= sr.stripe_start AND p.dispatch_stripe <= sr.stripe_end
                                AND p.dispatch_stripe >= 0
@@ -1793,18 +1793,18 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         FROM front AS f
                     ), grant_fences AS MATERIALIZED (
                         SELECT g.scope, g.generation
-                        FROM strategos_allocation.generation AS g
+                        FROM bifrost_allocation.generation AS g
                         JOIN grant_scopes AS s ON g.tenant = sole_tenant AND g.scope = s.scope AND g.generation = s.generation
                         ORDER BY g.scope
                         FOR SHARE OF g SKIP LOCKED
                     ), grant_locked AS MATERIALIZED (
                         SELECT i.ctid AS intent_tid, p.ctid AS pending_tid, f.invocation_id, f.dispatch_rank, f.ord,
-                               strategos_allocation.work_uuid_v7(batch_now, f.ord) AS wid,
+                               bifrost_allocation.work_uuid_v7(batch_now, f.ord) AS wid,
                                CASE WHEN p_claim THEN gen_random_uuid() END AS lid
                         FROM front AS f
                         JOIN grant_fences AS g ON g.scope = f.dispatch_scope AND g.generation = f.dispatch_generation
-                        JOIN strategos_allocation.intent AS i ON i.tenant = sole_tenant AND i.invocation_id = f.invocation_id
-                        JOIN strategos_allocation.workflow_pending AS p ON p.tenant = sole_tenant AND p.invocation_id = f.invocation_id
+                        JOIN bifrost_allocation.intent AS i ON i.tenant = sole_tenant AND i.invocation_id = f.invocation_id
+                        JOIN bifrost_allocation.workflow_pending AS p ON p.tenant = sole_tenant AND p.invocation_id = f.invocation_id
                         WHERE p.pool = p_pool AND i.work_id IS NULL AND i.deadline > batch_now
                           AND (p_max_window IS NULL OR (i.deadline - batch_now) <= p_max_window)
                           AND (NOT p_claim OR ((i.first_grant_after IS NULL OR i.first_grant_after <= batch_now) AND i.external_recheck_at IS NULL))
@@ -1823,7 +1823,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                gl.dispatch_rank, gl.ord
                         FROM grant_locked AS gl
                     ), all_updated AS MATERIALIZED (
-                        UPDATE strategos_allocation.intent AS i
+                        UPDATE bifrost_allocation.intent AS i
                         SET work_id = CASE WHEN d.op_complete THEN i.work_id ELSE d.wid END,
                             admitted_at = CASE WHEN d.op_complete THEN i.admitted_at ELSE batch_now END,
                             supervisor_waiting = CASE WHEN d.op_complete THEN i.supervisor_waiting ELSE false END,
@@ -1857,15 +1857,15 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                   d.kind, d.result_ref, d.reason, d.lid, i.payload, i.lease_expires_at,
                                   d.dispatch_shard, d.fast_claim, d.dispatch_rank, d.ord
                     ), written_outcomes AS MATERIALIZED (
-                        INSERT INTO strategos_allocation.outcome
+                        INSERT INTO bifrost_allocation.outcome
                             (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
                         SELECT u.tenant, u.work_id, u.revision, u.kind, u.result_ref, u.reason, u.lid, batch_now
                         FROM all_updated AS u
                         WHERE u.op_complete
-                        RETURNING strategos_allocation.outcome.tenant, strategos_allocation.outcome.work_id,
-                                  strategos_allocation.outcome.revision, strategos_allocation.outcome.recorded_at
+                        RETURNING bifrost_allocation.outcome.tenant, bifrost_allocation.outcome.work_id,
+                                  bifrost_allocation.outcome.revision, bifrost_allocation.outcome.recorded_at
                     ), all_journal AS (
-                        INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint, outcome_revision)
+                        INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint, outcome_revision)
                         SELECT u.tenant, u.work_id, 2, 1, 3, batch_now, NULL::bytea, u.revision
                         FROM all_updated AS u
                         WHERE u.op_complete AND u.fast_claim
@@ -1874,7 +1874,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         FROM all_updated AS u
                         CROSS JOIN LATERAL (
                             SELECT a.sequence, a.attempt, a.lease_fingerprint
-                            FROM strategos_allocation.attempt_event AS a
+                            FROM bifrost_allocation.attempt_event AS a
                             WHERE a.tenant = u.tenant AND a.work_id = u.work_id
                             ORDER BY a.sequence DESC
                             LIMIT 1
@@ -1885,11 +1885,11 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         FROM all_updated AS u
                         WHERE NOT u.op_complete AND p_claim
                     ), retire_pending AS (
-                        DELETE FROM strategos_allocation.workflow_pending AS q
+                        DELETE FROM bifrost_allocation.workflow_pending AS q
                         USING all_updated AS u
                         WHERE NOT u.op_complete AND q.ctid = u.pending_tid
                     ), upd_own_shard AS (
-                        UPDATE strategos_allocation.pool_shard AS ps
+                        UPDATE bifrost_allocation.pool_shard AS ps
                         SET active_count = greatest(
                                 0,
                                 ps.active_count
@@ -1898,7 +1898,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             rng_state = next_rng
                         WHERE ps.pool = p_pool AND ps.shard = p_shard
                     ), upd_other_shards AS (
-                        UPDATE strategos_allocation.pool_shard AS ps
+                        UPDATE bifrost_allocation.pool_shard AS ps
                         SET active_count = greatest(0, ps.active_count - d.cnt)
                         FROM (
                             SELECT u.dispatch_shard::integer AS shard, count(*)::integer AS cnt
@@ -1944,9 +1944,9 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             NULLIF(a.res, '') AS result_ref, NULLIF(a.rsn, '') AS reason
                         FROM unnest(p_tenants, p_work_ids, p_lease_ids, p_kinds, p_results, p_reasons)
                             WITH ORDINALITY AS a(tn, wid, lid, kd, res, rsn, ord)
-                        JOIN strategos_allocation.intent AS i
+                        JOIN bifrost_allocation.intent AS i
                           ON i.tenant = a.tn AND i.work_id = a.wid
-                        JOIN strategos_allocation.generation AS g
+                        JOIN bifrost_allocation.generation AS g
                           ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                         WHERE a.lid <> '00000000-0000-0000-0000-000000000000'::uuid
                           AND a.kd IN (1, 2, 4)
@@ -1958,10 +1958,10 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     ), comp_scopes AS MATERIALIZED (
                         SELECT DISTINCT i.tenant, i.scope, i.generation
                         FROM comp_inputs AS a
-                        JOIN strategos_allocation.intent AS i ON i.tenant = a.tenant AND i.work_id = a.work_id
+                        JOIN bifrost_allocation.intent AS i ON i.tenant = a.tenant AND i.work_id = a.work_id
                     ), comp_fences AS MATERIALIZED (
                         SELECT g.tenant, g.scope, g.generation
-                        FROM strategos_allocation.generation AS g
+                        FROM bifrost_allocation.generation AS g
                         JOIN comp_scopes AS s ON g.tenant = s.tenant AND g.scope = s.scope AND g.generation = s.generation
                         ORDER BY g.tenant, g.scope
                         FOR SHARE OF g
@@ -1970,7 +1970,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                i.lease_expires_at,
                                a.kind, a.result_ref, a.reason, a.lease_id
                         FROM comp_inputs AS a
-                        JOIN strategos_allocation.intent AS i ON i.tenant = a.tenant AND i.work_id = a.work_id
+                        JOIN bifrost_allocation.intent AS i ON i.tenant = a.tenant AND i.work_id = a.work_id
                         JOIN comp_fences AS g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                         WHERE i.pool = p_pool AND i.outcome_kind IS NULL
                           AND i.lease_id = a.lease_id
@@ -1997,7 +1997,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     ), tenant_totals AS MATERIALIZED (
                         SELECT psk.tenant,
                                sum(greatest(0, psk.active_count - coalesce(ck.cnt, 0)))::integer AS tenant_active
-                        FROM strategos_allocation.pool_shard_key AS psk
+                        FROM bifrost_allocation.pool_shard_key AS psk
                         LEFT JOIN comp_key_dec AS ck ON ck.tenant = psk.tenant AND ck.key = psk.key
                         WHERE psk.pool = p_pool AND psk.shard = p_shard
                         GROUP BY psk.tenant
@@ -2008,7 +2008,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     ), pool_key_totals AS MATERIALIZED (
                         SELECT psk.tenant, psk.key,
                                greatest(0, sum(psk.active_count) - coalesce(pkd.cnt, 0))::integer AS pool_active
-                        FROM strategos_allocation.pool_shard_key AS psk
+                        FROM bifrost_allocation.pool_shard_key AS psk
                         LEFT JOIN pool_key_dec AS pkd ON pkd.tenant = psk.tenant AND pkd.key = psk.key
                         WHERE psk.pool = p_pool
                         GROUP BY psk.tenant, psk.key, pkd.cnt
@@ -2021,13 +2021,13 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                tt.tenant_active,
                                coalesce(pkt.pool_active, greatest(0, psk.active_count - coalesce(ck.cnt, 0)))::integer AS pool_key_active
                         FROM grant_room AS gr
-                        JOIN strategos_allocation.pool_shard_key AS psk ON gr.room > 0
+                        JOIN bifrost_allocation.pool_shard_key AS psk ON gr.room > 0
                         JOIN tenant_totals AS tt ON tt.tenant = psk.tenant
                         LEFT JOIN comp_key_dec AS ck ON ck.tenant = psk.tenant AND ck.key = psk.key
                         LEFT JOIN pool_key_totals AS pkt ON pkt.tenant = psk.tenant AND pkt.key = psk.key
                         CROSS JOIN LATERAL (
                             SELECT p.position
-                            FROM strategos_allocation.workflow_pending AS p
+                            FROM bifrost_allocation.workflow_pending AS p
                             WHERE p.pool = p_pool AND p.tenant = psk.tenant AND p.dispatch_key = psk.key
                               AND p.dispatch_stripe >= sr.stripe_start AND p.dispatch_stripe <= sr.stripe_end
                               AND p.dispatch_stripe >= 0
@@ -2076,7 +2076,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                 (SELECT ts.invocation_id, ts.position, ts.dispatch_rank, ts.dispatch_scope, ts.dispatch_generation
                                  FROM (
                                      (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation
-                                      FROM strategos_allocation.workflow_pending AS p
+                                      FROM bifrost_allocation.workflow_pending AS p
                                       WHERE p.pool = p_pool AND p.tenant = rk.tenant AND p.dispatch_key = rk.key
                                         AND p.dispatch_stripe = draw_a AND p.dispatch_stripe >= 0
                                         AND p.dispatch_deadline > batch_now
@@ -2084,7 +2084,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                       LIMIT q.quota)
                                      UNION ALL
                                      (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation
-                                      FROM strategos_allocation.workflow_pending AS p
+                                      FROM bifrost_allocation.workflow_pending AS p
                                       WHERE draw_b <> draw_a AND p.pool = p_pool AND p.tenant = rk.tenant AND p.dispatch_key = rk.key
                                         AND p.dispatch_stripe = draw_b AND p.dispatch_stripe >= 0
                                         AND p.dispatch_deadline > batch_now
@@ -2095,7 +2095,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                  LIMIT q.quota)
                                 UNION ALL
                                 (SELECT p.invocation_id, p.position, p.dispatch_rank, p.dispatch_scope, p.dispatch_generation
-                                 FROM strategos_allocation.workflow_pending AS p
+                                 FROM bifrost_allocation.workflow_pending AS p
                                  WHERE p.pool = p_pool AND p.tenant = rk.tenant AND p.dispatch_key = rk.key
                                    AND p.dispatch_stripe >= sr.stripe_start AND p.dispatch_stripe <= sr.stripe_end
                                    AND p.dispatch_stripe >= 0
@@ -2123,18 +2123,18 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         FROM front AS f
                     ), grant_fences AS MATERIALIZED (
                         SELECT g.tenant, g.scope, g.generation
-                        FROM strategos_allocation.generation AS g
+                        FROM bifrost_allocation.generation AS g
                         JOIN grant_scopes AS s ON g.tenant = s.tenant AND g.scope = s.scope AND g.generation = s.generation
                         ORDER BY g.tenant, g.scope
                         FOR SHARE OF g SKIP LOCKED
                     ), grant_locked AS MATERIALIZED (
                         SELECT i.ctid AS intent_tid, p.ctid AS pending_tid, f.tenant, f.key, f.invocation_id, f.dispatch_rank, f.ord,
-                               strategos_allocation.work_uuid_v7(batch_now, f.ord) AS wid,
+                               bifrost_allocation.work_uuid_v7(batch_now, f.ord) AS wid,
                                CASE WHEN p_claim THEN gen_random_uuid() END AS lid
                         FROM front AS f
                         JOIN grant_fences AS g ON g.tenant = f.tenant AND g.scope = f.dispatch_scope AND g.generation = f.dispatch_generation
-                        JOIN strategos_allocation.intent AS i ON i.tenant = f.tenant AND i.invocation_id = f.invocation_id
-                        JOIN strategos_allocation.workflow_pending AS p ON p.tenant = f.tenant AND p.invocation_id = f.invocation_id
+                        JOIN bifrost_allocation.intent AS i ON i.tenant = f.tenant AND i.invocation_id = f.invocation_id
+                        JOIN bifrost_allocation.workflow_pending AS p ON p.tenant = f.tenant AND p.invocation_id = f.invocation_id
                         WHERE p.pool = p_pool AND i.work_id IS NULL AND i.deadline > batch_now
                           AND (p_max_window IS NULL OR (i.deadline - batch_now) <= p_max_window)
                           AND (NOT p_claim OR ((i.first_grant_after IS NULL OR i.first_grant_after <= batch_now) AND i.external_recheck_at IS NULL))
@@ -2153,7 +2153,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                gl.dispatch_rank, gl.ord
                         FROM grant_locked AS gl
                     ), all_updated AS MATERIALIZED (
-                        UPDATE strategos_allocation.intent AS i
+                        UPDATE bifrost_allocation.intent AS i
                         SET work_id = CASE WHEN d.op_complete THEN i.work_id ELSE d.wid END,
                             admitted_at = CASE WHEN d.op_complete THEN i.admitted_at ELSE batch_now END,
                             supervisor_waiting = CASE WHEN d.op_complete THEN i.supervisor_waiting ELSE false END,
@@ -2187,15 +2187,15 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                                   d.kind, d.result_ref, d.reason, d.lid, i.payload, i.lease_expires_at,
                                   d.dispatch_shard, d.fast_claim, d.dispatch_rank, d.ord
                     ), written_outcomes AS MATERIALIZED (
-                        INSERT INTO strategos_allocation.outcome
+                        INSERT INTO bifrost_allocation.outcome
                             (tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at)
                         SELECT u.tenant, u.work_id, u.revision, u.kind, u.result_ref, u.reason, u.lid, batch_now
                         FROM all_updated AS u
                         WHERE u.op_complete
-                        RETURNING strategos_allocation.outcome.tenant, strategos_allocation.outcome.work_id,
-                                  strategos_allocation.outcome.revision, strategos_allocation.outcome.recorded_at
+                        RETURNING bifrost_allocation.outcome.tenant, bifrost_allocation.outcome.work_id,
+                                  bifrost_allocation.outcome.revision, bifrost_allocation.outcome.recorded_at
                     ), all_journal AS (
-                        INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint, outcome_revision)
+                        INSERT INTO bifrost_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint, outcome_revision)
                         SELECT u.tenant, u.work_id, 2, 1, 3, batch_now, NULL::bytea, u.revision
                         FROM all_updated AS u
                         WHERE u.op_complete AND u.fast_claim
@@ -2204,7 +2204,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         FROM all_updated AS u
                         CROSS JOIN LATERAL (
                             SELECT a.sequence, a.attempt, a.lease_fingerprint
-                            FROM strategos_allocation.attempt_event AS a
+                            FROM bifrost_allocation.attempt_event AS a
                             WHERE a.tenant = u.tenant AND a.work_id = u.work_id
                             ORDER BY a.sequence DESC
                             LIMIT 1
@@ -2215,15 +2215,15 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         FROM all_updated AS u
                         WHERE NOT u.op_complete AND p_claim
                     ), retire_pending AS (
-                        DELETE FROM strategos_allocation.workflow_pending AS q
+                        DELETE FROM bifrost_allocation.workflow_pending AS q
                         USING all_updated AS u
                         WHERE NOT u.op_complete AND q.ctid = u.pending_tid
                     ), upd_own_keys AS (
-                        UPDATE strategos_allocation.pool_shard_key AS psk
+                        UPDATE bifrost_allocation.pool_shard_key AS psk
                         SET active_count = greatest(0, psk.active_count - kd.dec_cnt + kd.inc_cnt),
                             last_turn = CASE
                                 WHEN rotate_keys AND kd.inc_cnt > 0
-                                THEN nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+                                THEN nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position'))
                                 ELSE psk.last_turn
                             END
                         FROM (
@@ -2239,7 +2239,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         ) AS kd
                         WHERE psk.pool = p_pool AND psk.shard = p_shard AND psk.tenant = kd.tenant AND psk.key = kd.key
                     ), upd_other_keys AS (
-                        UPDATE strategos_allocation.pool_shard_key AS psk
+                        UPDATE bifrost_allocation.pool_shard_key AS psk
                         SET active_count = greatest(0, psk.active_count - d.cnt)
                         FROM (
                             SELECT u.dispatch_shard::integer AS shard, u.tenant, u.key, count(*)::integer AS cnt
@@ -2249,7 +2249,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         ) AS d
                         WHERE psk.pool = p_pool AND psk.shard = d.shard AND psk.tenant = d.tenant AND psk.key = d.key
                     ), upd_own_shard AS (
-                        UPDATE strategos_allocation.pool_shard AS ps
+                        UPDATE bifrost_allocation.pool_shard AS ps
                         SET active_count = greatest(
                                 0,
                                 ps.active_count
@@ -2258,7 +2258,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                             rng_state = next_rng
                         WHERE ps.pool = p_pool AND ps.shard = p_shard
                     ), upd_other_shards AS (
-                        UPDATE strategos_allocation.pool_shard AS ps
+                        UPDATE bifrost_allocation.pool_shard AS ps
                         SET active_count = greatest(0, ps.active_count - d.cnt)
                         FROM (
                             SELECT u.dispatch_shard::integer AS shard, count(*)::integer AS cnt
@@ -2303,7 +2303,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 END IF;
 
                 SELECT * INTO sr
-                FROM strategos_allocation.pool_shard AS ps
+                FROM bifrost_allocation.pool_shard AS ps
                 WHERE ps.pool = p_pool AND ps.shard = p_shard;
 
                 remaining_wanted := p_wanted - granted_count;
@@ -2317,7 +2317,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                     IF steal_budget > 0 THEN
                         RETURN QUERY
                         SELECT false, g.tenant, g.invocation_id, g.work_id, 0::bigint, g.admitted_at, g.lease_id, g.payload, g.lease_expires_at, g.dispatch_rank, g.assigned_shard
-                        FROM strategos_allocation.grant_relaxed_shard_batch(
+                        FROM bifrost_allocation.grant_relaxed_shard_batch(
                             p_pool, p_shard, steal_budget, p_key_cap, p_retention, p_max_window, p_claim, p_lease_duration) AS g;
                     END IF;
                 END IF;
@@ -2326,7 +2326,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
             """);
 
         migrationBuilder.InsertData(
-            table: "migration", column: "version", columnType: "integer", value: 22, schema: "strategos_allocation");
+            table: "migration", column: "version", columnType: "integer", value: 22, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

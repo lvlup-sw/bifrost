@@ -6,13 +6,13 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests;
+namespace Bifrost.Contracts.Tests;
 
 /// <summary>
 /// Resolves the #53 builder-fixture corpus for tests that consume it.
 /// </summary>
 /// <remarks>
-/// The corpus is exported by a test in <c>Strategos.Tests</c> (it needs the
+/// The corpus is exported by a test in <c>Bifrost.Tests</c> (it needs the
 /// builder), lands in the gitignored <c>artifacts/builder-fixtures</c>, and is
 /// consumed here by packaging (it is embedded as package content) and by the
 /// Zod conformance gate (it is the corpus both arms must accept). Either test
@@ -36,7 +36,7 @@ internal static class BuilderFixtures
             }
 
             var testProject = Path.Combine(
-                RepoLayout.RepoRoot, "tests", "Bifrost.Tests", "Strategos.Tests.csproj");
+                RepoLayout.RepoRoot, "tests", "Bifrost.Tests", "Bifrost.Tests.csproj");
             var run = await Cli.RunAsync(
                 "dotnet",
                 $"run --project \"{testProject}\" -- --treenode-filter \"/*/*/FixtureExportTests/*\"");

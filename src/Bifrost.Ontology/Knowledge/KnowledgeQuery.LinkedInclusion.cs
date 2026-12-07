@@ -1,9 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Knowledge;
+namespace Bifrost.Ontology.Knowledge;
 
 internal sealed record ScopedLinkedObjectPage(
     IReadOnlyList<object> SourceItems, ObjectTypeDescriptor Target, IReadOnlyList<object> Items, bool Truncated);

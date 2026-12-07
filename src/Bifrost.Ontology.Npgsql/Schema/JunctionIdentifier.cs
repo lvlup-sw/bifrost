@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Npgsql.Schema;
+namespace Bifrost.Ontology.Npgsql.Schema;
 
 /// <summary>
 /// Derives a PostgreSQL-safe identifier for a per-<c>(link, target-descriptor)</c>

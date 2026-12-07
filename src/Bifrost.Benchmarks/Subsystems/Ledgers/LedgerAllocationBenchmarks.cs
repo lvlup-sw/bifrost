@@ -4,13 +4,13 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Infrastructure.Ledgers;
-using Strategos.Orchestration.Ledgers;
+using Bifrost.Abstractions;
+using Bifrost.Infrastructure.Ledgers;
+using Bifrost.Orchestration.Ledgers;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.Ledgers;
+namespace Bifrost.Benchmarks.Subsystems.Ledgers;
 
 /// <summary>
 /// Benchmarks focused on memory allocations per ledger append operation.

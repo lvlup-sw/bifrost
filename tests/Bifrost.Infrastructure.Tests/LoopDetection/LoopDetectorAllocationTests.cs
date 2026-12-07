@@ -4,17 +4,17 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Configuration;
-using Strategos.Infrastructure.LoopDetection;
-using Strategos.Orchestration.Ledgers;
-using Strategos.Orchestration.LoopDetection;
+using Bifrost.Configuration;
+using Bifrost.Infrastructure.LoopDetection;
+using Bifrost.Orchestration.Ledgers;
+using Bifrost.Orchestration.LoopDetection;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using NSubstitute;
 
-namespace Strategos.Infrastructure.Tests.LoopDetection;
+namespace Bifrost.Infrastructure.Tests.LoopDetection;
 
 /// <summary>
 /// Unit tests for <see cref="LoopDetector"/> verifying functional loop-detection behavior

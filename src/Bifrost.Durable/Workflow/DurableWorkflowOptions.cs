@@ -1,4 +1,4 @@
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Configures co-located fast-path execution and pool wake options for durable workflow hosts.</summary>
 public sealed record DurableWorkflowOptions

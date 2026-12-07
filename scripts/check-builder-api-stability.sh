@@ -5,7 +5,7 @@
 # #51 builder API-stability gate (PR-B), task T11 — fail-closed CI step.
 #
 # Builds src/Bifrost with Microsoft.CodeAnalysis.PublicApiAnalyzers. The
-# historical 7 Strategos.Builders entrypoints remain the downstream mirror's
+# historical 7 Bifrost.Builders entrypoints remain the downstream mirror's
 # named subset. The local allowlist also covers the 3 continuation interfaces
 # changed by #167, WorkflowActionReference, its StepDefinition carrier,
 # CompensationConfiguration, and StepContext's rollback-identity seam. Any
@@ -13,11 +13,11 @@
 # entry raises RS0016/RS0017 and the build fails.
 #
 # On such a failure this script prints the cross-product remediation protocol
-# VERBATIM (the exarchos strategos-api-mirror.test.ts consumer depends on this
+# VERBATIM (the exarchos bifrost-api-mirror.test.ts consumer depends on this
 # message being stable). Exit non-zero so CI fails closed.
 #
 # Usage: check-builder-api-stability.sh [project.csproj ...]
-#   With no arguments the gate builds src/Bifrost/Strategos.csproj only (the
+#   With no arguments the gate builds src/Bifrost/Bifrost.csproj only (the
 #   historical default). Pass several projects to gate each baseline in turn;
 #   the first failing project ends the run with its exit status. CI passes
 #   both src/Bifrost and src/Bifrost.Ontology, because the Ontology
@@ -27,7 +27,7 @@
 set -uo pipefail
 
 if [ $# -eq 0 ]; then
-  set -- src/Bifrost/Strategos.csproj
+  set -- src/Bifrost/Bifrost.csproj
 fi
 
 # The verbatim remediation protocol. Keep this string byte-for-byte stable:
@@ -55,9 +55,9 @@ check_project() {
       echo "Builder public API drift detected (RS0016/RS0017) in ${project}."
       echo "${REMEDIATION}"
       echo "------------------------------------------------------------------"
-      echo "The allowlisted Strategos API is a cross-product contract. Its"
+      echo "The allowlisted Bifrost API is a cross-product contract. Its"
       echo "historical 7-entrypoint subset is mirrored by exarchos's"
-      echo "strategos-api-mirror.test.ts. A breaking change must be declared"
+      echo "bifrost-api-mirror.test.ts. A breaking change must be declared"
       echo "in the baseline and the CHANGELOG so consumers can re-baseline"
       echo "deliberately."
     fi

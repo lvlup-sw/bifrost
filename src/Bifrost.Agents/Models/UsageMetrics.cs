@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Agents.Models;
+namespace Bifrost.Agents.Models;
 
 /// <summary>
 /// Represents resource usage metrics collected during specialist task execution.

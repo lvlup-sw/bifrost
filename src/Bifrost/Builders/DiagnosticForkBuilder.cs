@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Definitions;
+using Bifrost.Definitions;
 
-using ForkTrigger = Strategos.Contracts.Generated.ForkTrigger;
+using ForkTrigger = Bifrost.Contracts.Generated.ForkTrigger;
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
 /// <summary>
 /// Entry stage of the diagnostic-fork builder (DR-7, #151): the anchor stage. The

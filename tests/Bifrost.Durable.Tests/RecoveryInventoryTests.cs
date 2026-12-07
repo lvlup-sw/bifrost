@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
-using Strategos.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Recovery;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 /// <summary>Verifies that the isolated restore and off-site reference inventory close the same recovery point.</summary>
 public sealed class RecoveryInventoryTests

@@ -1,11 +1,11 @@
 using System.Net;
 using System.Text.Json;
 
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution.Continuation;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed class SupervisorHttpTests
 {

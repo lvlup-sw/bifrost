@@ -8,7 +8,7 @@ using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
-namespace Strategos.Contracts.Tests.Pipeline;
+namespace Bifrost.Contracts.Tests.Pipeline;
 
 /// <summary>
 /// T3 — the C# emitter decision gate. Asserts that every shipped generated record
@@ -39,7 +39,7 @@ public class EmitterShapeTests
 
     /// <summary>
     /// Reflects over <em>every</em> public concrete record in the
-    /// <c>Strategos.Contracts.Generated</c> namespace (events, workflow-IR arms,
+    /// <c>Bifrost.Contracts.Generated</c> namespace (events, workflow-IR arms,
     /// invariant/check models — the full shipped contract surface) and asserts the
     /// INV-6/INV-7 shape on each: sealed (or abstract for discriminated-union
     /// bases), every settable property init-only (no <c>set;</c>), and every
@@ -53,7 +53,7 @@ public class EmitterShapeTests
         var records = typeof(ContractsMarker).Assembly
             .GetTypes()
             .Where(t => t is { IsClass: true, IsPublic: true }
-                && t.Namespace == "Strategos.Contracts.Generated"
+                && t.Namespace == "Bifrost.Contracts.Generated"
                 && IsRecord(t))
             .OrderBy(t => t.Name)
             .ToArray();

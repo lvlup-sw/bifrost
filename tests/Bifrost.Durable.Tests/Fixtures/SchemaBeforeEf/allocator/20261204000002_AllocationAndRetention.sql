@@ -1,7 +1,7 @@
-CREATE SCHEMA strategos_allocation; CREATE TABLE strategos_allocation.migration(version integer PRIMARY KEY);
-CREATE SCHEMA IF NOT EXISTS strategos_allocation;
+CREATE SCHEMA bifrost_allocation; CREATE TABLE bifrost_allocation.migration(version integer PRIMARY KEY);
+CREATE SCHEMA IF NOT EXISTS bifrost_allocation;
 
-CREATE TABLE IF NOT EXISTS strategos_allocation.generation (
+CREATE TABLE IF NOT EXISTS bifrost_allocation.generation (
     tenant text COLLATE "C" NOT NULL,
     scope text COLLATE "C" NOT NULL,
     generation bigint NOT NULL CHECK (generation > 0),
@@ -9,13 +9,13 @@ CREATE TABLE IF NOT EXISTS strategos_allocation.generation (
 );
 
 -- Serializes decisions competing for the same pool's capacity.
-CREATE TABLE IF NOT EXISTS strategos_allocation.pool (
+CREATE TABLE IF NOT EXISTS bifrost_allocation.pool (
     pool text COLLATE "C" PRIMARY KEY
 );
 
 -- Receipts stay with the visit after work is closed. The unique operation key is
 -- independent of generation so a late retry cannot allocate a second receipt.
-CREATE TABLE IF NOT EXISTS strategos_allocation.intent (
+CREATE TABLE IF NOT EXISTS bifrost_allocation.intent (
     tenant text COLLATE "C" NOT NULL,
     invocation_id uuid NOT NULL,
     scope text COLLATE "C" NOT NULL,
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS strategos_allocation.intent (
     PRIMARY KEY (tenant, invocation_id),
     UNIQUE (tenant, pool, scope, operation_key),
     UNIQUE (tenant, work_id),
-    FOREIGN KEY (tenant, scope) REFERENCES strategos_allocation.generation (tenant, scope),
+    FOREIGN KEY (tenant, scope) REFERENCES bifrost_allocation.generation (tenant, scope),
     CHECK ((work_id IS NULL) = (admitted_at IS NULL)),
     CHECK ((lease_id IS NULL) = (lease_expires_at IS NULL)),
     CHECK (lease_id IS NULL OR (work_id IS NOT NULL AND outcome_kind IS NULL)),
@@ -42,10 +42,10 @@ CREATE TABLE IF NOT EXISTS strategos_allocation.intent (
     CHECK (outcome_kind IS NULL OR (work_id IS NOT NULL AND outcome_kind BETWEEN 1 AND 4))
 );
 
-CREATE INDEX IF NOT EXISTS intent_open_pool ON strategos_allocation.intent (pool, tenant)
+CREATE INDEX IF NOT EXISTS intent_open_pool ON bifrost_allocation.intent (pool, tenant)
     WHERE work_id IS NOT NULL AND outcome_kind IS NULL;
 
-CREATE TABLE IF NOT EXISTS strategos_allocation.outcome (
+CREATE TABLE IF NOT EXISTS bifrost_allocation.outcome (
     tenant text COLLATE "C" NOT NULL,
     work_id uuid NOT NULL,
     revision bigint NOT NULL CHECK (revision > 0),
@@ -61,14 +61,14 @@ CREATE TABLE IF NOT EXISTS strategos_allocation.outcome (
     PRIMARY KEY (tenant, work_id, revision),
     UNIQUE (tenant, work_id, lease_id),
     UNIQUE (tenant, work_id, decision_id),
-    FOREIGN KEY (tenant, work_id) REFERENCES strategos_allocation.intent (tenant, work_id),
+    FOREIGN KEY (tenant, work_id) REFERENCES bifrost_allocation.intent (tenant, work_id),
     CHECK ((outcome_kind = 1) = (result_reference IS NOT NULL)),
     CHECK ((decision_id IS NULL) = (expected_revision IS NULL)),
     CHECK ((decision_id IS NULL) = (actor IS NULL)),
     CHECK ((decision_id IS NULL) = (decision_reason IS NULL)),
     CHECK (lease_id IS NULL OR decision_id IS NULL)
 );
-ALTER TABLE strategos_allocation.intent
+ALTER TABLE bifrost_allocation.intent
     ALTER COLUMN payload DROP NOT NULL,
     ADD COLUMN receipt_replay_until timestamptz,
     ADD COLUMN pruned_at timestamptz,
@@ -82,8 +82,8 @@ ALTER TABLE strategos_allocation.intent
         )
     );
 
-ALTER TABLE strategos_allocation.outcome
+ALTER TABLE bifrost_allocation.outcome
     DROP CONSTRAINT outcome_outcome_kind_check,
     ADD CONSTRAINT outcome_kind_check CHECK (outcome_kind BETWEEN 1 AND 5);
 
-INSERT INTO strategos_allocation.migration(version) VALUES (2);
+INSERT INTO bifrost_allocation.migration(version) VALUES (2);

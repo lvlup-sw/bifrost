@@ -1,15 +1,15 @@
 using Npgsql;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 public sealed partial class PostgresAllocator
 {
     private const string RequestStopSql = """
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
         revised AS (
-            UPDATE strategos_allocation.intent AS i
+            UPDATE bifrost_allocation.intent AS i
             SET external_recheck_at = NULL,
                 outcome_kind = CASE
                     WHEN i.ever_leased IS DISTINCT FROM false OR i.lease_id IS NOT NULL OR i.external_recheck_at IS NOT NULL THEN 4::smallint
@@ -21,13 +21,13 @@ public sealed partial class PostgresAllocator
             FROM timing
             WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $3 AND i.outcome_kind IS NULL AND i.revision = 0
                 AND NOT EXISTS (
-                    SELECT 1 FROM strategos_allocation.outcome AS prior
+                    SELECT 1 FROM bifrost_allocation.outcome AS prior
                     WHERE prior.tenant = $1 AND prior.work_id = $2 AND prior.decision_id = $4
                 )
             RETURNING i.tenant, i.work_id, i.revision, i.outcome_kind, timing.now
         ),
         written AS (
-            INSERT INTO strategos_allocation.outcome (
+            INSERT INTO bifrost_allocation.outcome (
                 tenant, work_id, revision, outcome_kind, result_reference, reason,
                 lease_id, decision_id, expected_revision, actor, decision_reason, recorded_at)
             SELECT revised.tenant,
@@ -60,7 +60,7 @@ public sealed partial class PostgresAllocator
         ValidateKey(actor, nameof(actor));
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
 
-        if (await LockWorkScopeAsync(transaction, tenant, workId, ct).ConfigureAwait(false) is not { } scope)
+        if (await LockWorkScopeAsync(transaction, tenant, workId, ct) is not { } scope)
         {
             return new(OutcomeStatus.UnknownWork);
         }
@@ -74,9 +74,9 @@ public sealed partial class PostgresAllocator
         AddTextParam(write, reason);
 
         AllocationOutcomeReceipt receipt;
-        await using (var reader = await write.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        await using (var reader = await write.ExecuteReaderAsync(ct))
         {
-            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            if (!await reader.ReadAsync(ct))
             {
                 return new(OutcomeStatus.Stale);
             }
@@ -84,8 +84,7 @@ public sealed partial class PostgresAllocator
             receipt = ReadOutcome(reader);
         }
 
-        await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId, "outcome", ct)
-            .ConfigureAwait(false);
+        await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId, "outcome", ct);
         return new(OutcomeStatus.Applied, receipt);
     }
 }

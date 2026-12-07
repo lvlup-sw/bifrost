@@ -4,13 +4,13 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Tests.Fixtures;
 
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// CodeRabbit F1 (PR #137, epic #135) — regression tests for nested-lambda leakage
@@ -227,11 +227,11 @@ public sealed class NestedLambdaLeakageTests
             .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
             .Select(a => (MetadataReference)MetadataReference.CreateFromFile(a.Location))
             .Append(MetadataReference.CreateFromFile(
-                typeof(Strategos.Abstractions.IWorkflowState).Assembly.Location))
+                typeof(Bifrost.Abstractions.IWorkflowState).Assembly.Location))
             .ToList();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -259,11 +259,11 @@ public sealed class NestedLambdaLeakageTests
     /// </summary>
     private const string NestedConfidenceTimeoutWorkflow = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -321,11 +321,11 @@ public sealed class NestedLambdaLeakageTests
     /// </summary>
     private const string BranchNestedThenWorkflow = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -393,11 +393,11 @@ public sealed class NestedLambdaLeakageTests
     /// </summary>
     private const string FailureHandlerNestedThenWorkflow = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -454,11 +454,11 @@ public sealed class NestedLambdaLeakageTests
     /// </summary>
     private const string NestedConfidenceValidationWorkflow = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

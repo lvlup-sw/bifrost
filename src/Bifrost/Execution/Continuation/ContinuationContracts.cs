@@ -7,10 +7,10 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Execution.Continuation;
+namespace Bifrost.Execution.Continuation;
 
 /// <summary>The durable address of one dispatch visit within a tenant and generation.</summary>
 public sealed record DispatchAddress(string Tenant, string Scope, long Generation, Guid InvocationId);

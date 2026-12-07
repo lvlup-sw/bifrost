@@ -8,10 +8,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Component emitter that generates approval resume handlers for a Wolverine saga.

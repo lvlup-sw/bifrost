@@ -5,10 +5,10 @@
 // =============================================================================
 
 using Microsoft.Extensions.AI;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Exceptions;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Exceptions;
 
-namespace Strategos.Agents.Tests.Fixtures;
+namespace Bifrost.Agents.Tests.Fixtures;
 
 /// <summary>
 /// <see cref="IToolSource"/> fixture that throws a conforming <see cref="AgentToolSourceException"/>

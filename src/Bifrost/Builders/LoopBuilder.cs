@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Definitions;
+using Bifrost.Definitions;
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
 /// <summary>
 /// Internal implementation of the loop body builder.

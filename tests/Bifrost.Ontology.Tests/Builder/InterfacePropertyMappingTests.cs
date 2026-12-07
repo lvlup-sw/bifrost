@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Builder;
+namespace Bifrost.Ontology.Tests.Builder;
 
 // --- Test domain models for interface property mapping tests ---
 

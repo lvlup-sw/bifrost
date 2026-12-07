@@ -1,7 +1,7 @@
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Retrieval;
 using TUnit.Assertions.Enums;
 
-namespace Strategos.Ontology.Tests.Retrieval;
+namespace Bifrost.Ontology.Tests.Retrieval;
 
 /// <summary>
 /// Behavior-table conformance for <see cref="IKeywordSearchProvider"/> implementations,

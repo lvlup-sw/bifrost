@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Builders;
+namespace Bifrost.Generators.Tests.Builders;
 
 /// <summary>
 /// Compilation-refusal tests for the <c>AllowDiagnosticFork</c> staged builder surface
@@ -44,7 +44,7 @@ public sealed class DiagnosticForkExpressibilityTests
         var source = WorkflowWithForkChain("""
             .AllowDiagnosticFork(fork => fork
                 .Anchor("Assess")
-                .PermitTrigger(Strategos.Contracts.Generated.ForkTrigger.RatificationFailure, "provisionalStampEventId")
+                .PermitTrigger(Bifrost.Contracts.Generated.ForkTrigger.RatificationFailure, "provisionalStampEventId")
                 .WithCompensationSeed("RollbackAssessment")
                 .MaxForks(3))
             """);
@@ -97,7 +97,7 @@ public sealed class DiagnosticForkExpressibilityTests
     {
         var source = WorkflowWithForkChain("""
             .AllowDiagnosticFork(fork => fork
-                .PermitTrigger(Strategos.Contracts.Generated.ForkTrigger.RatificationFailure, "provisionalStampEventId")
+                .PermitTrigger(Bifrost.Contracts.Generated.ForkTrigger.RatificationFailure, "provisionalStampEventId")
                 .WithCompensationSeed("RollbackAssessment")
                 .MaxForks(3))
             """);
@@ -142,11 +142,11 @@ public sealed class DiagnosticForkExpressibilityTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

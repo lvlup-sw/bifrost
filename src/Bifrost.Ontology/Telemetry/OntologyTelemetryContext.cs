@@ -1,6 +1,6 @@
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Telemetry;
+namespace Bifrost.Ontology.Telemetry;
 
 /// <summary>
 /// Captures telemetry context for ontology operations.

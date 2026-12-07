@@ -4,13 +4,13 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Infrastructure.ExecutionLedgers;
+using Bifrost.Infrastructure.ExecutionLedgers;
 
 using MemoryPack;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Strategos.Infrastructure.Tests.ExecutionLedgers;
+namespace Bifrost.Infrastructure.Tests.ExecutionLedgers;
 
 /// <summary>
 /// Tests for MemoryPack serialization in <see cref="InMemoryStepExecutionLedger"/>.

@@ -1,9 +1,9 @@
 using System.Diagnostics;
-using Strategos.Ontology.Chunking;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Chunking;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Ingestion;
+namespace Bifrost.Ontology.Ingestion;
 
 /// <summary>
 /// A pipeline that chunks text, generates embeddings, maps to domain objects,

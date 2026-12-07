@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Primitives;
+namespace Bifrost.Primitives;
 
 /// <summary>
 /// Represents a unit type (similar to void) for use in Result patterns.

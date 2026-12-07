@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Agents.Abstractions;
+namespace Bifrost.Agents.Abstractions;
 
 /// <summary>
 /// Contract for persisting and retrieving progress events from event streams.

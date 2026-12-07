@@ -4,11 +4,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 public sealed partial class LocalExecutionTests
 {
@@ -67,9 +67,9 @@ public sealed partial class LocalExecutionTests
         }
 
         var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
         builder.Services.AddSingleton<TimeProvider>(clock);
-        builder.Services.AddStrategosLocalExecution(fixture.Service, worker, limits);
+        builder.Services.AddBifrostLocalExecution(fixture.Service, worker, limits);
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
         await host.StartAsync();

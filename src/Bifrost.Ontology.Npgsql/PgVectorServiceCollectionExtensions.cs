@@ -3,11 +3,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql;
+namespace Bifrost.Ontology.Npgsql;
 
 /// <summary>
 /// Extension methods for registering pgvector object set services.

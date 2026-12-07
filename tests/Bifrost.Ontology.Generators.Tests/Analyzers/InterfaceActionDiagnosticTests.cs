@@ -1,6 +1,6 @@
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public class InterfaceActionDiagnosticTests
 {
@@ -8,8 +8,8 @@ public class InterfaceActionDiagnosticTests
     public async Task AONT027_InterfaceActionUnmapped_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISearchable { string Query { get; set; } }
 public class TestModel : ISearchable { public System.Guid Id { get; set; } public string Query { get; set; } }
@@ -41,8 +41,8 @@ public class TestDomain : DomainOntology
     public async Task AONT027_Mapped_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISearchable { string Query { get; set; } }
 public class TestModel : ISearchable { public System.Guid Id { get; set; } public string Query { get; set; } }
@@ -78,8 +78,8 @@ public class TestDomain : DomainOntology
     public async Task AONT028_ActionViaBadReference_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISearchable { string Query { get; set; } }
 public class TestModel : ISearchable { public System.Guid Id { get; set; } public string Query { get; set; } }
@@ -114,8 +114,8 @@ public class TestDomain : DomainOntology
     public async Task AONT028_ValidReference_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISearchable { string Query { get; set; } }
 public class TestModel : ISearchable { public System.Guid Id { get; set; } public string Query { get; set; } }
@@ -151,8 +151,8 @@ public class TestDomain : DomainOntology
     public async Task AONT029_IncompatibleAcceptsType_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISearchable { string Query { get; set; } }
 public class SearchRequest { public string Query { get; set; } }
@@ -190,8 +190,8 @@ public class TestDomain : DomainOntology
     public async Task AONT029_CompatibleTypes_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISearchable { string Query { get; set; } }
 public class SearchRequest { public string Query { get; set; } }
@@ -228,8 +228,8 @@ public class TestDomain : DomainOntology
     public async Task AONT030_InterfaceWithActionsNoImplementors_ReportsWarning()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISearchable { string Query { get; set; } }
 public class TestModel { public System.Guid Id { get; set; } }
@@ -259,8 +259,8 @@ public class TestDomain : DomainOntology
     public async Task AONT030_InterfaceWithImplementors_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISearchable { string Query { get; set; } }
 public class TestModel : ISearchable { public System.Guid Id { get; set; } public string Query { get; set; } }

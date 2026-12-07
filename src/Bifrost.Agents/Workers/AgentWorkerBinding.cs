@@ -1,7 +1,7 @@
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Agents.Workers;
+namespace Bifrost.Agents.Workers;
 
 /// <summary>The job and named inference handler in a compiled worker manifest.</summary>
 public sealed class AgentWorkerBinding

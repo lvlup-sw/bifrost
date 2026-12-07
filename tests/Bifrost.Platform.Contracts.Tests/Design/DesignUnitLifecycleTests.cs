@@ -7,9 +7,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Design;
+namespace Bifrost.Contracts.Tests.Design;
 
 /// <summary>
 /// The lifecycle table of a design unit, published as data. Its one source is

@@ -1,8 +1,8 @@
 using System.Security.Claims;
 
-using Strategos.Ontology.Actions;
+using Bifrost.Ontology.Actions;
 
-namespace Strategos.Ontology.MCP.Hosting;
+namespace Bifrost.Ontology.MCP.Hosting;
 
 /// <summary>
 /// Resolves an ontology action principal from an authenticated MCP caller.

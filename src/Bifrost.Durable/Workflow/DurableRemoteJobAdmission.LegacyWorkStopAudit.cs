@@ -5,19 +5,19 @@ using Marten.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 public static partial class DurableRemoteJobRegistration
 {
     /// <summary>Enables exact retained stop audits under the application's separate operator audit grant.</summary>
-    public static IServiceCollection AddStrategosDurableLegacyWorkStopAudit<TAccess>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableLegacyWorkStopAudit<TAccess>(this IServiceCollection services)
         where TAccess : class, IRemoteWorkflowActionAuditAccess
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddStrategosDurableRemoteJobAdmission();
+        services.AddBifrostDurableRemoteJobAdmission();
         services.TryAddScoped<IRemoteWorkflowActionAuditAccess, TAccess>();
         services.TryAddScoped<IRemoteLegacyWorkStopAudit, DurableLegacyWorkStopAudit>();
         return services;
@@ -44,22 +44,22 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var transaction = await BeginLegacyWorkReadAsync(connection, ct).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var transaction = await BeginLegacyWorkReadAsync(connection, ct);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        var retained = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct).ConfigureAwait(false);
+        var retained = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct);
         if (retained is null || retained.Document.Route.Pool != physicalPool || retained.Document.StopDecisionId != actionId)
         {
             return null;
         }
 
         var intent = retained.Document.Visit.Intent;
-        if (!await authority.AllowsAsync(principal, intent, actionId, ct).ConfigureAwait(false))
+        if (!await authority.AllowsAsync(principal, intent, actionId, ct))
         {
             return null;
         }
 
-        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, physicalPool, workId, actionId, ct).ConfigureAwait(false);
+        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, physicalPool, workId, actionId, ct);
         if (audit is not { ExpectedRevision: 0, CommittedRevision: 1, DecisionReason: { } reason } ||
             audit.Receipt != retained.Receipt ||
             audit.Outcome is not (AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.ReviewRequired))

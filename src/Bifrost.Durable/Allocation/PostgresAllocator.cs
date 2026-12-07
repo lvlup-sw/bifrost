@@ -10,9 +10,9 @@ using System.Text;
 using Npgsql;
 using NpgsqlTypes;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 /// <summary>Allocates work using the caller's PostgreSQL transaction.</summary>
 /// <remarks>All writes are staged. The caller owns commit, rollback and retries.</remarks>
@@ -24,7 +24,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AppContext.TryGetSwitch("Npgsql.DisableDateTimeInfinityConversions", out bool disabled) && disabled;
 
     private const string InsertGenerationSql = """
-        INSERT INTO strategos_allocation.generation AS current (tenant, scope, generation)
+        INSERT INTO bifrost_allocation.generation AS current (tenant, scope, generation)
         VALUES ($1, $2, $3)
         ON CONFLICT (tenant, scope) DO UPDATE SET generation = EXCLUDED.generation
             WHERE current.generation <= EXCLUDED.generation
@@ -32,13 +32,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private const string RetireGenerationSql = """
         WITH retired AS (
-            UPDATE strategos_allocation.intent AS i
+            UPDATE bifrost_allocation.intent AS i
             SET outcome_kind = 5, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL
             WHERE i.tenant = $1 AND i.scope = $2 AND i.generation < $3
                 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL
             RETURNING i.tenant, i.work_id, i.invocation_id, i.revision
         ), recorded AS (
-            INSERT INTO strategos_allocation.outcome (tenant, work_id, revision, outcome_kind, reason, recorded_at)
+            INSERT INTO bifrost_allocation.outcome (tenant, work_id, revision, outcome_kind, reason, recorded_at)
             SELECT tenant, work_id, revision, 5, 'generation superseded', clock_timestamp() FROM retired
             RETURNING work_id, revision
         )
@@ -48,14 +48,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         """;
 
     private const string ReleaseSupersededPendingSql = """
-        DELETE FROM strategos_allocation.workflow_pending AS p
-        USING strategos_allocation.intent AS i
+        DELETE FROM bifrost_allocation.workflow_pending AS p
+        USING bifrost_allocation.intent AS i
         WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id
             AND i.tenant = $1 AND i.scope = $2 AND i.generation < $3
         """;
 
     private const string InsertIntentSql = """
-        INSERT INTO strategos_allocation.intent
+        INSERT INTO bifrost_allocation.intent
             (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key, first_grant_after)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         ON CONFLICT DO NOTHING
@@ -67,7 +67,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    AND operation_key = $6 AND request_fingerprint = $7 AND deadline = $8
                    AND fairness_key IS NOT DISTINCT FROM $9 AND first_grant_after IS NOT DISTINCT FROM $10,
             pruned_at IS NOT NULL
-        FROM strategos_allocation.intent
+        FROM bifrost_allocation.intent
         WHERE tenant = $1 AND (invocation_id = $2 OR (scope = $3 AND pool = $5 AND operation_key = $6))
         ORDER BY (invocation_id = $2) DESC
         LIMIT 1
@@ -79,7 +79,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    AND operation_key = $6 AND request_fingerprint = $7 AND deadline = $8
                    AND fairness_key IS NOT DISTINCT FROM $9 AND first_grant_after IS NOT DISTINCT FROM $10,
             pruned_at IS NOT NULL
-        FROM strategos_allocation.intent
+        FROM bifrost_allocation.intent
         WHERE tenant = $1 AND (invocation_id = $2 OR (scope = $3 AND pool = $5 AND operation_key = $6))
         ORDER BY (invocation_id = $2) DESC
         LIMIT 1
@@ -94,14 +94,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                        AND operation_key = $6 AND request_fingerprint = $7 AND deadline = $8
                        AND fairness_key IS NOT DISTINCT FROM $9 AND first_grant_after IS NOT DISTINCT FROM $10 AS matches,
                    pruned_at IS NOT NULL AS pruned
-            FROM strategos_allocation.intent
+            FROM bifrost_allocation.intent
             WHERE tenant = $1 AND (invocation_id = $2 OR (scope = $3 AND pool = $5 AND operation_key = $6))
             ORDER BY (invocation_id = $2) DESC
             LIMIT 1
         ),
         pool_ok AS (
             SELECT true AS valid
-            FROM strategos_allocation.pool AS p
+            FROM bifrost_allocation.pool AS p
             WHERE p.pool = $5
                 AND COALESCE(p.virtual_policy, '') = $11
                 AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($12, $13, $14, $15)
@@ -118,7 +118,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private const string TryLockConfiguredPoolSql = """
         SELECT last_workflow_tenant, last_workflow_position
-        FROM strategos_allocation.pool AS p
+        FROM bifrost_allocation.pool AS p
         WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
             AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
             AND coalesce(p.fairness_pending, 0) = $7 AND coalesce(p.fairness_concurrency, 0) = $8
@@ -133,9 +133,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    SELECT count(*) >= $13
                        OR count(*) FILTER (WHERE i.tenant = $14) >= $15
                        OR ($16 IS NOT NULL AND count(*) FILTER (WHERE i.tenant = $14 AND i.fairness_key = $16) >= $8)
-                   FROM strategos_allocation.intent AS i
+                   FROM bifrost_allocation.intent AS i
                    WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)
-        FROM strategos_allocation.pool AS p
+        FROM bifrost_allocation.pool AS p
         WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
             AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
             AND coalesce(p.fairness_pending, 0) = $7 AND coalesce(p.fairness_concurrency, 0) = $8
@@ -146,14 +146,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    ($6 IS NULL OR count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) < $7),
                clock_timestamp() >= $5, clock_timestamp() > $8,
                $9 IS NOT NULL AND ($5 - clock_timestamp()) > $9
-        FROM strategos_allocation.intent
+        FROM bifrost_allocation.intent
         WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
         """;
 
     private const string SettleNamedGrantSql = """
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
         allocated AS (
-            UPDATE strategos_allocation.intent AS i
+            UPDATE bifrost_allocation.intent AS i
             SET work_id = $3, admitted_at = timing.now, supervisor_waiting = false,
                 receipt_replay_until = CASE WHEN $4 > interval '0' THEN timing.now + $4 END
             FROM timing
@@ -161,19 +161,19 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             RETURNING admitted_at
         ),
         released AS (
-            DELETE FROM strategos_allocation.workflow_pending AS p
+            DELETE FROM bifrost_allocation.workflow_pending AS p
             WHERE $6 AND p.tenant = $1 AND p.invocation_id = $2
                 AND (EXISTS (SELECT 1 FROM allocated) OR $9)
             RETURNING p.position, p.dispatch_key
         ),
         rotated AS (
-            UPDATE strategos_allocation.workflow_key_turn AS t
-            SET last_turn = nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+            UPDATE bifrost_allocation.workflow_key_turn AS t
+            SET last_turn = nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position'))
             FROM allocated, released AS r
             WHERE $7 AND t.pool = $8 AND t.tenant = $1 AND t.key = r.dispatch_key
         ),
         advanced AS (
-            UPDATE strategos_allocation.pool AS pool
+            UPDATE bifrost_allocation.pool AS pool
             SET last_workflow_tenant = $1, last_workflow_position = r.position
             FROM allocated, released AS r
             WHERE pool.pool = $8
@@ -197,12 +197,12 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                 SELECT count(*) AS total_open,
                        count(*) FILTER (WHERE tenant = $2) AS tenant_open,
                        count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) AS key_open
-                FROM strategos_allocation.intent
+                FROM bifrost_allocation.intent
                 WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             ) AS open_counts
         ),
         allocated AS (
-            UPDATE strategos_allocation.intent AS i
+            UPDATE bifrost_allocation.intent AS i
             SET work_id = $10,
                 admitted_at = checks.now,
                 supervisor_waiting = false,
@@ -218,7 +218,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             RETURNING i.admitted_at
         ),
         released AS (
-            DELETE FROM strategos_allocation.workflow_pending AS p
+            DELETE FROM bifrost_allocation.workflow_pending AS p
             USING checks
             WHERE $14
                 AND p.tenant = $2 AND p.invocation_id = $13
@@ -230,13 +230,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             RETURNING p.position, p.dispatch_key
         ),
         rotated AS (
-            UPDATE strategos_allocation.workflow_key_turn AS t
-            SET last_turn = nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+            UPDATE bifrost_allocation.workflow_key_turn AS t
+            SET last_turn = nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position'))
             FROM allocated, released AS r
             WHERE $15 AND t.pool = $1 AND t.tenant = $2 AND t.key = r.dispatch_key
         ),
         advanced AS (
-            UPDATE strategos_allocation.pool AS pool
+            UPDATE bifrost_allocation.pool AS pool
             SET last_workflow_tenant = $2, last_workflow_position = r.position
             FROM allocated, released AS r
             WHERE pool.pool = $1
@@ -248,21 +248,21 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private const string FindReceiptSql = """
         SELECT invocation_id, work_id, admitted_at
-        FROM strategos_allocation.intent
+        FROM bifrost_allocation.intent
         WHERE tenant = $1 AND scope = $2 AND pool = $3 AND operation_key = $4 AND work_id IS NOT NULL AND pruned_at IS NULL
         """;
 
     private const string LockGenerationForUpdateSql =
-        "SELECT generation FROM strategos_allocation.generation WHERE tenant = $1 AND scope = $2 FOR UPDATE";
+        "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2 FOR UPDATE";
 
     private const string LockGenerationForShareSql =
-        "SELECT generation FROM strategos_allocation.generation WHERE tenant = $1 AND scope = $2 FOR SHARE";
+        "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2 FOR SHARE";
 
     private const string SelectPoolForUpdateSql =
-        "SELECT pool FROM strategos_allocation.pool WHERE pool = $1 FOR UPDATE";
+        "SELECT pool FROM bifrost_allocation.pool WHERE pool = $1 FOR UPDATE";
 
     private const string InsertPoolSql =
-        "INSERT INTO strategos_allocation.pool (pool) VALUES ($1) ON CONFLICT DO NOTHING";
+        "INSERT INTO bifrost_allocation.pool (pool) VALUES ($1) ON CONFLICT DO NOTHING";
 
     /// <summary>Creates the allocation schema during host migration.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
@@ -270,7 +270,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     /// <returns>The asynchronous schema operation.</returns>
     public async Task InitializeAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
     {
-        await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), transaction, cancellationToken).ConfigureAwait(false);
+        await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), transaction, cancellationToken);
     }
 
     /// <summary>Establishes or advances the active generation for an authorized scope.</summary>
@@ -283,7 +283,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     public async Task<bool> SetGenerationAsync(
         NpgsqlTransaction transaction, string tenant, string scope, long generation,
         CancellationToken cancellationToken = default) =>
-        (await this.AdvanceGenerationAsync(transaction, tenant, scope, generation, cancellationToken).ConfigureAwait(false)).Active;
+        (await this.AdvanceGenerationAsync(transaction, tenant, scope, generation, cancellationToken)).Active;
 
     // Read committed obtains a fresh snapshot after any wait on the generation row.
     // Generation one has no strictly older positive generation in intent or workflow_pending.
@@ -306,13 +306,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             AddTextParam(command, tenant);
             AddTextParam(command, scope);
             AddLongParam(command, generation);
-            if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
+            if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
             {
                 return new(false, []);
             }
         }
 
-        await this.ObserveScopeWriteAsync(ExecutionTransaction.Request, tenant, scope, "generation", cancellationToken).ConfigureAwait(false);
+        await this.ObserveScopeWriteAsync(ExecutionTransaction.Request, tenant, scope, "generation", cancellationToken);
         if (generation == 1)
         {
             return new(true, []);
@@ -324,8 +324,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             AddTextParam(retire, tenant);
             AddTextParam(retire, scope);
             AddLongParam(retire, generation);
-            await using var reader = await retire.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await using var reader = await retire.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
                 retired.Add(new(reader.GetGuid(0), reader.GetGuid(1), reader.GetInt64(2)));
             }
@@ -333,7 +333,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         if (retired.Count > 0)
         {
-            await this.ObserveScopeWriteAsync(ExecutionTransaction.Request, tenant, scope, "superseded-outcomes", cancellationToken).ConfigureAwait(false);
+            await this.ObserveScopeWriteAsync(ExecutionTransaction.Request, tenant, scope, "superseded-outcomes", cancellationToken);
         }
 
         await using (var release = Command(transaction, ReleaseSupersededPendingSql))
@@ -341,7 +341,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             AddTextParam(release, tenant);
             AddTextParam(release, scope);
             AddLongParam(release, generation);
-            await release.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await release.ExecuteNonQueryAsync(cancellationToken);
         }
 
         return new(true, retired.AsReadOnly());
@@ -356,11 +356,10 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken = default)
     {
         var fingerprint = Fingerprint(request);
-        var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken)
-            .ConfigureAwait(false);
+        var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken);
         if (generation != request.Generation)
         {
-            var existing = await FindIntentAsync(transaction, request, fingerprint, cancellationToken).ConfigureAwait(false);
+            var existing = await FindIntentAsync(transaction, request, fingerprint, cancellationToken);
             if (existing is { } found)
             {
                 return found.Matches ? IntentStatus.Duplicate : IntentStatus.Conflict;
@@ -381,14 +380,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddTimestampParam(command, request.Deadline);
         AddFairnessKey(command, request.FairnessKey);
         AddNullableTimestampParam(command, request.FirstGrantAfter);
-        if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1)
+        if (await command.ExecuteNonQueryAsync(cancellationToken) == 1)
         {
-            await this.ObserveWriteAsync(ExecutionTransaction.Request, request.InvocationId, "intent", cancellationToken)
-                .ConfigureAwait(false);
+            await this.ObserveWriteAsync(ExecutionTransaction.Request, request.InvocationId, "intent", cancellationToken);
             return IntentStatus.Recorded;
         }
 
-        var raced = await FindIntentAsync(transaction, request, fingerprint, cancellationToken).ConfigureAwait(false);
+        var raced = await FindIntentAsync(transaction, request, fingerprint, cancellationToken);
         return raced is { Matches: true } ? IntentStatus.Duplicate : IntentStatus.Conflict;
     }
 
@@ -451,18 +449,18 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             AddNullableIntervalParam(capacity, limits.MaximumAdmissionWindow);
             batch.BatchCommands.Add(capacity);
 
-            await using var reader = await batch.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
             {
-                string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false)
+                string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken)
                     ? null
                     : reader.GetString(0);
                 maybeCursor = new PoolRotationCursor(lastTenant, reader.GetInt64(1));
             }
 
             if (maybeCursor.HasValue &&
-                await reader.NextResultAsync(cancellationToken).ConfigureAwait(false) &&
-                await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                await reader.NextResultAsync(cancellationToken) &&
+                await reader.ReadAsync(cancellationToken))
             {
                 available = reader.GetBoolean(0);
                 expired = reader.GetBoolean(1);
@@ -478,8 +476,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                 return new(AdmissionStatus.Full);
             }
 
-            return await this.AdmitCoreAsync(transaction, request, limits, workflow: true, cancellationToken, allowNewAllocation: true)
-                .ConfigureAwait(false);
+            return await this.AdmitCoreAsync(transaction, request, limits, workflow: true, cancellationToken, allowNewAllocation: true);
         }
 
         if (tooLong)
@@ -491,15 +488,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         {
             if (releaseOnFailure)
             {
-                await ReleaseWorkflowPendingAsync(transaction, grantRequest, null, cancellationToken).ConfigureAwait(false);
+                await ReleaseWorkflowPendingAsync(transaction, grantRequest, null, cancellationToken);
             }
 
             return new(expired ? AdmissionStatus.Expired : AdmissionStatus.InvalidPolicy);
         }
 
         if (!available ||
-            (await SelectNextWorkflowAsync(transaction, grantRequest.Pool, limits, topology, cursor, cancellationToken, grantRequest)
-                .ConfigureAwait(false))?.InvocationId != grantRequest.InvocationId)
+            (await SelectNextWorkflowAsync(transaction, grantRequest.Pool, limits, topology, cursor, cancellationToken, grantRequest))?.InvocationId != grantRequest.InvocationId)
         {
             return new(AdmissionStatus.Full);
         }
@@ -516,10 +512,10 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddTextParam(allocate, grantRequest.Pool);
         AddBoolParam(allocate, releaseOnFailure);
         DateTime? admissionTime;
-        await using (var allocation = await allocate.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        await using (var allocation = await allocate.ExecuteReaderAsync(cancellationToken))
         {
-            await allocation.ReadAsync(cancellationToken).ConfigureAwait(false);
-            admissionTime = await allocation.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : allocation.GetDateTime(0);
+            await allocation.ReadAsync(cancellationToken);
+            admissionTime = await allocation.IsDBNullAsync(0, cancellationToken) ? null : allocation.GetDateTime(0);
             invalidPolicy = allocation.GetBoolean(1);
         }
 
@@ -528,8 +524,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(invalidPolicy ? AdmissionStatus.InvalidPolicy : AdmissionStatus.Expired);
         }
 
-        await this.ObserveWriteAsync(ExecutionTransaction.Admit, grantRequest.InvocationId, "receipt", cancellationToken)
-            .ConfigureAwait(false);
+        await this.ObserveWriteAsync(ExecutionTransaction.Admit, grantRequest.InvocationId, "receipt", cancellationToken);
         return new(AdmissionStatus.Accepted, new AllocationReceipt(grantRequest.InvocationId, workId, AsUtc(admittedAt)));
     }
 
@@ -578,14 +573,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             AddNullableIntervalParam(inspect, limits.MaximumAdmissionWindow);
             batch.BatchCommands.Add(inspect);
 
-            await using var reader = await batch.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
             if (lockedGeneration is null)
             {
-                generation = await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? reader.GetInt64(0) : null;
-                await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+                generation = await reader.ReadAsync(cancellationToken) ? reader.GetInt64(0) : null;
+                await reader.NextResultAsync(cancellationToken);
             }
 
-            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            await reader.ReadAsync(cancellationToken);
             bool hasExisting = reader.GetBoolean(0);
             if (hasExisting)
             {
@@ -601,7 +596,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                     return new(AdmissionStatus.Pruned);
                 }
 
-                if (!await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false))
+                if (!await reader.IsDBNullAsync(4, cancellationToken))
                 {
                     return new(
                         AdmissionStatus.Duplicate,
@@ -639,8 +634,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             }
         }
 
-        var existingLocked = await FindIntentAsync(transaction, request, fingerprint, cancellationToken, lockRow: true)
-            .ConfigureAwait(false);
+        var existingLocked = await FindIntentAsync(transaction, request, fingerprint, cancellationToken, lockRow: true);
         if (existingLocked is { Matches: false })
         {
             return new(AdmissionStatus.Conflict);
@@ -662,16 +656,15 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         }
 
         PoolRotationCursor cursor;
-        if (await TryLockConfiguredPoolAsync(transaction, request, limits, topology, cancellationToken).ConfigureAwait(false) is { } lockedCursor)
+        if (await TryLockConfiguredPoolAsync(transaction, request, limits, topology, cancellationToken) is { } lockedCursor)
         {
             cursor = lockedCursor;
         }
         else
         {
-            await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
-            await CheckFairnessPolicyAsync(transaction, request, limits.FairnessKey, cancellationToken).ConfigureAwait(false);
-            cursor = await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, limits.OrderingIdentity, cancellationToken)
-                .ConfigureAwait(false);
+            await this.LockPoolAsync(transaction, request, cancellationToken);
+            await CheckFairnessPolicyAsync(transaction, request, limits.FairnessKey, cancellationToken);
+            cursor = await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, limits.OrderingIdentity, cancellationToken);
         }
 
         return await this.GrantUnderLocksAsync(
@@ -682,7 +675,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             allowNewAllocation: false,
             topology,
             cursor,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
     }
 
     private async Task<AdmissionResult> AdmitCoreAsync(
@@ -691,14 +684,12 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     {
         if (workflow && !allowNewAllocation)
         {
-            return await this.InspectDeferredWorkflowAsync(transaction, request, limits, lockedGeneration: null, cancellationToken)
-                .ConfigureAwait(false);
+            return await this.InspectDeferredWorkflowAsync(transaction, request, limits, lockedGeneration: null, cancellationToken);
         }
 
         ValidateLimits(limits);
         var fingerprint = Fingerprint(request);
-        var (generation, existing) = await LockGenerationAndFindIntentAsync(transaction, request, fingerprint, cancellationToken)
-            .ConfigureAwait(false);
+        var (generation, existing) = await LockGenerationAndFindIntentAsync(transaction, request, fingerprint, cancellationToken);
         if (existing is { Matches: false })
         {
             return new(AdmissionStatus.Conflict);
@@ -730,27 +721,25 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             throw new ArgumentException("Configured queue ordering requires a recorded workflow reservation.", nameof(limits));
         }
 
-        if (await TryDeferWithoutPoolLockAsync(transaction, request, limits, topology, allowNewAllocation, cancellationToken)
-            .ConfigureAwait(false) is { } deferred)
+        if (await TryDeferWithoutPoolLockAsync(transaction, request, limits, topology, allowNewAllocation, cancellationToken) is { } deferred)
         {
             return deferred;
         }
 
         PoolRotationCursor cursor;
-        if (await TryLockConfiguredPoolAsync(transaction, request, limits, topology, cancellationToken).ConfigureAwait(false) is { } lockedCursor)
+        if (await TryLockConfiguredPoolAsync(transaction, request, limits, topology, cancellationToken) is { } lockedCursor)
         {
             cursor = lockedCursor;
         }
         else
         {
-            await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
-            await CheckFairnessPolicyAsync(transaction, request, limits.FairnessKey, cancellationToken).ConfigureAwait(false);
-            cursor = await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, limits.OrderingIdentity, cancellationToken)
-                .ConfigureAwait(false);
+            await this.LockPoolAsync(transaction, request, cancellationToken);
+            await CheckFairnessPolicyAsync(transaction, request, limits.FairnessKey, cancellationToken);
+            cursor = await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, limits.OrderingIdentity, cancellationToken);
         }
 
         return await this.GrantUnderLocksAsync(transaction, new GrantTarget(request), limits,
-            workflow ? AdmissionTurn.NamedWorkflow : AdmissionTurn.Direct, allowNewAllocation, topology, cursor, cancellationToken).ConfigureAwait(false);
+            workflow ? AdmissionTurn.NamedWorkflow : AdmissionTurn.Direct, allowNewAllocation, topology, cursor, cancellationToken);
     }
 
     private static async Task<PoolRotationCursor?> TryLockConfiguredPoolAsync(
@@ -766,13 +755,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddTextParam(check, limits.OrderingIdentity);
         AddIntParam(check, limits.FairnessKey?.Pending ?? 0);
         AddIntParam(check, limits.FairnessKey?.Concurrency ?? 0);
-        await using var reader = await check.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await check.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(0);
+        string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetString(0);
         return new PoolRotationCursor(lastTenant, reader.GetInt64(1));
     }
 
@@ -799,8 +788,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddTextParam(check, request.Tenant);
         AddIntParam(check, limits.PerTenant);
         AddFairnessKey(check, request.FairnessKey);
-        await using var reader = await check.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await check.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
@@ -895,7 +884,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                 limits,
                 turn,
                 allowNewAllocation,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
         }
 
         await using var capacity = Command(transaction, CheckCapacitySql);
@@ -912,9 +901,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         bool expired;
         bool invalidPolicy;
         bool available;
-        await using (var reader = await capacity.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        await using (var reader = await capacity.ExecuteReaderAsync(cancellationToken))
         {
-            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            await reader.ReadAsync(cancellationToken);
             available = reader.GetBoolean(0);
             expired = reader.GetBoolean(1);
             invalidPolicy = reader.GetBoolean(2);
@@ -928,13 +917,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         if (expired || invalidPolicy)
         {
-            await ReleaseWorkflowPendingAsync(transaction, request, null, cancellationToken).ConfigureAwait(false);
+            await ReleaseWorkflowPendingAsync(transaction, request, null, cancellationToken);
             return new(expired ? AdmissionStatus.Expired : AdmissionStatus.InvalidPolicy);
         }
 
         if (!available ||
             (await SelectNextWorkflowAsync(transaction, request.Pool, limits, topology,
-                cursor, cancellationToken, request).ConfigureAwait(false))?.InvocationId != request.InvocationId)
+                cursor, cancellationToken, request))?.InvocationId != request.InvocationId)
         {
             return new(AdmissionStatus.Full);
         }
@@ -951,10 +940,10 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddTextParam(allocate, request.Pool);
         AddBoolParam(allocate, true);
         DateTime? admissionTime;
-        await using (var allocation = await allocate.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        await using (var allocation = await allocate.ExecuteReaderAsync(cancellationToken))
         {
-            await allocation.ReadAsync(cancellationToken).ConfigureAwait(false);
-            admissionTime = await allocation.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : allocation.GetDateTime(0);
+            await allocation.ReadAsync(cancellationToken);
+            admissionTime = await allocation.IsDBNullAsync(0, cancellationToken) ? null : allocation.GetDateTime(0);
             invalidPolicy = allocation.GetBoolean(1);
         }
 
@@ -963,8 +952,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(invalidPolicy ? AdmissionStatus.InvalidPolicy : AdmissionStatus.Expired);
         }
 
-        await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId, "receipt", cancellationToken)
-            .ConfigureAwait(false);
+        await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId, "receipt", cancellationToken);
         return new(AdmissionStatus.Accepted, new AllocationReceipt(request.InvocationId, workId, AsUtc(admittedAt)));
     }
 
@@ -999,14 +987,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         bool invalidPolicy;
         bool available;
         DateTime? admissionTime;
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            await reader.ReadAsync(cancellationToken);
             tooLong = reader.GetBoolean(0);
             expired = reader.GetBoolean(1);
             invalidPolicy = reader.GetBoolean(2);
             available = reader.GetBoolean(3);
-            admissionTime = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetDateTime(4);
+            admissionTime = await reader.IsDBNullAsync(4, cancellationToken) ? null : reader.GetDateTime(4);
         }
 
         if (tooLong)
@@ -1029,8 +1017,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(AdmissionStatus.Expired);
         }
 
-        await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId, "receipt", cancellationToken)
-            .ConfigureAwait(false);
+        await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId, "receipt", cancellationToken);
         return new(AdmissionStatus.Accepted, new AllocationReceipt(request.InvocationId, workId, AsUtc(admittedAt)));
     }
 
@@ -1055,8 +1042,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddTextParam(command, scope);
         AddTextParam(command, pool);
         AddTextParam(command, operationKey);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? ReadReceipt(reader) : null;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadReceipt(reader) : null;
     }
 
     private static AllocationReceipt ReadReceipt(NpgsqlDataReader reader) =>
@@ -1068,7 +1055,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         await using var command = Command(transaction, LockGenerationForUpdateSql);
         AddTextParam(command, tenant);
         AddTextParam(command, scope);
-        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?;
+        return await command.ExecuteScalarAsync(cancellationToken) as long?;
     }
 
     private static async Task<long?> LockGenerationSharedAsync(
@@ -1077,7 +1064,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         await using var command = Command(transaction, LockGenerationForShareSql);
         AddTextParam(command, tenant);
         AddTextParam(command, scope);
-        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?;
+        return await command.ExecuteScalarAsync(cancellationToken) as long?;
     }
 
     private async Task LockPoolAsync(
@@ -1086,7 +1073,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         await using (var existing = Command(transaction, SelectPoolForUpdateSql))
         {
             AddTextParam(existing, request.Pool);
-            if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not null)
+            if (await existing.ExecuteScalarAsync(cancellationToken) is not null)
             {
                 return;
             }
@@ -1095,16 +1082,15 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         await using (var create = Command(transaction, InsertPoolSql))
         {
             AddTextParam(create, request.Pool);
-            if (await create.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1)
+            if (await create.ExecuteNonQueryAsync(cancellationToken) == 1)
             {
-                await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId, "pool", cancellationToken)
-                    .ConfigureAwait(false);
+                await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId, "pool", cancellationToken);
             }
         }
 
         await using var take = Command(transaction, SelectPoolForUpdateSql);
         AddTextParam(take, request.Pool);
-        await take.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        await take.ExecuteScalarAsync(cancellationToken);
     }
 
     private static async Task<IntentSnapshot?> FindIntentAsync(
@@ -1122,8 +1108,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddTimestampParam(command, request.Deadline);
         AddFairnessKey(command, request.FairnessKey);
         AddNullableTimestampParam(command, request.FirstGrantAfter);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
@@ -1133,7 +1119,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         return new IntentSnapshot(
             matches,
             matches && pruned,
-            matches && !pruned && !await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false)
+            matches && !pruned && !await reader.IsDBNullAsync(1, cancellationToken)
                 ? ReadReceipt(reader)
                 : null);
     }
@@ -1163,18 +1149,18 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddNullableTimestampParam(find, request.FirstGrantAfter);
         batch.BatchCommands.Add(find);
 
-        await using var reader = await batch.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        long? generation = await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? reader.GetInt64(0) : null;
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        long? generation = await reader.ReadAsync(cancellationToken) ? reader.GetInt64(0) : null;
         IntentSnapshot? existing = null;
-        if (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false) &&
-            await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        if (await reader.NextResultAsync(cancellationToken) &&
+            await reader.ReadAsync(cancellationToken))
         {
             bool matches = reader.GetBoolean(3);
             bool pruned = reader.GetBoolean(4);
             existing = new IntentSnapshot(
                 matches,
                 matches && pruned,
-                matches && !pruned && !await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false)
+                matches && !pruned && !await reader.IsDBNullAsync(1, cancellationToken)
                     ? ReadReceipt(reader)
                     : null);
         }

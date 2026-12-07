@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Definitions;
+namespace Bifrost.Definitions;
 
 /// <summary>
 /// Specifies the scope at which a failure handler operates.

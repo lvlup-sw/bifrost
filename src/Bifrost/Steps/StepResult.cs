@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Steps;
+namespace Bifrost.Steps;
 
 /// <summary>
 /// Immutable result of a workflow step execution.

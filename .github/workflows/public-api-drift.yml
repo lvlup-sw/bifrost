@@ -5,7 +5,7 @@ name: Public API drift (cross-repo notify)
 # On push to main, diff src/Bifrost/PublicAPI/PublicAPI.Shipped.txt (the
 # explicit cross-product API baseline) against the previous release tag. If the
 # guarded surface changed, file a tracking issue on lvlup-sw/exarchos so the
-# downstream strategos-api-mirror.test.ts mirror can re-baseline deliberately.
+# downstream bifrost-api-mirror.test.ts mirror can re-baseline deliberately.
 #
 # FAIL-SOFT ON THE SECRET (design §6.3): if EXARCHOS_ISSUES_PAT is absent the
 # notify step warns and is skipped — it NEVER fails the main push. The notify
@@ -16,7 +16,7 @@ name: Public API drift (cross-repo notify)
 
 # Gated surface boundary (#106)
 # -----------------------------
-# The seven historical Strategos.Builders entrypoints and their continuations
+# The seven historical Bifrost.Builders entrypoints and their continuations
 # are internal in 4.0. PublicAPI.Unshipped.txt records the removed signatures.
 # The local analyzer allowlist also guards WorkflowActionReference, StepDefinition,
 # CompensationConfiguration, and StepContext. The drift issue gives downstream
@@ -130,7 +130,7 @@ jobs:
             *) fail "expected 'issue create' or 'label create', got '$1 $2'";;
           esac
           [[ "$all" == *"--repo lvlup-sw/exarchos"* ]] || fail "missing --repo lvlup-sw/exarchos"
-          [[ "$all" == *"--label cross-product:strategos"* ]] || fail "missing --label cross-product:strategos"
+          [[ "$all" == *"--label cross-product:bifrost"* ]] || fail "missing --label cross-product:bifrost"
           [[ "$all" == *"--body"* ]] || fail "missing --body"
           [[ "$all" == *"compare/"* ]] || fail "body missing diff link"
           echo "MOCK gh OK: issue create asserted (--repo/--label/body/diff-link)"

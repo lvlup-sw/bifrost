@@ -2,10 +2,10 @@ using System;
 using System.Text.Json;
 using System.Threading.Tasks;
 using global::Npgsql;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
 
-namespace Strategos.Ontology.Npgsql.Tests.Integration;
+namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 
 // ---------------------------------------------------------------------------
 // DR-16 (T21, #126): DB-GATED execution proof for the temporal EXCLUDE
@@ -14,7 +14,7 @@ namespace Strategos.Ontology.Npgsql.Tests.Integration;
 // INSERTs to prove the GiST exclusion actually FIRES — and that a retracted
 // (system-closed) row does NOT block a fresh assertion (the soft-delete axis,
 // INV-7). DB-GATED via [SkipIfNoPostgres]: no local Postgres in the default lane,
-// so these SKIP unless STRATEGOS_PG_TEST_CONN names a reachable database.
+// so these SKIP unless BIFROST_PG_TEST_CONN names a reachable database.
 // INV-2: raw Npgsql only.
 // ---------------------------------------------------------------------------
 public class TemporalExcludeNpgsqlTests

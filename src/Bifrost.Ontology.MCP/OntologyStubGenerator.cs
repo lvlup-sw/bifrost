@@ -1,7 +1,7 @@
 using System.Text;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Generates enriched Python-style (.pyi) stubs from the OntologyGraph.

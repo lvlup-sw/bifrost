@@ -8,13 +8,13 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Structural enforcement for #148: every type the generators emit into a consumer assembly
-/// must carry <c>[GeneratedCode("LevelUp.Strategos", ...)]</c> and <c>[ExcludeFromCodeCoverage]</c>,
+/// must carry <c>[GeneratedCode("LevelUp.Bifrost", ...)]</c> and <c>[ExcludeFromCodeCoverage]</c>,
 /// and the only way a generator may emit a source is through the central
 /// <c>GeneratedCodeStamper.AddStampedSource</c> chokepoint.
 /// </summary>
@@ -38,7 +38,7 @@ public sealed class CoverageAttributeStampingTests
 {
     private const string GeneratedCodeAttribute = "GeneratedCode";
     private const string ExcludeFromCoverageAttribute = "ExcludeFromCodeCoverage";
-    private const string ExpectedToolName = "LevelUp.Strategos";
+    private const string ExpectedToolName = "LevelUp.Bifrost";
 
     /// <summary>
     /// Representative workflow definitions that, between them, exercise the full emitter set

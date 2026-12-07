@@ -3,7 +3,7 @@ import "./DesignUnit.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 // ─── The result of a design unit (DR-5, DR-11) ───────────────────────────────
 //

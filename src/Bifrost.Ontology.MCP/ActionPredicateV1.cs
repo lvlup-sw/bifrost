@@ -7,9 +7,9 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 
-using Strategos.Ontology.MCP.Internal;
+using Bifrost.Ontology.MCP.Internal;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>Wire comparison operators shared with the Contracts 0.10 schema.</summary>
 [JsonConverter(typeof(ActionComparisonOperatorV1JsonConverter))]

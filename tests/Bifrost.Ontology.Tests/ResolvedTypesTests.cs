@@ -1,6 +1,6 @@
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests;
+namespace Bifrost.Ontology.Tests;
 
 public class ResolvedTypesTests
 {

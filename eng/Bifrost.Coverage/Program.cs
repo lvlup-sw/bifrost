@@ -29,7 +29,7 @@ internal static class Program
                 case ["merged", var path, "--threshold", var percent]:
                     var (names, valid, covered) = CheckCoverage(path, allowEmpty: false);
                     var threshold = int.Parse(percent, CultureInfo.InvariantCulture);
-                    Require(names.Any(name => name.StartsWith("Strategos", StringComparison.Ordinal) && !name.EndsWith("Tests", StringComparison.Ordinal)), "Coverage has no shipping assembly.");
+                    Require(names.Any(name => name.StartsWith("Bifrost", StringComparison.Ordinal) && !name.EndsWith("Tests", StringComparison.Ordinal)), "Coverage has no shipping assembly.");
                     Console.WriteLine($"Aggregate line coverage {covered}/{valid}, threshold {threshold}%");
                     Require(covered * 100 >= valid * threshold, "Aggregate coverage is below the threshold.");
                     break;

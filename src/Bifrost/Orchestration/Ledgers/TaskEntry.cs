@@ -6,7 +6,7 @@
 
 using MemoryPack;
 
-namespace Strategos.Orchestration.Ledgers;
+namespace Bifrost.Orchestration.Ledgers;
 
 /// <summary>
 /// Represents a single task in the task ledger.

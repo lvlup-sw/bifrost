@@ -11,7 +11,7 @@ using BitFaster.Caching.Lru;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Strategos.Infrastructure.ArtifactStores;
+namespace Bifrost.Infrastructure.ArtifactStores;
 
 /// <summary>
 /// In-memory implementation of <see cref="IArtifactStore"/> for testing and development.

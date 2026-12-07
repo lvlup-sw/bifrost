@@ -1,9 +1,9 @@
-using Strategos.Ontology.Chunking;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Ingestion;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Chunking;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Ingestion;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.Ingestion;
+namespace Bifrost.Ontology.Tests.Ingestion;
 
 public sealed record PipelineTestEntity(string Text, float[] Vector);
 

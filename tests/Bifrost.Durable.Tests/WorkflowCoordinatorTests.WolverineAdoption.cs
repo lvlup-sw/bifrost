@@ -1,6 +1,12 @@
 using Bifrost.AspNetCore;
 using Bifrost.Contracts;
 
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution.Continuation;
+using Bifrost.Execution;
+using Bifrost.Wolverine;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -9,14 +15,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Wolverine;
-
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -41,7 +40,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         int submits = 0;
         int advanceCheckOnLineageRead = 0;
-        var scratch = Directory.CreateTempSubdirectory("strategos-invoice-adoption-");
+        var scratch = Directory.CreateTempSubdirectory("bifrost-invoice-adoption-");
         string dbFile = Path.Combine(scratch.FullName, "producer.sqlite");
         string requestFile = Path.Combine(scratch.FullName, "issued.json");
         var sqlite = new SqliteConnectionStringBuilder { DataSource = dbFile, Pooling = false }.ToString();
@@ -52,7 +51,7 @@ public sealed partial class WorkflowCoordinatorTests
             .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("producer-fixture", _ => { });
         builder.Services.AddSingleton(fixture.Remote.GetType(), fixture.Remote);
         builder.Services.AddSingleton<IRemoteWorkflowRerunLineageAccess>(rights);
-        builder.Services.AddStrategosDurableRerunLineage<InvoiceAdoptionRights>();
+        builder.Services.AddBifrostDurableRerunLineage<InvoiceAdoptionRights>();
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);

@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Tests;
+namespace Bifrost.Ontology.Tests;
 
 public class ProjectSetupTests
 {
@@ -6,15 +6,15 @@ public class ProjectSetupTests
     //
     // Act
     //
-    // Assert - Strategos.Ontology assembly is loadable
+    // Assert - Bifrost.Ontology assembly is loadable
     [Test]
-    public async Task Build_StrategosOntologyProject_Compiles()
+    public async Task Build_BifrostOntologyProject_Compiles()
     {
-        var markerType = typeof(Strategos.Ontology.AssemblyMarker);
+        var markerType = typeof(Bifrost.Ontology.AssemblyMarker);
         var assembly = markerType.Assembly;
 
         var assemblyName = assembly.GetName().Name;
 
-        await Assert.That(assemblyName).IsEqualTo("Strategos.Ontology");
+        await Assert.That(assemblyName).IsEqualTo("Bifrost.Ontology");
     }
 }

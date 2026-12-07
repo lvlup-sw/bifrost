@@ -6,12 +6,12 @@
 
 using System.Reflection;
 
-using Strategos.Contracts;
-using Strategos.Contracts.Generated;
-using Strategos.Steps;
-using Strategos.Tests.Fixtures;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
+using Bifrost.Steps;
+using Bifrost.Tests.Fixtures;
 
-namespace Strategos.Tests.Contracts;
+namespace Bifrost.Tests.Contracts;
 
 /// <summary>
 /// Tests for <see cref="WorkflowDefinitionProjection.ToContract{TState}"/> — the
@@ -177,7 +177,7 @@ public class ProjectionTests
             .Because("LB-2: the moniker must not be namespace-qualified.");
         await Assert.That(skill.StepType).DoesNotContain(",")
             .Because("LB-2: the moniker must not be assembly-qualified.");
-        await Assert.That(skill.StepType).DoesNotContain("Strategos.Tests")
+        await Assert.That(skill.StepType).DoesNotContain("Bifrost.Tests")
             .Because("LB-2: the moniker must not leak the CLR namespace.");
     }
 
@@ -290,14 +290,14 @@ public class ProjectionTests
     public async Task BuilderDefinitions_AreRetained_NotDeletedForWireContract()
     {
         await Assert.That(typeof(WorkflowDefinition<>).IsClass).IsTrue();
-        await Assert.That(typeof(Strategos.Definitions.StepDefinition)).IsNotNull();
+        await Assert.That(typeof(Bifrost.Definitions.StepDefinition)).IsNotNull();
 
-        var stepTypeProp = typeof(Strategos.Definitions.StepDefinition)
-            .GetProperty(nameof(Strategos.Definitions.StepDefinition.StepType));
+        var stepTypeProp = typeof(Bifrost.Definitions.StepDefinition)
+            .GetProperty(nameof(Bifrost.Definitions.StepDefinition.StepType));
         await Assert.That(stepTypeProp!.PropertyType).IsEqualTo(typeof(Type))
             .Because("the builder StepDefinition keeps StepType as a live System.Type.");
-        var lambdaProp = typeof(Strategos.Definitions.StepDefinition)
-            .GetProperty(nameof(Strategos.Definitions.StepDefinition.LambdaDelegate));
+        var lambdaProp = typeof(Bifrost.Definitions.StepDefinition)
+            .GetProperty(nameof(Bifrost.Definitions.StepDefinition.LambdaDelegate));
         await Assert.That(typeof(Delegate).IsAssignableFrom(
                 Nullable.GetUnderlyingType(lambdaProp!.PropertyType) ?? lambdaProp.PropertyType))
             .IsTrue()

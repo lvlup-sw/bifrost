@@ -6,7 +6,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static partial class QueueStripeDiagnostic
 {
@@ -39,8 +39,8 @@ internal static partial class QueueStripeDiagnostic
                         start.Environment["DOTNET_TieredCompilation"] = "0";
                         using var log = File.Create(file);
                         using var process = Process.Start(start) ?? throw new IOException("Cannot start stripe diagnostic.");
-                        await process.StandardOutput.BaseStream.CopyToAsync(log).ConfigureAwait(false);
-                        await process.WaitForExitAsync().ConfigureAwait(false);
+                        await process.StandardOutput.BaseStream.CopyToAsync(log);
+                        await process.WaitForExitAsync();
                         if (process.ExitCode != 0)
                         {
                             throw new InvalidDataException($"Stripe diagnostic exited {process.ExitCode} for {file}.");

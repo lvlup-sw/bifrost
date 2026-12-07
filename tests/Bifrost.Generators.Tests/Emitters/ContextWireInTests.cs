@@ -4,14 +4,14 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Integration tests (DR-6 T015) proving that a step's <c>.WithContext(...)</c>
 /// declaration is actually LOWERED by the full generator pipeline: the
-/// <see cref="Strategos.Generators.Emitters.ContextAssemblerEmitter"/> is
+/// <see cref="Bifrost.Generators.Emitters.ContextAssemblerEmitter"/> is
 /// invoked from <see cref="WorkflowIncrementalGenerator"/> so the
 /// <c>{Step}ContextAssembler</c> is emitted AND wired into the step's worker
 /// handler execution path.
@@ -26,7 +26,7 @@ namespace Strategos.Generators.Tests.Emitters;
 /// <para>
 /// The assembler is ontology-wired (INV-2), not RAG: a retrieval source emits a
 /// <c>SimilarityExpression</c> executed through <c>IObjectSetProvider</c>'s
-/// <c>ExecuteSimilarityAsync</c>; no <c>Strategos.Rag</c> type is introduced.
+/// <c>ExecuteSimilarityAsync</c>; no <c>Bifrost.Rag</c> type is introduced.
 /// </para>
 /// </remarks>
 [Property("Category", "Integration")]
@@ -39,11 +39,11 @@ public class ContextWireInTests
     /// the <c>ProcessStep</c> worker handler.
     /// </summary>
     private const string ContextWorkflowSource = @"
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Steps;
 
 namespace TestApp;
 
@@ -100,7 +100,7 @@ public static partial class ContextFlowWorkflow
     /// (<c>IObjectSetProvider</c> / <c>ExecuteSimilarityAsync</c> /
     /// <c>SimilarityExpression</c>), AND wire the assembler into the
     /// <c>ProcessStep</c> worker handler so it assembles context before the step
-    /// executes. No <c>Strategos.Rag</c> type may appear.
+    /// executes. No <c>Bifrost.Rag</c> type may appear.
     /// </summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
@@ -118,7 +118,7 @@ public static partial class ContextFlowWorkflow
         await Assert.That(assemblerSource).Contains("IObjectSetProvider");
         await Assert.That(assemblerSource).Contains("ExecuteSimilarityAsync");
         await Assert.That(assemblerSource).Contains("new SimilarityExpression(");
-        await Assert.That(assemblerSource).DoesNotContain("Strategos.Rag");
+        await Assert.That(assemblerSource).DoesNotContain("Bifrost.Rag");
         await Assert.That(assemblerSource).DoesNotContain("IVectorSearchAdapter");
 
         await Assert.That(handlersSource).Contains("ProcessStepContextAssembler");

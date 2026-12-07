@@ -6,18 +6,18 @@ using Marten.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Connects native work inspection to the authorized durable receipt and its committed journal.</summary>
 public static class DurableWorkHistoryRegistration
 {
     /// <summary>Registers the scoped work-history reader on a durable host.</summary>
-    public static IServiceCollection AddStrategosDurableWorkHistory(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableWorkHistory(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
         DurableDependencyHistory.Register(services);
@@ -42,16 +42,16 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocum
         long after, int limit, CancellationToken cancellationToken = default)
     {
         if (!JobOutcomeHistoryPaging.IsValid(after, limit)) throw new ArgumentOutOfRangeException(nameof(limit));
-        await using var conn = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+        await using var conn = await database.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
-        var resolved = await ResolveAsync(principal, job, workId, session, tx, cancellationToken).ConfigureAwait(false);
+        var resolved = await ResolveAsync(principal, job, workId, session, tx, cancellationToken);
         if (resolved is null) return null;
         var wire = resolved.Value.Receipt;
         var current = await session.Query<WorkflowSupervisorLaunch>().Where(l => l.WorkId == workId)
-            .OrderByDescending(l => l.Number).FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+            .OrderByDescending(l => l.Number).FirstOrDefaultAsync(cancellationToken);
         var rows = await session.Query<WorkflowDependencyTransition>().Where(e => e.WorkId == workId && e.Revision > after)
-            .OrderBy(e => e.Revision).Take(limit + 1).ToListAsync(cancellationToken).ConfigureAwait(false);
+            .OrderBy(e => e.Revision).Take(limit + 1).ToListAsync(cancellationToken);
         var entries = rows.Take(limit).Select(e => new JobDependencyTransitionV1(e.Revision, e.Launch, e.RecordedAt, e.Phase switch
         {
             SupervisorLaunchPhase.Reserved => JobWorkerLaunchStateV1.Reserved,
@@ -68,22 +68,22 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocum
     {
         if (string.IsNullOrWhiteSpace(principal?.TenantId) || string.IsNullOrWhiteSpace(principal.ActorId) ||
             job.Service != activations.Current.Manifest.Service || workId == Guid.Empty) return null;
-        var id = await PostgresAllocator.FindRetainedInvocationAsync(tx, principal.TenantId, workId, cancellationToken).ConfigureAwait(false);
-        var visit = id is { } invocation ? await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken).ConfigureAwait(false) : null;
+        var id = await PostgresAllocator.FindRetainedInvocationAsync(tx, principal.TenantId, workId, cancellationToken);
+        var visit = id is { } invocation ? await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken) : null;
         if (visit is null || visit.Visit.WorkId != workId) return null;
         var intent = visit.Visit.Intent;
         if (intent.InvocationId != id || intent.Run.Tenant != principal.TenantId || intent.Job.Name != job.Job || intent.Job.Version != job.Version) return null;
         if (visit.Origin is { } origin)
         {
             if (origin.Key.Job != job || starts is null ||
-                await starts.AuthorizeAsync(principal, job, JobStartOperation.Read, cancellationToken).ConfigureAwait(false) != JobStartAccess.Allowed) return null;
+                await starts.AuthorizeAsync(principal, job, JobStartOperation.Read, cancellationToken) != JobStartAccess.Allowed) return null;
         }
-        else if (workflows is null || !await workflows.AllowsAsync(principal, intent, false, cancellationToken).ConfigureAwait(false))
+        else if (workflows is null || !await workflows.AllowsAsync(principal, intent, false, cancellationToken))
         {
             return null;
         }
 
-        var receipt = await allocator.FindReceiptAsync(tx, principal.TenantId, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, cancellationToken).ConfigureAwait(false);
+        var receipt = await allocator.FindReceiptAsync(tx, principal.TenantId, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, cancellationToken);
         if (receipt is null || receipt.WorkId != workId || receipt.InvocationId != id) return null;
         var wire = DurableRemoteJobAdmission.Receipt(job, intent, receipt);
         if (visit.Origin is { } producer) wire = wire with { OperationKey = producer.Key.DeliveryKey };
@@ -94,21 +94,22 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocum
         long after, int limit, CancellationToken cancellationToken = default)
     {
         if (!JobOutcomeHistoryPaging.IsValid(after, limit)) throw new ArgumentOutOfRangeException(nameof(limit));
-        await using var conn = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+        await using var conn = await database.OpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
-        var resolved = await ResolveAsync(principal, job, workId, session, tx, cancellationToken).ConfigureAwait(false);
+        var resolved = await ResolveAsync(principal, job, workId, session, tx, cancellationToken);
         if (resolved is null) return null;
 
         await using var command = new NpgsqlCommand("""
+            WITH history AS MATERIALIZED (
+                SELECT * FROM bifrost_allocation.read_work_history($1, $2)
+            )
             SELECT first.from_admission, e.revision, e.kind, e.recorded_at, e.snapshot->>'state',
                 (e.snapshot->>'attempts')::bigint, (e.snapshot->>'failures')::bigint, (e.snapshot->>'waits')::bigint,
                 e.snapshot->>'waitReason', (e.snapshot->>'eligible')::timestamptz, (e.snapshot->>'deadline')::timestamptz,
                 (e.snapshot->>'permit')::boolean, e.decision_id, e.actor, e.evidence, e.snapshot->>'failureCode'
-            FROM (SELECT from_admission FROM strategos_allocation.work_history
-                WHERE tenant = $1 AND work_id = $2 ORDER BY revision LIMIT 1) first
-            LEFT JOIN LATERAL (SELECT * FROM strategos_allocation.work_history
-                WHERE tenant = $1 AND work_id = $2 AND revision > $3 ORDER BY revision LIMIT $4) e ON true
+            FROM (SELECT from_admission FROM history ORDER BY revision LIMIT 1) first
+            LEFT JOIN LATERAL (SELECT * FROM history WHERE revision > $3 ORDER BY revision LIMIT $4) e ON true
             ORDER BY e.revision
             """, conn, tx);
         command.Parameters.AddWithValue(principal.TenantId);
@@ -117,12 +118,12 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocum
         command.Parameters.AddWithValue(limit + 1);
         var entries = new List<JobWorkHistoryEntryV1>();
         bool fromAdmission = false;
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            while (await reader.ReadAsync(cancellationToken))
             {
                 fromAdmission = reader.GetBoolean(0);
-                if (await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false)) break;
+                if (await reader.IsDBNullAsync(1, cancellationToken)) break;
                 entries.Add(ReadEntry(reader));
             }
         }
@@ -138,7 +139,7 @@ internal sealed class DurableDependencyHistory(NpgsqlDataSource database, IDocum
         {
             var entry = entries[i];
             if (entry.DecisionId is { } decision && (audits is null ||
-                !await audits.AllowsAsync(principal, resolved.Value.Intent, Guid.Parse(decision), cancellationToken).ConfigureAwait(false)))
+                !await audits.AllowsAsync(principal, resolved.Value.Intent, Guid.Parse(decision), cancellationToken)))
                 entries[i] = entry with { DecisionId = null, ReconciledBy = null, Evidence = null };
         }
 

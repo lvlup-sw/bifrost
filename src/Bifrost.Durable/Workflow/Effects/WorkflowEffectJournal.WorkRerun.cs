@@ -1,6 +1,6 @@
-using Strategos.Execution.Continuation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow.Effects;
+namespace Bifrost.Durable.Workflow.Effects;
 
 public sealed partial class WorkflowEffectJournal
 {
@@ -15,12 +15,12 @@ public sealed partial class WorkflowEffectJournal
         }
 
         await using var command = Command(context.Transaction, $"""
-            SELECT {Fields} FROM strategos_effects.review_case
+            SELECT {Fields} FROM bifrost_effects.review_case
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND kind IN ($5, $6, $7)
             LIMIT 2 FOR UPDATE
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, External, Transactional, Publication);
-        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
         {
             return null;
         }
@@ -30,7 +30,7 @@ public sealed partial class WorkflowEffectJournal
         if (saved.Kind != External || effect.WorkId != workId || effect.Id != reviewed.CaseId || effect.Revision != reviewed.Revision ||
             effect.Intent != expected || effect.Observation is not WorkflowEffectObservation.ProvenNotApplied proof ||
             !this.Accepts(effect, proof) || effect.ReplayUntil is not { } until || until <= effect.CreatedAt + effect.Age ||
-            await reader.ReadAsync(ct).ConfigureAwait(false))
+            await reader.ReadAsync(ct))
         {
             return null;
         }
@@ -43,17 +43,17 @@ public sealed partial class WorkflowEffectJournal
     {
         if (unclaimed)
         {
-            await using var installed = Command(context.Transaction, "SELECT to_regclass('strategos_effects.review_case') IS NOT NULL");
-            if (await installed.ExecuteScalarAsync(ct).ConfigureAwait(false) is false)
+            await using var installed = Command(context.Transaction, "SELECT to_regclass('bifrost_effects.review_case') IS NOT NULL");
+            if (await installed.ExecuteScalarAsync(ct) is false)
             {
                 return false;
             }
         }
 
         await using var command = Command(context.Transaction, """
-            SELECT EXISTS (SELECT 1 FROM strategos_effects.review_case
+            SELECT EXISTS (SELECT 1 FROM bifrost_effects.review_case
                 WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND kind IN ($5, $6, $7))
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, External, Transactional, Publication);
-        return await command.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+        return await command.ExecuteScalarAsync(ct) is true;
     }
 }

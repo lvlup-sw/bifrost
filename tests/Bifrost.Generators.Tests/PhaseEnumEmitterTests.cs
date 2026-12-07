@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Unit tests for the Phase enum emitter functionality.
@@ -56,7 +56,7 @@ public class PhaseEnumEmitterTests
 
     /// <summary>
     /// Verifies that the generated phase enum carries the centrally-stamped
-    /// <c>[GeneratedCode("LevelUp.Strategos", ...)]</c> marker. An enum does NOT receive
+    /// <c>[GeneratedCode("LevelUp.Bifrost", ...)]</c> marker. An enum does NOT receive
     /// <c>[ExcludeFromCodeCoverage]</c> — the compiler rejects that attribute on enums (CS0592),
     /// and an enum has no executable code to cover.
     /// </summary>
@@ -66,7 +66,7 @@ public class PhaseEnumEmitterTests
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.ClassWithWorkflowAttribute);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "Phase.g.cs");
 
-        await Assert.That(generatedSource).Contains("GeneratedCode(\"LevelUp.Strategos\"");
+        await Assert.That(generatedSource).Contains("GeneratedCode(\"LevelUp.Bifrost\"");
         await Assert.That(generatedSource).DoesNotContain("ExcludeFromCodeCoverage");
     }
 
@@ -102,7 +102,7 @@ public class PhaseEnumEmitterTests
     public async Task Emit_ConvertsPascalCase_FromKebabCase(string workflowName, string expectedEnumName)
     {
         var source = $$"""
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 

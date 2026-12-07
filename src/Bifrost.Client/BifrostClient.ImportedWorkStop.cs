@@ -3,8 +3,8 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Transport;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
 
 namespace Bifrost.Client;
 
@@ -24,9 +24,9 @@ public sealed partial class BifrostClient
         using var content = new ByteArrayContent(bytes.ToArray());
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (response.StatusCode == HttpStatusCode.Conflict) return new(RemoteJobWorkStopStatus.Conflict);
-        var result = await ReadJobResponseAsync<ImportedWorkStopReceiptV1>(response, MaxHistoryBytes, cancellationToken).ConfigureAwait(false);
+        var result = await ReadJobResponseAsync<ImportedWorkStopReceiptV1>(response, MaxHistoryBytes, cancellationToken);
         if (result is null) return new(RemoteJobWorkStopStatus.NotFound);
         if (!WorkActionAuditHttpProtocol.MatchesImported(work.SourceSchema, tenant, work.Pool, work.WorkId, sourceRevision, nativeRevision, decision, reason, result))
             throw new HttpRequestException("The work stop receipt differs from the original source or native decision.");

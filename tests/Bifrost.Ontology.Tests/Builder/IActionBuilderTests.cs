@@ -1,9 +1,9 @@
 using System.Linq.Expressions;
 using System.Reflection;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Builder;
+namespace Bifrost.Ontology.Tests.Builder;
 
 public class IActionBuilderTests
 {

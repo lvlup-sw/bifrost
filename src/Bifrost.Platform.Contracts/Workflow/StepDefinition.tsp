@@ -8,7 +8,7 @@ import "../Ontology/Authority.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Reserved runtime placement for a step (v3.3.0 federation forward-compat slot).
@@ -19,7 +19,7 @@ namespace LevelUp.Strategos.Contracts;
 @jsonSchema
 enum StepRuntime {
   remit,
-  strategos,
+  bifrost,
   remote,
 }
 
@@ -123,7 +123,7 @@ model GateStep {
    * not this schema.
    *
    * The `@references` declaration (#219) states that rule once. The emitted
-   * JSON Schema carries it as `x-strategos-references-v1` and the emitted Zod
+   * JSON Schema carries it as `x-bifrost-references-v1` and the emitted Zod
    * lowers it into a root-level check, so a consumer no longer hand-writes the
    * `superRefine` this comment used to be the only statement of.
    */

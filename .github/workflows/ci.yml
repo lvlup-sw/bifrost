@@ -24,8 +24,8 @@ jobs:
         *Contracts.Tests*
       # Exclude test assemblies from the merged coverage report (ReportGenerator
       # -assemblyfilters). Coverlet instruments a test project when it is a
-      # *dependency* of another test project (e.g. Strategos.Ontology.Npgsql.Tests
-      # references Strategos.Ontology.Tests for the shared rationale fixture), so
+      # *dependency* of another test project (e.g. Bifrost.Ontology.Npgsql.Tests
+      # references Bifrost.Ontology.Tests for the shared rationale fixture), so
       # its ~165k lines of test code otherwise land in the denominator and crater
       # the aggregate to ~18%. Filtering test assemblies out reports true
       # production coverage (~82%).
@@ -35,7 +35,7 @@ jobs:
       # Marten, whose runtime-codegen core (JasperFx — ~48k instrumented lines @
       # ~29%) coverlet now instruments and counts as "production", dragging the
       # weighted aggregate from ~82% to ~55%. These are external dependencies, not
-      # Strategos production code, so they do not belong in the coverage gate.
+      # Bifrost production code, so they do not belong in the coverage gate.
       coverage-filters: '-*Tests;-JasperFx*;-Wolverine*;-Marten*;-Weasel*;-Npgsql*'
       exclude-generated: true
       runner: 'ubuntu-latest'
@@ -63,7 +63,7 @@ jobs:
         run: scripts/ci/samples.sh
 
   contracts-test:
-    # Strategos.Contracts.Tests drives the TypeSpec Node toolchain (npx tsp
+    # Bifrost.Contracts.Tests drives the TypeSpec Node toolchain (npx tsp
     # compile) to assert emitted schema shape. The shared build-and-test
     # reusable workflow provisions only .NET, so these tests are skipped there
     # (skip-patterns above) and run here in a Node-provisioned job — co-locating
@@ -102,14 +102,14 @@ jobs:
       - name: Run Contracts tests
         # TUnit uses the Microsoft.Testing.Platform exe entrypoint (the project
         # sets OutputType=Exe); invoke via `dotnet run`, mirroring basileus-smoke.
-        run: dotnet run --project tests/Bifrost.Platform.Contracts.Tests/Strategos.Contracts.Tests.csproj --configuration Release
+        run: dotnet run --project tests/Bifrost.Platform.Contracts.Tests/Bifrost.Platform.Contracts.Tests.csproj --configuration Release
 
       - name: Verify Bifrost TypeSpec output and TypeScript fixtures
         working-directory: contracts
         run: npm test
 
       - name: Verify Bifrost .NET fixtures
-        run: dotnet run --project tests/Bifrost.Contracts.Tests/Strategos.Bifrost.Contracts.Tests.csproj --configuration Release
+        run: dotnet run --project tests/Bifrost.Contracts.Tests/Bifrost.Contracts.Tests.csproj --configuration Release
 
   pack-verify:
     name: Pack (verify)
@@ -164,7 +164,7 @@ jobs:
           dotnet-version: '10.0.x'
           dotnet-quality: 'preview'
 
-      - name: Pack Strategos.Agents to local feed
+      - name: Pack Bifrost.Agents to local feed
         run: bash scripts/pack-to-local-feed.sh ./local-feed
 
       - name: Restore + build + test smoke project
@@ -174,7 +174,7 @@ jobs:
         # ("Specifying a project for 'dotnet test' should be via '--project'")
         # AND would not surface TUnit's source-generated test list anyway. The
         # verification script creates an empty per-run NuGet package directory
-        # and byte-compares the restored Strategos closure with ./local-feed,
+        # and byte-compares the restored Bifrost closure with ./local-feed,
         # preventing a runner-wide fixed-version cache from masking the pack.
         run: bash scripts/verify-basileus-smoke.sh ./local-feed
 
@@ -200,7 +200,7 @@ jobs:
   builder-api-stability:
     # #51 builder API-stability gate (PR-B / T11). Fail-closed: builds
     # src/Bifrost with Microsoft.CodeAnalysis.PublicApiAnalyzers. The 7
-    # historical Strategos.Builders entrypoints are the subset mirrored by
+    # historical Bifrost.Builders entrypoints are the subset mirrored by
     # exarchos; the local allowlist also covers the 3 continuation interfaces
     # changed by #167 plus WorkflowActionReference and its StepDefinition
     # carrier (scoped via
@@ -227,8 +227,8 @@ jobs:
 
       - name: Builder public API gate (RS0016/RS0017 fail-closed)
         # Both published baselines: src/Bifrost (the seven mirrored
-        # entrypoints plus the reviewed allowlist) and src/Strategos.Ontology.
-        run: bash scripts/check-builder-api-stability.sh src/Bifrost/Strategos.csproj src/Bifrost.Ontology/Strategos.Ontology.csproj
+        # entrypoints plus the reviewed allowlist) and src/Bifrost.Ontology.
+        run: bash scripts/check-builder-api-stability.sh src/Bifrost/Bifrost.csproj src/Bifrost.Ontology/Bifrost.Ontology.csproj
 
       - name: PublicAPI.Unshipped.txt placement gate (Shipped means present in the last v* tag)
         run: bash scripts/check-unshipped-against-tag.sh

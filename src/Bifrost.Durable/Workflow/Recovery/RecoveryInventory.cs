@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>The role of an immutable reference in a recoverable database snapshot.</summary>
 public enum RecoveryReferenceKind

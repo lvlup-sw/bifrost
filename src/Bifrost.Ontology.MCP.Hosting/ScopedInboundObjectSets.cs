@@ -5,11 +5,11 @@ using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.MCP.Hosting;
+namespace Bifrost.Ontology.MCP.Hosting;
 
 // The legacy MCP wire adapter still constructs its paging expression. Bound
 // services translate only the approved shape into the typed Knowledge path.

@@ -2,9 +2,9 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
 
 internal static class KeyedRenewal
 {
@@ -12,7 +12,7 @@ internal static class KeyedRenewal
         Func<bool,IHost> dispatcher, Func<int,Task> started, Action<int> release, CancellationToken ct)
     {
         using var producer = dispatcher(true);
-        await producer.Services.MigrateStrategosWorkflowStorageAsync(ct);
+        await producer.Services.MigrateBifrostWorkflowStorageAsync(ct);
         await producer.StartAsync(ct);
         await using var origin = producer.Services.CreateAsyncScope();
         var client = origin.ServiceProvider.GetRequiredService<IJobClient>();
@@ -39,7 +39,7 @@ internal static class KeyedRenewal
         await read.OpenAsync(ct);
         async Task<DateTime> Expiry(SupervisedClaim claim)
         {
-            await using var cmd = new NpgsqlCommand("SELECT lease_expires_at FROM strategos_allocation.intent WHERE work_id=$1 AND lease_id=$2",read);
+            await using var cmd = new NpgsqlCommand("SELECT lease_expires_at FROM bifrost_allocation.intent WHERE work_id=$1 AND lease_id=$2",read);
             cmd.Parameters.AddWithValue(claim.WorkId);
             cmd.Parameters.AddWithValue(claim.LeaseId);
             return (DateTime)(await cmd.ExecuteScalarAsync(ct))!;
@@ -78,7 +78,7 @@ internal static class KeyedRenewal
         {
             var old=supervisor.AdvanceAsync(keyed,ct);
             await Task.Delay(150,ct);
-            await using var expire=new NpgsqlCommand("UPDATE strategos_allocation.intent SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE work_id=$1 AND lease_id=$2",read);
+            await using var expire=new NpgsqlCommand("UPDATE bifrost_allocation.intent SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE work_id=$1 AND lease_id=$2",read);
             expire.Parameters.AddWithValue(keyed.WorkId);
             expire.Parameters.AddWithValue(keyed.LeaseId);
             if(await expire.ExecuteNonQueryAsync(ct)!=1 ||

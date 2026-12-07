@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 public sealed record InterfaceDescriptor(
     string Name,

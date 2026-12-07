@@ -10,7 +10,7 @@ internal sealed class RecoveryWorkload : Microsoft.EntityFrameworkCore.Migration
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.CreateTable(
-            name: "workload_receipt", schema: "strategos_allocation",
+            name: "workload_receipt", schema: "bifrost_allocation",
             columns: table => new
             {
                 permit_id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -29,7 +29,7 @@ internal sealed class RecoveryWorkload : Microsoft.EntityFrameworkCore.Migration
                 table.PrimaryKey(name: "workload_receipt_pkey", columns: x => x.permit_id);
             });
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 5, schema: "strategos_allocation");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 5, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Samples.OrderExport;
+namespace Bifrost.Samples.OrderExport;
 
 internal sealed record ExportSourceVersion(string Version, long Length, string Sha256, string RowsSha256)
 {

@@ -6,12 +6,12 @@
 
 using System.Globalization;
 
-namespace Strategos.Generators.Import;
+namespace Bifrost.Generators.Import;
 
 // =============================================================================
 // DR-12 (#100) — vendored, dependency-free JSON reader for the import front-end.
 //
-// Strategos.Generators is an isolated netstandard2.0 analyzer with ZERO analyzer
+// Bifrost.Generators is an isolated netstandard2.0 analyzer with ZERO analyzer
 // package dependencies: it cannot use System.Text.Json (net-current) nor take a
 // Newtonsoft.Json package reference. This is a small, self-contained
 // recursive-descent JSON parser producing a generic node tree

@@ -16,10 +16,10 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
-using Strategos.Ontology.ActionLogic;
-using Strategos.Ontology.Generators.Analyzers;
+using Bifrost.Ontology.ActionLogic;
+using Bifrost.Ontology.Generators.Analyzers;
 
-namespace Strategos.Analyzers.Proof;
+namespace Bifrost.Analyzers.Proof;
 
 /// <summary>
 /// Builds the compilation-wide, ordinal ontology-action catalog consumed by
@@ -27,15 +27,15 @@ namespace Strategos.Analyzers.Proof;
 /// </summary>
 internal sealed class OntologyActionCatalog
 {
-    private const string DomainOntologyTypeName = "Strategos.Ontology.DomainOntology";
-    private const string ActionDescriptorTypeName = "Strategos.Ontology.Descriptors.ActionDescriptor";
+    private const string DomainOntologyTypeName = "Bifrost.Ontology.DomainOntology";
+    private const string ActionDescriptorTypeName = "Bifrost.Ontology.Descriptors.ActionDescriptor";
     private const string ObjectTypeDescriptorTypeName =
-        "Strategos.Ontology.Descriptors.ObjectTypeDescriptor";
-    private const string ActionBindingTypeName = "Strategos.Ontology.Descriptors.ActionBindingType";
+        "Bifrost.Ontology.Descriptors.ObjectTypeDescriptor";
+    private const string ActionBindingTypeName = "Bifrost.Ontology.Descriptors.ActionBindingType";
     private const string WorkflowBindingReferenceTypeName =
-        "Strategos.Ontology.Descriptors.WorkflowBindingReference";
-    private const string OntologyBuilderTypeName = "Strategos.Ontology.Builder.IOntologyBuilder";
-    private const string ObjectBuilderTypeName = "Strategos.Ontology.Builder.IObjectTypeBuilder<T>";
+        "Bifrost.Ontology.Descriptors.WorkflowBindingReference";
+    private const string OntologyBuilderTypeName = "Bifrost.Ontology.Builder.IOntologyBuilder";
+    private const string ObjectBuilderTypeName = "Bifrost.Ontology.Builder.IObjectTypeBuilder<T>";
 
     private OntologyActionCatalog(
         ImmutableArray<OntologyActionContract> actions,
@@ -745,11 +745,11 @@ internal sealed class OntologyActionCatalog
                     is IInvocationOperation operation
                 && string.Equals(
                     operation.TargetMethod.ContainingNamespace.ToDisplayString(),
-                    "Strategos.Ontology.Builder",
+                    "Bifrost.Ontology.Builder",
                     StringComparison.Ordinal)
                 && string.Equals(
                     operation.TargetMethod.ContainingAssembly.Name,
-                    "Strategos.Ontology",
+                    "Bifrost.Ontology",
                     StringComparison.Ordinal))
             {
                 current = invocation;
@@ -1188,8 +1188,8 @@ internal sealed class OntologyActionCatalog
     {
         if (expression is not MemberAccessExpressionSyntax member
             || model.GetSymbolInfo(member, cancellationToken).Symbol is not IPropertySymbol { Name: "Configure" } configure
-            || configure.ContainingType.OriginalDefinition.ToDisplayString() != "Strategos.Ontology.Builder.ObjectType<T>"
-            || configure.ContainingAssembly.Name != "Strategos.Ontology"
+            || configure.ContainingType.OriginalDefinition.ToDisplayString() != "Bifrost.Ontology.Builder.ObjectType<T>"
+            || configure.ContainingAssembly.Name != "Bifrost.Ontology"
             || model.GetSymbolInfo(member.Expression, cancellationToken).Symbol is not IPropertySymbol
                 { IsStatic: true, SetMethod: null } declaration
             || declaration.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared)
@@ -1211,8 +1211,8 @@ internal sealed class OntologyActionCatalog
             : model.Compilation.GetSemanticModel(creation.SyntaxTree);
 #pragma warning restore RS1030
         if (propertyModel.GetSymbolInfo(creation, cancellationToken).Symbol is not IMethodSymbol ctor
-            || ctor.ContainingType.OriginalDefinition.ToDisplayString() != "Strategos.Ontology.Builder.ObjectType<T>"
-            || ctor.ContainingAssembly.Name != "Strategos.Ontology")
+            || ctor.ContainingType.OriginalDefinition.ToDisplayString() != "Bifrost.Ontology.Builder.ObjectType<T>"
+            || ctor.ContainingAssembly.Name != "Bifrost.Ontology")
         {
             return null;
         }

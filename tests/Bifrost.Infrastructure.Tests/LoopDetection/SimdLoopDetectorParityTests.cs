@@ -11,13 +11,13 @@ using Microsoft.Extensions.Options;
 
 using NSubstitute;
 
-using Strategos.Configuration;
-using Strategos.Infrastructure.Ledgers;
-using Strategos.Infrastructure.LoopDetection;
-using Strategos.Orchestration.Ledgers;
-using Strategos.Orchestration.LoopDetection;
+using Bifrost.Configuration;
+using Bifrost.Infrastructure.Ledgers;
+using Bifrost.Infrastructure.LoopDetection;
+using Bifrost.Orchestration.Ledgers;
+using Bifrost.Orchestration.LoopDetection;
 
-namespace Strategos.Infrastructure.Tests.LoopDetection;
+namespace Bifrost.Infrastructure.Tests.LoopDetection;
 
 /// <summary>
 /// SIMD numerical parity, zero-allocation, and large-window trailing-slice tests

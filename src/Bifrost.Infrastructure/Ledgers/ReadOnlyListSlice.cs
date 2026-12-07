@@ -7,7 +7,7 @@
 using System.Collections;
 using System.Runtime.CompilerServices;
 
-namespace Strategos.Infrastructure.Ledgers;
+namespace Bifrost.Infrastructure.Ledgers;
 
 /// <summary>
 /// Zero-copy read-only window view over a contiguous range of an <see cref="IReadOnlyList{T}"/>.

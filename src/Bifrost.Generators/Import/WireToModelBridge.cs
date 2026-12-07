@@ -11,13 +11,13 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 
-using Strategos.Contracts.Generated;
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Utilities;
+using Bifrost.Contracts.Generated;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Utilities;
 
-namespace Strategos.Generators.Import;
+namespace Bifrost.Generators.Import;
 
 // =============================================================================
 // DR-12 (bridge half) + DR-3 (gates tolerated), task 017 (#100) — the import

@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -41,7 +41,7 @@ public static partial class JobHttpEndpoints
         var ct = context.RequestAborted;
         if (HttpMethods.IsGet(context.Request.Method))
         {
-            var audit = await store.ReadAuditAsync(caller, target, ct).ConfigureAwait(false);
+            var audit = await store.ReadAuditAsync(caller, target, ct);
             if (audit is null)
             {
                 response.StatusCode = StatusCodes.Status404NotFound;
@@ -53,7 +53,7 @@ public static partial class JobHttpEndpoints
                 throw new InvalidOperationException("The review journal returned an audit outside the requested work.");
             }
 
-            await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(audit), ct).ConfigureAwait(false);
+            await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(audit), ct);
             return;
         }
 
@@ -64,7 +64,7 @@ public static partial class JobHttpEndpoints
         }
 
         EffectReviewCommandV1 command;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, 1_048_576, ct).ConfigureAwait(false);
+        var pooledBody = await ReadPooledRequestAsync(context.Request, 1_048_576, ct);
         try
         {
             if (pooledBody.IsTooLarge)
@@ -94,7 +94,7 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var decision = await store.DecideAsync(caller, target, command, ct).ConfigureAwait(false);
+        var decision = await store.DecideAsync(caller, target, command, ct);
         if (decision.Status != EffectReviewStatus.Recorded)
         {
             response.StatusCode = decision.Status == EffectReviewStatus.Conflict ? StatusCodes.Status409Conflict : StatusCodes.Status404NotFound;
@@ -106,6 +106,6 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The journal returned a different case, work or decision revision.");
         }
 
-        await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(receipt), ct).ConfigureAwait(false);
+        await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(receipt), ct);
     }
 }

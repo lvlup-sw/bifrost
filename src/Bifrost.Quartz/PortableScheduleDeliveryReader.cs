@@ -2,7 +2,7 @@ using System.Globalization;
 
 using Npgsql;
 
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 /// <summary>Reads original portable Bifrost deliveries and inbox identity evidence in a single PostgreSQL snapshot.</summary>
 /// <remarks>Authorize the exact original scope on each call. Read every required immutable revision separately.
@@ -30,14 +30,14 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
         try
         {
             await using var command = this.CreateRead(identity, after?.OccurrenceId ?? string.Empty, limit + 1, transaction);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) || !reader.GetBoolean(0))
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken) || !reader.GetBoolean(0))
             {
                 return Unknown(identity);
             }
 
-            var observedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken).ConfigureAwait(false);
-            if (await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false))
+            var observedAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken);
+            if (await reader.IsDBNullAsync(2, cancellationToken))
             {
                 return new(identity, true, observedAt, [], null);
             }
@@ -53,7 +53,7 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
 
                 rows.Add(row);
             }
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
+            while (await reader.ReadAsync(cancellationToken));
 
             if (rows.Count <= limit)
             {

@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts;
+namespace Bifrost.Contracts;
 
 /// <summary>
 /// The single canonical JSON serialization path for the cross-product contracts.

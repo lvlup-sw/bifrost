@@ -3,10 +3,10 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>A typed binding to a portable job version and its input and result schemas.</summary>
 public sealed record TypedJob<TRequest, TResult>
@@ -249,7 +249,7 @@ public sealed class BoundWorker
             ArgumentNullException.ThrowIfNull(context);
             cancellationToken.ThrowIfCancellationRequested();
             RequireActivation(job, context.ActivationId, context.Executable);
-            var output = await handler(context, payload.Deserialize(input)!, cancellationToken).ConfigureAwait(false);
+            var output = await handler(context, payload.Deserialize(input)!, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             return JsonSerializer.SerializeToElement(output, result);
         };

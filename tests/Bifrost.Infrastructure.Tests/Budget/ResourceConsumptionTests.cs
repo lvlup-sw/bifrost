@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Infrastructure.Tests.Budget;
+namespace Bifrost.Infrastructure.Tests.Budget;
 
 /// <summary>
 /// Unit tests for <see cref="ResourceConsumption"/> verifying resource tracking

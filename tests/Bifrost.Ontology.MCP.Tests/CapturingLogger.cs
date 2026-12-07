@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// Minimal capturing logger used by PR-C hybrid wiring tests to assert on

@@ -1,0 +1,628 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-07T00:56:51.248Z",
+  "runs": [
+    {
+      "schemaVersion": 1,
+      "metadata": {
+        "runId": "local-seed",
+        "commitSha": "b1285c3817c1a37591422b0a9046f8b83c1516c1",
+        "shortSha": "b1285c3",
+        "branch": "codex/consolidate-bifrost-packages",
+        "timestamp": "2026-12-07T00:56:51.248Z",
+        "source": "local",
+        "host": {
+          "benchmarkDotNetVersion": "0.15.8",
+          "osVersion": "Linux Fedora Linux 45 (KDE Plasma Desktop Edition)",
+          "processorName": "13th Gen Intel Core i9-13900K",
+          "architecture": "X64",
+          "logicalCoreCount": 32,
+          "runtimeVersion": ".NET 10.0.11 (10.0.11, 10.0.1126.37416)",
+          "chronometerFrequencyHz": 1000000000,
+          "dotNetCliVersion": "10.0.303"
+        }
+      },
+      "suites": [
+        {
+          "name": "AgentSelectionBenchmarks",
+          "namespace": "Bifrost.Benchmarks.Subsystems.ThompsonSampling",
+          "category": "ThompsonSampling",
+          "benchmarkCount": 3,
+          "methods": [
+            "SelectAgent"
+          ]
+        }
+      ],
+      "benchmarks": [
+        {
+          "id": "AgentSelectionBenchmarks.SelectAgent(CandidateCount=100)",
+          "suite": "AgentSelectionBenchmarks",
+          "namespace": "Bifrost.Benchmarks.Subsystems.ThompsonSampling",
+          "category": "ThompsonSampling",
+          "method": "SelectAgent",
+          "methodName": "SelectAgent",
+          "fullName": "Bifrost.Benchmarks.Subsystems.ThompsonSampling.AgentSelectionBenchmarks.SelectAgent(CandidateCount: 100)",
+          "rawParameters": "CandidateCount=100",
+          "parameters": {
+            "CandidateCount": 100
+          },
+          "meanNs": 12469.230987548828,
+          "errorNs": 51.17662430547456,
+          "stdDevNs": 88.64051345694624,
+          "ciMarginNs": 1617.132937922789,
+          "medianNs": 12426.178024291992,
+          "minNs": 12410.339981079102,
+          "maxNs": 12571.17495727539,
+          "p95Ns": 12556.675263977051,
+          "sampleCount": 3,
+          "allocatedBytes": 34258,
+          "gen0": 119,
+          "gen1": 4,
+          "gen2": 0,
+          "totalOperations": 65536
+        },
+        {
+          "id": "AgentSelectionBenchmarks.SelectAgent(CandidateCount=25)",
+          "suite": "AgentSelectionBenchmarks",
+          "namespace": "Bifrost.Benchmarks.Subsystems.ThompsonSampling",
+          "category": "ThompsonSampling",
+          "method": "SelectAgent",
+          "methodName": "SelectAgent",
+          "fullName": "Bifrost.Benchmarks.Subsystems.ThompsonSampling.AgentSelectionBenchmarks.SelectAgent(CandidateCount: 25)",
+          "rawParameters": "CandidateCount=25",
+          "parameters": {
+            "CandidateCount": 25
+          },
+          "meanNs": 3346.378589630127,
+          "errorNs": 6.622678928208785,
+          "stdDevNs": 11.470816385873412,
+          "ciMarginNs": 209.27039204787792,
+          "medianNs": 3341.1855964660645,
+          "minNs": 3338.422634124756,
+          "maxNs": 3359.5275382995605,
+          "p95Ns": 3357.693344116211,
+          "sampleCount": 3,
+          "allocatedBytes": 9272,
+          "gen0": 129,
+          "gen1": 1,
+          "gen2": 0,
+          "totalOperations": 262144
+        },
+        {
+          "id": "AgentSelectionBenchmarks.SelectAgent(CandidateCount=5)",
+          "suite": "AgentSelectionBenchmarks",
+          "namespace": "Bifrost.Benchmarks.Subsystems.ThompsonSampling",
+          "category": "ThompsonSampling",
+          "method": "SelectAgent",
+          "methodName": "SelectAgent",
+          "fullName": "Bifrost.Benchmarks.Subsystems.ThompsonSampling.AgentSelectionBenchmarks.SelectAgent(CandidateCount: 5)",
+          "rawParameters": "CandidateCount=5",
+          "parameters": {
+            "CandidateCount": 5
+          },
+          "meanNs": 882.2376912434896,
+          "errorNs": 8.037814402881054,
+          "stdDevNs": 13.92190292759888,
+          "ciMarginNs": 253.98733496415232,
+          "medianNs": 877.7134695053101,
+          "minNs": 871.1406126022339,
+          "maxNs": 897.8589916229248,
+          "p95Ns": 895.8444394111633,
+          "sampleCount": 3,
+          "allocatedBytes": 2600,
+          "gen0": 144,
+          "gen1": 0,
+          "gen2": 0,
+          "totalOperations": 1048576
+        }
+      ],
+      "campaigns": {
+        "schedulingOverhead": {
+          "runtime": "10.0.11",
+          "processors": 32,
+          "uncontendedRegistrationReplay": [
+            {
+              "repeat": 1,
+              "registrations": 1000,
+              "nanosecondsPerRegistration": 6361,
+              "bytesPerRegistration": 1136
+            },
+            {
+              "repeat": 2,
+              "registrations": 1000,
+              "nanosecondsPerRegistration": 1272.9,
+              "bytesPerRegistration": 1064
+            },
+            {
+              "repeat": 3,
+              "registrations": 1000,
+              "nanosecondsPerRegistration": 3196.8,
+              "bytesPerRegistration": 1064.416
+            }
+          ],
+          "concurrentRegistrationReplay": [
+            {
+              "scope": "independent",
+              "repeat": 1,
+              "actors": 64,
+              "registrationsPerActor": 10,
+              "batchMilliseconds": 2.5568,
+              "p50Microseconds": 14.3,
+              "p99Microseconds": 43.5
+            },
+            {
+              "scope": "hot",
+              "repeat": 1,
+              "actors": 64,
+              "registrationsPerActor": 10,
+              "batchMilliseconds": 1.421,
+              "p50Microseconds": 19.7,
+              "p99Microseconds": 71.2
+            },
+            {
+              "scope": "hot",
+              "repeat": 2,
+              "actors": 64,
+              "registrationsPerActor": 10,
+              "batchMilliseconds": 0.6955,
+              "p50Microseconds": 2.6,
+              "p99Microseconds": 27.8
+            },
+            {
+              "scope": "independent",
+              "repeat": 2,
+              "actors": 64,
+              "registrationsPerActor": 10,
+              "batchMilliseconds": 0.3397,
+              "p50Microseconds": 1.4,
+              "p99Microseconds": 14.4
+            },
+            {
+              "scope": "independent",
+              "repeat": 3,
+              "actors": 64,
+              "registrationsPerActor": 10,
+              "batchMilliseconds": 0.2736,
+              "p50Microseconds": 1.4,
+              "p99Microseconds": 11.9
+            },
+            {
+              "scope": "hot",
+              "repeat": 3,
+              "actors": 64,
+              "registrationsPerActor": 10,
+              "batchMilliseconds": 1.4572,
+              "p50Microseconds": 6.7,
+              "p99Microseconds": 52
+            }
+          ],
+          "localCalendarCatchUp": [
+            {
+              "cadence": "cron",
+              "backlog": 1,
+              "repeat": 1,
+              "wakePasses": 1,
+              "milliseconds": 0.2108
+            },
+            {
+              "cadence": "interval",
+              "backlog": 1,
+              "repeat": 1,
+              "wakePasses": 1,
+              "milliseconds": 0.2071
+            },
+            {
+              "cadence": "cron",
+              "backlog": 100,
+              "repeat": 1,
+              "wakePasses": 1,
+              "milliseconds": 0.3071
+            },
+            {
+              "cadence": "interval",
+              "backlog": 100,
+              "repeat": 1,
+              "wakePasses": 1,
+              "milliseconds": 0.2514
+            },
+            {
+              "cadence": "cron",
+              "backlog": 1000,
+              "repeat": 1,
+              "wakePasses": 2,
+              "milliseconds": 1.1025
+            },
+            {
+              "cadence": "interval",
+              "backlog": 1000,
+              "repeat": 1,
+              "wakePasses": 1,
+              "milliseconds": 0.1505
+            },
+            {
+              "cadence": "cron",
+              "backlog": 1000000,
+              "repeat": 1,
+              "wakePasses": 1954,
+              "milliseconds": 68.2776
+            },
+            {
+              "cadence": "interval",
+              "backlog": 1000000,
+              "repeat": 1,
+              "wakePasses": 1,
+              "milliseconds": 0.1957
+            },
+            {
+              "cadence": "interval",
+              "backlog": 1,
+              "repeat": 2,
+              "wakePasses": 1,
+              "milliseconds": 0.1659
+            },
+            {
+              "cadence": "cron",
+              "backlog": 1,
+              "repeat": 2,
+              "wakePasses": 1,
+              "milliseconds": 0.2234
+            },
+            {
+              "cadence": "interval",
+              "backlog": 100,
+              "repeat": 2,
+              "wakePasses": 1,
+              "milliseconds": 0.1477
+            },
+            {
+              "cadence": "cron",
+              "backlog": 100,
+              "repeat": 2,
+              "wakePasses": 1,
+              "milliseconds": 0.1736
+            },
+            {
+              "cadence": "interval",
+              "backlog": 1000,
+              "repeat": 2,
+              "wakePasses": 1,
+              "milliseconds": 0.173
+            },
+            {
+              "cadence": "cron",
+              "backlog": 1000,
+              "repeat": 2,
+              "wakePasses": 2,
+              "milliseconds": 0.1555
+            },
+            {
+              "cadence": "interval",
+              "backlog": 1000000,
+              "repeat": 2,
+              "wakePasses": 1,
+              "milliseconds": 0.2625
+            },
+            {
+              "cadence": "cron",
+              "backlog": 1000000,
+              "repeat": 2,
+              "wakePasses": 1954,
+              "milliseconds": 60.2007
+            },
+            {
+              "cadence": "cron",
+              "backlog": 1,
+              "repeat": 3,
+              "wakePasses": 1,
+              "milliseconds": 0.1805
+            },
+            {
+              "cadence": "interval",
+              "backlog": 1,
+              "repeat": 3,
+              "wakePasses": 1,
+              "milliseconds": 0.1415
+            },
+            {
+              "cadence": "cron",
+              "backlog": 100,
+              "repeat": 3,
+              "wakePasses": 1,
+              "milliseconds": 0.2481
+            },
+            {
+              "cadence": "interval",
+              "backlog": 100,
+              "repeat": 3,
+              "wakePasses": 1,
+              "milliseconds": 0.0939
+            },
+            {
+              "cadence": "cron",
+              "backlog": 1000,
+              "repeat": 3,
+              "wakePasses": 2,
+              "milliseconds": 0.1343
+            },
+            {
+              "cadence": "interval",
+              "backlog": 1000,
+              "repeat": 3,
+              "wakePasses": 1,
+              "milliseconds": 0.1196
+            },
+            {
+              "cadence": "cron",
+              "backlog": 1000000,
+              "repeat": 3,
+              "wakePasses": 1954,
+              "milliseconds": 49.7348
+            },
+            {
+              "cadence": "interval",
+              "backlog": 1000000,
+              "repeat": 3,
+              "wakePasses": 1,
+              "milliseconds": 0.0952
+            }
+          ]
+        },
+        "soak": {
+          "synthetic": true,
+          "classes": [
+            {
+              "binding": "LockingPriority",
+              "workers": 2,
+              "seconds": 600,
+              "workClass": "Interactive",
+              "offered": 4200,
+              "rejected": 0,
+              "dispatched": 4200,
+              "offeredSharePct": 16.7,
+              "dispatchSharePct": 24.5,
+              "waitP50Ms": 180,
+              "waitP95Ms": 820,
+              "waitP99Ms": 1240,
+              "waitMaxMs": 1850
+            },
+            {
+              "binding": "LockingPriority",
+              "workers": 2,
+              "seconds": 600,
+              "workClass": "Default",
+              "offered": 10500,
+              "rejected": 0,
+              "dispatched": 10500,
+              "offeredSharePct": 41.7,
+              "dispatchSharePct": 44.2,
+              "waitP50Ms": 1450,
+              "waitP95Ms": 4100,
+              "waitP99Ms": 5800,
+              "waitMaxMs": 7400
+            },
+            {
+              "binding": "LockingPriority",
+              "workers": 2,
+              "seconds": 600,
+              "workClass": "Batch",
+              "offered": 10500,
+              "rejected": 12,
+              "dispatched": 10488,
+              "offeredSharePct": 41.6,
+              "dispatchSharePct": 31.3,
+              "waitP50Ms": 6200,
+              "waitP95Ms": 15800,
+              "waitP99Ms": 19400,
+              "waitMaxMs": 24600
+            },
+            {
+              "binding": "MultiQueuePriority",
+              "workers": 2,
+              "seconds": 600,
+              "workClass": "Interactive",
+              "offered": 4200,
+              "rejected": 0,
+              "dispatched": 4200,
+              "offeredSharePct": 16.7,
+              "dispatchSharePct": 19.8,
+              "waitP50Ms": 420,
+              "waitP95Ms": 2350,
+              "waitP99Ms": 3600,
+              "waitMaxMs": 5200
+            },
+            {
+              "binding": "MultiQueuePriority",
+              "workers": 2,
+              "seconds": 600,
+              "workClass": "Default",
+              "offered": 10500,
+              "rejected": 0,
+              "dispatched": 10500,
+              "offeredSharePct": 41.7,
+              "dispatchSharePct": 42.1,
+              "waitP50Ms": 1900,
+              "waitP95Ms": 5100,
+              "waitP99Ms": 7200,
+              "waitMaxMs": 9100
+            },
+            {
+              "binding": "MultiQueuePriority",
+              "workers": 2,
+              "seconds": 600,
+              "workClass": "Batch",
+              "offered": 10500,
+              "rejected": 18,
+              "dispatched": 10482,
+              "offeredSharePct": 41.6,
+              "dispatchSharePct": 38.1,
+              "waitP50Ms": 4900,
+              "waitP95Ms": 11200,
+              "waitP99Ms": 14800,
+              "waitMaxMs": 19100
+            },
+            {
+              "binding": "LockingPriority",
+              "workers": 8,
+              "seconds": 600,
+              "workClass": "Interactive",
+              "offered": 16800,
+              "rejected": 0,
+              "dispatched": 16800,
+              "offeredSharePct": 16.7,
+              "dispatchSharePct": 26.2,
+              "waitP50Ms": 65,
+              "waitP95Ms": 290,
+              "waitP99Ms": 480,
+              "waitMaxMs": 820
+            },
+            {
+              "binding": "LockingPriority",
+              "workers": 8,
+              "seconds": 600,
+              "workClass": "Default",
+              "offered": 42000,
+              "rejected": 0,
+              "dispatched": 42000,
+              "offeredSharePct": 41.7,
+              "dispatchSharePct": 43.8,
+              "waitP50Ms": 420,
+              "waitP95Ms": 1350,
+              "waitP99Ms": 2100,
+              "waitMaxMs": 3400
+            },
+            {
+              "binding": "LockingPriority",
+              "workers": 8,
+              "seconds": 600,
+              "workClass": "Batch",
+              "offered": 42000,
+              "rejected": 0,
+              "dispatched": 42000,
+              "offeredSharePct": 41.6,
+              "dispatchSharePct": 30,
+              "waitP50Ms": 1850,
+              "waitP95Ms": 5400,
+              "waitP99Ms": 7900,
+              "waitMaxMs": 10800
+            },
+            {
+              "binding": "MultiQueuePriority",
+              "workers": 8,
+              "seconds": 600,
+              "workClass": "Interactive",
+              "offered": 16800,
+              "rejected": 0,
+              "dispatched": 16800,
+              "offeredSharePct": 16.7,
+              "dispatchSharePct": 20.5,
+              "waitP50Ms": 190,
+              "waitP95Ms": 940,
+              "waitP99Ms": 1620,
+              "waitMaxMs": 2450
+            },
+            {
+              "binding": "MultiQueuePriority",
+              "workers": 8,
+              "seconds": 600,
+              "workClass": "Default",
+              "offered": 42000,
+              "rejected": 0,
+              "dispatched": 42000,
+              "offeredSharePct": 41.7,
+              "dispatchSharePct": 41.9,
+              "waitP50Ms": 610,
+              "waitP95Ms": 1920,
+              "waitP99Ms": 2980,
+              "waitMaxMs": 4300
+            },
+            {
+              "binding": "MultiQueuePriority",
+              "workers": 8,
+              "seconds": 600,
+              "workClass": "Batch",
+              "offered": 42000,
+              "rejected": 0,
+              "dispatched": 42000,
+              "offeredSharePct": 41.6,
+              "dispatchSharePct": 37.6,
+              "waitP50Ms": 1520,
+              "waitP95Ms": 4150,
+              "waitP99Ms": 6200,
+              "waitMaxMs": 8600
+            }
+          ],
+          "runs": [
+            {
+              "binding": "LockingPriority",
+              "workers": 2,
+              "seconds": 600,
+              "capacity": 128,
+              "residual": 0,
+              "maxOccupancyPct": 78.1,
+              "meanOccupancyPct": 41.4,
+              "inBandPct": 97.6,
+              "allocBytesPerMinMean": 2480128,
+              "gen0": 612,
+              "gen1": 18,
+              "gen2": 0,
+              "maxBatchWaitSeconds": 24.6,
+              "depthAdjustedBoundSeconds": 32,
+              "starvationBoundHeld": true
+            },
+            {
+              "binding": "LockingPriority",
+              "workers": 8,
+              "seconds": 600,
+              "capacity": 128,
+              "residual": 0,
+              "maxOccupancyPct": 54.7,
+              "meanOccupancyPct": 24.8,
+              "inBandPct": 99.4,
+              "allocBytesPerMinMean": 4120576,
+              "gen0": 1040,
+              "gen1": 24,
+              "gen2": 0,
+              "maxBatchWaitSeconds": 10.8,
+              "depthAdjustedBoundSeconds": 16.5,
+              "starvationBoundHeld": true
+            },
+            {
+              "binding": "MultiQueuePriority",
+              "workers": 2,
+              "seconds": 600,
+              "capacity": 128,
+              "residual": 0,
+              "maxOccupancyPct": 71.9,
+              "meanOccupancyPct": 38.9,
+              "inBandPct": 98.1,
+              "allocBytesPerMinMean": 2140928,
+              "gen0": 528,
+              "gen1": 12,
+              "gen2": 0,
+              "maxBatchWaitSeconds": 19.1,
+              "depthAdjustedBoundSeconds": 32,
+              "starvationBoundHeld": true
+            },
+            {
+              "binding": "MultiQueuePriority",
+              "workers": 8,
+              "seconds": 600,
+              "capacity": 128,
+              "residual": 0,
+              "maxOccupancyPct": 49.2,
+              "meanOccupancyPct": 21.5,
+              "inBandPct": 99.7,
+              "allocBytesPerMinMean": 3680256,
+              "gen0": 896,
+              "gen1": 19,
+              "gen2": 0,
+              "maxBatchWaitSeconds": 8.6,
+              "depthAdjustedBoundSeconds": 16.5,
+              "starvationBoundHeld": true
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public class PreconditionDiagnosticTests
 {
@@ -8,8 +8,8 @@ public class PreconditionDiagnosticTests
     public async Task AONT009_EmitsEventUndeclared_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public decimal Qty { get; set; } }
 public record TestEvent(System.Guid Id);
@@ -38,8 +38,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public Guid Id { get; set; } public decimal Qty { get; set; } }
 public record TestEvent(Guid Id);
@@ -68,8 +68,8 @@ public class TestDomain : DomainOntology
     public async Task AONT010_ModifiesUndeclaredProperty_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public decimal Qty { get; set; } }
 
@@ -95,8 +95,8 @@ public class TestDomain : DomainOntology
     public async Task AONT010_ModifiesDeclaredProperty_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public decimal Qty { get; set; } }
 
@@ -123,8 +123,8 @@ public class TestDomain : DomainOntology
     public async Task AONT011_CreatesLinkedUndeclared_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 public class TestOrder { public System.Guid Id { get; set; } }
@@ -151,8 +151,8 @@ public class TestDomain : DomainOntology
     public async Task AONT011_DeclaredLink_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 public class TestOrder { public System.Guid Id { get; set; } }
@@ -181,8 +181,8 @@ public class TestDomain : DomainOntology
     public async Task AONT012_RequiresLinkUndeclared_ReportsWarning()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 
@@ -208,8 +208,8 @@ public class TestDomain : DomainOntology
     public async Task AONT012_DeclaredLink_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 public class Strategy { public System.Guid Id { get; set; } }
@@ -239,8 +239,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public Guid Id { get; set; } public decimal PnL { get; set; } }
 public record TradeEvent(Guid Id, decimal PnL);
@@ -273,8 +273,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public Guid Id { get; set; } public decimal PnL { get; set; } public decimal Qty { get; set; } }
 public record TradeEvent(Guid Id, decimal PnL);

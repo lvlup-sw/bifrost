@@ -1,6 +1,6 @@
 using Npgsql;
 
-namespace Strategos.Quartz.Tests;
+namespace Bifrost.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
 {
@@ -107,7 +107,7 @@ public sealed partial class QuartzWakeTests
     private static async Task ApplyLegacyBridgeMigrationsAsync(NpgsqlDataSource fixture, CancellationToken ct)
     {
         await using var resource = typeof(QuartzWakeTests).Assembly
-            .GetManifestResourceStream("Strategos.Quartz.Tests.Fixtures.BifrostQuartzBridge.sql")
+            .GetManifestResourceStream("Bifrost.Quartz.Tests.Fixtures.BifrostQuartzBridge.sql")
             ?? throw new InvalidOperationException("The legacy Bifrost Quartz migration fixture is missing.");
         using var sql = new StreamReader(resource);
         await RunFixtureSqlAsync(fixture, await sql.ReadToEndAsync(ct), ct);

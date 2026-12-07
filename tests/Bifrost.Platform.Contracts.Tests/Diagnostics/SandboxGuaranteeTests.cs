@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Diagnostics;
+namespace Bifrost.Contracts.Tests.Diagnostics;
 
 /// <summary>
 /// T26 — the no-executable-leaf structural guarantee (INV-4 / LB-1: "the contract
@@ -110,7 +110,7 @@ public class SandboxGuaranteeTests
         }
 
         var checkNodeType = typeof(ContractsMarker).Assembly
-            .GetType("Strategos.Contracts.Generated.CheckNode", throwOnError: true)!;
+            .GetType("Bifrost.Contracts.Generated.CheckNode", throwOnError: true)!;
 
         const string executableFixture = """
             { "kind": "exec", "command": "rm -rf /" }

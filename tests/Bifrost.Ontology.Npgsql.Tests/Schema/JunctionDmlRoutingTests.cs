@@ -1,11 +1,11 @@
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.Npgsql.Schema;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Npgsql.Schema;
 
 using TUnit.Assertions.Enums;
 
-namespace Strategos.Ontology.Npgsql.Tests.Schema;
+namespace Bifrost.Ontology.Npgsql.Tests.Schema;
 
 /// <summary>
 /// DR-11b (live DML threading, #128): the resolved target descriptor is threaded

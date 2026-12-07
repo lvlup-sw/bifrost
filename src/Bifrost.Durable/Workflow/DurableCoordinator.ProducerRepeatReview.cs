@@ -2,14 +2,14 @@ using System.Text;
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>An operator's evidence that the original producer attempt is safe to repeat.</summary>
 public sealed record ProducerRepeatDecision(DispatchAddress Parent, Guid WorkId, Guid DecisionId, long ExpectedRevision, string Reason, string Evidence);
@@ -62,22 +62,22 @@ public sealed partial class DurableCoordinator
         return transactions.ExecuteScopedAsync<ProducerRepeatApproval?>(ExecutionTransaction.Outcome, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope), async (context, token) =>
             {
-                var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, token).ConfigureAwait(false);
-                var parent = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, token).ConfigureAwait(false);
+                var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, token);
+                var parent = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, token);
                 if (parent?.Origin is null || parent.Visit.Intent.Address != address || parent.Visit.WorkId != review.WorkId ||
                     observed?.VisitGeneration != address.Generation || observed.WorkId != review.WorkId ||
-                    !await access.AllowsAsync(principal, parent.Visit.Intent, review, token).ConfigureAwait(false)) return null;
+                    !await access.AllowsAsync(principal, parent.Visit.Intent, review, token)) return null;
                 if (parent.RepeatApproval is { } prior) return prior.Actor == principal.ActorId && prior.Decision == review ? prior : null;
                 if (observed.ActiveGeneration != address.Generation || parent.Visit.Phase != DispatchPhase.AwaitingReview || parent.Visit.CancellationRequested ||
                     observed.CurrentOutcome?.Revision != review.ExpectedRevision || observed.CurrentOutcome.Outcome.Kind != AllocationOutcomeKind.ReviewRequired) return null;
                 var launch = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(item => item.WorkId == review.WorkId)
-                    .OrderByDescending(item => item.Number).FirstOrDefaultAsync(token).ConfigureAwait(false);
+                    .OrderByDescending(item => item.Number).FirstOrDefaultAsync(token);
                 if (launch is not { Phase: SupervisorLaunchPhase.Closed, EffectFreePlan: true, RequiresInferenceEvidence: false, CompensableEffect: null } ||
                     launch.Request.Address != address || parent.EffectTransfer is not null ||
-                    await WorkflowEffectJournal.HasVisitEffectCasesAsync(context, address, token).ConfigureAwait(false)) return null;
+                    await WorkflowEffectJournal.HasVisitEffectCasesAsync(context, address, token)) return null;
                 var result = await allocator.DecideAsync(context.Transaction, address.Tenant, review.WorkId,
                     new(review.DecisionId, review.ExpectedRevision, principal.ActorId, review.Reason,
-                        new(AllocationOutcomeKind.Failed, Reason: "The operator approved a separate replacement.")), token).ConfigureAwait(false);
+                        new(AllocationOutcomeKind.Failed, Reason: "The operator approved a separate replacement.")), token);
                 if (result is not { Status: OutcomeStatus.Applied, Receipt: { } receipt }) return null;
                 var approval = new ProducerRepeatApproval(review, principal.ActorId, receipt.Revision);
                 context.Documents.Store(parent with { RepeatApproval = approval,

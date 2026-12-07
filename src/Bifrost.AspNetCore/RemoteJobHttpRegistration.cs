@@ -1,5 +1,5 @@
 using Bifrost.Contracts;
-using Strategos.Execution;
+using Bifrost.Execution;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -48,18 +48,15 @@ internal sealed class RemoteJobHttpStore(IRemoteJobAdmission admission) : IJobAd
 {
     public async ValueTask<JobHttpAdmission> SubmitAsync(
         JobHttpPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken) =>
-        Map(await admission.SubmitAsync(new(principal.TenantId, principal.ActorId), request, cancellationToken)
-            .ConfigureAwait(false));
+        Map(await admission.SubmitAsync(new(principal.TenantId, principal.ActorId), request, cancellationToken));
 
     public async ValueTask<JobHttpAdmission> FindReceiptAsync(
         JobHttpPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken) =>
-        Map(await admission.FindReceiptAsync(new(principal.TenantId, principal.ActorId), request, cancellationToken)
-            .ConfigureAwait(false));
+        Map(await admission.FindReceiptAsync(new(principal.TenantId, principal.ActorId), request, cancellationToken));
 
     internal async ValueTask<JobHttpAdmission> RecoverValidatedReceiptAsync(JobHttpPrincipal principal, JobRequestV1 request,
         CancellationToken cancellationToken) =>
-        Map(await RemoteJobInput.RecoverValidatedReceiptAsync(admission, new(principal.TenantId, principal.ActorId), request, cancellationToken)
-            .ConfigureAwait(false));
+        Map(await RemoteJobInput.RecoverValidatedReceiptAsync(admission, new(principal.TenantId, principal.ActorId), request, cancellationToken));
 
     private static JobHttpAdmission Map(RemoteJobAdmission decision) => new(decision.Disposition switch
     {

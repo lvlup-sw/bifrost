@@ -1,9 +1,9 @@
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 internal enum SupervisorLaunchPhase
 {

@@ -8,7 +8,7 @@ using System.Collections.Immutable;
 
 using Microsoft.CodeAnalysis.Diagnostics;
 
-namespace Strategos.Generators.Tests.Fixtures;
+namespace Bifrost.Generators.Tests.Fixtures;
 
 /// <summary>
 /// Supplies MSBuild properties to a generator under test, in the

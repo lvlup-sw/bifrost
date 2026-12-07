@@ -7,7 +7,7 @@
 #
 # When src/Bifrost/PublicAPI/PublicAPI.Shipped.txt diverges from the previous
 # release tag, this script files a tracking issue on lvlup-sw/exarchos so the
-# downstream strategos-api-mirror.test.ts mirror can re-baseline deliberately.
+# downstream bifrost-api-mirror.test.ts mirror can re-baseline deliberately.
 #
 # It is the testable unit underneath .github/workflows/public-api-drift.yml:
 #   * --dry-run         : print the `gh issue create` invocation, do not run it
@@ -51,13 +51,13 @@ fi
 
 # Cross-product issue coordinates (verbatim — exarchos triage filters on these).
 REPO="lvlup-sw/exarchos"
-LABEL="cross-product:strategos"
-TITLE="Strategos builder public API drifted — re-baseline strategos-api-mirror"
-BODY="The Strategos builder public surface (the 7 Strategos.Builders interfaces) changed on a push to main.
+LABEL="cross-product:bifrost"
+TITLE="Bifrost builder public API drifted — re-baseline bifrost-api-mirror"
+BODY="The Bifrost builder public surface (the 7 Bifrost.Builders interfaces) changed on a push to main.
 
 Baseline diff: ${DIFF_URL}
 
-The PublicAPI.Shipped.txt baseline that strategos-api-mirror.test.ts mirrors has changed. Re-baseline the mirror against the new signatures and confirm no unintended cross-product break.
+The PublicAPI.Shipped.txt baseline that bifrost-api-mirror.test.ts mirrors has changed. Re-baseline the mirror against the new signatures and confirm no unintended cross-product break.
 
 Filed automatically by lvlup-sw/bifrost .github/workflows/public-api-drift.yml (#51)."
 
@@ -80,7 +80,7 @@ if [ -z "${EXARCHOS_ISSUES_PAT:-}" ]; then
 fi
 
 # Idempotent, fail-open label create (#107): a fresh exarchos environment may
-# not have the cross-product:strategos label yet, which would make the
+# not have the cross-product:bifrost label yet, which would make the
 # `gh issue create --label` below fail. Create it first; never fatal.
 GH_TOKEN="${EXARCHOS_ISSUES_PAT}" gh label create "${LABEL}" \
   --repo "${REPO}" \

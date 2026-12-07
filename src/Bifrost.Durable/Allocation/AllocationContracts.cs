@@ -1,9 +1,9 @@
 using System.Text;
 using System.Text.Unicode;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 /// <summary>An immutable dispatch request.</summary>
 public sealed record AllocationRequest

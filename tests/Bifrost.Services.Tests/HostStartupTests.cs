@@ -7,11 +7,11 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Builders;
-using Strategos.Execution;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Execution;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 /// <summary>Exercises role preflight through the normal host lifecycle.</summary>
 public sealed class HostStartupTests
@@ -25,8 +25,8 @@ public sealed class HostStartupTests
         var listener = new Listener();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<IHostedService>(listener);
-        builder.Services.AddStrategosHostProfile(HostProfile.Production);
-        builder.Services.AddStrategosHostPreflight(activation);
+        builder.Services.AddBifrostHostProfile(HostProfile.Production);
+        builder.Services.AddBifrostHostPreflight(activation);
         using var host = builder.Build();
 
         var failure = await Assert.ThrowsAsync<HostPreflightException>(() => host.StartAsync());
@@ -44,8 +44,8 @@ public sealed class HostStartupTests
         var listener = new Listener();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<IHostedService>(listener);
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosHostPreflight(LocalCoordinator());
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostHostPreflight(LocalCoordinator());
         using var host = builder.Build();
 
         await host.StartAsync();

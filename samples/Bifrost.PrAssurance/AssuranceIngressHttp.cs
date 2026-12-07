@@ -10,10 +10,10 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Durable.Workflow;
-using Strategos.Services;
+using Bifrost.Durable.Workflow;
+using Bifrost.Services;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal sealed class AssuranceIngressTls
 {
@@ -87,7 +87,7 @@ internal static class AssuranceIngressHttp
     {
         context.Response.Headers.CacheControl = "no-store";
         var ct = context.RequestAborted;
-        if (!settings.Trusts(await context.Connection.GetClientCertificateAsync(ct).ConfigureAwait(false)))
+        if (!settings.Trusts(await context.Connection.GetClientCertificateAsync(ct)))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
@@ -98,7 +98,7 @@ internal static class AssuranceIngressHttp
         }
 
         var bytes = new byte[MaximumBodyBytes + 1];
-        int length = await context.Request.Body.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);
+        int length = await context.Request.Body.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, ct);
         if (length > MaximumBodyBytes)
         {
             return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
@@ -113,8 +113,7 @@ internal static class AssuranceIngressHttp
                 return Results.BadRequest();
             }
 
-            var (snapshot, receipt) = await ingress.AcceptAsync(settings.Authority, contribution, ct, settings.Actor)
-                .ConfigureAwait(false);
+            var (snapshot, receipt) = await ingress.AcceptAsync(settings.Authority, contribution, ct, settings.Actor);
             if (receipt?.FirstInvocation is not { } invocation)
             {
                 return Results.Conflict();

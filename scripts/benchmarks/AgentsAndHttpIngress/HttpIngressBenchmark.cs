@@ -80,8 +80,8 @@ internal static partial class HttpIngressBenchmark
 
         for (int warmup = 0; warmup < 300; warmup++)
         {
-            await InvokeEndpointAsync(submitEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: false, cancellationToken).ConfigureAwait(false);
-            await InvokeEndpointAsync(lookupEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: true, cancellationToken).ConfigureAwait(false);
+            await InvokeEndpointAsync(submitEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: false, cancellationToken);
+            await InvokeEndpointAsync(lookupEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: true, cancellationToken);
         }
 
         var submitMicros = new double[Samples];
@@ -92,7 +92,7 @@ internal static partial class HttpIngressBenchmark
             long start = Stopwatch.GetTimestamp();
             for (int i = 0; i < IterationsPerSample; i++)
             {
-                await InvokeEndpointAsync(submitEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: false, cancellationToken).ConfigureAwait(false);
+                await InvokeEndpointAsync(submitEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: false, cancellationToken);
             }
 
             double elapsedMicros = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
@@ -109,7 +109,7 @@ internal static partial class HttpIngressBenchmark
             long start = Stopwatch.GetTimestamp();
             for (int i = 0; i < IterationsPerSample; i++)
             {
-                await InvokeEndpointAsync(lookupEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: true, cancellationToken).ConfigureAwait(false);
+                await InvokeEndpointAsync(lookupEndpoint, app.Services, principal, jobRequest.OperationKey, chunkedStream, responseSink, includeContentLength: true, cancellationToken);
             }
 
             double elapsedMicros = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
@@ -166,7 +166,7 @@ internal static partial class HttpIngressBenchmark
         context.Request.Body = requestStream;
         context.Response.Body = responseStream;
 
-        await endpoint.RequestDelegate!(context).ConfigureAwait(false);
+        await endpoint.RequestDelegate!(context);
         if (context.Response.StatusCode is not (StatusCodes.Status200OK or StatusCodes.Status202Accepted))
         {
             throw new InvalidOperationException($"Unexpected HTTP status {context.Response.StatusCode}.");

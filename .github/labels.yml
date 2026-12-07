@@ -45,7 +45,7 @@
 
 - name: "scope:ontology"
   color: "d4c5f9"
-  description: "Ontology / knowledge layer (Strategos.Ontology*)"
+  description: "Ontology / knowledge layer (Bifrost.Ontology*)"
 
 # Status Labels
 - name: "status:triage"

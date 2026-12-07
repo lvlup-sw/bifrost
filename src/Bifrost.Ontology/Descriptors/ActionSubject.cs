@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>Stable ontology-name identity of the object an action operates on.</summary>
 public sealed record ActionSubject

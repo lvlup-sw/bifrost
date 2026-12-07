@@ -1,8 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Strategos.Ontology.Embeddings;
+using Bifrost.Ontology.Embeddings;
 
-namespace Strategos.Ontology.Embeddings.Tests;
+namespace Bifrost.Ontology.Embeddings.Tests;
 
 /// <summary>
 /// Tests for the Timeout property on <see cref="OpenAiEmbeddingOptions"/>

@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.Tests.Retrieval;
+namespace Bifrost.Ontology.Tests.Retrieval;
 
 /// <summary>
 /// PR-B Task 13: Cormack 2009 §3.3 reference-vector parity for

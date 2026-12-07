@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Integration tests for event-sourced persistence mode code generation.
@@ -18,11 +18,11 @@ public class EventSourcedEmitterIntegrationTests
     /// Source code for a simple event-sourced workflow.
     /// </summary>
     private const string EventSourcedLinearWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -190,11 +190,11 @@ public class EventSourcedEmitterIntegrationTests
     /// Exercises LoopCompletedHandlerEmitter event-sourced path.
     /// </summary>
     private const string EventSourcedLoopWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -303,7 +303,7 @@ public class EventSourcedEmitterIntegrationTests
     public async Task EventSourced_WithoutStateType_EmitsDiagnostic()
     {
         const string source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -374,11 +374,11 @@ public class EventSourcedEmitterIntegrationTests
             using System;
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Agents.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Steps;
-            using Strategos.Steps.Declarations;
+            using Bifrost.Abstractions;
+            using Bifrost.Agents.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Steps;
+            using Bifrost.Steps.Declarations;
 
             namespace ValidatedEventSourcedSnapshotSuite;
 
@@ -443,15 +443,15 @@ public class EventSourcedEmitterIntegrationTests
     [Test]
     public async Task EventSourced_ValueStructState_CheckpointReplayAvoidsBoxingAndGuardsMaxVersionOverflow()
     {
-        var structModel = new Strategos.Generators.Models.WorkflowModel(
+        var structModel = new Bifrost.Generators.Models.WorkflowModel(
             WorkflowName: "struct-snapshot-flow",
             PascalName: "StructSnapshotFlow",
             Namespace: "ValueStructEventSourcedSuite",
             StepNames: ["AdvanceStructStep"],
             StateTypeName: "StructSnapshotState",
-            PersistenceMode: Strategos.Generators.Models.PersistenceMode.EventSourced);
+            PersistenceMode: Bifrost.Generators.Models.PersistenceMode.EventSourced);
 
-        var emittedExtensionsSource = Strategos.Generators.Emitters.ExtensionsEmitter.Emit(structModel);
+        var emittedExtensionsSource = Bifrost.Generators.Emitters.ExtensionsEmitter.Emit(structModel);
         await Assert.That(emittedExtensionsSource).Contains("ThrowIfNullState(checkpointState, nameof(checkpointState));");
         await Assert.That(emittedExtensionsSource).DoesNotContain("ArgumentNullException.ThrowIfNull(checkpointState");
 
@@ -460,8 +460,8 @@ public class EventSourcedEmitterIntegrationTests
             using System.Threading;
             using System.Threading.Tasks;
             using Marten;
-            using Strategos.Abstractions;
-            using Strategos.Agents.Abstractions;
+            using Bifrost.Abstractions;
+            using Bifrost.Agents.Abstractions;
 
             namespace ValueStructEventSourcedSuite;
 
@@ -525,7 +525,7 @@ public class EventSourcedEmitterIntegrationTests
                             seed.WorkflowId,
                             seed,
                             -1L,
-                            FoldObject).ConfigureAwait(false);
+                            FoldObject);
                     }
                     catch (ArgumentOutOfRangeException)
                     {
@@ -540,7 +540,7 @@ public class EventSourcedEmitterIntegrationTests
                             seed.WorkflowId,
                             seed,
                             long.MaxValue,
-                            FoldObject).ConfigureAwait(false);
+                            FoldObject);
                     }
                     catch (ArgumentOutOfRangeException)
                     {

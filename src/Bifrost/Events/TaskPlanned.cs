@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Events;
+namespace Bifrost.Events;
 
 /// <summary>
 /// Event raised when the orchestrator plans tasks from a user request.

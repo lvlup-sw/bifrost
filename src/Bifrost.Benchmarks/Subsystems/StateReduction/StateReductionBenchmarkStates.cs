@@ -6,10 +6,10 @@
 
 using System.Collections.Immutable;
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.StateReduction;
+namespace Bifrost.Benchmarks.Subsystems.StateReduction;
 
 /// <summary>
 /// Immutable workflow state fixture with an <see cref="AppendAttribute"/> collection property.

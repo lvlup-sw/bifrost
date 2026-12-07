@@ -560,6 +560,27 @@
             "kind": "enum member \"exarchos\" was removed",
             "version": "0.18.0",
             "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
+        },
+        {
+            "file": "json-schema/StepRuntime.json",
+            "path": "$",
+            "kind": "enum member \"strategos\" was removed",
+            "version": "0.21.0",
+            "reason": "The reserved runtime identifier is now bifrost. Replace strategos in workflow documents before validating them against 0.21.0."
+        },
+        {
+            "file": "workflow-definition-v1.schema.json",
+            "path": "$",
+            "kind": "'$id' constraint changed",
+            "version": "0.21.0",
+            "reason": "Use the bifrost schema URI to resolve the 0.21.0 workflow bundle. Keep the old URI for documents validated against earlier releases."
+        },
+        {
+            "file": "workflow-definition-v1.schema.json",
+            "path": "$.definitions[\"StepRuntime\"]",
+            "kind": "enum member \"strategos\" was removed",
+            "version": "0.21.0",
+            "reason": "The bundled schema uses the same bifrost runtime identifier as the standalone StepRuntime schema."
         }
     ]
 }

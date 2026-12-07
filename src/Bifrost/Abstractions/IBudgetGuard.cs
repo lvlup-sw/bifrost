@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.Budget;
+using Bifrost.Orchestration.Budget;
 
-namespace Strategos.Abstractions;
+namespace Bifrost.Abstractions;
 
 /// <summary>
 /// Guards workflow execution against resource exhaustion and critical scarcity.

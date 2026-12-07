@@ -28,9 +28,9 @@ for line in sys.stdin:
     if tx is None:
         continue
     at = datetime.fromisoformat(event["timestamp"].replace(" UTC", "+00:00"))
-    if sql.startswith("SELECT generation FROM strategos_allocation.generation") and "FOR UPDATE" in sql:
+    if sql.startswith("SELECT generation FROM bifrost_allocation.generation") and "FOR UPDATE" in sql:
         tx.setdefault("generation", at)
-    elif sql.startswith("SELECT pool FROM strategos_allocation.pool") and "FOR UPDATE" in sql:
+    elif sql.startswith("SELECT pool FROM bifrost_allocation.pool") and "FOR UPDATE" in sql:
         tx.setdefault("pool", at)
     elif sql.startswith("SELECT last_workflow_position") and "FOR UPDATE" in sql:
         tx.update(phase="admission", pool=at)

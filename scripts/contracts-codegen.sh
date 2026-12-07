@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Strategos.Contracts code generation — the single regeneration entry point.
+# Bifrost.Contracts code generation — the single regeneration entry point.
 #
 # 1. tsp compile  : TypeSpec (canonical) -> JSON Schema in schemas/json-schema/
 # 2. ContractsCodegen : JSON Schema -> sealed records in Generated/*.g.cs
@@ -14,7 +14,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTRACTS_DIR="$REPO_ROOT/src/Bifrost.Platform.Contracts"
-CODEGEN_PROJ="$REPO_ROOT/src/Bifrost.Contracts.Codegen/Strategos.Contracts.Codegen.csproj"
+CODEGEN_PROJ="$REPO_ROOT/src/Bifrost.Contracts.Codegen/Bifrost.Contracts.Codegen.csproj"
 ONTOLOGY_GENERATED_DIR="$REPO_ROOT/src/Bifrost.Ontology/Contracts/Generated"
 
 cd "$CONTRACTS_DIR"
@@ -45,7 +45,7 @@ dotnet run --project "$CODEGEN_PROJ" -- \
   "$ONTOLOGY_GENERATED_DIR"
 
 echo "[contracts-codegen] emitting Zod modules ..."
-# #219: the TypeScript/Zod projection. Strategos owns every projection of the
+# #219: the TypeScript/Zod projection. Bifrost owns every projection of the
 # types it authors, so the Zod arm is emitted here and committed, not derived by
 # the consumer. The emitter stale-cleans its own output directory, and the
 # codegen guard diffs Generated/ — so a hand-edit or a stale artifact fails CI.

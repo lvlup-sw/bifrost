@@ -11,7 +11,7 @@ using System.Text;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Regression tests verifying structural sequence equality on generator models, zero
@@ -25,10 +25,10 @@ public sealed class IncrementalCachingRegressionTests
         using System.Collections.Generic;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
-        using Strategos.Steps.Declarations;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
+        using Bifrost.Steps.Declarations;
 
         namespace TestIncremental;
 
@@ -172,9 +172,9 @@ public sealed class IncrementalCachingRegressionTests
     [Test]
     public async Task Diagnostics_SameSpanLineShiftAndBelowEdit_ReportFreshLineAndLiveSyntaxTree()
     {
-        const string initial = "using Strategos.Attributes;  \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-1";
-        const string shiftedLineSameSpan = "using Strategos.Attributes;\n \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-1";
-        const string editedBelow = "using Strategos.Attributes;\n \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-2-updated";
+        const string initial = "using Bifrost.Attributes;  \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-1";
+        const string shiftedLineSameSpan = "using Bifrost.Attributes;\n \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-1";
+        const string editedBelow = "using Bifrost.Attributes;\n \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-2-updated";
 
         var tree1 = CSharpSyntaxTree.ParseText(initial, path: "Bad.cs");
         var tree2 = CSharpSyntaxTree.ParseText(shiftedLineSameSpan, path: "Bad.cs");
@@ -235,7 +235,7 @@ public sealed class IncrementalCachingRegressionTests
     public async Task ProofGate_StandaloneConditionalOrVerbatimBoundToWorkflow_FailsClosed(string callExpression)
     {
         var helperSource = $$"""
-            using Strategos.Ontology.Builder;
+            using Bifrost.Ontology.Builder;
 
             namespace TestIncremental;
 
@@ -270,8 +270,8 @@ public sealed class IncrementalCachingRegressionTests
     public async Task ProofGate_TypeAliasedUnrootedActionDescriptor_FailsClosed()
     {
         const string aliasedDescriptorSource = """
-            using Strategos.Ontology.Descriptors;
-            using AliasedActionDescriptor = Strategos.Ontology.Descriptors.ActionDescriptor;
+            using Bifrost.Ontology.Descriptors;
+            using AliasedActionDescriptor = Bifrost.Ontology.Descriptors.ActionDescriptor;
 
             namespace TestIncremental;
 
@@ -414,8 +414,8 @@ public sealed class IncrementalCachingRegressionTests
             """
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Steps;
 
             namespace CollidingNamespace;
 
@@ -448,8 +448,8 @@ public sealed class IncrementalCachingRegressionTests
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         const string stateSource = """
             using System;
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
 
             namespace PartialStepSuite;
 
@@ -476,8 +476,8 @@ public sealed class IncrementalCachingRegressionTests
         const string part2WithBaseList = """
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Steps;
 
             namespace PartialStepSuite;
 
@@ -560,8 +560,8 @@ public sealed class IncrementalCachingRegressionTests
             using System;
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Steps;
 
             namespace SharedPluginNamespace;
 
@@ -589,8 +589,8 @@ public sealed class IncrementalCachingRegressionTests
             using System;
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Steps;
 
             namespace SharedPluginNamespace;
 
@@ -677,9 +677,9 @@ public sealed class IncrementalCachingRegressionTests
             using System;
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Steps;
 
             namespace SplitPartialWorkflowSuite;
 
@@ -733,8 +733,8 @@ public sealed class IncrementalCachingRegressionTests
             """;
 
         const string staticCtorPart1 = """
-            using Strategos.Attributes;
-            using Strategos.Steps.Declarations;
+            using Bifrost.Attributes;
+            using Bifrost.Steps.Declarations;
 
             namespace SplitPartialWorkflowSuite;
 
@@ -753,8 +753,8 @@ public sealed class IncrementalCachingRegressionTests
             """;
 
         const string staticCtorPart1GetOnly = """
-            using Strategos.Attributes;
-            using Strategos.Steps.Declarations;
+            using Bifrost.Attributes;
+            using Bifrost.Steps.Declarations;
 
             namespace SplitPartialWorkflowSuite;
 
@@ -784,7 +784,7 @@ public sealed class IncrementalCachingRegressionTests
             """;
 
         const string staticCtorPart2Reassign = """
-            using Strategos.Steps.Declarations;
+            using Bifrost.Steps.Declarations;
 
             namespace SplitPartialWorkflowSuite;
 
@@ -828,7 +828,7 @@ public sealed class IncrementalCachingRegressionTests
         await Assert.That(bifplanDiags).IsNotEmpty();
 
         const string forkPart1 = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace SplitPartialWorkflowSuite;
 
@@ -839,8 +839,8 @@ public sealed class IncrementalCachingRegressionTests
             """;
 
         const string forkPart2V1 = """
-            using Strategos.Definitions;
-            using Strategos.Steps.Declarations;
+            using Bifrost.Definitions;
+            using Bifrost.Steps.Declarations;
 
             namespace SplitPartialWorkflowSuite;
 
@@ -882,8 +882,8 @@ public sealed class IncrementalCachingRegressionTests
         var forkPart2V2 = "\n\n\n" + forkPart2V1;
 
         const string conflictingForkOntology = """
-            using Strategos.Ontology;
-            using Strategos.Ontology.Builder;
+            using Bifrost.Ontology;
+            using Bifrost.Ontology.Builder;
 
             namespace SplitPartialWorkflowSuite;
 
@@ -965,8 +965,8 @@ public sealed class IncrementalCachingRegressionTests
         var refs = LoadManagedReferences();
 
         const string ontologySource = """
-            using Strategos.Ontology;
-            using Strategos.Ontology.Builder;
+            using Bifrost.Ontology;
+            using Bifrost.Ontology.Builder;
 
             namespace CrossTreeSpecSuite;
 
@@ -996,7 +996,7 @@ public sealed class IncrementalCachingRegressionTests
             """;
 
         const string specSourceV1 = """
-            using Strategos.Ontology.Builder;
+            using Bifrost.Ontology.Builder;
 
             namespace CrossTreeSpecSuite;
 
@@ -1033,11 +1033,11 @@ public sealed class IncrementalCachingRegressionTests
             using System;
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Definitions;
-            using Strategos.Steps;
-            using Strategos.Steps.Declarations;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
+            using Bifrost.Steps.Declarations;
 
             namespace CrossTreeSpecSuite;
 
@@ -1182,10 +1182,10 @@ public sealed class IncrementalCachingRegressionTests
         using System.Collections.Generic;
         using System.Collections.Immutable;
         using System.Globalization;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Services;
-        using Strategos.Services.Routes;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
 
         namespace TestIncremental;
 
@@ -1264,8 +1264,8 @@ public sealed class IncrementalCachingRegressionTests
     private const string FullStackStepsSourceBefore = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Steps;
 
         namespace TestIncremental;
 
@@ -1318,8 +1318,8 @@ public sealed class IncrementalCachingRegressionTests
     private const string FullStackStepsSourceAfter = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Steps;
 
         namespace TestIncremental;
 
@@ -1370,11 +1370,11 @@ public sealed class IncrementalCachingRegressionTests
         """;
 
     private const string FullStackOntologyAndWorkflowSource = """
-        using Strategos.Attributes;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps.Declarations;
+        using Bifrost.Attributes;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps.Declarations;
 
         namespace TestIncremental;
 

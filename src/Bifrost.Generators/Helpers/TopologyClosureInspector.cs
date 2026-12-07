@@ -4,11 +4,11 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Polyfills;
 
 using Microsoft.CodeAnalysis.Operations;
 
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>
 /// Detects legal fluent topology that the syntax extractors cannot represent without loss.
@@ -16,12 +16,12 @@ namespace Strategos.Generators.Helpers;
 /// <remarks>
 /// This inspector does not change generator lowering. It records a closed-world proof signal so
 /// workflow/action binding cannot certify a smaller graph than the one the fluent builder executes
-/// at runtime. Calls are identified by their Strategos symbols, not by method-name coincidence.
+/// at runtime. Calls are identified by their Bifrost symbols, not by method-name coincidence.
 /// </remarks>
 internal static class TopologyClosureInspector
 {
-    private const string BuildersNamespace = "Strategos.Builders";
-    private const string DefinitionsNamespace = "Strategos.Definitions";
+    private const string BuildersNamespace = "Bifrost.Builders";
+    private const string DefinitionsNamespace = "Bifrost.Definitions";
     private static readonly HashSet<string> ModelAffectingMethodNames = new(StringComparer.Ordinal)
     {
         "AwaitApproval",
@@ -229,7 +229,7 @@ internal static class TopologyClosureInspector
                 if (ModelAffectingMethodNames.Contains(methodName))
                 {
                     failures.Add(
-                        $"workflow Definition contains model-affecting call '{methodName}' that does not resolve to the Strategos DSL");
+                        $"workflow Definition contains model-affecting call '{methodName}' that does not resolve to the Bifrost DSL");
                 }
 
                 continue;
@@ -255,7 +255,7 @@ internal static class TopologyClosureInspector
                 && !IsOwnedCallbackInvocation(context, invocation, mainChain, new HashSet<InvocationExpressionSyntax>()))
             {
                 failures.Add(
-                    $"workflow Definition contains model-affecting Strategos call '{operation.TargetMethod.Name}' that is not rooted in an owned inline builder callback");
+                    $"workflow Definition contains model-affecting Bifrost call '{operation.TargetMethod.Name}' that is not rooted in an owned inline builder callback");
             }
         }
     }
@@ -498,9 +498,9 @@ internal static class TopologyClosureInspector
             && string.Equals(delegateType.OriginalDefinition.Name, "StepDelegate", StringComparison.Ordinal)
             && string.Equals(
                 delegateType.ContainingNamespace.ToDisplayString(),
-                "Strategos.Steps",
+                "Bifrost.Steps",
                 StringComparison.Ordinal)
-            && string.Equals(delegateType.ContainingAssembly.Name, "Strategos", StringComparison.Ordinal);
+            && string.Equals(delegateType.ContainingAssembly.Name, "Bifrost", StringComparison.Ordinal);
     }
 
     private static void InspectBranch(

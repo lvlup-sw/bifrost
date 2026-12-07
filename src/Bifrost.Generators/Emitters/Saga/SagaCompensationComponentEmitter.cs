@@ -6,13 +6,13 @@
 
 using System.Text;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
 using Microsoft.CodeAnalysis;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Emits durable, topology-aware inverse execution for a generated saga.
@@ -675,7 +675,7 @@ internal sealed class SagaCompensationComponentEmitter : ISagaComponentEmitter
             var forkId = Sanitize(occurrence.Scope.ForkId!);
             var pathIndex = occurrence.Scope.ForkPathIndex!.Value.ToString(
                 System.Globalization.CultureInfo.InvariantCulture);
-            sb.AppendLine($"            {Literal(occurrence.StableKey)} => Fork_{forkId}_Path{pathIndex}Status == Strategos.Definitions.ForkPathStatus.Failed,");
+            sb.AppendLine($"            {Literal(occurrence.StableKey)} => Fork_{forkId}_Path{pathIndex}Status == Bifrost.Definitions.ForkPathStatus.Failed,");
         }
 
         sb.AppendLine("            _ => false,");
@@ -1897,7 +1897,7 @@ internal sealed class SagaCompensationComponentEmitter : ISagaComponentEmitter
                 foreach (var path in fork.Paths)
                 {
                     sb.AppendLine($"            case ({Literal(fork.ForkId)}, {path.PathIndex}):");
-                    sb.AppendLine($"                Fork_{Sanitize(fork.ForkId)}_Path{path.PathIndex}Status = Strategos.Definitions.ForkPathStatus.Failed;");
+                    sb.AppendLine($"                Fork_{Sanitize(fork.ForkId)}_Path{path.PathIndex}Status = Bifrost.Definitions.ForkPathStatus.Failed;");
                     sb.AppendLine("                break;");
                 }
             }
@@ -1995,18 +1995,18 @@ internal sealed class SagaCompensationComponentEmitter : ISagaComponentEmitter
                         && occurrence.Scope.ForkPathIndex == path.PathIndex)
                         .ToString(System.Globalization.CultureInfo.InvariantCulture);
                     var prefix = pathIndex == 0 ? "            " : "            && ";
-                    sb.AppendLine($"{prefix}(Fork_{sanitizedId}_Path{path.PathIndex}Status is Strategos.Definitions.ForkPathStatus.Success or Strategos.Definitions.ForkPathStatus.Failed)");
+                    sb.AppendLine($"{prefix}(Fork_{sanitizedId}_Path{path.PathIndex}Status is Bifrost.Definitions.ForkPathStatus.Success or Bifrost.Definitions.ForkPathStatus.Failed)");
                     sb.AppendLine($"            && HasContiguousForkLaneHistory(");
                     sb.AppendLine("                scopeKey,");
                     sb.AppendLine($"                {path.PathIndex.ToString(System.Globalization.CultureInfo.InvariantCulture)},");
                     sb.AppendLine("                isPendingInstance");
-                    sb.AppendLine($"                    ? (Fork_{sanitizedId}_Path{path.PathIndex}Status == Strategos.Definitions.ForkPathStatus.Success");
+                    sb.AppendLine($"                    ? (Fork_{sanitizedId}_Path{path.PathIndex}Status == Bifrost.Definitions.ForkPathStatus.Success");
                     sb.AppendLine($"                        && !Fork_{sanitizedId}_Path{path.PathIndex}CompensationQuiesced");
                     sb.AppendLine($"                            ? {expectedCount}");
                     sb.AppendLine("                            : (int?)null)");
                     sb.AppendLine($"                    : {expectedCount},");
                     sb.AppendLine($"                isPendingInstance");
-                    sb.AppendLine($"                    && (Fork_{sanitizedId}_Path{path.PathIndex}Status == Strategos.Definitions.ForkPathStatus.Failed");
+                    sb.AppendLine($"                    && (Fork_{sanitizedId}_Path{path.PathIndex}Status == Bifrost.Definitions.ForkPathStatus.Failed");
                     sb.AppendLine($"                        || Fork_{sanitizedId}_Path{path.PathIndex}CompensationQuiesced))");
                 }
 

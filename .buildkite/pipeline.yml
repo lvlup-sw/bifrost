@@ -1,4 +1,4 @@
-# Strategos PR validation.
+# Bifrost PR validation.
 #
 # lvlup-sw/.github reads this file from the tip of main (never from the PR),
 # checks it against its ci/policy.json, and runs it on the tested merge in the
@@ -230,3 +230,33 @@ steps:
     artifact_paths:
       - ".lvlup/ts-conventions/summary.json"
       - ".lvlup/ts-conventions/fixes.patch"
+
+  - label: "Benchmarks site and normalizer"
+    key: benchmarks-site
+    command: scripts/ci/benchmarks-site.sh
+    agents: { queue: pr-small }
+    timeout_in_minutes: 10
+    if_changed:
+      - "benchmarks/**"
+      - "scripts/normalize-benchmarks.mjs"
+      - "scripts/normalize-benchmarks.test.mjs"
+      - "scripts/ci/benchmarks-site.sh"
+      - "scripts/ci/lib.sh"
+      - ".buildkite/pipeline.yml"
+
+  - label: "Benchmark smoke and normalization"
+    key: benchmarks
+    command: scripts/ci/benchmark.sh
+    agents: { queue: pr-large }
+    timeout_in_minutes: 30
+    soft_fail: true
+    artifact_paths:
+      - "ci-out/benchmark-results/run-summary.json"
+      - "ci-out/benchmark-results/bencher-bmf.json"
+      - "ci-out/benchmark-results/results/*.md"
+    if_changed:
+      - "src/Bifrost.Benchmarks/**"
+      - "scripts/normalize-benchmarks.mjs"
+      - "scripts/ci/benchmark.sh"
+      - "scripts/ci/lib.sh"
+      - ".buildkite/pipeline.yml"

@@ -31,12 +31,12 @@ internal partial class ControlContext : DbContext
         {
             entity.HasKey(e => new { e.Installation, e.EffectId, e.SendRevision }).HasName("effect_send_pkey");
 
-            entity.ToTable("effect_send", "strategos_recovery_control", table =>
+            entity.ToTable("effect_send", "bifrost_recovery_control", table =>
             {
                 table.HasCheckConstraint("effect_send_send_revision_check", "(send_revision > 0)");
             });
 
-            entity.HasIndex(e => new { e.Installation, e.Tenant, e.Scope, e.Epoch }, "ix_strategos_recovery_effect_send_scope");
+            entity.HasIndex(e => new { e.Installation, e.Tenant, e.Scope, e.Epoch }, "ix_bifrost_recovery_effect_send_scope");
 
             entity.Property(e => e.Installation).HasColumnName("installation");
             entity.Property(e => e.EffectId).HasColumnName("effect_id");
@@ -64,7 +64,7 @@ internal partial class ControlContext : DbContext
         {
             entity.HasKey(e => new { e.Installation, e.Epoch }).HasName("fence_pkey");
 
-            entity.ToTable("fence", "strategos_recovery_control");
+            entity.ToTable("fence", "bifrost_recovery_control");
 
             entity.HasIndex(e => new { e.Installation, e.EvidenceId }, "fence_installation_evidence_id_key").IsUnique();
 
@@ -87,7 +87,7 @@ internal partial class ControlContext : DbContext
         {
             entity.HasKey(e => e.Installation1).HasName("installation_pkey");
 
-            entity.ToTable("installation", "strategos_recovery_control", table =>
+            entity.ToTable("installation", "bifrost_recovery_control", table =>
             {
                 table.HasCheckConstraint("installation_epoch_check", "(epoch > 0)");
                 table.HasCheckConstraint("installation_phase_check", "((phase >= 0) AND (phase <= 2))");
@@ -103,16 +103,16 @@ internal partial class ControlContext : DbContext
         {
             entity.HasKey(e => e.Id).HasName("permit_pkey");
 
-            entity.ToTable("permit", "strategos_recovery_control", table =>
+            entity.ToTable("permit", "bifrost_recovery_control", table =>
             {
                 table.HasCheckConstraint("permit_mutation_check", "((mutation >= 0) AND (mutation <= 4))");
                 table.HasCheckConstraint("permit_disposition_check", "((disposition >= 0) AND (disposition <= 3))");
                 table.HasCheckConstraint("permit_check", "((tenant IS NULL) = (scope IS NULL))");
             });
 
-            entity.HasIndex(e => new { e.Installation, e.Tenant, e.Scope, e.Epoch }, "ix_strategos_recovery_rewind").HasFilter("(disposition = ANY (ARRAY[0, 1, 3]))");
+            entity.HasIndex(e => new { e.Installation, e.Tenant, e.Scope, e.Epoch }, "ix_bifrost_recovery_rewind").HasFilter("(disposition = ANY (ARRAY[0, 1, 3]))");
 
-            entity.HasIndex(e => new { e.Installation, e.Epoch, e.Disposition }, "ix_strategos_recovery_unsettled").HasFilter("(disposition = ANY (ARRAY[0, 3]))");
+            entity.HasIndex(e => new { e.Installation, e.Epoch, e.Disposition }, "ix_bifrost_recovery_unsettled").HasFilter("(disposition = ANY (ARRAY[0, 3]))");
 
             entity.Property(e => e.Id)
                 .ValueGeneratedNever()
@@ -140,7 +140,7 @@ internal partial class ControlContext : DbContext
         {
             entity.HasKey(e => new { e.Installation, e.Epoch, e.Tenant, e.Scope1 }).HasName("scope_pkey");
 
-            entity.ToTable("scope", "strategos_recovery_control");
+            entity.ToTable("scope", "bifrost_recovery_control");
 
             entity.Property(e => e.Installation).HasColumnName("installation");
             entity.Property(e => e.Epoch).HasColumnName("epoch");
@@ -163,7 +163,7 @@ internal partial class ControlContext : DbContext
         {
             entity.HasKey(e => new { e.Installation, e.Epoch, e.Tenant, e.Scope, e.EvidenceId }).HasName("scope_observation_pkey");
 
-            entity.ToTable("scope_observation", "strategos_recovery_control");
+            entity.ToTable("scope_observation", "bifrost_recovery_control");
 
             entity.Property(e => e.Installation).HasColumnName("installation");
             entity.Property(e => e.Epoch).HasColumnName("epoch");
@@ -182,7 +182,7 @@ internal partial class ControlContext : DbContext
 
         modelBuilder.Entity("QuartzLogin", entity =>
         {
-            entity.ToTable("quartz_login", "strategos_recovery_control");
+            entity.ToTable("quartz_login", "bifrost_recovery_control");
             entity.Property<string>("schema_name").HasColumnType("name");
             entity.Property<long>("epoch");
             entity.Property<string>("installation").IsRequired();

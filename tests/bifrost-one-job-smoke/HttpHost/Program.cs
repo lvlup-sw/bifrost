@@ -6,7 +6,7 @@ using Bifrost.AspNetCore;
 using Bifrost.Contracts;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
-using Strategos.Execution;
+using Bifrost.Execution;
 
 var builder = WebApplication.CreateSlimBuilder();
 builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));

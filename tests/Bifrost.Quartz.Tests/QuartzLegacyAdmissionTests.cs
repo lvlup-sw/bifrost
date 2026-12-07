@@ -1,7 +1,7 @@
 using Npgsql;
 using NpgsqlTypes;
 
-namespace Strategos.Quartz.Tests;
+namespace Bifrost.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
 {
@@ -48,7 +48,7 @@ public sealed partial class QuartzWakeTests
                 """, ct);
             await ApplyLegacyBridgeMigrationsAsync(fixture, ct);
             await using var resource = typeof(QuartzWakeTests).Assembly
-                .GetManifestResourceStream("Strategos.Quartz.Tests.Fixtures.BifrostInboxRetention.sql")
+                .GetManifestResourceStream("Bifrost.Quartz.Tests.Fixtures.BifrostInboxRetention.sql")
                 ?? throw new InvalidOperationException("The legacy inbox migration fixture is missing.");
             using var sql = new StreamReader(resource);
             await RunFixtureSqlAsync(work, await sql.ReadToEndAsync(ct), ct);

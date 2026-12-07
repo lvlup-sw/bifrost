@@ -14,8 +14,8 @@ public sealed partial class BifrostClient
         using var request = new HttpRequestMessage(HttpMethod.Post, "bifrost/v1/schedules/operate");
         request.Content = new ByteArrayContent(WireJson.Serialize(command));
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var result = await ReadJobResponseAsync<ScheduleOperatorReceiptV1>(response, MaxSearchPageBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var result = await ReadJobResponseAsync<ScheduleOperatorReceiptV1>(response, MaxSearchPageBytes, cancellationToken);
         if (result is not null && (result.SchemaVersion != 1 || result.Tenant != command.Tenant || result.Service != command.Service ||
             result.Schedule != command.Schedule || result.Action != command.Action))
             throw new HttpRequestException("The server returned a different schedule address or operation.");
@@ -26,7 +26,7 @@ public sealed partial class BifrostClient
     public async Task<ScheduleDescriptorV1?> GetScheduleAsync(string service, string tenant, string name, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(name);
-        var page = await this.DiscoverSchedulesAsync(new ScheduleDiscoveryQueryV1(1, service, tenant, Name: name), cancellationToken).ConfigureAwait(false);
+        var page = await this.DiscoverSchedulesAsync(new ScheduleDiscoveryQueryV1(1, service, tenant, Name: name), cancellationToken);
         return page?.Items.SingleOrDefault();
     }
 
@@ -44,8 +44,8 @@ public sealed partial class BifrostClient
         using var request = new HttpRequestMessage(HttpMethod.Post, "bifrost/v1/schedules/discover");
         request.Content = new ByteArrayContent(WireJson.Serialize(query));
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var page = await ReadJobResponseAsync<ScheduleDiscoveryPageV1>(response, maxResponseBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var page = await ReadJobResponseAsync<ScheduleDiscoveryPageV1>(response, maxResponseBytes, cancellationToken);
         if (page is not null && (page.SchemaVersion != 1 || page.Service != query.Service || page.Tenant != query.Tenant ||
             page.Items.Length > (query.Name is null ? query.Limit ?? 25 : 1) ||
             (query.Name is not null && (page.Cursor is not null || page.Items.Any(item => item.Name != query.Name))) ||

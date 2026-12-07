@@ -9,19 +9,19 @@ using System.Text;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
-using Strategos.Builders;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Generators.Tests.Services;
+namespace Bifrost.Generators.Tests.Services;
 
 /// <summary>Tests service input convergence through the normal workflow generator.</summary>
 public sealed partial class ServiceDeclarationTests
 {
     private const string Declaration = """
-        using Strategos.Services;
-        using Strategos.Services.Routes;
-        using R = Strategos.Services.Routes;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
+        using R = Bifrost.Services.Routes;
 
         [Service("exports"), IncludesWorkflow(typeof(Export))]
         internal static partial class ExportDeclaration
@@ -103,13 +103,13 @@ public sealed partial class ServiceDeclarationTests
     public async Task FormerServiceFactoriesAndMarkedMethodsAreUnavailableToPackageConsumers()
     {
         const string legacy = """
-            using Strategos.Services;
+            using Bifrost.Services;
 
             [Service("legacy")]
             internal static partial class Legacy
             {
                 internal static void Define(ServiceBuilder service) { }
-                internal static object Create() => Strategos.Builders.Service.Create("legacy");
+                internal static object Create() => Bifrost.Builders.Service.Create("legacy");
                 [Service("method")] internal static void Marked() { }
             }
             """;
@@ -180,7 +180,7 @@ public sealed partial class ServiceDeclarationTests
             .Append(typeof(ServiceDefinition).Assembly.Location)
             .Distinct(StringComparer.Ordinal);
         var compilation = CSharpCompilation.Create(
-            "Strategos.ServiceFixture",
+            "Bifrost.ServiceFixture",
             sources.Select(file => CSharpSyntaxTree.ParseText(file.Source, parse, file.Path)),
             files.Select(path => MetadataReference.CreateFromFile(path)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -228,19 +228,19 @@ public sealed partial class ServiceDeclarationTests
         {
             public override bool TryGetValue(string key, out string value)
             {
-                if (key == "build_metadata.AdditionalFiles.StrategosServiceModuleVersion" && moduleVersion is { } version)
+                if (key == "build_metadata.AdditionalFiles.BifrostServiceModuleVersion" && moduleVersion is { } version)
                 {
                     value = version.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     return true;
                 }
 
-                if (key == "build_property.StrategosServiceSchemaVersion" && schema is not null)
+                if (key == "build_property.BifrostServiceSchemaVersion" && schema is not null)
                 {
                     value = schema;
                     return true;
                 }
 
-                var match = selectedRole is not null && key == "build_property.StrategosServiceRole";
+                var match = selectedRole is not null && key == "build_property.BifrostServiceRole";
                 value = match ? selectedRole! : string.Empty;
                 return match;
             }

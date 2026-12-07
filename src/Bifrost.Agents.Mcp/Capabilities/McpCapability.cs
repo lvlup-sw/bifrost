@@ -130,7 +130,7 @@ internal static class McpAuthorization
 
         foreach (var policy in request.Services.GetServices<IMcpCapabilityPolicy>())
         {
-            if (!await policy.AuthorizeAsync(request, cancellationToken).ConfigureAwait(false))
+            if (!await policy.AuthorizeAsync(request, cancellationToken))
             {
                 return false;
             }

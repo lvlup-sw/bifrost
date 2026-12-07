@@ -3,9 +3,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-using Strategos.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Recovery;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 /// <summary>Calls a private runner implementing the fenced idempotent launch contract.</summary>
 /// <remarks>The supervisor's client credential is transport-only. Configure the private client without redirects.</remarks>
@@ -39,7 +39,7 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
     public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
     {
         using var call = new HttpRequestMessage(HttpMethod.Get, Path(launchId));
-        return await this.SendAsync(call, lookup: true, cancellationToken).ConfigureAwait(false);
+        return await this.SendAsync(call, lookup: true, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -52,7 +52,7 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
         {
             Content = JsonContent.Create(new WorkerLaunchCommand(request, authority), SupervisorWireContext.Default.WorkerLaunchCommand),
         };
-        return await this.SendAsync(call, lookup: false, cancellationToken).ConfigureAwait(false);
+        return await this.SendAsync(call, lookup: false, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -64,14 +64,14 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
         {
             Content = JsonContent.Create(authority, SupervisorWireContext.Default.SupervisedClaim),
         };
-        return await this.SendAsync(call, lookup: false, cancellationToken).ConfigureAwait(false);
+        return await this.SendAsync(call, lookup: false, cancellationToken);
     }
 
     /// <inheritdoc/>
     public async ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken)
     {
         using var call = new HttpRequestMessage(HttpMethod.Put, Path(launchId) + "/retire");
-        return await this.SendAsync(call, lookup: false, cancellationToken).ConfigureAwait(false);
+        return await this.SendAsync(call, lookup: false, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -84,7 +84,7 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
         {
             Content = JsonContent.Create(new WorkerStopCommand(authority, epoch), SupervisorWireContext.Default.WorkerStopCommand),
         };
-        return await this.SendAsync(call, lookup: false, cancellationToken).ConfigureAwait(false);
+        return await this.SendAsync(call, lookup: false, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -97,7 +97,7 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
         {
             Content = JsonContent.Create(new WorkerRetireCommand(scope, epoch), SupervisorWireContext.Default.WorkerRetireCommand),
         };
-        return await this.SendAsync(call, lookup: false, cancellationToken).ConfigureAwait(false);
+        return await this.SendAsync(call, lookup: false, cancellationToken);
     }
 
     private static string Path(Guid launchId)
@@ -110,7 +110,7 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
     {
         try
         {
-            using var response = await this.client.SendAsync(call, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var response = await this.client.SendAsync(call, HttpCompletionOption.ResponseHeadersRead, ct);
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
                 return new(lookup ? IsolatedWorkerState.Missing : IsolatedWorkerState.Unknown);
@@ -122,8 +122,7 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
             }
 
             response.EnsureSuccessStatusCode();
-            var observed = await response.Content.ReadFromJsonAsync(SupervisorWireContext.Default.IsolatedWorkerObservation, ct)
-                .ConfigureAwait(false);
+            var observed = await response.Content.ReadFromJsonAsync(SupervisorWireContext.Default.IsolatedWorkerObservation, ct);
             return observed is not null && Enum.IsDefined(observed.State) ? observed : new(IsolatedWorkerState.Unknown);
         }
         catch (HttpRequestException error) when (error.StatusCode is null)

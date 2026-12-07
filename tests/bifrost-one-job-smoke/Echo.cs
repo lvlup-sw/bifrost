@@ -1,8 +1,8 @@
 using System.Text.Json.Serialization;
 using Bifrost.Contracts;
-using Strategos.Execution;
-using Strategos.Services;
-using R = Strategos.Services.Routes;
+using Bifrost.Execution;
+using Bifrost.Services;
+using R = Bifrost.Services.Routes;
 
 [Service("fresh-service")]
 public static partial class Echo

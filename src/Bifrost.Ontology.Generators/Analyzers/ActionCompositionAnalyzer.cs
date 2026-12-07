@@ -9,10 +9,10 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
-using Strategos.Ontology.ActionLogic;
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.ActionLogic;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Analyzers;
+namespace Bifrost.Ontology.Generators.Analyzers;
 
 /// <summary>
 /// Performs exact build-time checks for statically visible typed action
@@ -21,7 +21,7 @@ namespace Strategos.Ontology.Generators.Analyzers;
 /// </summary>
 internal static partial class ActionCompositionAnalyzer
 {
-    private const string DescriptorNamespace = "Strategos.Ontology.Descriptors";
+    private const string DescriptorNamespace = "Bifrost.Ontology.Descriptors";
     private const string NoSubjectBearingOperandReason = "no subject-bearing operand was found";
 
     internal static readonly LogicDecision CachedSatisfiableEmpty = new(LogicDecisionKind.Satisfiable);
@@ -3281,7 +3281,7 @@ internal static partial class ActionCompositionAnalyzer
             || method.Parameters.Length != 1
             || method.ContainingType.Arity != 1
             || method.ContainingType.Name is not ("ActionBuilder" or "IActionBuilder")
-            || !HasNamespace(method.ContainingNamespace, "Strategos.Ontology.Builder"))
+            || !HasNamespace(method.ContainingNamespace, "Bifrost.Ontology.Builder"))
         {
             return false;
         }

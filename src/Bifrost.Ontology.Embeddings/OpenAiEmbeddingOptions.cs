@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Embeddings;
+namespace Bifrost.Ontology.Embeddings;
 
 /// <summary>
 /// Configuration options for the OpenAI-compatible embedding provider.

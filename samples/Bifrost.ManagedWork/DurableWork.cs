@@ -1,9 +1,9 @@
-using Strategos.Execution;
+using Bifrost.Execution;
 
 using Microsoft.DurableTask;
 using Microsoft.Extensions.Hosting;
 
-namespace Strategos.ManagedWork;
+namespace Bifrost.ManagedWork;
 
 public sealed record DurableWork(string OperationId, string Tenant, string Text);
 
@@ -22,7 +22,7 @@ public sealed class ManagedWorkBridge(LocalDispatcher dispatcher, TypedJob<Durab
             DateTimeOffset.UtcNow.AddMinutes(1), work);
         var admission = dispatcher.TryDispatch(job, submission, cancellationToken);
         var ticket = admission.Ticket
-            ?? throw new InvalidOperationException($"Strategos rejected operation {work.OperationId} with {admission.Outcome}.");
+            ?? throw new InvalidOperationException($"Bifrost rejected operation {work.OperationId} with {admission.Outcome}.");
 
         Console.WriteLine($"admitted {work.OperationId} {ticket.WorkId:N}");
         fault.CutAt("before");

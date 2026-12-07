@@ -3,18 +3,18 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Quartz;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
-using Strategos.Testing;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
+using Bifrost.Testing;
 
-namespace Strategos.Quartz.Tests;
+namespace Bifrost.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
 {
-    private const string IndependentConnectionVariable = "STRATEGOS_RECOVERY_CONTROL_TEST_CONN";
+    private const string IndependentConnectionVariable = "BIFROST_RECOVERY_CONTROL_TEST_CONN";
 
     [Test]
     [QuartzPostgresRequired]
@@ -70,7 +70,7 @@ public sealed partial class QuartzWakeTests
         {
             await host.StartAsync(ct);
             var scheduler = await host.Services.GetRequiredService<ISchedulerFactory>().GetScheduler(ct);
-            await Assert.That(await scheduler.GetJobDetail(new JobKey("reconcile", "strategos-workflow-wake"), ct)).IsNotNull();
+            await Assert.That(await scheduler.GetJobDetail(new JobKey("reconcile", "bifrost-workflow-wake"), ct)).IsNotNull();
             var claim = await WaitForClaimAsync(protectedJournal, schema, due, ct);
             await Assert.That(claim.Occurrence.NominalAt).IsEqualTo(due);
             await Assert.That(await protectedJournal.SettleAsync(claim, ScheduleSettlement.Delivered, due, cancellationToken: ct)).IsTrue();
@@ -103,10 +103,10 @@ public sealed partial class QuartzWakeTests
         await using var replacementOwner = (IAsyncDisposable)replacementHost;
         await replacementHost.StartAsync(ct);
         var replacementScheduler = await replacementHost.Services.GetRequiredService<ISchedulerFactory>().GetScheduler(ct);
-        await Assert.That(await replacementScheduler.GetJobDetail(new JobKey("reconcile", "strategos-workflow-wake"), ct)).IsNotNull();
+        await Assert.That(await replacementScheduler.GetJobDetail(new JobKey("reconcile", "bifrost-workflow-wake"), ct)).IsNotNull();
         await replacementHost.StopAsync(ct);
 
-        await using (var removeFence = owner.CreateCommand($"ALTER TABLE {schema}.qrtz_scheduler_state DISABLE TRIGGER strategos_quartz_epoch"))
+        await using (var removeFence = owner.CreateCommand($"ALTER TABLE {schema}.qrtz_scheduler_state DISABLE TRIGGER bifrost_quartz_epoch"))
         {
             await removeFence.ExecuteNonQueryAsync(ct);
         }
@@ -116,9 +116,9 @@ public sealed partial class QuartzWakeTests
         await Assert.ThrowsAsync<RecoveryGateException>(() => unfenced.StartAsync(ct));
 
         await using (var conditional = owner.CreateCommand($"""
-            CREATE OR REPLACE TRIGGER strategos_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {schema}.qrtz_scheduler_state
-                FOR EACH STATEMENT WHEN (false) EXECUTE FUNCTION strategos_recovery_control.guard_quartz_mutation();
-            ALTER TABLE {schema}.qrtz_scheduler_state ENABLE ALWAYS TRIGGER strategos_quartz_epoch;
+            CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {schema}.qrtz_scheduler_state
+                FOR EACH STATEMENT WHEN (false) EXECUTE FUNCTION bifrost_recovery_control.guard_quartz_mutation();
+            ALTER TABLE {schema}.qrtz_scheduler_state ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
             """))
         {
             await conditional.ExecuteNonQueryAsync(ct);

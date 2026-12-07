@@ -5,19 +5,19 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 /// <summary>Registers trusted worker supervision on a durable dispatcher host.</summary>
 public static class SupervisorRegistration
 {
     /// <summary>Enables supervision for an existing durable dispatcher and validates its adapters before listeners start.</summary>
-    public static WolverineOptions UseStrategosWorkflowSupervisor(this WolverineOptions options)
+    public static WolverineOptions UseBifrostWorkflowSupervisor(this WolverineOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         var roles = options.Services
@@ -38,10 +38,10 @@ public static class SupervisorRegistration
     }
 
     /// <summary>Enables bounded automatic polling of eligible work in the registered dispatcher pools.</summary>
-    public static WolverineOptions UseStrategosWorkflowSupervisor(this WolverineOptions options, SupervisorPollingPolicy polling)
+    public static WolverineOptions UseBifrostWorkflowSupervisor(this WolverineOptions options, SupervisorPollingPolicy polling)
     {
         ArgumentNullException.ThrowIfNull(polling);
-        options.UseStrategosWorkflowSupervisor();
+        options.UseBifrostWorkflowSupervisor();
         if (options.Services.Any(service => service.ServiceType == typeof(SupervisorPollingPolicy)))
         {
             throw new InvalidOperationException("Register supervisor polling once per dispatcher host.");
@@ -81,15 +81,15 @@ public static class SupervisorRegistration
             var routes = services.GetRequiredService<DurableDispatchRoutes>();
             routes.RequireSupervisorBudget(services.GetRequiredService<SupervisorLimits>().Budget);
             await services.GetRequiredService<AttemptSupervisor>()
-                .VerifyRecoveryConfigurationAsync(services.GetService<RecoveryRuntimeSession>(), cancellationToken).ConfigureAwait(false);
+                .VerifyRecoveryConfigurationAsync(services.GetService<RecoveryRuntimeSession>(), cancellationToken);
             await using var read = services.GetRequiredService<IDocumentStore>().QuerySession();
             foreach (var (key, quota) in routes.NamedDependencies)
             {
-                var bucket = await read.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken).ConfigureAwait(false);
+                var bucket = await read.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken);
                 bucket?.RequireQuota(quota);
             }
 
-            _ = await read.Query<WorkflowDependencyTransition>().AnyAsync(cancellationToken).ConfigureAwait(false);
+            _ = await read.Query<WorkflowDependencyTransition>().AnyAsync(cancellationToken);
 
             if (services.GetService<SupervisorPollingPolicy>() is { } polling &&
                 polling.Interval >= services.GetRequiredService<SupervisorLimits>().HeartbeatLease / 2)

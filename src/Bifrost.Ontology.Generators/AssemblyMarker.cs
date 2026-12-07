@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Generators;
+namespace Bifrost.Ontology.Generators;
 
 /// <summary>
 /// Assembly marker to ensure the assembly is loadable and referenceable.

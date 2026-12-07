@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 /// <summary>
 /// The single exception type thrown by <see cref="IKeywordSearchProvider"/> implementations.

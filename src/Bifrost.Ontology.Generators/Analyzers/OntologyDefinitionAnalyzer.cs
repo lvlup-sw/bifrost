@@ -7,9 +7,9 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Analyzers;
+namespace Bifrost.Ontology.Generators.Analyzers;
 
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
@@ -88,9 +88,9 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
     private static void OnCompilationStart(CompilationStartAnalysisContext startContext)
     {
         var compilation = startContext.Compilation;
-        var hasDomainOntology = compilation.GetTypeByMetadataName("Strategos.Ontology.DomainOntology") is not null;
-        var hasActionCalculus = compilation.GetTypeByMetadataName("Strategos.Ontology.Descriptors.ActionCalculus") is not null;
-        var hasActionBuilder = compilation.GetTypeByMetadataName("Strategos.Ontology.Builder.IActionBuilder") is not null;
+        var hasDomainOntology = compilation.GetTypeByMetadataName("Bifrost.Ontology.DomainOntology") is not null;
+        var hasActionCalculus = compilation.GetTypeByMetadataName("Bifrost.Ontology.Descriptors.ActionCalculus") is not null;
+        var hasActionBuilder = compilation.GetTypeByMetadataName("Bifrost.Ontology.Builder.IActionBuilder") is not null;
         if (!hasDomainOntology && !hasActionCalculus && !hasActionBuilder)
         {
             return;
@@ -412,7 +412,7 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                     ?? args.LastOrDefault(argument => argument.NameColon is null))?.Expression;
                 if (configure is not LambdaExpressionSyntax)
                 {
-                    var resolved = Strategos.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(
+                    var resolved = Bifrost.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(
                         configure, context.SemanticModel, context.CancellationToken);
                     if (resolved is not null)
                     {
@@ -962,7 +962,7 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         while (current != null)
         {
             if (current.Name == "DomainOntology" &&
-                current.ContainingNamespace?.ToDisplayString() == "Strategos.Ontology")
+                current.ContainingNamespace?.ToDisplayString() == "Bifrost.Ontology")
             {
                 return true;
             }
@@ -1023,7 +1023,7 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 var configure = (args.FirstOrDefault(argument => argument.NameColon?.Name.Identifier.ValueText == "configure")
                     ?? args.LastOrDefault(argument => argument.NameColon is null))?.Expression;
                 var lambda = configure as LambdaExpressionSyntax
-                    ?? Strategos.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(configure, model, default);
+                    ?? Bifrost.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(configure, model, default);
                 if (lambda is not null)
                 {
 #pragma warning disable RS1030

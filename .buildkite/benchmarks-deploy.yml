@@ -1,0 +1,45 @@
+# Uploaded by `scripts/ci/benchmarks-deploy.sh plan` from a commit on main.
+# Runs on a dedicated trusted queue outside secretless PR clusters.
+steps:
+  - key: benchmarks-verify
+    label: "Verify normalizer and Astro benchmarks site"
+    agents:
+      queue: benchmarks-deploy
+    timeout_in_minutes: 15
+    command: bash scripts/ci/benchmarks-deploy.sh verify
+
+  - key: benchmarks-run
+    label: "Run benchmark suite and normalize"
+    depends_on: benchmarks-verify
+    agents:
+      queue: benchmarks-deploy
+    timeout_in_minutes: 45
+    artifact_paths:
+      - "ci-out/benchmark-results/run-summary.json"
+      - "ci-out/benchmark-results/bencher-bmf.json"
+      - "ci-out/benchmark-results/scheduling-overhead.json"
+      - "ci-out/benchmark-results/results/*.md"
+    command: bash scripts/ci/benchmarks-deploy.sh benchmark
+
+  - key: benchmarks-bencher
+    label: "Submit results to Bencher"
+    depends_on: benchmarks-run
+    agents:
+      queue: benchmarks-deploy
+    timeout_in_minutes: 10
+    soft_fail: true
+    command: bash scripts/ci/benchmarks-deploy.sh publish-bencher
+
+  - key: benchmarks-deploy
+    label: "Build and deploy Cloudflare Workers benchmarks site"
+    depends_on: benchmarks-run
+    agents:
+      queue: benchmarks-deploy
+    concurrency: 1
+    concurrency_group: bifrost-benchmarks-deploy
+    timeout_in_minutes: 15
+    retry:
+      automatic: false
+      manual:
+        allowed: false
+    command: bash scripts/ci/benchmarks-deploy.sh deploy

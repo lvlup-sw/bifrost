@@ -1,8 +1,8 @@
-using Strategos.Durable.Allocation;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Workflow.Effects;
+namespace Bifrost.Durable.Workflow.Effects;
 
 /// <summary>Closes an exact suspended workflow cursor after the journal verifies there was no admission.</summary>
 /// <remarks>The journal owns the generation lock and transaction for the allocation release and cursor update.</remarks>
@@ -12,8 +12,7 @@ public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IW
     public async ValueTask<long?> CloseAsync(WorkflowTransactionContext context, DispatchAddress address,
         WorkflowPreAdmissionClosure closure, CancellationToken cancellationToken)
     {
-        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken)
-            .ConfigureAwait(false);
+        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
         if (visit?.Visit.Intent.Address != address || visit.Visit.WorkId is not null ||
             visit.Visit.Phase != DispatchPhase.AwaitingReview || visit.Visit.LastOutcomeRevision != 0 ||
             visit.Visit.Intent.CursorId != closure.CursorId || visit.Visit.Intent.Node != closure.Node)
@@ -22,7 +21,7 @@ public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IW
         }
 
         var run = await context.Documents.LoadAsync<WorkflowRunDocument>(
-            WorkflowRunDocument.Key(visit.Visit.Intent.Run), cancellationToken).ConfigureAwait(false);
+            WorkflowRunDocument.Key(visit.Visit.Intent.Run), cancellationToken);
         if (run?.Run != visit.Visit.Intent.Run || run.Revision != closure.ExpectedWorkflowRevision ||
             run.CurrentInvocation != address.InvocationId || run.CursorId != closure.CursorId || run.NextNode != closure.Node)
         {
@@ -30,7 +29,7 @@ public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IW
         }
 
         await allocator.CloseWorkflowPendingAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
         var next = run with
         {
             Revision = checked(run.Revision + 1),
@@ -50,11 +49,11 @@ public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IW
         context.Documents.Store(next);
         if (next.ParentCallId.HasValue)
         {
-            var recordedAt = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
-            await DurableCoordinator.StoreTerminalChildAsync(context, next, recordedAt, cancellationToken).ConfigureAwait(false);
+            var recordedAt = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken);
+            await DurableCoordinator.StoreTerminalChildAsync(context, next, recordedAt, cancellationToken);
         }
 
-        await context.ObserveWriteAsync("effect-pre-admission-close", cancellationToken).ConfigureAwait(false);
+        await context.ObserveWriteAsync("effect-pre-admission-close", cancellationToken);
         return next.Revision;
     }
 }

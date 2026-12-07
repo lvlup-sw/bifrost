@@ -6,7 +6,7 @@
 
 using System.Text.RegularExpressions;
 
-namespace Strategos.Agents.Extensions;
+namespace Bifrost.Agents.Extensions;
 
 /// <summary>
 /// URI user-info redaction helper (DR-10 / #85). Removes the user-info segment

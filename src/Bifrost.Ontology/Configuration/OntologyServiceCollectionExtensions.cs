@@ -1,12 +1,12 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.Configuration;
+namespace Bifrost.Ontology.Configuration;
 
 /// <summary>
 /// Extension methods for registering ontology services in a DI container.

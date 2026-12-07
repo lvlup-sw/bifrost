@@ -1,7 +1,7 @@
-using Strategos.Builders;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 /// <summary>Exercises explicit labels, state-preserving outcomes and additive visit policy through the public builder.</summary>
 public sealed class FluentGraphOptionsTests

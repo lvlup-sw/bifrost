@@ -9,10 +9,10 @@ internal sealed class Effects : Microsoft.EntityFrameworkCore.Migrations.Migrati
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.EnsureSchema("strategos_effects");
+        migrationBuilder.EnsureSchema("bifrost_effects");
 
         migrationBuilder.CreateTable(
-            name: "migration", schema: "strategos_effects",
+            name: "migration", schema: "bifrost_effects",
             columns: table => new
             {
                 version = table.Column<int>(type: "integer", nullable: false),
@@ -23,7 +23,7 @@ internal sealed class Effects : Microsoft.EntityFrameworkCore.Migrations.Migrati
             });
 
         migrationBuilder.CreateTable(
-            name: "review_case", schema: "strategos_effects",
+            name: "review_case", schema: "bifrost_effects",
             columns: table => new
             {
                 tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -65,16 +65,16 @@ internal sealed class Effects : Microsoft.EntityFrameworkCore.Migrations.Migrati
                 table.ForeignKey(
                     name: "review_case_tenant_invocation_id_fkey",
                     columns: x => new { x.tenant, x.invocation_id },
-                    principalSchema: "strategos_allocation", principalTable: "intent",
+                    principalSchema: "bifrost_allocation", principalTable: "intent",
                     principalColumns: ["tenant", "invocation_id"]);
             });
 
         migrationBuilder.CreateIndex(
-            name: "effect_case_visit", schema: "strategos_effects", table: "review_case",
+            name: "effect_case_visit", schema: "bifrost_effects", table: "review_case",
             columns: ["tenant", "scope", "generation", "invocation_id", "created_at", "case_id"]);
 
         migrationBuilder.CreateTable(
-            name: "event", schema: "strategos_effects",
+            name: "event", schema: "bifrost_effects",
             columns: table => new
             {
                 tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -92,12 +92,12 @@ internal sealed class Effects : Microsoft.EntityFrameworkCore.Migrations.Migrati
                 table.ForeignKey(
                     name: "event_tenant_case_id_fkey",
                     columns: x => new { x.tenant, x.case_id },
-                    principalSchema: "strategos_effects", principalTable: "review_case",
+                    principalSchema: "bifrost_effects", principalTable: "review_case",
                     principalColumns: ["tenant", "case_id"]);
             });
 
         migrationBuilder.CreateTable(
-            name: "decision", schema: "strategos_effects",
+            name: "decision", schema: "bifrost_effects",
             columns: table => new
             {
                 tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -116,11 +116,11 @@ internal sealed class Effects : Microsoft.EntityFrameworkCore.Migrations.Migrati
                 table.ForeignKey(
                     name: "decision_tenant_case_id_case_revision_fkey",
                     columns: x => new { x.tenant, x.case_id, x.case_revision },
-                    principalSchema: "strategos_effects", principalTable: "event",
+                    principalSchema: "bifrost_effects", principalTable: "event",
                     principalColumns: ["tenant", "case_id", "revision"]);
             });
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 1, schema: "strategos_effects");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 1, schema: "bifrost_effects");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

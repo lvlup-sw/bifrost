@@ -1,17 +1,17 @@
 using System.Text.Json.Nodes;
 
 using Npgsql;
-using Strategos.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Recovery;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 /// <summary>Verifies rewind fencing with independently initialized PostgreSQL systems.</summary>
 [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
 [RecoveryRuntimeTests.IndependentRecoveryRequired]
 public sealed class RecoveryRuntimeTests
 {
-    private const string WorkloadVariable = "STRATEGOS_ALLOCATION_TEST_CONN";
-    private const string ControlVariable = "STRATEGOS_RECOVERY_CONTROL_TEST_CONN";
+    private const string WorkloadVariable = "BIFROST_ALLOCATION_TEST_CONN";
+    private const string ControlVariable = "BIFROST_RECOVERY_CONTROL_TEST_CONN";
     private const string RestorePointId = "approved-recovery-point";
 
     [Test]
@@ -49,7 +49,7 @@ public sealed class RecoveryRuntimeTests
         await using var reader = await control.OpenConnectionAsync();
         await using var snapshot = await reader.BeginTransactionAsync();
         await using var readPermit = new NpgsqlCommand(
-            "LOCK TABLE strategos_recovery_control.permit IN ACCESS SHARE MODE", reader, snapshot);
+            "LOCK TABLE bifrost_recovery_control.permit IN ACCESS SHARE MODE", reader, snapshot);
         await readPermit.ExecuteNonQueryAsync();
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -195,7 +195,7 @@ public sealed class RecoveryRuntimeTests
         var epoch = await gate.FenceAsync(new(before, "observed-fence", RestorePointId, restore));
         var accepted = (await gate.ReadScopeRewindPermitsAsync(epoch, scope)).Single();
         await using var fenceClock = control.CreateCommand("""
-            SELECT fenced_at FROM strategos_recovery_control.fence WHERE installation = $1 AND epoch = $2
+            SELECT fenced_at FROM bifrost_recovery_control.fence WHERE installation = $1 AND epoch = $2
             """);
         fenceClock.Parameters.AddWithValue(before.Installation);
         fenceClock.Parameters.AddWithValue(before.Value);
@@ -204,7 +204,7 @@ public sealed class RecoveryRuntimeTests
 
         var request = new JsonObject
         {
-            ["contract"] = "strategos-runtime-scope/v1",
+            ["contract"] = "bifrost-runtime-scope/v1",
             ["installation"] = epoch.Installation,
             ["epoch"] = epoch.Value,
             ["tenant"] = scope.Tenant,
@@ -411,7 +411,7 @@ public sealed class RecoveryRuntimeTests
             CancellationToken cancellationToken) => ValueTask.FromResult(this.Evidence);
     }
 
-    internal sealed class IndependentRecoveryRequiredAttribute() : SkipAttribute("Set STRATEGOS_RECOVERY_CONTROL_TEST_CONN to an independent disposable PostgreSQL system")
+    internal sealed class IndependentRecoveryRequiredAttribute() : SkipAttribute("Set BIFROST_RECOVERY_CONTROL_TEST_CONN to an independent disposable PostgreSQL system")
     {
         public override Task<bool> ShouldSkip(TestRegisteredContext testContext) =>
             Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ControlVariable)));

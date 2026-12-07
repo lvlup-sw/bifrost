@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Embeddings;
+namespace Bifrost.Ontology.Embeddings;
 
 /// <summary>
 /// Provider abstraction for generating text embeddings.

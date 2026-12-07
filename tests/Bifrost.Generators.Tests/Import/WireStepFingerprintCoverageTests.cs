@@ -6,9 +6,9 @@
 
 using System.Reflection;
 
-using Strategos.Generators.Import;
+using Bifrost.Generators.Import;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// Guards the fork-path echo fingerprint against silently omitting a wire-DTO field.

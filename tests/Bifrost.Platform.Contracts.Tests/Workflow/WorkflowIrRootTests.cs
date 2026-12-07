@@ -6,9 +6,9 @@
 
 using System.Text.Json;
 
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Workflow;
+namespace Bifrost.Contracts.Tests.Workflow;
 
 /// <summary>
 /// T13 — the <c>WorkflowDefinitionV1</c> wire-IR root. Compiles the canonical

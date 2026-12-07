@@ -3,7 +3,7 @@ import "./CheckNode.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Enforcement arm: `check` — the invariant is enforced by evaluating a

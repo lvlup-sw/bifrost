@@ -7,11 +7,11 @@
 using System.Text;
 using System.Threading;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// Task 018 (#100) — DR-14 (rejection half) + DR-2 (import-channel machine-check) + DR-3 (dangling
@@ -46,9 +46,9 @@ public sealed class ImportRejectionTests
     private const string StepTypes = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
 
         namespace RejectNs;
 
@@ -568,13 +568,13 @@ public sealed class ImportRejectionTests
 
             public static class ImportedRootBinding
             {
-                public static readonly Strategos.Ontology.Descriptors.ActionDescriptor Value = new(
-                    new Strategos.Ontology.Descriptors.ActionSubject("orders", "Order"),
+                public static readonly Bifrost.Ontology.Descriptors.ActionDescriptor Value = new(
+                    new Bifrost.Ontology.Descriptors.ActionSubject("orders", "Order"),
                     "recoverable-flow",
                     "")
                 {
-                    BindingType = Strategos.Ontology.Descriptors.ActionBindingType.Workflow,
-                    BoundWorkflow = new Strategos.Ontology.Descriptors.WorkflowBindingReference(
+                    BindingType = Bifrost.Ontology.Descriptors.ActionBindingType.Workflow,
+                    BoundWorkflow = new Bifrost.Ontology.Descriptors.WorkflowBindingReference(
                         "reject-root-failure-handler"),
                 };
             }

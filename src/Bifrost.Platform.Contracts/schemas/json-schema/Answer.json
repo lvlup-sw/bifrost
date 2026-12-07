@@ -26,5 +26,5 @@
         "content",
         "citations"
     ],
-    "description": "The `answerKind: \"answer\"` arm of `AbstentionResponse` (DR-16): a cited answer.\n`citations` is NON-EMPTY (`@minItems(1)`) — a free-text uncited answer is\nunrepresentable, so an answer that cites nothing fails schema validation. Each\ncitation is a polyglot `RecordRef` moniker (INV-8), never a CLR type. The wire\ntwin of the Strategos.Ontology.MCP `Answer`."
+    "description": "The `answerKind: \"answer\"` arm of `AbstentionResponse` (DR-16): a cited answer.\n`citations` is NON-EMPTY (`@minItems(1)`) — a free-text uncited answer is\nunrepresentable, so an answer that cites nothing fails schema validation. Each\ncitation is a polyglot `RecordRef` moniker (INV-8), never a CLR type. The wire\ntwin of the Bifrost.Ontology.MCP `Answer`."
 }

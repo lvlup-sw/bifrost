@@ -68,7 +68,7 @@ wait_postgres() {
 touches() {
   local base
   base=$(base_sha 2>/dev/null) || return 0
-  git diff --name-only "$base" HEAD | grep -Eq "$1"
+  git diff --name-only "$base" HEAD | grep -E "$1" >/dev/null
 }
 
 finish() {
@@ -98,7 +98,7 @@ witness_port=$(service_port "$witness" 5432)
 [[ -n "$workload_port" && -n "$witness_port" ]] || die 'PostgreSQL did not publish a loopback port'
 workload_conn="Host=127.0.0.1;Port=$workload_port;Username=postgres"
 export SOURCE_WORKLOAD_CONTAINER="$workload"
-export STRATEGOS_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=postgres"
+export BIFROST_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=postgres"
 export SCHEMA_TEST_ENGINE="$engine"
 
 if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
@@ -108,10 +108,10 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   export SCHEMA_TEST_CONTAINER="$workload"
   export SCHEMA_TEST_INDEPENDENT_CONTAINER="$witness"
   export SCHEMA_TEST_CONNECTION="$workload_conn"
-  export STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=allocation"
-  export STRATEGOS_PG_TEST_CONN="$workload_conn;Database=ontology"
-  export STRATEGOS_BEHAVIORAL_TEST_CONN="$workload_conn;Database=legacy"
-  export STRATEGOS_PARITY_POSTGRES="$workload_conn;Database=runtime_parity"
+  export BIFROST_ALLOCATION_TEST_CONN="$workload_conn;Database=allocation"
+  export BIFROST_PG_TEST_CONN="$workload_conn;Database=ontology"
+  export BIFROST_BEHAVIORAL_TEST_CONN="$workload_conn;Database=legacy"
+  export BIFROST_PARITY_POSTGRES="$workload_conn;Database=runtime_parity"
   scheduler_port=$(service_port "$scheduler" 8080)
   [[ -n "$scheduler_port" ]] || die 'The scheduler emulator did not publish a loopback port'
   export DURABLE_TASK_SCHEDULER_CONNECTION_STRING="Endpoint=http://127.0.0.1:$scheduler_port;TaskHub=default;Authentication=None"
@@ -132,14 +132,14 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
 
   # The replay uses SQLite and the emulator, independently of the PostgreSQL migrations.
   if [[ "$mode" == source-with-coverage ]]; then
-    dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime both >"$work/replay.log" 2>&1 &
+    dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay --runtime both >"$work/replay.log" 2>&1 &
     replay_pid=$!
   fi
 
   verify_migrations() {
     local feed="$work/schema-feed" tools="$work/schema-tools" version model
     version="3.0.0-ci.g$(git rev-parse --short=12 HEAD)"
-    dotnet pack src/Bifrost.Schema.Tool -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$feed"
+    dotnet pack src/Bifrost.Schema.Tool -c Release --no-build -p:MinVerVersionOverride="$version" -o "$feed"
     dotnet tool install --tool-path "$tools" --source "$feed" LevelUp.Bifrost.Schema.Tool --version "$version"
     dotnet tool install --tool-path "$tools" dotnet-ef --version 10.0.4
     for model in Allocator Effects Scheduler Catalog Control Runner; do
@@ -186,19 +186,19 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   fi
 
   echo "--- Verifying scheduler replay"
-  dotnet tests/Bifrost.Benchmarks.Tests/bin/Release/net10.0/Strategos.Benchmarks.Tests.dll
+  dotnet tests/Bifrost.Benchmarks.Tests/bin/Release/net10.0/Bifrost.Benchmarks.Tests.dll
   # The protected PR coverage and samples jobs run these checks on code changes.
   if [[ "$mode" == source ]]; then
     dotnet tests/Bifrost.Concurrency.Tests/bin/Release/net10.0/Bifrost.Concurrency.Tests.dll --maximum-parallel-tests 2
-    dotnet tests/Bifrost.Services.Tests/bin/Release/net10.0/Strategos.Services.Tests.dll
-    dotnet samples/Bifrost.EntityFrameworkCore/bin/Release/net10.0/Strategos.EntityFrameworkCore.dll
-    dotnet samples/Bifrost.AgentFramework/bin/Release/net10.0/Strategos.AgentFramework.dll
+    dotnet tests/Bifrost.Services.Tests/bin/Release/net10.0/Bifrost.Services.Tests.dll
+    dotnet samples/Bifrost.EntityFrameworkCore/bin/Release/net10.0/Bifrost.EntityFrameworkCore.dll
+    dotnet samples/Bifrost.AgentFramework/bin/Release/net10.0/Bifrost.AgentFramework.dll
     dotnet run --project samples/AgenticCoder --configuration Release
     dotnet run --project samples/MultiModelRouter --configuration Release
     dotnet run --project samples/ContentPipeline --configuration Release
     dotnet run --project samples/ContentPipeline --configuration Release -- --reject
-    dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll
-    dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll 16
+    dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Bifrost.RelaxedDispatch.dll
+    dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Bifrost.RelaxedDispatch.dll 16
   fi
   parity_options=()
   if [[ "$mode" == source-with-coverage ]]; then
@@ -212,7 +212,7 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     cat "$work/replay.log"
     (( replay_status == 0 )) || exit "$replay_status"
   else
-    dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime both
+    dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay --runtime both
   fi
 
   echo "--- Verifying PostgreSQL runtimes"
@@ -221,7 +221,7 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
       parallel=()
       if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi
       test_folder="Bifrost.${suite#Bifrost.}.Tests"
-      dotnet "tests/$test_folder/bin/Release/net10.0/Strategos.$suite.Tests.dll" "${parallel[@]}"
+      dotnet "tests/$test_folder/bin/Release/net10.0/Bifrost.${suite#Bifrost.}.Tests.dll" "${parallel[@]}"
     done
   fi
   bash samples/Bifrost.RuntimeParity/verify.sh postgres "${parity_options[@]}"
@@ -229,13 +229,13 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   if [[ "$mode" == source ]]; then
     "$engine" exec "$workload" createdb -U postgres order_export
     "$engine" exec "$workload" createdb -U postgres pr_assurance
-    STRATEGOS_SAMPLE_POSTGRES="$workload_conn;Database=order_export" \
+    BIFROST_SAMPLE_POSTGRES="$workload_conn;Database=order_export" \
       dotnet samples/OrderExport/bin/Release/net10.0/OrderExport.dll --verify
-    STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=pr_assurance" \
-      dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
+    BIFROST_ALLOCATION_TEST_CONN="$workload_conn;Database=pr_assurance" \
+      dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Bifrost.PrAssurance.dll --verify
   fi
 else
-  export STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=schedule_roles"
+  export BIFROST_ALLOCATION_TEST_CONN="$workload_conn;Database=schedule_roles"
   export BIFROST_NATIVE_RID=linux-x64
   export BIFROST_PACKAGED_ORDER_EXPORT_CONN="$workload_conn;Database=order_export"
   export BIFROST_PACKAGED_PR_ASSURANCE_CONN="$workload_conn;Database=pr_assurance"
@@ -257,20 +257,20 @@ else
 
   verify_public_consumers() {
     bash scripts/verify-bifrost-queue.sh "$packages" || return
-    STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=primitive_roles" \
-      STRATEGOS_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=primitive_roles" \
+    BIFROST_ALLOCATION_TEST_CONN="$workload_conn;Database=primitive_roles" \
+      BIFROST_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=primitive_roles" \
       bash scripts/verify-bifrost-primitive-roles.sh "$packages" || return
     bash scripts/verify-bifrost-one-job.sh "$packages"
   }
 
   verify_installed_recovery() {
-    STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=schema_archives" \
-      STRATEGOS_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=schema_archives" \
+    BIFROST_ALLOCATION_TEST_CONN="$workload_conn;Database=schema_archives" \
+      BIFROST_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=schema_archives" \
       bash scripts/ci/installed-schema-archives.sh "$packages" "3.0.0-r3.g$commit" || return
     local role="bifrost_schema_dml_$BASHPID"
     "$engine" exec "$workload" psql -v ON_ERROR_STOP=1 -U postgres -c "CREATE ROLE $role LOGIN" || return
-    STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=durable_worker" \
-      STRATEGOS_DEPENDENCY_TEST_DML_CONN="$workload_conn;Database=durable_worker;Username=$role" \
+    BIFROST_ALLOCATION_TEST_CONN="$workload_conn;Database=durable_worker" \
+      BIFROST_DEPENDENCY_TEST_DML_CONN="$workload_conn;Database=durable_worker;Username=$role" \
       bash scripts/ci/installed-durable-worker.sh "$packages" "3.0.0-r3.g$commit"
   }
 

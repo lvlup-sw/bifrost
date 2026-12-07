@@ -11,7 +11,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-namespace Strategos.Agents.Mcp.Tests;
+namespace Bifrost.Agents.Mcp.Tests;
 
 /// <summary>
 /// Parity tests for cached <see cref="McpToolSource"/> tool wrappers, large tool-catalog

@@ -1,9 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.Configuration;
+namespace Bifrost.Ontology.Configuration;
 
 /// <summary>
 /// Opt-in dispatcher decorator registrations. Each extension schedules a factory

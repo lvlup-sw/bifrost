@@ -1,13 +1,13 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.Tests.Configuration;
+namespace Bifrost.Ontology.Tests.Configuration;
 
 public class DispatcherDecoratorRegistrationTests
 {

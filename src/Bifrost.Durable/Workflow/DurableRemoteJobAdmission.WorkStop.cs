@@ -5,12 +5,12 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Checks an operator's current authority to stop an exact persisted work visit.</summary>
 public interface IRemoteWorkflowWorkStopAccess
@@ -23,11 +23,11 @@ public interface IRemoteWorkflowWorkStopAccess
 public static class DurableWorkStopRegistration
 {
     /// <summary>Binds the work stop command to its explicit operator policy.</summary>
-    public static IServiceCollection AddStrategosDurableWorkStop<TAccess>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableWorkStop<TAccess>(this IServiceCollection services)
         where TAccess : class, IRemoteWorkflowWorkStopAccess
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddStrategosDurableRemoteJobAdmission();
+        services.AddBifrostDurableRemoteJobAdmission();
         services.TryAddScoped<IRemoteWorkflowWorkStopAccess, TAccess>();
         services.TryAddScoped<IRemoteRevisionCheckedJobWorkStop, DurableWorkStop>();
         services.TryAddScoped<IRemoteJobWorkStop>(p => p.GetRequiredService<IRemoteRevisionCheckedJobWorkStop>());
@@ -62,7 +62,7 @@ internal sealed partial class DurableRemoteJobAdmission
             throw new ArgumentException("The work stop requires a bounded actor, reason and decision ID.", nameof(decisionId));
         }
 
-        var target = await this.ResolveWorkAsync(principal, job, workId, ct).ConfigureAwait(false);
+        var target = await this.ResolveWorkAsync(principal, job, workId, ct);
         if (target is null)
         {
             return new(RemoteJobWorkStopStatus.NotFound);
@@ -71,8 +71,7 @@ internal sealed partial class DurableRemoteJobAdmission
         var address = target.Visit.Intent.Address;
         return await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope),
-            (context, token) => this.StageWorkStopAsync(context, stopAccess, principal, job, address, workId, decisionId, expectedRevision, reason, token, handoff), ct)
-            .ConfigureAwait(false);
+            (context, token) => this.StageWorkStopAsync(context, stopAccess, principal, job, address, workId, decisionId, expectedRevision, reason, token, handoff), ct);
     }
 
     private async Task<RemoteJobWorkStop> StageWorkStopAsync(
@@ -80,22 +79,21 @@ internal sealed partial class DurableRemoteJobAdmission
         JobKeyV1 job, DispatchAddress address, Guid workId, Guid decisionId, long expectedRevision, string reason, CancellationToken ct, ImportedWorkHandoff? handoff = null)
     {
         var tx = context.Transaction;
-        var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, ct).ConfigureAwait(false);
-        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
+        var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, ct);
+        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct);
         if (observed?.VisitGeneration != address.Generation || observed.WorkId != workId ||
             visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
-            !await this.AllowsVisitAsync(principal, visit.Visit.Intent, submit: false, ct).ConfigureAwait(false) ||
-            !await stopAccess.AllowsAsync(principal, visit.Visit.Intent, decisionId, reason, ct).ConfigureAwait(false))
+            !await this.AllowsVisitAsync(principal, visit.Visit.Intent, submit: false, ct) ||
+            !await stopAccess.AllowsAsync(principal, visit.Visit.Intent, decisionId, reason, ct))
         {
             return new(RemoteJobWorkStopStatus.NotFound);
         }
 
-        if (handoff is not null && !await MatchesHandoffAsync(context, visit, handoff, ct).ConfigureAwait(false))
+        if (handoff is not null && !await MatchesHandoffAsync(context, visit, handoff, ct))
             return new(RemoteJobWorkStopStatus.Conflict);
 
         var intent = visit.Visit.Intent;
-        var receipt = await allocator.FindReceiptAsync(tx, address.Tenant, address.Scope, visit.Route.Pool, intent.OperationKey, ct)
-            .ConfigureAwait(false);
+        var receipt = await allocator.FindReceiptAsync(tx, address.Tenant, address.Scope, visit.Route.Pool, intent.OperationKey, ct);
         if (receipt?.WorkId != workId || receipt.InvocationId != address.InvocationId)
         {
             return new(RemoteJobWorkStopStatus.NotFound);
@@ -104,7 +102,7 @@ internal sealed partial class DurableRemoteJobAdmission
         if (visit.StopDecisionId is { } original)
         {
             var prior = original == decisionId
-                ? await PostgresAllocator.FindActionAuditAsync(tx, intent, visit.Route.Pool, workId, decisionId, ct).ConfigureAwait(false)
+                ? await PostgresAllocator.FindActionAuditAsync(tx, intent, visit.Route.Pool, workId, decisionId, ct)
                 : null;
             return prior?.Actor == principal.ActorId && prior.DecisionReason == reason && prior.ExpectedRevision == expectedRevision
                 ? new(RemoteJobWorkStopStatus.Recorded, new(1, Receipt(job, intent, prior.Receipt), decisionId.ToString("N"),
@@ -118,8 +116,7 @@ internal sealed partial class DurableRemoteJobAdmission
             return new(RemoteJobWorkStopStatus.Conflict);
         }
 
-        var stopped = await allocator.RequestStopAsync(tx, address.Tenant, workId, decisionId, principal.ActorId, reason, ct)
-            .ConfigureAwait(false);
+        var stopped = await allocator.RequestStopAsync(tx, address.Tenant, workId, decisionId, principal.ActorId, reason, ct);
         if (stopped is not { Status: OutcomeStatus.Applied, Receipt: { } stopReceipt })
         {
             return new(RemoteJobWorkStopStatus.Conflict);
@@ -128,7 +125,7 @@ internal sealed partial class DurableRemoteJobAdmission
         WorkflowStoppedCursor? cursor = null;
         if (stopReceipt.Outcome.Kind == AllocationOutcomeKind.Cancelled && visit.ForkArm is null)
         {
-            var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(intent.Run), ct).ConfigureAwait(false);
+            var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(intent.Run), ct);
             if (run?.Run == intent.Run && run.CurrentInvocation == intent.InvocationId && run.NextNode == intent.Node && run.CursorId == intent.CursorId)
             {
                 cursor = new(run.State.Clone(), run.LoopIterations);
@@ -143,11 +140,11 @@ internal sealed partial class DurableRemoteJobAdmission
         }
         else
         {
-            await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, stopReceipt.Revision))).ConfigureAwait(false);
+            await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, stopReceipt.Revision)));
         }
 
         context.Documents.Store(visit with { StopDecisionId = decisionId, StoppedCursor = cursor, Visit = stoppedVisit });
-        await context.ObserveWriteAsync("work-stop", ct).ConfigureAwait(false);
+        await context.ObserveWriteAsync("work-stop", ct);
         return new(RemoteJobWorkStopStatus.Recorded, new(1, Receipt(job, intent, receipt), decisionId.ToString("N"),
             principal.ActorId, 0, stopReceipt.Revision, ToWireOutcome(stopReceipt.Outcome.Kind), stopReceipt.RecordedAt, reason));
     }

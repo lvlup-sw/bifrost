@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Steps;
+using Bifrost.Steps;
 
-namespace Strategos.Abstractions;
+namespace Bifrost.Abstractions;
 
 /// <summary>
 /// Contract for workflow step implementations.

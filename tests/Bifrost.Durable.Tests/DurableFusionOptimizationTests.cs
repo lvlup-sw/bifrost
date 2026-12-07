@@ -21,18 +21,18 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Npgsql;
 
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine;
 using Wolverine.Runtime;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 /// <summary>Verifies sticky activation caching, UTF-8 payload spines, <c>NpgsqlBatch</c> read pipelining, <see cref="PostgresWakeNotifier"/>, and co-located eager step fusion.</summary>
 public sealed class DurableFusionOptimizationTests
@@ -827,7 +827,7 @@ public sealed class DurableFusionOptimizationTests
 
                     try
                     {
-                        await pendingNotify.ConfigureAwait(false);
+                        await pendingNotify;
                     }
                     catch (OperationCanceledException)
                     {
@@ -869,7 +869,7 @@ public sealed class DurableFusionOptimizationTests
     [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
     public async Task LivePostgresWorkDispatcherWakesOnPgNotifyBeforeLongPollDelay()
     {
-        string connectionString = Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!;
+        string connectionString = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
         await using var dataSource = NpgsqlDataSource.Create(connectionString);
         var allocator = new PostgresAllocator();
         await using (var conn = await dataSource.OpenConnectionAsync())
@@ -1241,7 +1241,7 @@ public sealed class DurableFusionOptimizationTests
             var host = Host.CreateDefaultBuilder()
                 .UseWolverine(opts =>
                 {
-                    opts.UseStrategosDurableWorkflow(
+                    opts.UseBifrostDurableWorkflow(
                         server.ConnectionString,
                         "fusion_docs",
                         "fusion_msg",
@@ -1476,23 +1476,23 @@ public sealed class DurableFusionOptimizationTests
 
         private static async ValueTask<int> ReadHeaderAsync(NetworkStream stream, byte[] buffer, CancellationToken ct)
         {
-            int first = await stream.ReadAsync(buffer.AsMemory(0, 1), ct).ConfigureAwait(false);
+            int first = await stream.ReadAsync(buffer.AsMemory(0, 1), ct);
             if (first == 0)
             {
                 return 0;
             }
 
-            await stream.ReadExactlyAsync(buffer.AsMemory(1, 4), ct).ConfigureAwait(false);
+            await stream.ReadExactlyAsync(buffer.AsMemory(1, 4), ct);
             return 5;
         }
 
         private static async Task SendFrameAsync(NetworkStream stream, SemaphoreSlim gate, List<byte> data, CancellationToken ct)
         {
             byte[] bytes = data.ToArray();
-            await gate.WaitAsync(ct).ConfigureAwait(false);
+            await gate.WaitAsync(ct);
             try
             {
-                await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
+                await stream.WriteAsync(bytes, ct);
             }
             finally
             {
@@ -1705,10 +1705,10 @@ public sealed class DurableFusionOptimizationTests
             {
                 _ = Task.Run(async () =>
                 {
-                    await entry.Value.WaitAsync().ConfigureAwait(false);
+                    await entry.Value.WaitAsync();
                     try
                     {
-                        await entry.Key.WriteAsync(raw).ConfigureAwait(false);
+                        await entry.Key.WriteAsync(raw);
                     }
                     catch
                     {
@@ -1728,7 +1728,7 @@ public sealed class DurableFusionOptimizationTests
                 Socket client;
                 try
                 {
-                    client = await this.listener.AcceptAsync(ct).ConfigureAwait(false);
+                    client = await this.listener.AcceptAsync(ct);
                 }
                 catch
                 {
@@ -1746,19 +1746,19 @@ public sealed class DurableFusionOptimizationTests
             try
             {
                 byte[] hdr = new byte[8];
-                await stream.ReadExactlyAsync(hdr, ct).ConfigureAwait(false);
+                await stream.ReadExactlyAsync(hdr, ct);
                 int startupLen = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(0, 4));
                 int code = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(4, 4));
                 if (code == 80877103)
                 {
-                    await stream.WriteAsync(new byte[] { (byte)'N' }, ct).ConfigureAwait(false);
-                    await stream.ReadExactlyAsync(hdr, ct).ConfigureAwait(false);
+                    await stream.WriteAsync(new byte[] { (byte)'N' }, ct);
+                    await stream.ReadExactlyAsync(hdr, ct);
                     startupLen = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(0, 4));
                 }
 
                 if (startupLen > 8)
                 {
-                    await stream.ReadExactlyAsync(new byte[startupLen - 8], ct).ConfigureAwait(false);
+                    await stream.ReadExactlyAsync(new byte[startupLen - 8], ct);
                 }
 
                 var init = new List<byte>(256) { (byte)'R' };
@@ -1774,7 +1774,7 @@ public sealed class DurableFusionOptimizationTests
                 AddInt32(init, 1);
                 AddInt32(init, 2);
                 WriteReady(init, (byte)'I');
-                await stream.WriteAsync(init.ToArray(), ct).ConfigureAwait(false);
+                await stream.WriteAsync(init.ToArray(), ct);
 
                 var statements = new Dictionary<string, (string Sql, int[] Oids)>(StringComparer.Ordinal);
                 var portals = new Dictionary<string, (string Sql, byte[]?[] Params)>(StringComparer.Ordinal);
@@ -1786,7 +1786,7 @@ public sealed class DurableFusionOptimizationTests
 
                 while (!ct.IsCancellationRequested)
                 {
-                    if (await ReadHeaderAsync(stream, msgHdr, ct).ConfigureAwait(false) == 0)
+                    if (await ReadHeaderAsync(stream, msgHdr, ct) == 0)
                     {
                         break;
                     }
@@ -1796,7 +1796,7 @@ public sealed class DurableFusionOptimizationTests
                     byte[] payload = len > 0 ? new byte[len] : [];
                     if (len > 0)
                     {
-                        await stream.ReadExactlyAsync(payload, ct).ConfigureAwait(false);
+                        await stream.ReadExactlyAsync(payload, ct);
                     }
 
                     if (type == (byte)'X')
@@ -1826,7 +1826,7 @@ public sealed class DurableFusionOptimizationTests
 
                         WriteReady(outBuf, txState);
                         Interlocked.Increment(ref this.syncRoundTrips);
-                        await SendFrameAsync(stream, gate, outBuf, ct).ConfigureAwait(false);
+                        await SendFrameAsync(stream, gate, outBuf, ct);
                         outBuf.Clear();
                         continue;
                     }
@@ -1947,8 +1947,8 @@ public sealed class DurableFusionOptimizationTests
                             Interlocked.Increment(ref this.activeNotifySyncs);
                             try
                             {
-                                await Task.Delay(this.NotifyResponseDelay, ct).ConfigureAwait(false);
-                                await SendFrameAsync(stream, gate, outBuf, ct).ConfigureAwait(false);
+                                await Task.Delay(this.NotifyResponseDelay, ct);
+                                await SendFrameAsync(stream, gate, outBuf, ct);
                             }
                             finally
                             {
@@ -1957,7 +1957,7 @@ public sealed class DurableFusionOptimizationTests
                         }
                         else
                         {
-                            await SendFrameAsync(stream, gate, outBuf, ct).ConfigureAwait(false);
+                            await SendFrameAsync(stream, gate, outBuf, ct);
                         }
 
                         outBuf.Clear();
@@ -2028,12 +2028,12 @@ public sealed class DurableFusionOptimizationTests
                 return new(oids, [[Array.Empty<byte>()]], "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.generation", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new([], [], "INSERT 0 1");
             }
 
-            if (sql.Contains("SELECT generation FROM strategos_allocation.generation", StringComparison.Ordinal))
+            if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 int[] oids = [OidInt8];
                 return execute ? new(oids, [[EncodeInt8(1L)]], "SELECT 1") : new(oids, [], "SELECT 0");
@@ -2063,7 +2063,7 @@ public sealed class DurableFusionOptimizationTests
                     "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.intent", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
             {
                 if (execute && args.Length >= 9 && args[1] is { Length: 16 } invBytes)
                 {
@@ -2093,7 +2093,7 @@ public sealed class DurableFusionOptimizationTests
                 return execute ? new(oids, [[EncodeBool(true)]], "SELECT 1") : new(oids, [], "SELECT 0");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.workflow_pending", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.workflow_pending", StringComparison.Ordinal))
             {
                 if (execute && args.Length >= 2 && args[1] is { Length: 16 } invBytes)
                 {
@@ -2132,7 +2132,7 @@ public sealed class DurableFusionOptimizationTests
                     "SELECT 1");
             }
 
-            if (sql.Contains("FROM strategos_allocation.intent", StringComparison.Ordinal) &&
+            if (sql.Contains("FROM bifrost_allocation.intent", StringComparison.Ordinal) &&
                 sql.Contains("request_fingerprint = $7", StringComparison.Ordinal))
             {
                 int[] oids = [OidUuid, OidUuid, OidTimestampTz, OidBool, OidBool];
@@ -2240,7 +2240,7 @@ public sealed class DurableFusionOptimizationTests
                     : new(oids, [[EncodeTimestamp(dl), null]], "SELECT 1");
             }
 
-            if (sql.Contains("UPDATE strategos_allocation.intent AS i", StringComparison.Ordinal) &&
+            if (sql.Contains("UPDATE bifrost_allocation.intent AS i", StringComparison.Ordinal) &&
                 sql.Contains("SET work_id = $3", StringComparison.Ordinal))
             {
                 int[] oids = [OidTimestampTz, OidBool];
@@ -2262,7 +2262,7 @@ public sealed class DurableFusionOptimizationTests
                 return new(oids, [[EncodeTimestamp(now), EncodeBool(false)]], "SELECT 1");
             }
 
-            if (sql.Contains("UPDATE strategos_allocation.intent i", StringComparison.Ordinal) &&
+            if (sql.Contains("UPDATE bifrost_allocation.intent i", StringComparison.Ordinal) &&
                 sql.Contains("SET external_recheck_at = NULL, outcome_kind = $3", StringComparison.Ordinal))
             {
                 int[] oids = [OidInt8, OidInt2, OidText, OidText, OidTimestampTz];
@@ -2289,14 +2289,14 @@ public sealed class DurableFusionOptimizationTests
                 return new(oids, [[EncodeInt8(rev), EncodeInt2(kind), resRef is not null ? Encoding.UTF8.GetBytes(resRef) : null, null, EncodeTimestamp(now)]], "SELECT 1");
             }
 
-            if (sql.Contains("SELECT EXISTS (SELECT 1 FROM strategos_allocation.workflow_pending WHERE pool=$1)", StringComparison.Ordinal))
+            if (sql.Contains("SELECT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool=$1)", StringComparison.Ordinal))
             {
                 int[] oids = [OidBool];
                 bool any = this.intents.Values.Any(r => r.Pending && r.WorkId is null);
                 return execute ? new(oids, [[EncodeBool(any)]], "SELECT 1") : new(oids, [], "SELECT 0");
             }
 
-            if (sql.Contains("SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1 AND tenant = $2", StringComparison.Ordinal))
+            if (sql.Contains("SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1 AND tenant = $2", StringComparison.Ordinal))
             {
                 int[] oids = [OidInt8];
                 return execute ? new(oids, [[EncodeInt8(7L)]], "SELECT 1") : new(oids, [], "SELECT 0");

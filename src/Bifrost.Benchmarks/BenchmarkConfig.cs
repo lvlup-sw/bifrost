@@ -14,7 +14,7 @@ using BenchmarkDotNet.Jobs;
 using BenchmarkDotNet.Loggers;
 using BenchmarkDotNet.Validators;
 
-namespace Strategos.Benchmarks;
+namespace Bifrost.Benchmarks;
 
 /// <summary>
 /// Configuration for BenchmarkDotNet benchmark runs.

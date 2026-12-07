@@ -1,7 +1,7 @@
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 /// <summary>Three-valued discovery result for one ontology action.</summary>
 /// <param name="Action">The evaluated action.</param>

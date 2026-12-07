@@ -7,9 +7,9 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../../contracts/Bifrost.Contracts.csproj" />
-    <ProjectReference Include="../../../src/Bifrost/Strategos.csproj" />
-    <ProjectReference Include="../../../src/Bifrost.Agents/Strategos.Agents.csproj" />
-    <ProjectReference Include="../../../src/Bifrost.Agents.Mcp/Strategos.Agents.Mcp.csproj" />
-    <ProjectReference Include="../../../src/Bifrost.AspNetCore/Strategos.AspNetCore.csproj" />
+    <ProjectReference Include="../../../src/Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../../../src/Bifrost.Agents/Bifrost.Agents.csproj" />
+    <ProjectReference Include="../../../src/Bifrost.Agents.Mcp/Bifrost.Agents.Mcp.csproj" />
+    <ProjectReference Include="../../../src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
   </ItemGroup>
 </Project>

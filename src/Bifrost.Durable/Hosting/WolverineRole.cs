@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using Wolverine;
 using Wolverine.Postgresql;
 
-namespace Strategos.Durable.Hosting;
+namespace Bifrost.Durable.Hosting;
 
 /// <summary>Identifies one queue in the PostgreSQL transport.</summary>
 public sealed record PostgresQueue(string Name);

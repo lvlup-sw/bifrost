@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Reads the exact effect-free replacement action behind a historical operator audit address.</summary>
 public interface IRemoteLegacyWorkRerunAudit

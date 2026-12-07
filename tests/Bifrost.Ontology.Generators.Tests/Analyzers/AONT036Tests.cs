@@ -1,6 +1,6 @@
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public class AONT036Tests
 {
@@ -8,8 +8,8 @@ public class AONT036Tests
     public async Task AONT036_ReadOnlyThenModifies_FiresDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public decimal Balance { get; set; } }
 
@@ -36,8 +36,8 @@ public class TestDomain : DomainOntology
     public async Task AONT036_ReadOnlyThenCreatesLinked_FiresDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 public class Order { public System.Guid Id { get; set; } }
@@ -67,8 +67,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public Guid Id { get; set; } }
 public record BalanceRead(Guid Id);
@@ -98,8 +98,8 @@ public class TestDomain : DomainOntology
     public async Task AONT036_ModifiesThenReadOnly_FiresDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public decimal Balance { get; set; } }
 
@@ -126,8 +126,8 @@ public class TestDomain : DomainOntology
     public async Task AONT036_CreatesLinkedThenReadOnly_FiresDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 public class Order { public System.Guid Id { get; set; } }
@@ -157,8 +157,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public Guid Id { get; set; } }
 public record BalanceRead(Guid Id);
@@ -186,8 +186,8 @@ public class TestDomain : DomainOntology
     public async Task AONT036_ReadOnlyAlone_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public decimal Balance { get; set; } }
 
@@ -214,8 +214,8 @@ public class TestDomain : DomainOntology
     public async Task AONT036_ModifiesAlone_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public decimal Balance { get; set; } }
 
@@ -242,8 +242,8 @@ public class TestDomain : DomainOntology
     public async Task AONT036_TwoActionsOneReadOnlyOneMutating_OnlyMutatingAttributesDoNotFireOnReadOnlyAction()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public decimal Balance { get; set; } }
 

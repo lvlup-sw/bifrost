@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>
 /// Result of dispatching an ontology action.

@@ -3,7 +3,7 @@ using System.Text.Json.Serialization.Metadata;
 
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>The input contract for one versioned job, shared by trusted callers and HTTP ingress.</summary>
 public sealed class RemoteJobInput
@@ -81,9 +81,9 @@ public sealed class RemoteJobInput
         switch (this.Check(request))
         {
             case InputDecision.Accepted:
-                return await admission.SubmitAsync(principal, request, cancellationToken).ConfigureAwait(false);
+                return await admission.SubmitAsync(principal, request, cancellationToken);
             case InputDecision.Rejected:
-                return await RecoverValidatedReceiptAsync(admission, principal, request, cancellationToken).ConfigureAwait(false);
+                return await RecoverValidatedReceiptAsync(admission, principal, request, cancellationToken);
             default:
                 return new(RemoteJobAdmissionDisposition.InvalidPayload);
         }
@@ -92,7 +92,7 @@ public sealed class RemoteJobInput
     internal static async ValueTask<RemoteJobAdmission> RecoverValidatedReceiptAsync(IRemoteJobAdmission admission, RemoteJobPrincipal principal,
         JobRequestV1 request, CancellationToken cancellationToken)
     {
-        var existing = await admission.FindReceiptAsync(principal, request, cancellationToken).ConfigureAwait(false);
+        var existing = await admission.FindReceiptAsync(principal, request, cancellationToken);
         return existing.Disposition == RemoteJobAdmissionDisposition.Existing && existing.Receipt is not null
             ? existing : new(RemoteJobAdmissionDisposition.InvalidPayload);
     }

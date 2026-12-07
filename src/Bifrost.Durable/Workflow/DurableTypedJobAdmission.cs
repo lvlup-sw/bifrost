@@ -2,18 +2,18 @@ using Bifrost.Contracts;
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 public static partial class DurableRemoteJobRegistration
 {
     /// <summary>Registers the versioned job's admission port in a worker-only host. Resolve it using the job key.</summary>
-    public static IServiceCollection AddStrategosTypedJobAdmission(this IServiceCollection services, RemoteJobInput input)
+    public static IServiceCollection AddBifrostTypedJobAdmission(this IServiceCollection services, RemoteJobInput input)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(input);
-        services.AddStrategosDurableRemoteJobAdmission();
+        services.AddBifrostDurableRemoteJobAdmission();
         if (services.Any(item => item.ServiceType == typeof(IRemoteJobAdmission) && Equals(item.ServiceKey, input.Job)))
         {
             throw new ArgumentException("This versioned job already has a typed admission registration.", nameof(input));

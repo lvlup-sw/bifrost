@@ -6,10 +6,10 @@
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// Real-host proofs for C#-authored <c>Branch</c> workflows, which had no behavioral coverage

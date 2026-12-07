@@ -5,9 +5,9 @@
 // =============================================================================
 
 using Microsoft.CodeAnalysis.Operations;
-using Strategos.Generators.ServiceModel;
+using Bifrost.Generators.ServiceModel;
 
-namespace Strategos.Generators.Services;
+namespace Bifrost.Generators.Services;
 
 internal sealed partial class DeclarationInterpreter
 {

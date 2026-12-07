@@ -8,11 +8,11 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Services.Tests.Continuation;
+namespace Bifrost.Services.Tests.Continuation;
 
 /// <summary>Verifies immutable executable identity and deterministic activated transition traces.</summary>
 public sealed class ActivationTests
@@ -106,7 +106,7 @@ public sealed class ActivationTests
 
     private static CompiledService Compile(Func<string, string, string> reducer)
     {
-        var builder = Strategos.Builders.Service.Create("activation-fixture");
+        var builder = Bifrost.Builders.Service.Create("activation-fixture");
         var schema = new Schema<string>("fixture.value");
         var job = builder.Job("side-effect", 1, schema, schema).In(builder.Pool("default")).Handler("fixture.handler");
         builder.Workflow(Workflow.Name, Workflow.Version, schema).Dispatch("job", job, dispatch => dispatch
@@ -119,7 +119,7 @@ public sealed class ActivationTests
 
     private static CompiledService CompileBranch(bool reverse)
     {
-        var builder = Strategos.Builders.Service.Create("activation-fixture");
+        var builder = Bifrost.Builders.Service.Create("activation-fixture");
         string[] priorities = reverse ? ["second", "first"] : ["first", "second"];
         builder.Workflow(Workflow.Name, Workflow.Version, new Schema<string>("fixture.value"))
             .Branch("choose", branch =>

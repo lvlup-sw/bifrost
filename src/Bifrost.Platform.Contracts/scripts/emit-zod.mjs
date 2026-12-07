@@ -1,7 +1,7 @@
 // =============================================================================
-// emit-zod.mjs — the Zod/TypeScript projection of Strategos.Contracts (#219).
+// emit-zod.mjs — the Zod/TypeScript projection of Bifrost.Contracts (#219).
 //
-// Strategos owns every projection of the types it authors. This is the fourth
+// Bifrost owns every projection of the types it authors. This is the fourth
 // target on the `scripts/contracts-codegen.sh` path, alongside JSON Schema, the
 // C# records and the AGWF reference: TypeSpec is compiled to JSON Schema, and
 // this reads that JSON Schema and writes one Zod module per document into
@@ -16,7 +16,7 @@
 //   silently dropped constraint produces a Zod schema that accepts documents
 //   the contract rejects — and no corpus of VALID fixtures can detect that.
 //
-//   REFERENCES ARE DECLARED, NOT HAND-WRITTEN. `x-strategos-references-v1`
+//   REFERENCES ARE DECLARED, NOT HAND-WRITTEN. `x-bifrost-references-v1`
 //   (emitted by the `@references` decorator) carries the referential rules core
 //   JSON Schema cannot express. This lowers each one into a root-level check on
 //   the single root document that owns the collection, so no consumer writes a
@@ -39,7 +39,7 @@ const outDir = process.argv[2]
   ? path.resolve(process.argv[2])
   : path.join(projectRoot, "Generated", "zod");
 
-const REFERENCE_KEY = "x-strategos-references-v1";
+const REFERENCE_KEY = "x-bifrost-references-v1";
 
 /**
  * Keywords this emitter reads and lowers. A keyword outside this set stops the
@@ -461,7 +461,7 @@ function compile(node, context) {
   }
 
   for (const key of Object.keys(node)) {
-    if (!LOWERED.has(key) && !ANNOTATIONS.has(key) && !key.startsWith("x-strategos-")) {
+    if (!LOWERED.has(key) && !ANNOTATIONS.has(key) && !key.startsWith("x-bifrost-")) {
       fail(`${context.where}: unsupported JSON Schema keyword '${key}'`);
     }
   }

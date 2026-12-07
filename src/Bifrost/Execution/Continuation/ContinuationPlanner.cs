@@ -10,10 +10,10 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Execution.Continuation;
+namespace Bifrost.Execution.Continuation;
 
 /// <summary>Selects transitions for one pinned workflow from committed execution outcomes.</summary>
 public sealed class ContinuationPlanner
@@ -180,10 +180,10 @@ public sealed class ContinuationPlanner
             return Reconcile("The notification does not have a complete workflow address and revision.");
         }
 
-        var observation = await transaction.ObserveAsync(notification, cancellationToken).ConfigureAwait(false);
+        var observation = await transaction.ObserveAsync(notification, cancellationToken);
         var decision = this.Plan(notification, observation);
         if (decision.Mutation is { } mutation
-            && !await transaction.TryStageAsync(observation!, mutation, cancellationToken).ConfigureAwait(false))
+            && !await transaction.TryStageAsync(observation!, mutation, cancellationToken))
         {
             return new ContinuationDecision(ContinuationDisposition.Conflict, Reason: "The observed visit changed.");
         }

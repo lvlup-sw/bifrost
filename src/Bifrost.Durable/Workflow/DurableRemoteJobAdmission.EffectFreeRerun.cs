@@ -3,33 +3,33 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 public static partial class DurableRemoteJobRegistration
 {
     /// <summary>Enables remote replacement for an exact reviewed external effect.</summary>
-    public static IServiceCollection AddStrategosDurableRemoteExternalReruns<TAccess>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableRemoteExternalReruns<TAccess>(this IServiceCollection services)
         where TAccess : class, IExternalWorkRerunAccess
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddStrategosDurableRemoteJobAdmission();
-        services.AddStrategosExternalWorkReruns<TAccess>();
+        services.AddBifrostDurableRemoteJobAdmission();
+        services.AddBifrostExternalWorkReruns<TAccess>();
         services.TryAddScoped<IRemoteJobExternalRerun, DurableRemoteExternalReruns>();
         return services;
     }
 
     /// <summary>Enables remote effect-free replacement with the application's explicit rerun grant.</summary>
-    public static IServiceCollection AddStrategosDurableRemoteEffectFreeReruns<TAccess>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableRemoteEffectFreeReruns<TAccess>(this IServiceCollection services)
         where TAccess : class, IWorkflowWorkRerunAccess
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddStrategosDurableRemoteJobAdmission();
-        services.AddStrategosEffectFreeWorkReruns<TAccess>();
+        services.AddBifrostDurableRemoteJobAdmission();
+        services.AddBifrostEffectFreeWorkReruns<TAccess>();
         services.TryAddScoped<IRemoteJobEffectFreeRerun, DurableRemoteEffectFreeReruns>();
         return services;
     }
@@ -62,7 +62,7 @@ internal sealed partial class DurableRemoteJobAdmission
         ReviewedExternalEffect? reviewed, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var parent = await this.ResolveWorkAsync(principal, job, parentWorkId, ct).ConfigureAwait(false);
+        var parent = await this.ResolveWorkAsync(principal, job, parentWorkId, ct);
         if (parent is null)
         {
             return new(RemoteJobEffectFreeRerunStatus.NotFound);
@@ -71,8 +71,7 @@ internal sealed partial class DurableRemoteJobAdmission
         var command = new WorkflowWorkRerun(parent.Visit.Intent.Address, parentWorkId, decisionId, request.ExpectedRevision, request.Reason)
             { ExternalEffect = reviewed };
         var authorization = new RemoteRerunAccess(this, access);
-        var result = await coordinator.IssueReviewedRerunAsync(principal, command, authorization, effects, journal, ct)
-            .ConfigureAwait(false);
+        var result = await coordinator.IssueReviewedRerunAsync(principal, command, authorization, effects, journal, ct);
         return result.Status switch
         {
             WorkflowWorkRerunStatus.Issued or WorkflowWorkRerunStatus.Existing when result.Receipt is { } receipt =>
@@ -91,7 +90,7 @@ internal sealed partial class DurableRemoteJobAdmission
     {
         public async ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, WorkflowWorkRerun rerun,
             CancellationToken cancellationToken) =>
-            await admissions.AllowsVisitAsync(principal, intent, submit: false, cancellationToken).ConfigureAwait(false) &&
-            await access.AllowsAsync(principal, intent, rerun, cancellationToken).ConfigureAwait(false);
+            await admissions.AllowsVisitAsync(principal, intent, submit: false, cancellationToken) &&
+            await access.AllowsAsync(principal, intent, rerun, cancellationToken);
     }
 }

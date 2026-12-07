@@ -1,9 +1,9 @@
 using Microsoft.Extensions.Logging.Abstractions;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.Tests.Actions;
+namespace Bifrost.Ontology.Tests.Actions;
 
 public class ConstraintReportingActionDispatcherTests
 {

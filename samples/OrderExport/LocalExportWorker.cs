@@ -4,12 +4,12 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Samples.OrderExport;
+namespace Bifrost.Samples.OrderExport;
 
 internal sealed class LocalExportWorker(string artifacts, ActivationManifest activation, ExportGenerationFence fence,
     ExportArtifacts rendered, DurableWorkerHandlers handlers)

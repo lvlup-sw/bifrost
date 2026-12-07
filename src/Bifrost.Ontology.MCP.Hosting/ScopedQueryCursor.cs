@@ -6,9 +6,9 @@ using System.Text.Json;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 
-using Strategos.Ontology.Knowledge;
+using Bifrost.Ontology.Knowledge;
 
-namespace Strategos.Ontology.MCP.Hosting;
+namespace Bifrost.Ontology.MCP.Hosting;
 
 internal sealed class ScopedQueryCursorKey
 {
@@ -99,10 +99,10 @@ internal sealed class ScopedQueryCursorBinding(
     {
         string purpose = (query.LinkPath, query.ThenTraverseLink, query.TargetFilter) switch
         {
-            (not null, _, _) => "Strategos.Ontology.MCP.structural-link-path-cursor.v1",
-            (_, not null, _) => "Strategos.Ontology.MCP.structural-two-link-cursor.v1",
-            (_, _, not null) => "Strategos.Ontology.MCP.structural-target-filter-cursor.v1",
-            _ => "Strategos.Ontology.MCP.structural-cursor.v1",
+            (not null, _, _) => "Bifrost.Ontology.MCP.structural-link-path-cursor.v1",
+            (_, not null, _) => "Bifrost.Ontology.MCP.structural-two-link-cursor.v1",
+            (_, _, not null) => "Bifrost.Ontology.MCP.structural-target-filter-cursor.v1",
+            _ => "Bifrost.Ontology.MCP.structural-cursor.v1",
         };
         return this.WriteScope(purpose, writer =>
         {
@@ -136,7 +136,7 @@ internal sealed class ScopedQueryCursorBinding(
     }
 
     private ArrayBufferWriter<byte> WriteTraversalScope(TraversalRequest request) =>
-        this.WriteScope("Strategos.Ontology.MCP.association-cursor.v1", writer =>
+        this.WriteScope("Bifrost.Ontology.MCP.association-cursor.v1", writer =>
         {
             writer.WriteStringValue(request.ObjectType);
             writer.WriteStringValue(request.Domain);

@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// Resolves the directory the Contracts TypeSpec emitter writes JSON Schema into
@@ -6,7 +6,7 @@ namespace Strategos.Ontology.MCP.Tests;
 /// assembly's output directory to the repo root (the directory holding
 /// <c>bifrost.slnx</c>). Schemas are loaded as FILES so the ontology test suite
 /// validates against the emitted contract without the ontology CORE taking a
-/// Strategos.Contracts dependency (DR-16 independence).
+/// Bifrost.Contracts dependency (DR-16 independence).
 /// </summary>
 internal static class SchemaFiles
 {

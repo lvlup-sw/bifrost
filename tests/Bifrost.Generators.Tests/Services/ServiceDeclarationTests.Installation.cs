@@ -1,13 +1,13 @@
-using Strategos.Services.Compilation;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Generators.Tests.Services;
+namespace Bifrost.Generators.Tests.Services;
 
 public sealed partial class ServiceDeclarationTests
 {
     private const string InstalledCatalog = """
         using System;
-        using Strategos.Services;
-        using Strategos.Services.Routes;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
         [Service("installed")]
         public static partial class Catalog
         {
@@ -32,7 +32,7 @@ public sealed partial class ServiceDeclarationTests
     {
         var run = GenerateWithOutput(new RoleOptions(role), [("Catalog.cs", InstalledCatalog)], out var output);
         await Assert.That(run.Diagnostics).IsEmpty();
-        await Assert.That(run.GeneratedTrees.Any(tree => Path.GetFileName(tree.FilePath).StartsWith("StrategosService", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(run.GeneratedTrees.Any(tree => Path.GetFileName(tree.FilePath).StartsWith("BifrostService", StringComparison.Ordinal))).IsFalse();
         using var stream = new MemoryStream();
         var emitted = output.Emit(stream);
         await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));

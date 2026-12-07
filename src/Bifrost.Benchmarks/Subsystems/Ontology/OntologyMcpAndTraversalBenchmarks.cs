@@ -13,16 +13,16 @@ using BenchmarkDotNet.Attributes;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Query;
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Query;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Benchmarks.Subsystems.ActionProofs;
+namespace Bifrost.Benchmarks.Subsystems.ActionProofs;
 
 /// <summary>
 /// Measures Plane 4 ontology graph construction, in-memory association traversal,
@@ -155,11 +155,11 @@ public class OntologyMcpAndTraversalBenchmarks
     private void BindMcpToolDelegates()
     {
         var repoRoot = LocateRepositoryRoot();
-        var mcpDllPath = Path.Combine(repoRoot, "src", "Bifrost.Ontology.MCP", "bin", "Release", "net10.0", "Strategos.Ontology.MCP.dll");
+        var mcpDllPath = Path.Combine(repoRoot, "src", "Bifrost.Ontology.MCP", "bin", "Release", "net10.0", "Bifrost.Ontology.MCP.dll");
         if (!File.Exists(mcpDllPath))
         {
             throw new FileNotFoundException(
-                $"Release assembly 'Strategos.Ontology.MCP.dll' was not found at '{mcpDllPath}'. Build 'src/Bifrost.Ontology.MCP' with -c Release first.",
+                $"Release assembly 'Bifrost.Ontology.MCP.dll' was not found at '{mcpDllPath}'. Build 'src/Bifrost.Ontology.MCP' with -c Release first.",
                 mcpDllPath);
         }
 
@@ -170,7 +170,7 @@ public class OntologyMcpAndTraversalBenchmarks
             throw new InvalidOperationException($"Assembly '{mcpDllPath}' must be built in Release mode.");
         }
 
-        var discoveryType = mcpAssembly.GetType("Strategos.Ontology.MCP.OntologyToolDiscovery", throwOnError: true)!;
+        var discoveryType = mcpAssembly.GetType("Bifrost.Ontology.MCP.OntologyToolDiscovery", throwOnError: true)!;
         var discoveryCtor = discoveryType.GetConstructor([typeof(OntologyGraph)])!;
         var discoverMethod = discoveryType.GetMethod("Discover", BindingFlags.Public | BindingFlags.Instance)!;
         var graphParam = Expression.Parameter(typeof(OntologyGraph), "g");
@@ -179,7 +179,7 @@ public class OntologyMcpAndTraversalBenchmarks
         var graphRef = graph;
         discoverTools = () => compiledDiscover(graphRef);
 
-        var exploreType = mcpAssembly.GetType("Strategos.Ontology.MCP.OntologyExploreTool", throwOnError: true)!;
+        var exploreType = mcpAssembly.GetType("Bifrost.Ontology.MCP.OntologyExploreTool", throwOnError: true)!;
         var exploreInstance = Activator.CreateInstance(exploreType, graph)!;
         var exploreMethod = exploreType.GetMethod("Explore", BindingFlags.Public | BindingFlags.Instance)!;
         var scopeParam = Expression.Parameter(typeof(string), "scope");
@@ -196,11 +196,11 @@ public class OntologyMcpAndTraversalBenchmarks
             typeof(object));
         exploreSchema = Expression.Lambda<Func<string, string?, object>>(exploreCall, scopeParam, domainParam).Compile();
 
-        var traverseType = mcpAssembly.GetType("Strategos.Ontology.MCP.OntologyTraverseTool", throwOnError: true)!;
+        var traverseType = mcpAssembly.GetType("Bifrost.Ontology.MCP.OntologyTraverseTool", throwOnError: true)!;
         var traverseInstance = Activator.CreateInstance(traverseType, graph, provider)!;
-        var directionType = mcpAssembly.GetType("Strategos.Ontology.MCP.TraversalDirection", throwOnError: true)!;
+        var directionType = mcpAssembly.GetType("Bifrost.Ontology.MCP.TraversalDirection", throwOnError: true)!;
         var toDestination = Enum.Parse(directionType, "ToDestination");
-        var requestType = mcpAssembly.GetType("Strategos.Ontology.MCP.TraversalRequest", throwOnError: true)!;
+        var requestType = mcpAssembly.GetType("Bifrost.Ontology.MCP.TraversalRequest", throwOnError: true)!;
         var edgeFilter = (IReadOnlyDictionary<string, string>)new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["Status"] = "active",
@@ -231,11 +231,11 @@ public class OntologyMcpAndTraversalBenchmarks
         traverseWithEdgeFilter = async () =>
         {
             var task = compiledTraverse();
-            await task.ConfigureAwait(false);
+            await task;
             return compiledTraverseResult(task);
         };
 
-        var queryToolType = mcpAssembly.GetType("Strategos.Ontology.MCP.OntologyQueryTool", throwOnError: true)!;
+        var queryToolType = mcpAssembly.GetType("Bifrost.Ontology.MCP.OntologyQueryTool", throwOnError: true)!;
         var loggerType = typeof(NullLogger<>).MakeGenericType(queryToolType);
         var nullLogger = loggerType.GetField("Instance", BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
         var queryInstance = Activator.CreateInstance(
@@ -273,12 +273,12 @@ public class OntologyMcpAndTraversalBenchmarks
         queryHybridRrf = async () =>
         {
             var task = compiledQuery();
-            await task.ConfigureAwait(false);
+            await task;
             return compiledQueryResult(task);
         };
 
         var queryService = CreateOntologyQueryService(graph);
-        var validateType = mcpAssembly.GetType("Strategos.Ontology.MCP.OntologyValidateTool", throwOnError: true)!;
+        var validateType = mcpAssembly.GetType("Bifrost.Ontology.MCP.OntologyValidateTool", throwOnError: true)!;
         var validateInstance = Activator.CreateInstance(validateType, queryService, null)!;
         var validateMethod = validateType.GetMethod("Validate", BindingFlags.Public | BindingFlags.Instance)!;
         var intentParam = Expression.Parameter(typeof(DesignIntent), "intent");
@@ -290,7 +290,7 @@ public class OntologyMcpAndTraversalBenchmarks
 
     private static IOntologyQuery CreateOntologyQueryService(OntologyGraph ontologyGraph)
     {
-        var queryServiceType = typeof(OntologyGraph).Assembly.GetType("Strategos.Ontology.Query.OntologyQueryService", throwOnError: true)!;
+        var queryServiceType = typeof(OntologyGraph).Assembly.GetType("Bifrost.Ontology.Query.OntologyQueryService", throwOnError: true)!;
         return (IOntologyQuery)Activator.CreateInstance(queryServiceType, ontologyGraph)!;
     }
 
@@ -436,7 +436,7 @@ public class OntologyMcpAndTraversalBenchmarks
         }
     }
 
-    private sealed class FixedEmbeddingProvider : Strategos.Ontology.Embeddings.IEmbeddingProvider
+    private sealed class FixedEmbeddingProvider : Bifrost.Ontology.Embeddings.IEmbeddingProvider
     {
         public int Dimensions => 4;
 

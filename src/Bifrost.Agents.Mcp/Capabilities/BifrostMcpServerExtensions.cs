@@ -48,7 +48,7 @@ public static class BifrostMcpServerExtensions
             {
                 var access = new McpCapabilityRequest(authority, capability.Name, capability.RequiredGrant,
                     McpDirection.Inbound, McpOperation.List, McpAuthorization.FreezeArguments(null), services);
-                if (await McpAuthorization.IsAuthorizedAsync(access, cancellationToken).ConfigureAwait(false))
+                if (await McpAuthorization.IsAuthorizedAsync(access, cancellationToken))
                 {
                     tools.Add(new Tool
                     {
@@ -78,12 +78,12 @@ public static class BifrostMcpServerExtensions
 
         var access = new McpCapabilityRequest(authority, capability.Name, capability.RequiredGrant,
             McpDirection.Inbound, McpOperation.Invoke, McpAuthorization.FreezeArguments(parameters.Arguments), services);
-        if (!await McpAuthorization.IsAuthorizedAsync(access, cancellationToken).ConfigureAwait(false))
+        if (!await McpAuthorization.IsAuthorizedAsync(access, cancellationToken))
         {
             throw Unavailable();
         }
 
-        var output = await capability.Handler(access, cancellationToken).ConfigureAwait(false);
+        var output = await capability.Handler(access, cancellationToken);
         if (output.ValueKind == JsonValueKind.Undefined)
         {
             throw new McpProtocolException("The capability did not return a JSON value.", McpErrorCode.InternalError);

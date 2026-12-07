@@ -4,16 +4,16 @@ using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
 
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using TUnit.Assertions.Enums;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -375,7 +375,7 @@ public sealed partial class WorkflowCoordinatorTests
                     (SELECT remaining FROM {schema}.quota),
                     (SELECT count(*) FROM {schema}.reservation WHERE work_id IS NOT NULL),
                     (SELECT count(*) FROM {schema}.input),
-                    (SELECT count(*) FROM strategos_allocation.intent WHERE tenant = $1 AND work_id IS NOT NULL)
+                    (SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND work_id IS NOT NULL)
                 ]
                 """, this.Principal.TenantId))!;
             await Assert.That(counts).IsEquivalentTo(new[] { remaining, converted, pinned, work }, CollectionOrdering.Matching);

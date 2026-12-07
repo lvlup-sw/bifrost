@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Definitions;
+namespace Bifrost.Definitions;
 
 /// <summary>
 /// Immutable builder-IR definition of a diagnostic-fork edge (DR-7, #151): where a
@@ -12,7 +12,7 @@ namespace Strategos.Definitions;
 /// (each paired with its declaration-side evidence-ref schema), the upper bound on the
 /// forks the edge may spawn, and the compensation seed the fork routes to. This is the
 /// in-memory half that <c>WorkflowDefinitionProjection</c> projects to the wire
-/// <see cref="Strategos.Contracts.Generated.DiagnosticForkDefinition"/>.
+/// <see cref="Bifrost.Contracts.Generated.DiagnosticForkDefinition"/>.
 /// </summary>
 /// <remarks>
 /// <para>

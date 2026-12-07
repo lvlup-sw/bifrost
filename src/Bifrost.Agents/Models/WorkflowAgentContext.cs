@@ -6,7 +6,7 @@
 
 using Microsoft.Extensions.AI;
 
-namespace Strategos.Agents.Models;
+namespace Bifrost.Agents.Models;
 
 /// <summary>
 /// Represents the context for a workflow agent, including the chat client and conversation thread.

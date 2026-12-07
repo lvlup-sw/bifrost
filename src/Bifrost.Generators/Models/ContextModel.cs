@@ -6,7 +6,7 @@
 
 using System.Collections.Generic;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Represents the context configuration for a workflow step.

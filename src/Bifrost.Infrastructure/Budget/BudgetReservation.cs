@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
+using Bifrost.Abstractions;
 
-namespace Strategos.Infrastructure.Budget;
+namespace Bifrost.Infrastructure.Budget;
 
 /// <summary>
 /// Represents a multi-resource budget reservation for an executor invocation.

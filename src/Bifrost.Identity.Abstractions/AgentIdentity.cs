@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Identity.Abstractions;
+namespace Bifrost.Identity.Abstractions;
 
 /// <summary>
 /// An opaque, header-safe identifier for the agent attributed to a single
@@ -13,8 +13,8 @@ namespace Strategos.Identity.Abstractions;
 /// <remarks>
 /// <para>
 /// Stored as a string so it can ride on a Wolverine envelope header
-/// (<c>x-strategos-agent-identity</c>) across the outbox and every supported
-/// transport without additional encoding. Strategos does not inspect the value;
+/// (<c>x-bifrost-agent-identity</c>) across the outbox and every supported
+/// transport without additional encoding. Bifrost does not inspect the value;
 /// the basileus SPIFFE adapter shapes it as
 /// <c>spiffe://td/workflow/&lt;id&gt;/step/&lt;phase&gt;</c>.
 /// </para>

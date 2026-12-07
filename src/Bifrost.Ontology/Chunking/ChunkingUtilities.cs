@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Chunking;
+namespace Bifrost.Ontology.Chunking;
 
 /// <summary>
 /// Shared utilities for text chunking operations.

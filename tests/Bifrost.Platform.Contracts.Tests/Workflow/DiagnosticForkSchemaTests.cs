@@ -12,9 +12,9 @@ using System.Text.Json.Nodes;
 using NJsonSchema;
 using NJsonSchema.Validation;
 
-using Strategos.Contracts.SchemaDiff;
+using Bifrost.Contracts.SchemaDiff;
 
-namespace Strategos.Contracts.Tests.Workflow;
+namespace Bifrost.Contracts.Tests.Workflow;
 
 /// <summary>
 /// DR-10 (#151 → #100) — the wire half of the diagnostic fork edge. Asserts the
@@ -376,17 +376,17 @@ public sealed class DiagnosticForkSchemaTests
     public async Task EmittedRecords_DiagnosticForkSlot_MonikersAreStrings_NoClrType_InitOnly()
     {
         var asm = typeof(ContractsMarker).Assembly;
-        var rootType = asm.GetType("Strategos.Contracts.Generated.WorkflowDefinitionV1");
-        var forkDefType = asm.GetType("Strategos.Contracts.Generated.DiagnosticForkDefinition");
-        var permittedType = asm.GetType("Strategos.Contracts.Generated.PermittedForkTrigger");
-        var triggerType = asm.GetType("Strategos.Contracts.Generated.ForkTrigger");
+        var rootType = asm.GetType("Bifrost.Contracts.Generated.WorkflowDefinitionV1");
+        var forkDefType = asm.GetType("Bifrost.Contracts.Generated.DiagnosticForkDefinition");
+        var permittedType = asm.GetType("Bifrost.Contracts.Generated.PermittedForkTrigger");
+        var triggerType = asm.GetType("Bifrost.Contracts.Generated.ForkTrigger");
 
         await Assert.That(rootType).IsNotNull()
-            .Because("the codegen must emit Strategos.Contracts.Generated.WorkflowDefinitionV1.");
+            .Because("the codegen must emit Bifrost.Contracts.Generated.WorkflowDefinitionV1.");
         await Assert.That(forkDefType).IsNotNull()
-            .Because("the codegen must emit Strategos.Contracts.Generated.DiagnosticForkDefinition.");
+            .Because("the codegen must emit Bifrost.Contracts.Generated.DiagnosticForkDefinition.");
         await Assert.That(permittedType).IsNotNull()
-            .Because("the codegen must emit Strategos.Contracts.Generated.PermittedForkTrigger.");
+            .Because("the codegen must emit Bifrost.Contracts.Generated.PermittedForkTrigger.");
         await Assert.That(triggerType).IsNotNull()
             .Because("the DR-8 ForkTrigger enum must exist (the typed reference on the shape).");
 

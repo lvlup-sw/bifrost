@@ -10,5 +10,5 @@ src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TA
 src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE "{schema}"."{table}" ENABLE ALWAYS TRIGGER "{name}"
 src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE "{schema}".occurrence ENABLE ROW LEVEL SECURITY
 src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                CREATE TRIGGER "{name}" BEFORE UPDATE OR DELETE ON "{schema}"."{table}"
-src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                ALTER TABLE {name} ENABLE ALWAYS TRIGGER strategos_quartz_epoch;
-src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                CREATE OR REPLACE TRIGGER strategos_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}
+src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                ALTER TABLE {name} ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
+src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}

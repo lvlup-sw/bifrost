@@ -5,14 +5,14 @@
 // =============================================================================
 
 using System.Text.Json;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Configuration;
-using Strategos.Agents.Exceptions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Configuration;
+using Bifrost.Agents.Exceptions;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Integration;
+namespace Bifrost.Agents.Tests.Integration;
 
 /// <summary>
 /// DR-3 acceptance tests for <see cref="AgentStepBase{TState, TResult}"/>'s happy-path

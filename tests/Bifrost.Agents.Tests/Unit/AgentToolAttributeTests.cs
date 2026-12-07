@@ -6,7 +6,7 @@
 
 using System.Reflection;
 
-namespace Strategos.Agents.Tests.Unit;
+namespace Bifrost.Agents.Tests.Unit;
 
 public sealed class AgentToolAttributeTests
 {

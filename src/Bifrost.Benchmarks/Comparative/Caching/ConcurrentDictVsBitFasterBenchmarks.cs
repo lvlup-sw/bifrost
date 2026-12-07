@@ -11,7 +11,7 @@ using BenchmarkDotNet.Attributes;
 using BitFaster.Caching.Lfu;
 using BitFaster.Caching.Lru;
 
-namespace Strategos.Benchmarks.Comparative.Caching;
+namespace Bifrost.Benchmarks.Comparative.Caching;
 
 /// <summary>
 /// Compares ConcurrentDictionary with BitFaster lock-free cache implementations.

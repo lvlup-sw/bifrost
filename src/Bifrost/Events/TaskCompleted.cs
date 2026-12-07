@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.Ledgers;
+using Bifrost.Orchestration.Ledgers;
 
-namespace Strategos.Events;
+namespace Bifrost.Events;
 
 /// <summary>
 /// Event raised when a task in the task ledger is marked as complete.

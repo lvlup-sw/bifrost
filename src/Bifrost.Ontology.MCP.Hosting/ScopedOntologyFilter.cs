@@ -5,9 +5,9 @@ using System.Linq.Expressions;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.MCP.Hosting;
+namespace Bifrost.Ontology.MCP.Hosting;
 
 internal static class ScopedOntologyFilter
 {

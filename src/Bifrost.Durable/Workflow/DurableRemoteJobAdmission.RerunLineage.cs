@@ -10,11 +10,11 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Checks the current caller's application grant to read replacement work lineage.</summary>
 public interface IRemoteWorkflowRerunLineageAccess
@@ -27,11 +27,11 @@ public interface IRemoteWorkflowRerunLineageAccess
 public static class DurableRerunLineageRegistration
 {
     /// <summary>Binds retained lineage reads to the application's explicit read grant.</summary>
-    public static IServiceCollection AddStrategosDurableRerunLineage<TAccess>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableRerunLineage<TAccess>(this IServiceCollection services)
         where TAccess : class, IRemoteWorkflowRerunLineageAccess
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddStrategosDurableRemoteJobAdmission();
+        services.AddBifrostDurableRemoteJobAdmission();
         services.TryAddScoped<IRemoteWorkflowRerunLineageAccess, TAccess>();
         services.TryAddScoped<IRemoteJobRerunLineage, DurableRerunLineage>();
         return services;
@@ -58,12 +58,11 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        var child = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct).ConfigureAwait(false);
-        return child is null ? null : await this.ReadRerunLineageAsync(transaction, session, principal, job, child, authority, ct)
-            .ConfigureAwait(false);
+        var child = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct);
+        return child is null ? null : await this.ReadRerunLineageAsync(transaction, session, principal, job, child, authority, ct);
     }
 
     private async Task<JobRerunLineageV1?> ReadRerunLineageAsync(NpgsqlTransaction transaction, IDocumentSession session,
@@ -72,13 +71,13 @@ internal sealed partial class DurableRemoteJobAdmission
     {
         Guid workId = child.Receipt.WorkId;
         if (child.Document.RerunLineage is not { } lineage || lineage.ParentWorkId == workId || lineage.RootWorkId == workId ||
-            !await authority.AllowsAsync(principal, child.Document.Visit.Intent, ct).ConfigureAwait(false))
+            !await authority.AllowsAsync(principal, child.Document.Visit.Intent, ct))
         {
             return null;
         }
 
         var replacement = child.Document.Visit.Intent;
-        var parent = await this.ReadLineageVisitAsync(transaction, session, principal, job, lineage.ParentWorkId, ct).ConfigureAwait(false);
+        var parent = await this.ReadLineageVisitAsync(transaction, session, principal, job, lineage.ParentWorkId, ct);
         if (parent is not { Document.IssuedRerun: { } issued } || parent.Document.Visit.Intent.Run != replacement.Run ||
             (parent.Document.RerunLineage?.RootWorkId ?? parent.Receipt.WorkId) != lineage.RootWorkId ||
             issued.Request.Parent != parent.Document.Visit.Intent.Address || issued.Request.ParentWorkId != parent.Receipt.WorkId ||
@@ -89,7 +88,7 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var root = lineage.RootWorkId == lineage.ParentWorkId
             ? parent
-            : await this.ReadLineageVisitAsync(transaction, session, principal, job, lineage.RootWorkId, ct).ConfigureAwait(false);
+            : await this.ReadLineageVisitAsync(transaction, session, principal, job, lineage.RootWorkId, ct);
         return root is { } retained && retained.Document.RerunLineage is null && retained.Document.Visit.Intent.Run == replacement.Run
             ? new(1, job, workId, lineage.ParentWorkId, lineage.RootWorkId)
             : null;
@@ -98,22 +97,21 @@ internal sealed partial class DurableRemoteJobAdmission
     private async Task<RetainedLineageVisit?> ReadLineageVisitAsync(
         NpgsqlTransaction transaction, IDocumentSession session, RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken ct)
     {
-        var id = await PostgresAllocator.FindRetainedInvocationAsync(transaction, principal.TenantId, workId, ct).ConfigureAwait(false);
+        var id = await PostgresAllocator.FindRetainedInvocationAsync(transaction, principal.TenantId, workId, ct);
         if (id is not { } invocation)
         {
             return null;
         }
 
-        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocation, ct).ConfigureAwait(false);
+        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocation, ct);
         if (visit is not { Visit: { WorkId: var linked, Intent: var intent } } || linked != workId || intent.InvocationId != invocation ||
             intent.Job.Name != job.Job || intent.Job.Version != job.Version ||
-            !await this.AllowsVisitAsync(principal, intent, submit: false, ct).ConfigureAwait(false))
+            !await this.AllowsVisitAsync(principal, intent, submit: false, ct))
         {
             return null;
         }
 
-        var receipt = await allocator.FindReceiptAsync(transaction, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, ct)
-            .ConfigureAwait(false);
+        var receipt = await allocator.FindReceiptAsync(transaction, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, ct);
         return receipt is { } retained && retained.InvocationId == invocation && retained.WorkId == workId ? new(visit, retained) : null;
     }
 

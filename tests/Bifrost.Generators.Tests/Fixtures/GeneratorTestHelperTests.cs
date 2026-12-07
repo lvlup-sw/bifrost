@@ -6,11 +6,11 @@
 
 using System.Text;
 
-using Strategos.Generators.Diagnostics;
+using Bifrost.Generators.Diagnostics;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Fixtures;
+namespace Bifrost.Generators.Tests.Fixtures;
 
 /// <summary>Tests for the authoritative source-generator fixture harness.</summary>
 public sealed class GeneratorTestHelperTests

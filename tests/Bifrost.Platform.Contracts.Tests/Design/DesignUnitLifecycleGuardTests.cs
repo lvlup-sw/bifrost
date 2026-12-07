@@ -7,9 +7,9 @@
 using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Design;
+namespace Bifrost.Contracts.Tests.Design;
 
 /// <summary>
 /// The guards and the facts of the design unit lifecycle table, from the rule

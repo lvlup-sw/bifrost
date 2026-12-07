@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>Stable workflow-catalog identity used to bind an ontology action.</summary>
 public sealed record WorkflowBindingReference

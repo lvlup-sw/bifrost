@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Tests.FixtureExport;
+namespace Bifrost.Tests.FixtureExport;
 
 /// <summary>
 /// T22 — the #53 fixture export. Runs the builder corpus through

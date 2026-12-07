@@ -6,11 +6,11 @@
 
 using System.Reflection;
 
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Parity;
+namespace Bifrost.Generators.Tests.Parity;
 
 /// <summary>
 /// Forcing-function parity guard (#143, G-6 6.1) over the declared step-configuration
@@ -94,11 +94,11 @@ public sealed class StepConfigParityTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -173,11 +173,11 @@ public sealed class StepConfigParityTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

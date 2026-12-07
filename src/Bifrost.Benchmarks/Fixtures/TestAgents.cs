@@ -6,10 +6,10 @@
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Infrastructure.Selection;
-using Strategos.Selection;
+using Bifrost.Infrastructure.Selection;
+using Bifrost.Selection;
 
-namespace Strategos.Benchmarks.Fixtures;
+namespace Bifrost.Benchmarks.Fixtures;
 
 /// <summary>
 /// Provides test data generators for agent-related benchmarks.

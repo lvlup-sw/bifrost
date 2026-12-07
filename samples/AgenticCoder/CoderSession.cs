@@ -1,9 +1,9 @@
 using System.Security.Claims;
 using AgenticCoder.State;
-using Strategos.Execution;
-using Strategos.Models;
-using Strategos.Services;
-using Strategos.Services.Routes;
+using Bifrost.Execution;
+using Bifrost.Models;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
 namespace AgenticCoder;
 

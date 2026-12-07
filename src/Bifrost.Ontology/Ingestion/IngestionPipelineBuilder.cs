@@ -1,8 +1,8 @@
-using Strategos.Ontology.Chunking;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Chunking;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Ingestion;
+namespace Bifrost.Ontology.Ingestion;
 
 /// <summary>
 /// Fluent builder for constructing an <see cref="IngestionPipeline{T}"/>.

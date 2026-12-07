@@ -80,8 +80,8 @@ internal static class SurvivorChecks
 
     private sealed class Services(string profile, string tag, DirectoryInfo source) : ReleaseIO
     {
-        private const string Manifest = "strategos-release-manifest.json";
-        private const string Record = "strategos-packages.json";
+        private const string Manifest = "bifrost-release-manifest.json";
+        private const string Record = "bifrost-packages.json";
         private static readonly string[] Steps = ["release-admission", "release-pack", "release-handoff", "unit"];
         private readonly Dictionary<string, string> assets = [];
         internal bool Legacy { get; set; }
@@ -101,7 +101,7 @@ internal static class SurvivorChecks
         {
             var result = new JsonObject
             {
-                ["buildkite"] = new JsonObject { ["build_id"] = Id(8), ["build_number"] = 1, ["handoff_job_id"] = Id(2), ["organization"] = "lvlup-sw", ["pack_job_id"] = Id(1), ["pipeline_id"] = Id(9), ["pipeline_slug"] = "strategos-release" },
+                ["buildkite"] = new JsonObject { ["build_id"] = Id(8), ["build_number"] = 1, ["handoff_job_id"] = Id(2), ["organization"] = "lvlup-sw", ["pack_job_id"] = Id(1), ["pipeline_id"] = Id(9), ["pipeline_slug"] = "bifrost-release" },
                 ["certification"] = new JsonArray(new JsonObject { ["job_id"] = Id(3), ["suite"] = "unit" }),
                 ["commit"] = Commit,
                 ["packages"] = Packages.DeepClone(),
@@ -109,7 +109,7 @@ internal static class SurvivorChecks
                 ["release_class"] = "prerelease",
                 ["repository"] = "lvlup-sw/bifrost",
                 ["repository_id"] = 1128754495,
-                ["schema"] = "lvlup-strategos-release-manifest/v1",
+                ["schema"] = "lvlup-bifrost-release-manifest/v1",
                 ["tag"] = tag,
                 ["tag_object"] = Commit,
                 ["version"] = "1.2.3-beta.1",
@@ -194,7 +194,7 @@ internal static class SurvivorChecks
                         ["branch"] = tag,
                         ["source"] = "webhook",
                         ["state"] = "passed",
-                        ["pipeline"] = new JsonObject { ["id"] = Id(9), ["slug"] = "strategos-release" },
+                        ["pipeline"] = new JsonObject { ["id"] = Id(9), ["slug"] = "bifrost-release" },
                         ["jobs"] = new JsonArray(jobs)
                     });
                 }

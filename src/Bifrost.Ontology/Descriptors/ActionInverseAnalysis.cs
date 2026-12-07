@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>The outcome of deriving and, when supplied, checking an executable action inverse.</summary>
 public enum ActionInverseAnalysisStatus

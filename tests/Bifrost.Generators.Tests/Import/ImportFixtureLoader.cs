@@ -6,7 +6,7 @@
 
 using System.IO;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// Loads the hand-authored import-fixture family (task 019, DR-15) from the copied

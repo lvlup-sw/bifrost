@@ -8,9 +8,9 @@ using System.Reflection;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Infrastructure.Selection;
+using Bifrost.Infrastructure.Selection;
 
-namespace Strategos.Infrastructure.Tests.Selection;
+namespace Bifrost.Infrastructure.Tests.Selection;
 
 /// <summary>
 /// Unit tests for <see cref="InMemoryBeliefStore"/> index implementation,
@@ -328,7 +328,7 @@ public sealed class InMemoryBeliefStoreIndexTests
     public async Task SaveBeliefAsync_ReplacesExisting_IndicesRemainConsistent()
     {
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
-        var initialBelief = Strategos.Selection.AgentBelief.CreatePrior("agent-1", "category-1");
+        var initialBelief = Bifrost.Selection.AgentBelief.CreatePrior("agent-1", "category-1");
         await store.SaveBeliefAsync(initialBelief);
 
         var updatedBelief = initialBelief.WithSuccess().WithSuccess().WithFailure();

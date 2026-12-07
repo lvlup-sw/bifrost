@@ -7,12 +7,12 @@
 using System.Collections.Generic;
 using System.Text;
 
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters;
+namespace Bifrost.Generators.Emitters;
 
 /// <summary>
 /// Orchestrates the emission of a Wolverine saga class for a workflow.
@@ -95,8 +95,8 @@ internal static class SagaEmitter
         {
             "System",
             "System.Collections.Generic",
-            "Strategos.Identity.Abstractions",
-            "Strategos.Services",
+            "Bifrost.Identity.Abstractions",
+            "Bifrost.Services",
             "Microsoft.Extensions.Logging",
             "Wolverine",
 

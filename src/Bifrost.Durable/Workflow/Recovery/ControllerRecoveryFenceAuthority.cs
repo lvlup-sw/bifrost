@@ -1,12 +1,12 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>Verifies a recorded runtime fence through the installed recovery provider controller.</summary>
 public sealed class ControllerRecoveryFenceAuthority : IRecoveryFenceAuthority
 {
-    private const string Contract = "strategos-runtime-fence/v1";
+    private const string Contract = "bifrost-runtime-fence/v1";
     private const int MaximumResponseBytes = 16 * 1024;
     private readonly RecoveryControllerObserver observer;
 
@@ -28,8 +28,7 @@ public sealed class ControllerRecoveryFenceAuthority : IRecoveryFenceAuthority
         var request = new ControllerFenceRequest(Contract, evidence.Epoch.Installation, evidence.Epoch.Value,
             evidence.EvidenceId, evidence.RestorePointId, evidence.RestorePoint);
         var input = JsonSerializer.SerializeToUtf8Bytes(request, ControllerFenceJson.Default.ControllerFenceRequest);
-        var response = await this.observer.ObserveAsync("observe-runtime-fence", input, MaximumResponseBytes, cancellationToken)
-            .ConfigureAwait(false);
+        var response = await this.observer.ObserveAsync("observe-runtime-fence", input, MaximumResponseBytes, cancellationToken);
         if (response is null)
         {
             return false;

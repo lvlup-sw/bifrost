@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Orchestration.Ledgers;
+namespace Bifrost.Orchestration.Ledgers;
 
 /// <summary>
 /// Aggregate metrics computed from a progress ledger.

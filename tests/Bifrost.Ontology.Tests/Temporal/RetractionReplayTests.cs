@@ -1,6 +1,6 @@
-using Strategos.Ontology.Temporal;
+using Bifrost.Ontology.Temporal;
 
-namespace Strategos.Ontology.Tests.Temporal;
+namespace Bifrost.Ontology.Tests.Temporal;
 
 /// <summary>
 /// DR-16 (T22, #126): the INV-7 replay-determinism guard for the bitemporal

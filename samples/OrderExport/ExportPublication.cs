@@ -6,12 +6,12 @@ using Marten;
 
 using Npgsql;
 
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Samples.OrderExport;
+namespace Bifrost.Samples.OrderExport;
 
 internal enum PublicationDisposition
 {
@@ -52,7 +52,7 @@ internal sealed class ExportPublication(
         {
             await using var active = new NpgsqlCommand(
                 """
-                SELECT generation FROM strategos_allocation.generation
+                SELECT generation FROM bifrost_allocation.generation
                 WHERE tenant = $1 AND scope = $2
                 """, connection);
             active.Parameters.AddWithValue(run.Tenant);
@@ -84,7 +84,7 @@ internal sealed class ExportPublication(
 
                 return advisory
                     ? new PublicationResult(PublicationDisposition.Advisory, Sha256: digest)
-                    : await this.PublishVerifiedAsync(publication, bytes, token).ConfigureAwait(false);
+                    : await this.PublishVerifiedAsync(publication, bytes, token);
             }
             catch (Exception error) when (error is IOException or ExportDestinationConflictException)
             {
@@ -96,23 +96,23 @@ internal sealed class ExportPublication(
     private async Task<PublicationResult> PublishVerifiedAsync(PinnedPublication publication, byte[] bytes, CancellationToken ct)
     {
         var (anchor, _, receipt, intent) = publication;
-        if (await effects.ReadPublicationCaseAsync(anchor, intent.Key, ct).ConfigureAwait(false) is { } existing)
+        if (await effects.ReadPublicationCaseAsync(anchor, intent.Key, ct) is { } existing)
         {
-            return await this.ObserveFileAsync(publication, existing, ct).ConfigureAwait(false)
+            return await this.ObserveFileAsync(publication, existing, ct)
                 ? this.Published(publication, created: false)
                 : new(PublicationDisposition.Reconcile);
         }
 
-        if (await destination.ReadAsync(receipt.RelativePath, ct).ConfigureAwait(false) is not null)
+        if (await destination.ReadAsync(receipt.RelativePath, ct) is not null)
         {
             return new(PublicationDisposition.Reconcile);
         }
 
-        var grant = await effects.AuthorizePublicationAsync(anchor, intent, ct).ConfigureAwait(false);
+        var grant = await effects.AuthorizePublicationAsync(anchor, intent, ct);
         if (grant is { Disposition: WorkflowEffectDisposition.BlockedByPriorPublication, Case: { } prior } &&
-            await this.ObservePriorAsync(anchor.Run, prior, ct).ConfigureAwait(false))
+            await this.ObservePriorAsync(anchor.Run, prior, ct))
         {
-            grant = await effects.AuthorizePublicationAsync(anchor, intent, ct).ConfigureAwait(false);
+            grant = await effects.AuthorizePublicationAsync(anchor, intent, ct);
         }
 
         if (grant is not { Disposition: WorkflowEffectDisposition.SendAuthorized, Case: { } authorized })
@@ -120,25 +120,25 @@ internal sealed class ExportPublication(
             return new(PublicationDisposition.Reconcile);
         }
 
-        var created = await destination.CreateAsync(receipt.RelativePath, bytes, ct).ConfigureAwait(false);
-        return await this.ObserveFileAsync(publication, authorized, ct).ConfigureAwait(false)
+        var created = await destination.CreateAsync(receipt.RelativePath, bytes, ct);
+        return await this.ObserveFileAsync(publication, authorized, ct)
             ? this.Published(publication, created)
             : new(PublicationDisposition.Reconcile);
     }
 
     private async Task<bool> ObservePriorAsync(WorkflowRunIdentity run, WorkflowEffectCase prior, CancellationToken ct)
     {
-        var anchor = await effects.ReadPublicationAnchorAsync(prior.Address, prior.Id, ct).ConfigureAwait(false);
+        var anchor = await effects.ReadPublicationAnchorAsync(prior.Address, prior.Id, ct);
         return anchor is not null && anchor.Run.Tenant == run.Tenant && anchor.Run.Scope == run.Scope &&
             anchor.Run.Generation < run.Generation &&
-            await this.ReadPublicationAsync(anchor.Run, ct).ConfigureAwait(false) is { } publication &&
-            publication.Anchor == anchor && await this.ObserveFileAsync(publication, prior, ct).ConfigureAwait(false);
+            await this.ReadPublicationAsync(anchor.Run, ct) is { } publication &&
+            publication.Anchor == anchor && await this.ObserveFileAsync(publication, prior, ct);
     }
 
     private async Task<bool> ObserveFileAsync(PinnedPublication publication, WorkflowEffectCase record, CancellationToken ct)
     {
         if (record.Intent != publication.Intent ||
-            await destination.ReadAsync(publication.Receipt.RelativePath, ct).ConfigureAwait(false) != publication.Receipt)
+            await destination.ReadAsync(publication.Receipt.RelativePath, ct) != publication.Receipt)
         {
             return false;
         }
@@ -149,7 +149,7 @@ internal sealed class ExportPublication(
             return existing == proof;
         }
 
-        var recorded = await effects.ObservePublicationAsync(publication.Anchor, record.Id, record.Revision, proof, ct).ConfigureAwait(false);
+        var recorded = await effects.ObservePublicationAsync(publication.Anchor, record.Id, record.Revision, proof, ct);
         return recorded.Case?.Observation == proof;
     }
 
@@ -162,7 +162,7 @@ internal sealed class ExportPublication(
             (run.Workflow == OrderExportDefinition.Preparation
                 ? work.State.Deserialize(ExportJson.Default.PrepareExportState)?.Export
                 : work.State.Deserialize(ExportJson.Default.ExportState)) is not { Result: { } output } state ||
-            await effects.ReadPublicationAnchorAsync(work.Run, ct).ConfigureAwait(false) is not { } anchor ||
+            await effects.ReadPublicationAnchorAsync(work.Run, ct) is not { } anchor ||
             work.Revision != anchor.WorkflowRevision)
         {
             return null;

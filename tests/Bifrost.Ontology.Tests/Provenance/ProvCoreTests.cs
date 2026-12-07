@@ -1,7 +1,7 @@
-using Strategos.Identity.Abstractions;
-using Strategos.Ontology.Provenance;
+using Bifrost.Identity.Abstractions;
+using Bifrost.Ontology.Provenance;
 
-namespace Strategos.Ontology.Tests.Provenance;
+namespace Bifrost.Ontology.Tests.Provenance;
 
 /// <summary>
 /// DR-16 (T23, #126): W3C PROV-DM CORE provenance on a reified association — the

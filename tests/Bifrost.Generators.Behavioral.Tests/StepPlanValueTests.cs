@@ -1,9 +1,9 @@
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Steps;
-using Strategos.Steps.Declarations;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Steps;
+using Bifrost.Steps.Declarations;
 
-namespace Strategos.Generators.Behavioral.Tests.PlanValues;
+namespace Bifrost.Generators.Behavioral.Tests.PlanValues;
 
 /// <summary>Checks that generated runtime definitions observe values from the authored plan.</summary>
 public sealed class StepPlanValueTests

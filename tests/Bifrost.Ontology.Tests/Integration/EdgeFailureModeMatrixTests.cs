@@ -1,8 +1,8 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.Integration;
+namespace Bifrost.Ontology.Tests.Integration;
 
 // ---------------------------------------------------------------------------
 // DR-8 (t14): cross-provider FAILURE-MODE MATRIX — the IN-MEMORY half.
@@ -10,7 +10,7 @@ namespace Strategos.Ontology.Tests.Integration;
 // The matrix pins four edge failure modes. Modes 1-3 fail safely AND
 // IDENTICALLY across backends (same typed errors, same empty-set posture). This
 // file pins the in-memory provider/evaluator side; the Npgsql side (gated on
-// STRATEGOS_PG_TEST_CONN) is asserted in
+// BIFROST_PG_TEST_CONN) is asserted in
 // Bifrost.Ontology.Npgsql.Tests/Integration/EdgeFailureModeMatrixNpgsqlTests.
 //
 //   1. Non-existent endpoint — relating to an UNSTORED endpoint id surfaces a

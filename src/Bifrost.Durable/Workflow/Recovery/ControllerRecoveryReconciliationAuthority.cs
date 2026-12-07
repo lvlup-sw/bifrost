@@ -1,12 +1,12 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>Reads scoped rewind evidence from the installed recovery provider controller.</summary>
 public sealed class ControllerRecoveryReconciliationAuthority : IRecoveryReconciliationAuthority
 {
-    private const string Contract = "strategos-runtime-scope/v1";
+    private const string Contract = "bifrost-runtime-scope/v1";
     private const int MaximumResponseBytes = 16 * 1024 * 1024;
     private readonly PostgresRecoveryRuntimeGate gate;
     private readonly RecoveryControllerObserver observer;
@@ -23,12 +23,11 @@ public sealed class ControllerRecoveryReconciliationAuthority : IRecoveryReconci
     /// <inheritdoc/>
     public async ValueTask<RecoveryScopeEvidence> ReadScopeAsync(RecoveryEpoch epoch, RecoveryScope scope, CancellationToken cancellationToken)
     {
-        var fence = await this.gate.ReadScopeFenceAsync(epoch, scope, cancellationToken).ConfigureAwait(false);
+        var fence = await this.gate.ReadScopeFenceAsync(epoch, scope, cancellationToken);
         var request = new ControllerScopeRequest(Contract, epoch.Installation, epoch.Value, scope.Tenant, scope.Scope,
             fence.EvidenceId, fence.RestorePointId, fence.RestoredThrough, fence.FencedAt);
         var input = JsonSerializer.SerializeToUtf8Bytes(request, ControllerScopeJson.Default.ControllerScopeRequest);
-        var response = await this.observer.ObserveAsync("observe-runtime-scope", input, MaximumResponseBytes, cancellationToken)
-            .ConfigureAwait(false);
+        var response = await this.observer.ObserveAsync("observe-runtime-scope", input, MaximumResponseBytes, cancellationToken);
         if (response is null)
         {
             throw new RecoveryGateException("The recovery controller did not provide bounded scope evidence.");

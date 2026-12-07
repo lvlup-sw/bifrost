@@ -1,6 +1,6 @@
 import "@typespec/json-schema";
 using JsonSchema;
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /** Invariant axis in the consumer catalog. */
 enum InvariantAxis { substrate, authoring }

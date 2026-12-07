@@ -4,28 +4,28 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Tests.Fixtures;
 
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Strategos.Generators.Tests.Builders;
+namespace Bifrost.Generators.Tests.Builders;
 
 /// <summary>
 /// Tests that resilience configuration declared via the
 /// <c>Then&lt;TStep&gt;(step =&gt; step.WithRetry(...))</c> configure-lambda overload on the
-/// <see cref="Strategos.Builders.IBranchBuilder{TState}"/> branch builder and the
-/// <see cref="Strategos.Builders.IFailureBuilder{TState}"/> failure-handler builder reaches the
+/// <see cref="Bifrost.Builders.IBranchBuilder{TState}"/> branch builder and the
+/// <see cref="Bifrost.Builders.IFailureBuilder{TState}"/> failure-handler builder reaches the
 /// generator's <see cref="StepModel"/> IR (epic #135, DR-7).
 /// </summary>
 /// <remarks>
 /// <para>
 /// The configure overload (carrying <c>.WithRetry/.WithTimeout/.Compensate/.RequireConfidence/
 /// .OnLowConfidence/.ValidateState/.WithContext</c>) already exists on the top-level
-/// <see cref="Strategos.Builders.IWorkflowBuilder{TState}"/>, the loop-body
-/// <see cref="Strategos.Builders.ILoopBuilder{TState}"/>, and (via #134) the fork-path
-/// <see cref="Strategos.Builders.IForkPathBuilder{TState}"/> builder. DR-7 closes the
+/// <see cref="Bifrost.Builders.IWorkflowBuilder{TState}"/>, the loop-body
+/// <see cref="Bifrost.Builders.ILoopBuilder{TState}"/>, and (via #134) the fork-path
+/// <see cref="Bifrost.Builders.IForkPathBuilder{TState}"/> builder. DR-7 closes the
 /// expressibility gap by adding it to the branch and failure-handler builders too.
 /// </para>
 /// <para>
@@ -106,11 +106,11 @@ public sealed class BranchFailureConfigExpressibilityTests
             .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
             .Select(a => (MetadataReference)MetadataReference.CreateFromFile(a.Location))
             .Append(MetadataReference.CreateFromFile(
-                typeof(Strategos.Abstractions.IWorkflowState).Assembly.Location))
+                typeof(Bifrost.Abstractions.IWorkflowState).Assembly.Location))
             .ToList();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -138,11 +138,11 @@ public sealed class BranchFailureConfigExpressibilityTests
     /// </summary>
     private const string BranchConfigWorkflow = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -202,11 +202,11 @@ public sealed class BranchFailureConfigExpressibilityTests
     /// </summary>
     private const string FailureHandlerConfigWorkflow = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

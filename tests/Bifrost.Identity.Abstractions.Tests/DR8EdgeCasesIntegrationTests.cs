@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Identity.Abstractions.Tests.Fakes;
+using Bifrost.Identity.Abstractions.Tests.Fakes;
 
-namespace Strategos.Identity.Abstractions.Tests;
+namespace Bifrost.Identity.Abstractions.Tests;
 
 /// <summary>
 /// Consolidated DR-8 traceability anchor. The DR-8 "Error handling and edge
@@ -15,7 +15,7 @@ namespace Strategos.Identity.Abstractions.Tests;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Strategos-side enforcement (tests live in this class):</b>
+/// <b>Bifrost-side enforcement (tests live in this class):</b>
 /// </para>
 /// <list type="bullet">
 ///   <item><description>
@@ -35,19 +35,19 @@ namespace Strategos.Identity.Abstractions.Tests;
 ///   </description></item>
 /// </list>
 /// <para>
-/// <b>Basileus-side / Wolverine-side enforcement (no Strategos-side test):</b>
+/// <b>Basileus-side / Wolverine-side enforcement (no Bifrost-side test):</b>
 /// </para>
 /// <list type="bullet">
 ///   <item><description>
 ///     <b>Row 2</b> — middleware generates a new identity when none is incoming.
-///     This is the basileus <c>StrategosHeaderMiddleware</c> contract; the
+///     This is the basileus <c>BifrostHeaderMiddleware</c> contract; the
 ///     reference implementation lives in lvlup-sw/basileus PR #184. See
 ///     <c>docs/handoffs/2026-05-16-basileus-handoff.md</c> for the cross-repo
 ///     handoff and middleware-shape contract.
 ///   </description></item>
 ///   <item><description>
 ///     <b>Row 4</b> — provider returning null from <c>DeriveStepIdentity</c> is a
-///     basileus contract surface. The Strategos-side enforcement is the stub
+///     basileus contract surface. The Bifrost-side enforcement is the stub
 ///     provider's own throw-on-null behavior verified in
 ///     <see cref="IAgentIdentityProviderContractTests"/> (T6).
 ///   </description></item>
@@ -55,7 +55,7 @@ namespace Strategos.Identity.Abstractions.Tests;
 ///     <b>Row 5</b> — outgoing messages carry the workflow-identity header via
 ///     Wolverine's native envelope mechanism plus the
 ///     <c>PropagateIncomingHeaderToOutgoing</c> policy. Tested by Wolverine's
-///     own test suite (out of scope for Strategos); documented in CHANGELOG
+///     own test suite (out of scope for Bifrost); documented in CHANGELOG
 ///     under the v2.7.0-preview.1 Migration subsection.
 ///   </description></item>
 /// </list>

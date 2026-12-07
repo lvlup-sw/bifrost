@@ -2,12 +2,12 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Definitions;
-using Strategos.Steps;
-using ForkTrigger = Strategos.Contracts.Generated.ForkTrigger;
-using Strategos.Steps.Declarations;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Definitions;
+using Bifrost.Steps;
+using ForkTrigger = Bifrost.Contracts.Generated.ForkTrigger;
+using Bifrost.Steps.Declarations;
 
 namespace StepMigration;
 

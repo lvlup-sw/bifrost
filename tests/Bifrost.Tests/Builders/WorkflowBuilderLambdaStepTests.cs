@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Steps;
-using Strategos.Tests.Fixtures;
+using Bifrost.Abstractions;
+using Bifrost.Steps;
+using Bifrost.Tests.Fixtures;
 
-namespace Strategos.Tests.Builders;
+namespace Bifrost.Tests.Builders;
 
 /// <summary>
 /// Unit tests for lambda step support in <see cref="WorkflowBuilder{TState}"/>.

@@ -9,12 +9,12 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.MCP.Hosting;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.MCP.Hosting;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 /// <summary>
 /// DR-15 / T18 (#125): the instance-anchored traversal tool over the MCP transport.
@@ -22,7 +22,7 @@ namespace Strategos.Ontology.MCP.Hosting.Tests;
 /// (NO live database), asserting the MCP-spec behaviors the host owns: malformed
 /// args → <c>isError: true</c> (SEP-1303, NOT a thrown protocol error); a large
 /// subgraph → a <c>resource_link</c> content block + opaque cursor; and provenance
-/// keys under the <c>sw.lvlup.strategos/</c> prefix.
+/// keys under the <c>sw.lvlup.bifrost/</c> prefix.
 /// </summary>
 public sealed class TraversalToolHostingTests
 {
@@ -228,7 +228,7 @@ public sealed class TraversalToolHostingTests
     [Test]
     public async Task TraversalTool_LargeResult_ReturnsResourceLink_WithCursor()
     {
-        var (graph, provider) = BuildSeeded(farCount: Strategos.Ontology.MCP.OntologyTraverseTool.RowBudget + 5);
+        var (graph, provider) = BuildSeeded(farCount: Bifrost.Ontology.MCP.OntologyTraverseTool.RowBudget + 5);
         var (client, disposables) = await ConnectAsync(graph, provider);
         try
         {

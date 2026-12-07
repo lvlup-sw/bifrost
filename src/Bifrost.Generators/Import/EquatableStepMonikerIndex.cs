@@ -6,11 +6,11 @@
 
 using System.Runtime.CompilerServices;
 
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Import;
+namespace Bifrost.Generators.Import;
 
 /// <summary>
 /// Symbol-free, value-equatable descriptor of an accessible <c>IWorkflowStep&lt;TState&gt;</c>
@@ -79,7 +79,7 @@ internal readonly struct EquatableStepResolution
 /// </summary>
 internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonikerIndex>
 {
-    private const string WorkflowStepMetadataName = "Strategos.Abstractions.IWorkflowStep`1";
+    private const string WorkflowStepMetadataName = "Bifrost.Abstractions.IWorkflowStep`1";
 
     private static readonly SymbolDisplayFormat NamespacedTypeFormat = new(
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
@@ -247,7 +247,7 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
 
     /// <summary>
     /// Builds an <see cref="EquatableStepMonikerIndex"/> directly from a <see cref="Compilation"/>
-    /// for direct unit-test callers of <see cref="WireToModelBridge.Bridge(Strategos.Contracts.Generated.WorkflowDefinitionV1, Compilation, string, CancellationToken)"/>.
+    /// for direct unit-test callers of <see cref="WireToModelBridge.Bridge(Bifrost.Contracts.Generated.WorkflowDefinitionV1, Compilation, string, CancellationToken)"/>.
     /// </summary>
     /// <param name="compilation">The compilation to index.</param>
     /// <param name="ct">The cancellation token.</param>
@@ -569,7 +569,7 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
             && original.ContainingNamespace is
             {
                 Name: "Abstractions",
-                ContainingNamespace: { Name: "Strategos", ContainingNamespace.IsGlobalNamespace: true },
+                ContainingNamespace: { Name: "Bifrost", ContainingNamespace.IsGlobalNamespace: true },
             };
     }
 

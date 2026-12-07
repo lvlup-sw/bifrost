@@ -1,8 +1,8 @@
 using System.Collections.Concurrent;
 
-using Strategos.Agents.Abstractions;
+using Bifrost.Agents.Abstractions;
 
-namespace Strategos.Rag.Adapters;
+namespace Bifrost.Rag.Adapters;
 
 /// <summary>
 /// An in-memory implementation of IVectorSearchAdapter for testing and development.
@@ -13,7 +13,7 @@ namespace Strategos.Rag.Adapters;
 /// For production scenarios, use a dedicated vector database adapter (e.g., PgVector, Azure AI Search)
 /// which will be provided in future updates.
 /// </remarks>
-[Obsolete("Use InMemoryObjectSetProvider from Strategos.Ontology.ObjectSets.", false)]
+[Obsolete("Use InMemoryObjectSetProvider from Bifrost.Ontology.ObjectSets.", false)]
 public class InMemoryVectorSearchAdapter : IVectorSearchAdapter
 {
     private readonly ConcurrentBag<VectorSearchResult> _documents = new();

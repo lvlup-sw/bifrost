@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.Ledgers;
+using Bifrost.Orchestration.Ledgers;
 
 using MemoryPack;
 
-namespace Strategos.Tests.Orchestration.Ledgers;
+namespace Bifrost.Tests.Orchestration.Ledgers;
 
 /// <summary>
 /// Unit tests for ProgressEntry MemoryPack serialization.

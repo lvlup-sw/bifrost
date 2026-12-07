@@ -5,9 +5,9 @@ using AgenticCoder.State;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Strategos.Execution;
-using Strategos.Services.Compilation;
-using Strategos.Services.Routes;
+using Bifrost.Execution;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Routes;
 
 if (args is not ([] or ["--interactive"] or ["--decision", "approve" or "reject"]))
 {
@@ -17,7 +17,7 @@ if (args is not ([] or ["--interactive"] or ["--decision", "approve" or "reject"
 
 var builder = Host.CreateApplicationBuilder();
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
-builder.Services.AddStrategosHostProfile(HostProfile.Development);
+builder.Services.AddBifrostHostProfile(HostProfile.Development);
 CoderJobs.Register(builder.Services, new MockTaskAnalyzer(), new MockPlanner(),
     new MockCodeGenerator { AttemptsBeforeSuccess = 3 }, new MockTestRunner());
 

@@ -6,11 +6,11 @@
 
 using System.Text;
 
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Emitters.Saga;
+namespace Bifrost.Generators.Tests.Emitters.Saga;
 
 /// <summary>
 /// Construct coverage for <c>AwaitApproval</c>: last-on-flow rejection, resume
@@ -338,7 +338,7 @@ public sealed class SagaApprovalConstructTests
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
         var compilation = CSharpCompilation.Create(
-            "Strategos.Generators.Tests",
+            "Bifrost.Generators.Tests",
             [syntaxTree],
             [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -351,11 +351,11 @@ public sealed class SagaApprovalConstructTests
     }
 
     private const string ApprovalBeforeForkWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -421,11 +421,11 @@ public sealed class SagaApprovalConstructTests
         """;
 
     private const string ApprovalBeforeBranchWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -486,11 +486,11 @@ public sealed class SagaApprovalConstructTests
         """;
 
     private const string LastOnFlowRejectionWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -550,11 +550,11 @@ public sealed class SagaApprovalConstructTests
         """;
 
     private const string TimeoutEscalationWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

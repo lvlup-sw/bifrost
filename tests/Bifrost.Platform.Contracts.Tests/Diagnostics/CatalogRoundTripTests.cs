@@ -1,9 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Strategos.Contracts;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Diagnostics;
+namespace Bifrost.Contracts.Tests.Diagnostics;
 
 /// <summary>Real consumer catalogs and adversarial fixtures must agree across all three projections.</summary>
 [Property("Category", "Diagnostics")]
@@ -23,7 +23,7 @@ public class CatalogRoundTripTests
         {
             var name = test.GetProperty("name").GetString();
             var model = test.GetProperty("model").GetString();
-            var type = typeof(InvariantEntry).Assembly.GetType($"Strategos.Contracts.Generated.{model}", throwOnError: true)!;
+            var type = typeof(InvariantEntry).Assembly.GetType($"Bifrost.Contracts.Generated.{model}", throwOnError: true)!;
             var json = test.GetProperty("document").GetRawText();
             var valid = test.GetProperty("valid").GetBoolean();
             object? value = null;

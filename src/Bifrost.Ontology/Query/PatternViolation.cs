@@ -1,6 +1,6 @@
 // Copyright (c) Levelup Software. All rights reserved.
 
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 /// <summary>
 /// A structural violation detected against the ontology graph for a design

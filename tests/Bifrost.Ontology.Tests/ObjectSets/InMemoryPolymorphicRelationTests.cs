@@ -1,7 +1,7 @@
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.ObjectSets;
+namespace Bifrost.Ontology.Tests.ObjectSets;
 
 // ---------------------------------------------------------------------------
 // DR-11 (junction posture, #128) — in-memory side of the polymorphic-target

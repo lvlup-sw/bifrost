@@ -9,8 +9,8 @@ global using System.Collections.Generic;
 global using System.Linq;
 global using System.Threading.Tasks;
 
-global using Strategos.Generators;
-global using Strategos.Generators.Models;
+global using Bifrost.Generators;
+global using Bifrost.Generators.Models;
 
 global using Microsoft.CodeAnalysis;
 global using Microsoft.CodeAnalysis.CSharp;

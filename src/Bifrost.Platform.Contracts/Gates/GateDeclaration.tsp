@@ -3,7 +3,7 @@ import "./GateClass.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Measured-reliability telemetry for a gate (#150, DR-2).

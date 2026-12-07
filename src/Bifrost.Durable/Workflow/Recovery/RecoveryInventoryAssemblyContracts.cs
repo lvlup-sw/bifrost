@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Npgsql;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>Selects a physical backup and the exact certified WAL target to assemble.</summary>
 public sealed record RecoveryAssemblyTarget(string BackupId, string BackupManifestSha256, RecoveryPosition Position, string? NamedPoint,

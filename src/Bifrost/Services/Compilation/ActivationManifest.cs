@@ -9,9 +9,9 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Services.Compilation;
+namespace Bifrost.Services.Compilation;
 
 /// <summary>A named immutable component and the SHA-256 of its executable artifact or reader.</summary>
 public sealed record ActivationComponent(string Name, string Digest);

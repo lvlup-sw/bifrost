@@ -15,7 +15,7 @@ if [[ -n "$drift" ]]; then
   die 'committed TypeSpec generated outputs differ; run (cd contracts && npm ci)
 bash scripts/contracts-codegen.sh and commit the result'
 fi
-dotnet run -c Release --project tests/Bifrost.Platform.Contracts.Tests/Strategos.Contracts.Tests.csproj
+dotnet run -c Release --project tests/Bifrost.Platform.Contracts.Tests/Bifrost.Platform.Contracts.Tests.csproj
 
 (cd contracts && npm test)
-dotnet run -c Release --project tests/Bifrost.Contracts.Tests/Strategos.Bifrost.Contracts.Tests.csproj
+dotnet run -c Release --project tests/Bifrost.Contracts.Tests/Bifrost.Contracts.Tests.csproj

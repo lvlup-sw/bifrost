@@ -1,0 +1,237 @@
+---
+import type { SoakCampaign } from '../lib/types';
+
+interface Props {
+  soak: SoakCampaign | null;
+}
+
+const { soak } = Astro.props;
+const payloadJson = JSON.stringify(soak);
+---
+
+<section id="soak" class="panel">
+  <div class="panel-header">
+    <div>
+      <h2>
+        Concurrency Soak Campaigns
+        {soak?.synthetic ? <span class="pill pill-warn">Sample Soak Fixture</span> : <span class="pill pill-ok">Live Soak CSV</span>}
+      </h2>
+      <p class="panel-subtitle">
+        Interactive ECharts replacement for static SVGs in <code>SoakCharts.cs</code> (LockingPriority vs MultiQueuePriority).
+      </p>
+    </div>
+    {
+      soak && (
+        <div class="controls-row">
+          <select id="soak-view" class="control-select" aria-label="Select soak view">
+            <option value="wait">Per-class P95 Queue Wait</option>
+            <option value="fairness">Dispatch Fairness (Offered vs Dispatched %)</option>
+            <option value="starvation">Starvation Bound vs Ceiling</option>
+          </select>
+          <select id="soak-workers" class="control-select" aria-label="Select worker count">
+            <option value="2">2 Workers</option>
+            <option value="8">8 Workers</option>
+          </select>
+        </div>
+      )
+    }
+  </div>
+  {
+    soak ? (
+      <div id="soak-chart" class="chart-box" />
+    ) : (
+      <p class="panel-subtitle">No soak campaign data present in the selected run.</p>
+    )
+  }
+</section>
+
+<script id="soak-payload" type="application/json" set:html={payloadJson}></script>
+
+<script>
+  import type { SoakCampaign } from '../lib/types';
+  import { formatPercent, mountChart } from '../lib/echarts';
+
+  const payloadEl = document.getElementById('soak-payload');
+  const viewEl = document.getElementById('soak-view') as HTMLSelectElement | null;
+  const workersEl = document.getElementById('soak-workers') as HTMLSelectElement | null;
+  const chartEl = document.getElementById('soak-chart');
+
+  if (payloadEl && viewEl && workersEl && chartEl) {
+    const soak = JSON.parse(payloadEl.textContent || 'null') as SoakCampaign | null;
+    if (soak) {
+      const workClasses = ['Interactive', 'Default', 'Batch'];
+      const findClassRow = (binding: string, workers: number, workClass: string) =>
+        soak.classes.find((r) => r.binding === binding && r.workers === workers && r.workClass === workClass);
+
+      const mounted = mountChart(chartEl, (palette) => {
+        const view = viewEl.value;
+        const workers = Number(workersEl.value);
+
+        if (view === 'starvation') {
+          const labels = soak.runs.map((r) => `${r.binding === 'LockingPriority' ? 'Lock' : 'MQ'} (${r.workers}w)`);
+          const observed = soak.runs.map((r) => r.maxBatchWaitSeconds);
+          const bounds = soak.runs.map((r) => r.depthAdjustedBoundSeconds);
+          return {
+            backgroundColor: 'transparent',
+            textStyle: { color: palette.text },
+            grid: { left: 64, right: 24, top: 44, bottom: 44 },
+            toolbox: {
+              feature: { saveAsImage: { name: 'bifrost-soak-starvation', title: 'Export PNG' } },
+              iconStyle: { borderColor: palette.muted },
+            },
+            tooltip: {
+              trigger: 'axis',
+              backgroundColor: palette.tooltipBg,
+              borderColor: palette.border,
+              textStyle: { color: palette.text },
+            },
+            legend: { top: 6, textStyle: { color: palette.muted } },
+            xAxis: {
+              type: 'category',
+              data: labels,
+              axisLabel: { color: palette.muted },
+              axisLine: { lineStyle: { color: palette.border } },
+            },
+            yAxis: {
+              type: 'value',
+              name: 'seconds',
+              nameTextStyle: { color: palette.muted },
+              splitLine: { lineStyle: { color: palette.splitLine } },
+              axisLabel: { color: palette.muted, formatter: '{value} s' },
+            },
+            series: [
+              {
+                name: 'Max Batch Wait (s)',
+                type: 'bar',
+                data: observed,
+                itemStyle: { color: palette.success, borderRadius: [6, 6, 0, 0] },
+                barMaxWidth: 48,
+              },
+              {
+                name: 'Depth-Adjusted Ceiling (s)',
+                type: 'line',
+                data: bounds,
+                itemStyle: { color: palette.danger },
+                lineStyle: { width: 2.5, type: 'dashed' },
+                symbolSize: 8,
+              },
+            ],
+          };
+        }
+
+        if (view === 'fairness') {
+          const offered = workClasses.map((c) => findClassRow('LockingPriority', workers, c)?.offeredSharePct ?? 0);
+          const lockingDispatch = workClasses.map(
+            (c) => findClassRow('LockingPriority', workers, c)?.dispatchSharePct ?? 0,
+          );
+          const multiDispatch = workClasses.map(
+            (c) => findClassRow('MultiQueuePriority', workers, c)?.dispatchSharePct ?? 0,
+          );
+          return {
+            backgroundColor: 'transparent',
+            textStyle: { color: palette.text },
+            grid: { left: 64, right: 24, top: 44, bottom: 44 },
+            toolbox: {
+              feature: { saveAsImage: { name: `bifrost-soak-fairness-${workers}w`, title: 'Export PNG' } },
+              iconStyle: { borderColor: palette.muted },
+            },
+            tooltip: {
+              trigger: 'axis',
+              backgroundColor: palette.tooltipBg,
+              borderColor: palette.border,
+              textStyle: { color: palette.text },
+              valueFormatter: (val: number) => formatPercent(val),
+            },
+            legend: { top: 6, textStyle: { color: palette.muted } },
+            xAxis: {
+              type: 'category',
+              data: workClasses,
+              axisLabel: { color: palette.muted },
+              axisLine: { lineStyle: { color: palette.border } },
+            },
+            yAxis: {
+              type: 'value',
+              max: 100,
+              splitLine: { lineStyle: { color: palette.splitLine } },
+              axisLabel: { color: palette.muted, formatter: '{value}%' },
+            },
+            series: [
+              {
+                name: 'Offered Share %',
+                type: 'bar',
+                data: offered,
+                itemStyle: { color: palette.neutral, borderRadius: [6, 6, 0, 0] },
+              },
+              {
+                name: 'LockingPriority Dispatch %',
+                type: 'bar',
+                data: lockingDispatch,
+                itemStyle: { color: palette.primary, borderRadius: [6, 6, 0, 0] },
+              },
+              {
+                name: 'MultiQueuePriority Dispatch %',
+                type: 'bar',
+                data: multiDispatch,
+                itemStyle: { color: palette.secondary, borderRadius: [6, 6, 0, 0] },
+              },
+            ],
+          };
+        }
+
+        const lockWait = workClasses.map((c) => (findClassRow('LockingPriority', workers, c)?.waitP95Ms ?? 0) / 1000);
+        const mqWait = workClasses.map((c) => (findClassRow('MultiQueuePriority', workers, c)?.waitP95Ms ?? 0) / 1000);
+        return {
+          backgroundColor: 'transparent',
+          textStyle: { color: palette.text },
+          grid: { left: 64, right: 24, top: 44, bottom: 44 },
+          toolbox: {
+            feature: { saveAsImage: { name: `bifrost-soak-wait-${workers}w`, title: 'Export PNG' } },
+            iconStyle: { borderColor: palette.muted },
+          },
+          tooltip: {
+            trigger: 'axis',
+            backgroundColor: palette.tooltipBg,
+            borderColor: palette.border,
+            textStyle: { color: palette.text },
+          },
+          legend: { top: 6, textStyle: { color: palette.muted } },
+          xAxis: {
+            type: 'category',
+            data: workClasses,
+            axisLabel: { color: palette.muted },
+            axisLine: { lineStyle: { color: palette.border } },
+          },
+          yAxis: {
+            type: 'value',
+            splitLine: { lineStyle: { color: palette.splitLine } },
+            axisLabel: { color: palette.muted, formatter: '{value} s' },
+          },
+          series: [
+            {
+              name: 'LockingPriority P95 Wait (s)',
+              type: 'bar',
+              data: lockWait,
+              itemStyle: { color: palette.primary, borderRadius: [6, 6, 0, 0] },
+            },
+            {
+              name: 'MultiQueuePriority P95 Wait (s)',
+              type: 'bar',
+              data: mqWait,
+              itemStyle: { color: palette.secondary, borderRadius: [6, 6, 0, 0] },
+            },
+          ],
+        };
+      });
+
+      const syncWorkersVisibility = () => {
+        workersEl.disabled = viewEl.value === 'starvation';
+      };
+      syncWorkersVisibility();
+      viewEl.addEventListener('change', () => {
+        syncWorkersVisibility();
+        mounted.refresh();
+      });
+      workersEl.addEventListener('change', () => mounted.refresh());
+    }
+  }
+</script>

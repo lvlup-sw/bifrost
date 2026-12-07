@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Knowledge;
+namespace Bifrost.Ontology.Knowledge;
 
 internal static class KnowledgeLexicalTerms
 {

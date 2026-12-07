@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Telemetry;
+namespace Bifrost.Ontology.Telemetry;
 
 /// <summary>
 /// Interface for recording per-action and per-type ontology metrics.

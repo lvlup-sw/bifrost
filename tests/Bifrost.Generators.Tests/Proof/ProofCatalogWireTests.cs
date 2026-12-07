@@ -6,12 +6,12 @@
 
 using System.Collections.Immutable;
 
-using Strategos.Analyzers.Proof;
-using Strategos.Generators.Proof;
-using Strategos.Generators.Tests.Fixtures;
-using Strategos.Generators.Tests.Import;
+using Bifrost.Analyzers.Proof;
+using Bifrost.Generators.Proof;
+using Bifrost.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Import;
 
-namespace Strategos.Generators.Tests.Proof;
+namespace Bifrost.Generators.Tests.Proof;
 
 /// <summary>
 /// The portable proof catalog is a wire document and a lossless projection (#204).
@@ -160,7 +160,7 @@ public sealed class ProofCatalogWireTests
     public async Task ExportedAttributeName_MatchesTheNameTheOntologyAnalyzerMatches()
     {
         await Assert.That(ProofCatalogExport.AttributeFullName)
-            .IsEqualTo("Strategos.Generated.StrategosProofCatalogAttribute")
+            .IsEqualTo("Bifrost.Generated.BifrostProofCatalogAttribute")
             .Because("BindingExportAnalyzer.ProofCatalogAttributeMetadataName asserts the same "
                 + "literal from the ontology analyzer, which cannot reference this assembly.");
     }
@@ -200,8 +200,8 @@ public sealed class ProofCatalogWireTests
     /// comparisons — plus an authority, a lattice that defines it, and an inverse.
     /// </summary>
     private const string RichOntology = """
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
 
         namespace WireProbe;
 

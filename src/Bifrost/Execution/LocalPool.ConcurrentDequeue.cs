@@ -7,9 +7,9 @@ using System.Security.Cryptography;
 using System.Threading.Tasks.Sources;
 
 using Bifrost.Concurrency;
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 internal sealed partial class LocalPool
 {
@@ -25,7 +25,7 @@ internal sealed partial class LocalPool
             WorkerGrant? unused = null;
             var initial = this.ClaimReservedTurn(tenant, key, lane, queue, ref unused, registerGrant: false);
             if (initial is null) return;
-            await this.RunAsync(tenant, key, initial, handoffs).ConfigureAwait(false);
+            await this.RunAsync(tenant, key, initial, handoffs);
             return;
         }
 
@@ -47,15 +47,15 @@ internal sealed partial class LocalPool
                     attempt = null;
                     if (!run.IsCompletedSuccessfully)
                     {
-                        await run.ConfigureAwait(false);
+                        await run;
                     }
                 }
-                while ((attempt = this.TryReuseSlot(worker!) ?? await this.RevalidateWorkerSlotAsync(worker!).ConfigureAwait(false)) is not null);
+                while ((attempt = this.TryReuseSlot(worker!) ?? await this.RevalidateWorkerSlotAsync(worker!)) is not null);
 
                 completed = true;
                 OrderedTurn? ordered;
                 DequeueTurn? next;
-                await this.WaitForGateAsync().ConfigureAwait(false);
+                await this.WaitForGateAsync();
                 using (this.EnterPool())
                 {
                     var activeTenant = worker!.ActiveTenant;
@@ -71,7 +71,7 @@ internal sealed partial class LocalPool
 
                 if (ordered is { } orderedTurn)
                 {
-                    await this.RunAsync(orderedTurn.Tenant, orderedTurn.Key, orderedTurn.Attempt, handoffs + 1).ConfigureAwait(false);
+                    await this.RunAsync(orderedTurn.Tenant, orderedTurn.Key, orderedTurn.Attempt, handoffs + 1);
                     return;
                 }
 
@@ -84,7 +84,7 @@ internal sealed partial class LocalPool
         {
             if (worker is not null)
             {
-                await this.WaitForGateAsync().ConfigureAwait(false);
+                await this.WaitForGateAsync();
                 using (this.EnterPool())
                 {
                     var activeTenant = worker.ActiveTenant;
@@ -111,7 +111,7 @@ internal sealed partial class LocalPool
 
     private async ValueTask<QueuedAttempt?> RevalidateWorkerSlotAsync(WorkerGrant worker)
     {
-        await this.WaitForGateAsync().ConfigureAwait(false);
+        await this.WaitForGateAsync();
         return this.RevalidateWorkerSlot(worker);
     }
 
@@ -818,7 +818,7 @@ internal sealed partial class LocalPool
         {
             try
             {
-                var result = await pendingTask.ConfigureAwait(false);
+                var result = await pendingTask;
                 if (abort.IsCancellationRequested)
                 {
                     TimeSpan? cancelElapsed = clock?.GetElapsedTime(started);
@@ -3796,7 +3796,7 @@ internal sealed partial class LocalPool
                 bool completed = false;
                 try
                 {
-                    await pendingRun.ConfigureAwait(false);
+                    await pendingRun;
                     completed = true;
                 }
                 finally

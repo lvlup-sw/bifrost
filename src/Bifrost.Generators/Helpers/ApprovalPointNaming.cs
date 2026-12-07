@@ -6,7 +6,7 @@
 
 using System;
 
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>
 /// The single, shared derivation of an approval point's generated C# identifier from its approver

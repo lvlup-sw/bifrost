@@ -2,12 +2,12 @@ import "@typespec/json-schema";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * The #193 kernel's `authority { … }` block and its typed-contract slot.
  *
- * **Carried, not proved.** Strategos serializes every member below and checks
+ * **Carried, not proved.** Bifrost serializes every member below and checks
  * NONE of them in 3.0. No analyzer, no emitter and no runtime path reads this
  * block. It exists so the semantic plane has one vocabulary for the authority
  * frame from birth, rather than each consumer inventing its own and converging
@@ -72,7 +72,7 @@ model WorkflowAuthorityV1 {
  * carries a reference to a schema that already has an identity — the `$id` of
  * a JSON Schema document.
  *
- * The reference is never resolved by Strategos. Whether the id resolves, and
+ * The reference is never resolved by Bifrost. Whether the id resolves, and
  * to what, is the resolving consumer's concern.
  */
 model TypedContractRefV1 {
@@ -83,7 +83,7 @@ model TypedContractRefV1 {
    * Schema `$id` is a URI REFERENCE, not necessarily an absolute URI, and this
    * package emits both forms: the 185 per-model documents carry a relative name
    * (`ActionCatalogV1.json`), while the bundle carries an absolute URI
-   * (`https://schemas.levelup.software/strategos/workflow-definition-v1.schema.json`).
+   * (`https://schemas.levelup.software/bifrost/workflow-definition-v1.schema.json`).
    * A pattern demanding a scheme would reject every per-model `$id` this
    * repository produces.
    */

@@ -6,7 +6,7 @@
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Strategos.Infrastructure.Tests.ArtifactStores;
+namespace Bifrost.Infrastructure.Tests.ArtifactStores;
 
 /// <summary>
 /// Tests for the LRU-bounded capacity behavior of <see cref="InMemoryArtifactStore"/>.

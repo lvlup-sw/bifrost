@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Abstractions;
+using Bifrost.Agents.Abstractions;
 
-namespace Strategos.Agents.Tests.Fixtures;
+namespace Bifrost.Agents.Tests.Fixtures;
 
 /// <summary>
 /// Test double for <see cref="IStreamingHandler"/> that records every token and

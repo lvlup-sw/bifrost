@@ -6,10 +6,10 @@
 
 using System.Text;
 
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Emits the property declarations for a Wolverine saga class.
@@ -32,7 +32,7 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
     // The Marten document-identity attribute is JasperFx.IdentityAttribute,
     // surfaced via `using Marten.Schema;`. It is written fully qualified as
     // [JasperFx.Identity]: consumers that also reference
-    // Strategos.Identity.Abstractions bring the Strategos.Identity namespace
+    // Bifrost.Identity.Abstractions bring the Bifrost.Identity namespace
     // into scope, and an unqualified [Identity] would bind to that namespace
     // instead of the attribute (CS0616).
     //
@@ -179,7 +179,7 @@ internal sealed class SagaPropertiesEmitter : ISagaComponentEmitter
                     sb.AppendLine("    /// <summary>");
                     sb.AppendLine($"    /// Gets or sets the status for path {path.PathIndex} of fork {fork.ForkId}.");
                     sb.AppendLine("    /// </summary>");
-                    sb.AppendLine($"    public Strategos.Definitions.ForkPathStatus Fork_{sanitizedId}_Path{path.PathIndex}Status {{ get; set; }} = Strategos.Definitions.ForkPathStatus.Pending;");
+                    sb.AppendLine($"    public Bifrost.Definitions.ForkPathStatus Fork_{sanitizedId}_Path{path.PathIndex}Status {{ get; set; }} = Bifrost.Definitions.ForkPathStatus.Pending;");
                     sb.AppendLine();
 
                     if (fork.HasConfidenceGate && !CompensationTopology.UsesDerivedRuntime(model))

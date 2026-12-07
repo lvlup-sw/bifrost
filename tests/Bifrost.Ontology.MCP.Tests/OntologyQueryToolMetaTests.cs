@@ -1,10 +1,10 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 public class OntologyQueryToolMetaTests
 {

@@ -10,7 +10,7 @@ using System.Threading;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// DR-12 (#100) — generator-driver coverage for the JSON import front-end (ingestion

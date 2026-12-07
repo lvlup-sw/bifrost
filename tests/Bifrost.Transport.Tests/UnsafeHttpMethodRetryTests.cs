@@ -13,6 +13,7 @@ using Bifrost.Resilience;
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 using Polly.Timeout;
 
@@ -177,7 +178,8 @@ public class UnsafeHttpMethodRetryTests
         bool shortenDelays)
     {
         await using var peer = await LoopbackPeer.StartAsync(behavior, status);
-        await using var provider = CreateProvider(allClients, shortenDelays, behavior == PeerBehavior.Timeout);
+        var attemptClock = behavior == PeerBehavior.Timeout ? new FakeTimeProvider() : null;
+        await using var provider = CreateProvider(allClients, shortenDelays, attemptClock);
         var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(ClientName);
         using var request = new HttpRequestMessage(new HttpMethod(method), peer.ResourceUri)
         {
@@ -204,6 +206,14 @@ public class UnsafeHttpMethodRetryTests
                 using var response = client.Send(request, CancellationToken.None);
 #pragma warning restore VSTHRD103
             }
+            else if (attemptClock is not null)
+            {
+                using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var pending = client.SendAsync(request, watchdog.Token);
+                await peer.RequestReceived.WaitAsync(watchdog.Token);
+                attemptClock.Advance(TimeSpan.FromSeconds(1));
+                using var response = await pending.WaitAsync(watchdog.Token);
+            }
             else
             {
                 using var response = await client.SendAsync(request, CancellationToken.None);
@@ -220,7 +230,7 @@ public class UnsafeHttpMethodRetryTests
 
     private readonly record struct DeliveryReport(string Sent, string OneDelivery);
 
-    private static ServiceProvider CreateProvider(bool allClients, bool shortenDelays, bool shortenAttemptTimeout)
+    private static ServiceProvider CreateProvider(bool allClients, bool shortenDelays, FakeTimeProvider? attemptClock)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -235,16 +245,22 @@ public class UnsafeHttpMethodRetryTests
             });
         }
 
-        if (shortenAttemptTimeout)
+        if (attemptClock is not null)
         {
-            services.Configure<BifrostHttpResilienceOptions>(options =>
+            services.AddHttpClient(ClientName).AddResilienceHandler("controlled-attempt", pipeline =>
             {
-                options.Default.AttemptTimeout = TimeSpan.FromSeconds(1);
-                options.Default.TotalRequestTimeout = TimeSpan.FromSeconds(15);
+                pipeline.TimeProvider = attemptClock;
+                BifrostHttpResilienceExtensions.ConfigurePipeline(pipeline, new BifrostHttpResiliencePolicy
+                {
+                    AttemptTimeout = TimeSpan.FromSeconds(1),
+                    TotalRequestTimeout = TimeSpan.FromSeconds(15),
+                    RetryBaseDelay = TimeSpan.FromMilliseconds(1),
+                    UseExponentialBackoff = false,
+                    UseJitter = false,
+                });
             });
         }
-
-        if (allClients)
+        else if (allClients)
         {
             services.ConfigureHttpClientDefaults(builder => builder.AddBifrostResilienceHandler());
             services.AddHttpClient(ClientName);
@@ -275,6 +291,7 @@ public class UnsafeHttpMethodRetryTests
         private readonly List<Task> _handlers = [];
         private readonly object _gate = new();
         private readonly Task _acceptLoop;
+        private readonly TaskCompletionSource _requestReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private LoopbackPeer(TcpListener listener, PeerBehavior behavior, int status)
         {
@@ -285,6 +302,8 @@ public class UnsafeHttpMethodRetryTests
         }
 
         public Uri ResourceUri { get; private init; } = null!;
+
+        public Task RequestReceived => _requestReceived.Task;
 
         public static Task<LoopbackPeer> StartAsync(PeerBehavior behavior, int status)
         {
@@ -374,6 +393,8 @@ public class UnsafeHttpMethodRetryTests
                     {
                         _requests.Add(new CapturedRequest(method, target, Encoding.UTF8.GetString(body)));
                     }
+
+                    _requestReceived.TrySetResult();
 
                     if (_behavior == PeerBehavior.Reset)
                     {

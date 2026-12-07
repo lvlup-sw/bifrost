@@ -6,15 +6,15 @@
 
 using System.Runtime.CompilerServices;
 
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Import;
-using Strategos.Generators.Models;
-using Strategos.Generators.Proof;
-using Strategos.Generators.Services;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Import;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Proof;
+using Bifrost.Generators.Services;
 
-namespace Strategos.Generators;
+namespace Bifrost.Generators;
 
 /// <summary>
 /// Incremental source generator that produces Phase enums and other artifacts
@@ -29,7 +29,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     private static readonly ConditionalWeakTable<SyntaxTree, WorkflowTreeMemo> WorkflowMemoTable = new();
     private static readonly ConditionalWeakTable<SyntaxTree, OntologyNodeMemo> OntologyNodeMemoTable = new();
 
-    private const string WorkflowAttributeFullName = "Strategos.Attributes.WorkflowAttribute";
+    private const string WorkflowAttributeFullName = "Bifrost.Attributes.WorkflowAttribute";
 
     /// <summary>
     /// The file-name convention for workflow-definition JSON <c>AdditionalFiles</c> the
@@ -39,10 +39,10 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     internal const string WorkflowDefinitionFileSuffix = ".workflow.json";
 
     /// <summary>The tracking name of the import file-read pipeline step (incremental-cache test hook).</summary>
-    internal const string ImportReadTrackingName = "StrategosWorkflowImportRead";
+    internal const string ImportReadTrackingName = "BifrostWorkflowImportRead";
 
     /// <summary>The tracking name of the import analysis pipeline step (incremental-cache test hook).</summary>
-    internal const string ImportAnalyzeTrackingName = "StrategosWorkflowImportAnalyze";
+    internal const string ImportAnalyzeTrackingName = "BifrostWorkflowImportAnalyze";
 
     /// <summary>The only wire-IR schema version the import front-end binds (DR-12).</summary>
     private const string SupportedSchemaVersion = "1.0";
@@ -71,7 +71,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     // proof consumes WorkflowModel rather than either authoring syntax so both
     // front ends share one fail-closed analysis path (INV-1).
     // #204 — a project declares itself the end of the binding chain with
-    // <StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>.
+    // <BifrostProofRequireLocalBindings>true</BifrostProofRequireLocalBindings>.
     // A library cannot know whether some consumer will supply the workflow its
     // action binds, so by default an unresolved binding whose contract was
     // exported is DEFERRED. An application knows it is the last compilation, and
@@ -212,7 +212,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         var requireLocalBindings = context.AnalyzerConfigOptionsProvider
             .Select(static (provider, _) =>
                 provider.GlobalOptions.TryGetValue(
-                    "build_property.StrategosProofRequireLocalBindings",
+                    "build_property.BifrostProofRequireLocalBindings",
                     out var value)
                 && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
 
@@ -767,7 +767,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         StepPlanSource? planSource = null;
         var plans = symbol!.GetMembers().OfType<IPropertySymbol>().Where(StepPlanLowerer.IsPlan).ToArray();
         if (plans.Length == 0
-            && authoringCompilation.GetTypeByMetadataName("Strategos.Abstractions.IWorkflowState")
+            && authoringCompilation.GetTypeByMetadataName("Bifrost.Abstractions.IWorkflowState")
                 ?.ContainingAssembly.GivesAccessTo(symbol.ContainingAssembly) != true)
         {
             diagnostics.Add(Diagnostic.Create(InvalidStepPlan, GetAttributeLocation(context),
@@ -1854,8 +1854,8 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         }
 
         var presence = OntologyPresenceCache.GetValue(compilation, static c =>
-            c.GetTypeByMetadataName("Strategos.Ontology.DomainOntology") is not null
-            || c.GetTypeByMetadataName("Strategos.Ontology.Descriptors.ActionDescriptor") is not null
+            c.GetTypeByMetadataName("Bifrost.Ontology.DomainOntology") is not null
+            || c.GetTypeByMetadataName("Bifrost.Ontology.Descriptors.ActionDescriptor") is not null
                 ? OntologyPresentSentinel
                 : OntologyAbsentSentinel);
         if (ReferenceEquals(presence, OntologyAbsentSentinel))
@@ -1911,7 +1911,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         for (var current = symbol.BaseType; current is not null; current = current.BaseType)
         {
             if (string.Equals(current.Name, "DomainOntology", StringComparison.Ordinal)
-                && current.ContainingNamespace is { Name: "Ontology", ContainingNamespace: { Name: "Strategos", ContainingNamespace.IsGlobalNamespace: true } })
+                && current.ContainingNamespace is { Name: "Ontology", ContainingNamespace: { Name: "Bifrost", ContainingNamespace.IsGlobalNamespace: true } })
             {
                 return true;
             }
@@ -1925,7 +1925,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         && named.ContainingNamespace is
         {
             Name: "Descriptors",
-            ContainingNamespace: { Name: "Ontology", ContainingNamespace: { Name: "Strategos", ContainingNamespace.IsGlobalNamespace: true } },
+            ContainingNamespace: { Name: "Ontology", ContainingNamespace: { Name: "Bifrost", ContainingNamespace.IsGlobalNamespace: true } },
         };
 
     private static bool HasWorkflowProofObligations(

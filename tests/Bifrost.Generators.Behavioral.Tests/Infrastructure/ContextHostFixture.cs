@@ -11,14 +11,14 @@ using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Generators.Behavioral.Tests.Workflows;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Ontology.ObjectSets;
 
 using Wolverine;
 using Wolverine.Marten;
 using Wolverine.Tracking;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Runtime host fixture for the context-assembly behavioral proof (DR-6 T016).

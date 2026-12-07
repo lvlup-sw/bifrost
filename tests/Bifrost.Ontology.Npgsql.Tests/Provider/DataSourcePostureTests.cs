@@ -1,9 +1,9 @@
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using global::Npgsql;
-using Strategos.Ontology.Configuration;
+using Bifrost.Ontology.Configuration;
 
-namespace Strategos.Ontology.Npgsql.Tests.Provider;
+namespace Bifrost.Ontology.Npgsql.Tests.Provider;
 
 /// <summary>
 /// DR-13 (R5, #130): the provider's database entry point is an INJECTED
@@ -52,7 +52,7 @@ public class DataSourcePostureTests
     public async Task UsePgVector_ConfiguresMaxAutoPrepare()
     {
         var options = new OntologyOptions();
-        options.UsePgVector("Host=localhost;Database=strategos;Username=u;Password=p");
+        options.UsePgVector("Host=localhost;Database=bifrost;Username=u;Password=p");
 
         var services = new ServiceCollection();
         foreach (var registration in options.ServiceRegistrations)

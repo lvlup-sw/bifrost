@@ -1,7 +1,7 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Knowledge;
+namespace Bifrost.Ontology.Knowledge;
 
 /// <summary>Executes scoped queries after applying the full expression, including filters on each traversal hop.</summary>
 public interface IKnowledgeSearchProvider

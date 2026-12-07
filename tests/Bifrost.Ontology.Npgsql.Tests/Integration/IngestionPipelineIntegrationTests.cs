@@ -1,10 +1,10 @@
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Ontology.Chunking;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Ingestion;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Chunking;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Ingestion;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests.Integration;
+namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 
 /// <summary>
 /// Test entity representing a document chunk with its embedding and metadata.

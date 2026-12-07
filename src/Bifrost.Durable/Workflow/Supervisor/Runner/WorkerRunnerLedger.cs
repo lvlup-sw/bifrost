@@ -4,7 +4,7 @@ using System.Text.Json;
 
 using Npgsql;
 
-namespace Strategos.Durable.Workflow.Supervisor.Runner;
+namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
 internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
 {
@@ -12,49 +12,49 @@ internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
 
     internal static async Task InitializeAsync(NpgsqlDataSource database, CancellationToken cancellationToken)
     {
-        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await SchemaMigrator.ApplyAsync("runner", SchemaMigrator.CurrentTarget("runner"), tx, cancellationToken).ConfigureAwait(false);
-        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        await SchemaMigrator.ApplyAsync("runner", SchemaMigrator.CurrentTarget("runner"), tx, cancellationToken);
+        await tx.CommitAsync(cancellationToken);
     }
 
     internal async ValueTask<T> LockedAsync<T>(Guid id,
         Func<NpgsqlTransaction, WorkerRunnerEntry?, CancellationToken, ValueTask<T>> work, CancellationToken cancellationToken)
     {
-        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         await using (var take = new NpgsqlCommand(
             "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 271391))", connection, tx))
         {
             take.Parameters.AddWithValue(id);
-            await take.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await take.ExecuteNonQueryAsync(cancellationToken);
         }
 
         WorkerRunnerEntry? entry;
         await using (var find = new NpgsqlCommand("""
             SELECT request::text, deployment::text, stopping, tombstone::text
-            FROM strategos_worker_runner.launch WHERE launch_id = $1
+            FROM bifrost_worker_runner.launch WHERE launch_id = $1
             """, connection, tx))
         {
             find.Parameters.AddWithValue(id);
-            await using var row = await find.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            entry = await row.ReadAsync(cancellationToken).ConfigureAwait(false)
+            await using var row = await find.ExecuteReaderAsync(cancellationToken);
+            entry = await row.ReadAsync(cancellationToken)
                 ? new(JsonSerializer.Deserialize<IsolatedWorkerRequest>(row.GetString(0), Json)!,
-                    await row.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : JsonSerializer.Deserialize<WorkerIsolationDeployment>(row.GetString(1), Json),
-                    row.GetBoolean(2), await row.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : JsonSerializer.Deserialize<IsolatedWorkerObservation>(
+                    await row.IsDBNullAsync(1, cancellationToken) ? null : JsonSerializer.Deserialize<WorkerIsolationDeployment>(row.GetString(1), Json),
+                    row.GetBoolean(2), await row.IsDBNullAsync(3, cancellationToken) ? null : JsonSerializer.Deserialize<IsolatedWorkerObservation>(
                         row.GetString(3), SupervisorWireContext.Default.IsolatedWorkerObservation))
                 : null;
         }
 
-        var result = await work(tx, entry, cancellationToken).ConfigureAwait(false);
-        await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+        var result = await work(tx, entry, cancellationToken);
+        await tx.CommitAsync(CancellationToken.None);
         return result;
     }
 
     internal static async ValueTask WriteAsync(NpgsqlTransaction tx, WorkerRunnerEntry entry, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("""
-            INSERT INTO strategos_worker_runner.launch(launch_id, request, deployment, stopping, tombstone)
+            INSERT INTO bifrost_worker_runner.launch(launch_id, request, deployment, stopping, tombstone)
             VALUES ($1, $2::jsonb, NULLIF($3, '')::jsonb, $4, NULLIF($5, '')::jsonb)
             ON CONFLICT (launch_id) DO UPDATE SET stopping = EXCLUDED.stopping, tombstone = EXCLUDED.tombstone
             """, tx.Connection, tx);
@@ -65,7 +65,7 @@ internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
         command.Parameters.AddWithValue(entry.Tombstone is { } tombstone
             ? JsonSerializer.Serialize(tombstone, SupervisorWireContext.Default.IsolatedWorkerObservation)
             : string.Empty);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }
 

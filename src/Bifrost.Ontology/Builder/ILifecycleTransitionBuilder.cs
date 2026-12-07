@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 public interface ILifecycleTransitionBuilder
 {

@@ -6,16 +6,16 @@
 
 using Microsoft.Extensions.AI;
 
-namespace Strategos.Agents.Abstractions;
+namespace Bifrost.Agents.Abstractions;
 
 /// <summary>
 /// Hexagonal port for tool discovery (DR-6). A tool source resolves the
 /// <see cref="AIFunction"/>s an agent step may call during a turn, decoupling the
 /// agent from where those tools come from. The protocol-specific adapters live
 /// outside this assembly — the MCP adapter (wrapping ModelContextProtocol.Client)
-/// in the <c>LevelUp.Strategos.Agents.Mcp</c> sub-package, while the in-process
+/// in the <c>LevelUp.Bifrost.Agents.Mcp</c> sub-package, while the in-process
 /// reflection adapter (<c>AgentToolSource</c>) ships here — so the
-/// <c>LevelUp.Strategos.Agents</c> assembly stays free of any MCP dependency.
+/// <c>LevelUp.Bifrost.Agents</c> assembly stays free of any MCP dependency.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,7 +23,7 @@ namespace Strategos.Agents.Abstractions;
 /// <c>AgentException</c> subtype (e.g. <c>AgentToolSourceException</c> / AGAG007,
 /// or <c>AgentMcpException</c> / AGAG004) and apply credential redaction before
 /// constructing the exception message. The <c>ResolveToolsAsync</c> boundary in
-/// <c>StrategosFunctionsChatClient</c> propagates those exceptions unchanged.
+/// <c>BifrostFunctionsChatClient</c> propagates those exceptions unchanged.
 /// Any other exception thrown by an adapter is treated as foreign: the boundary
 /// wraps it in <c>AgentToolSourceException</c> (AGAG007) and applies URI
 /// user-info redaction to the message (<c>scheme://user:pass@host</c> →

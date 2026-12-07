@@ -6,13 +6,13 @@
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Benchmarks.Fixtures;
-using Strategos.Infrastructure.Selection;
-using Strategos.Selection;
+using Bifrost.Benchmarks.Fixtures;
+using Bifrost.Infrastructure.Selection;
+using Bifrost.Selection;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.ThompsonSampling;
+namespace Bifrost.Benchmarks.Subsystems.ThompsonSampling;
 
 /// <summary>
 /// Benchmarks for <see cref="ThompsonSamplingAgentSelector"/> agent selection performance.
@@ -88,7 +88,7 @@ public class AgentSelectionBenchmarks
     /// for all candidate agents.
     /// </remarks>
     [Benchmark(Baseline = true)]
-    public async Task<Strategos.Primitives.Result<AgentSelection>> SelectAgent()
+    public async Task<Bifrost.Primitives.Result<AgentSelection>> SelectAgent()
     {
         return await _selector.SelectAgentAsync(_context);
     }
@@ -98,7 +98,7 @@ public class AgentSelectionBenchmarks
     /// </summary>
     /// <returns>A task representing the async operation.</returns>
     [Benchmark]
-    public async Task<Strategos.Primitives.Result<AgentSelection>> SelectContextualAgent()
+    public async Task<Bifrost.Primitives.Result<AgentSelection>> SelectContextualAgent()
     {
         return await _contextualSelector.SelectAgentAsync(_context);
     }

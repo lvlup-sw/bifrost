@@ -17,23 +17,23 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 
-using Strategos.Abstractions;
-using Strategos.Ontology;
-using Strategos.Services;
+using Bifrost.Abstractions;
+using Bifrost.Ontology;
+using Bifrost.Services;
 
-namespace Strategos.Benchmarks.Subsystems.Compilation;
+namespace Bifrost.Benchmarks.Subsystems.Compilation;
 
 /// <summary>
 /// Measures Roslyn <see cref="CSharpGeneratorDriver"/> incremental step caching latency and allocations
-/// across unrelated method-body edits in full-stack Strategos compilations combining <c>[Workflow]</c>,
+/// across unrelated method-body edits in full-stack Bifrost compilations combining <c>[Workflow]</c>,
 /// <c>[WorkflowState]</c>, <c>.workflow.json</c> imports, <c>[Service]</c> declarations, and
 /// <c>DomainOntology</c> action-refinement proofs.
 /// </summary>
 [MemoryDiagnoser]
 public class IncrementalGeneratorCachingBenchmarks
 {
-    private const string WorkflowGeneratorTypeName = "Strategos.Generators.WorkflowIncrementalGenerator";
-    private const string StateReducerGeneratorTypeName = "Strategos.Generators.StateReducerIncrementalGenerator";
+    private const string WorkflowGeneratorTypeName = "Bifrost.Generators.WorkflowIncrementalGenerator";
+    private const string StateReducerGeneratorTypeName = "Bifrost.Generators.StateReducerIncrementalGenerator";
 
     private const string CoreDeclarationsSource = """
         using System;
@@ -42,16 +42,16 @@ public class IncrementalGeneratorCachingBenchmarks
         using System.Globalization;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
-        using Strategos.Services;
-        using Strategos.Services.Routes;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
+        using Bifrost.Steps;
 
         namespace BenchmarkIncrementalSuite;
 
@@ -173,8 +173,8 @@ public class IncrementalGeneratorCachingBenchmarks
         """;
 
     private const string PlainWorkflowSource = """
-        using Strategos.Attributes;
-        using Strategos.Steps.Declarations;
+        using Bifrost.Attributes;
+        using Bifrost.Steps.Declarations;
 
         namespace BenchmarkIncrementalSuite;
 
@@ -193,12 +193,12 @@ public class IncrementalGeneratorCachingBenchmarks
         """;
 
     private const string OntologyBoundWorkflowSource = """
-        using Strategos.Attributes;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
-        using Strategos.Steps.Declarations;
+        using Bifrost.Attributes;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
+        using Bifrost.Steps.Declarations;
 
         namespace BenchmarkIncrementalSuite;
 
@@ -520,7 +520,7 @@ public class IncrementalGeneratorCachingBenchmarks
                     "bin",
                     "Release",
                     "netstandard2.0",
-                    "Strategos.Generators.dll");
+                    "Bifrost.Generators.dll");
                 if (File.Exists(releaseCandidate))
                 {
                     return releaseCandidate;
@@ -533,7 +533,7 @@ public class IncrementalGeneratorCachingBenchmarks
                     "bin",
                     "Debug",
                     "netstandard2.0",
-                    "Strategos.Generators.dll");
+                    "Bifrost.Generators.dll");
                 if (File.Exists(debugCandidate))
                 {
                     return debugCandidate;
@@ -544,7 +544,7 @@ public class IncrementalGeneratorCachingBenchmarks
         }
 
         throw new FileNotFoundException(
-            "Could not locate Strategos.Generators.dll under src/Bifrost.Generators/bin/{Release,Debug}/netstandard2.0.");
+            "Could not locate Bifrost.Generators.dll under src/Bifrost.Generators/bin/{Release,Debug}/netstandard2.0.");
     }
 
     private sealed class InMemoryAdditionalText(string path, string content) : AdditionalText

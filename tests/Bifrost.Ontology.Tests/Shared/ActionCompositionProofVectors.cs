@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Testing;
+namespace Bifrost.Ontology.Testing;
 
 /// <summary>
 /// Neutral proof vectors compiled into both the runtime and analyzer test

@@ -13,13 +13,13 @@ using CommunityToolkit.HighPerformance.Buffers;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-using Strategos.Abstractions;
-using Strategos.Configuration;
-using Strategos.Infrastructure.Ledgers;
-using Strategos.Orchestration.Ledgers;
-using Strategos.Orchestration.LoopDetection;
+using Bifrost.Abstractions;
+using Bifrost.Configuration;
+using Bifrost.Infrastructure.Ledgers;
+using Bifrost.Orchestration.Ledgers;
+using Bifrost.Orchestration.LoopDetection;
 
-namespace Strategos.Infrastructure.LoopDetection;
+namespace Bifrost.Infrastructure.LoopDetection;
 
 /// <summary>
 /// Detects execution loops in the progress ledger by analyzing recent entries
@@ -439,8 +439,7 @@ public sealed class LoopDetector : ILoopDetector
     {
         var outputsView = new WindowOutputsView(entries, startOffset, windowSize);
         var semanticScore = await _similarityCalculator
-            .CalculateMaxSimilarityAsync(outputsView, cancellationToken)
-            .ConfigureAwait(false);
+            .CalculateMaxSimilarityAsync(outputsView, cancellationToken);
 
         var confidence = (_options.RepetitionScoreWeight * repetitionScore)
             + (_options.SemanticScoreWeight * semanticScore)

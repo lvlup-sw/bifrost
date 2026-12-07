@@ -1,10 +1,10 @@
 using Bifrost.Contracts;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Services;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Services;
 using Wolverine;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 /// <summary>The review worker's verified evidence for this head.</summary>
 public sealed record ReviewAssessed(Guid EmissionId, ReviewSnapshot Snapshot, ArtifactRefV1 Evidence) : IWorkflowTerminalMessage;

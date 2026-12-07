@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>Loads authoritative state facts for an action target.</summary>
 public interface IActionFactResolver

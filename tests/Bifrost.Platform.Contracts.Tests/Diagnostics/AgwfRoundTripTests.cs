@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Diagnostics;
+namespace Bifrost.Contracts.Tests.Diagnostics;
 
 /// <summary>
 /// T8 — the round-trip-by-NAME contract. (A polyglot mirror of this enum was planned
@@ -39,11 +39,11 @@ public sealed class AgwfRoundTripTests
         var enumType = typeof(ContractsMarker).Assembly
             .GetTypes()
             .First(t => t.IsEnum
-                && t.Namespace == "Strategos.Contracts.Generated"
+                && t.Namespace == "Bifrost.Contracts.Generated"
                 && t.Name == "AgwfCode");
 
         var memberNames = Enum.GetNames(enumType).ToHashSet(StringComparer.Ordinal);
-        var options = Strategos.Contracts.ContractsJson.Options;
+        var options = Bifrost.Contracts.ContractsJson.Options;
 
         var catalogPath = Path.Combine(
             RepoLayout.ContractsProjectDir, "Generated", "agwf-catalog.json");

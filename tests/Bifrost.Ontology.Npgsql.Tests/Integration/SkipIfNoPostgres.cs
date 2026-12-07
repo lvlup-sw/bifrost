@@ -1,7 +1,7 @@
 using System.Threading.Tasks;
 using TUnit.Core;
 
-namespace Strategos.Ontology.Npgsql.Tests.Integration;
+namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 
 /// <summary>
 /// DR-9 (t13) DB-gate: skips the decorated test unless a Postgres connection
@@ -9,7 +9,7 @@ namespace Strategos.Ontology.Npgsql.Tests.Integration;
 /// variable. There is NO local Postgres in the default dev/CI lane, so the
 /// cross-provider EXECUTION-parity test must SKIP (not fail) here; it RUNS and
 /// asserts parity only in a provisioned database lane that exports
-/// <c>STRATEGOS_PG_TEST_CONN</c>.
+/// <c>BIFROST_PG_TEST_CONN</c>.
 ///
 /// <para>
 /// Mirrors the established <c>SkipIfRoslynIntegrationDisabledAttribute</c>
@@ -25,7 +25,7 @@ internal sealed class SkipIfNoPostgresAttribute : SkipAttribute
     /// <summary>The environment variable naming the test Postgres connection
     /// string. When unset/blank, this attribute skips the gated execution-parity
     /// test.</summary>
-    public const string ConnectionEnvVar = "STRATEGOS_PG_TEST_CONN";
+    public const string ConnectionEnvVar = "BIFROST_PG_TEST_CONN";
 
     public SkipIfNoPostgresAttribute()
         : base($"No Postgres connection string in {ConnectionEnvVar}; "

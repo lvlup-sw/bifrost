@@ -7,7 +7,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Strategos.Ontology.MCP.Internal;
+namespace Bifrost.Ontology.MCP.Internal;
 
 /// <summary>Reads and writes only the exact comparison-operator wire tokens.</summary>
 public sealed class ActionComparisonOperatorV1JsonConverter

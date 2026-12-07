@@ -6,7 +6,7 @@
 
 using System.Text.Json.Serialization;
 
-namespace Strategos.Orchestration.Ledgers;
+namespace Bifrost.Orchestration.Ledgers;
 
 /// <summary>
 /// Defines the types of signals an executor can emit during workflow execution.

@@ -1,8 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 /// <summary>Changes a provisioned named quota through the trusted deployment host.</summary>
 public static class DurableDependencyAdministration
@@ -10,7 +10,7 @@ public static class DurableDependencyAdministration
     /// <summary>Changes a declared resource's limits without replenishing consumed permits or revoking running work.</summary>
     /// <remarks>Supply the known previous limits and register the replacement limits on the deployment host.
     /// Retained visits and live hosts immediately honor the stored policy. New hosts validate it before listening.</remarks>
-    public static async Task ChangeStrategosDependencyQuotaAsync(this IServiceProvider services, string key,
+    public static async Task ChangeBifrostDependencyQuotaAsync(this IServiceProvider services, string key,
         DurableDependencyQuota expected, DurableDependencyQuota replacement, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -30,9 +30,9 @@ public static class DurableDependencyAdministration
         await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, ct) =>
         {
             await using var mutex = Mutex(context.Transaction, key, wait: true);
-            await mutex.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            var now = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false);
-            var current = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, ct).ConfigureAwait(false)
+            await mutex.ExecuteNonQueryAsync(ct);
+            var now = await DurableCoordinator.DatabaseNowAsync(context, ct);
+            var current = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, ct)
                 ?? new(key, replacement, replacement.Burst, now);
             if (current.Quota != replacement)
             {
@@ -47,13 +47,13 @@ public static class DurableDependencyAdministration
                 OperatorAdjusted = true,
             });
             return true;
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
     }
 
     internal static async Task<bool> TryLockAsync(NpgsqlTransaction transaction, string key, CancellationToken ct)
     {
         await using var mutex = Mutex(transaction, key, wait: false);
-        return await mutex.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+        return await mutex.ExecuteScalarAsync(ct) is true;
     }
 
     // Probe outside the protected write transaction. Each auto-commit query releases its lock and connection
@@ -65,7 +65,7 @@ public static class DurableDependencyAdministration
         {
             await using var check = source.CreateCommand("""
                 SELECT pg_try_advisory_xact_lock(hashtextextended($1, 76332))
-                FROM strategos_allocation.intent i JOIN strategos_allocation.generation g USING (tenant, scope, generation)
+                FROM bifrost_allocation.intent i JOIN bifrost_allocation.generation g USING (tenant, scope, generation)
                 WHERE i.tenant=$2 AND i.scope=$3 AND i.generation=$4 AND i.invocation_id=$5 AND i.work_id=$6
                     AND i.lease_id=$7 AND i.lease_expires_at>clock_timestamp() AND i.outcome_kind IS NULL
                 """);
@@ -76,9 +76,9 @@ public static class DurableDependencyAdministration
             check.Parameters.AddWithValue(claim.Address.InvocationId);
             check.Parameters.AddWithValue(claim.WorkId);
             check.Parameters.AddWithValue(claim.LeaseId);
-            if (await check.ExecuteScalarAsync(ct).ConfigureAwait(false) is not false) return;
+            if (await check.ExecuteScalarAsync(ct) is not false) return;
 
-            await Task.Delay(TimeSpan.FromMilliseconds(delay), ct).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromMilliseconds(delay), ct);
             delay = Math.Min(delay * 2, 100);
         }
     }

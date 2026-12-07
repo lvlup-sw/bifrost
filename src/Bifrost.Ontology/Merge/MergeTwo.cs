@@ -1,6 +1,6 @@
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Merge;
+namespace Bifrost.Ontology.Merge;
 
 /// <summary>
 /// Two-input lattice fold over <see cref="ObjectTypeDescriptor"/>, combining

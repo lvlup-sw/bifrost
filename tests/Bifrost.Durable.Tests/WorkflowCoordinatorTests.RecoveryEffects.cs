@@ -1,10 +1,10 @@
 using Npgsql;
 
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -15,7 +15,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ProtectedExternalSendSurvivesAnOmissionFromBothTheProviderCensusAndRestoredWorkload(bool publication)
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"effect-sends-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(effects: true, terminalFirst: publication, recovery: new(gate, epoch));
@@ -44,7 +44,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var query = control.CreateCommand("""
             SELECT array_agg(send_revision ORDER BY send_revision)
-            FROM strategos_recovery_control.effect_send
+            FROM bifrost_recovery_control.effect_send
             WHERE installation = $1 AND effect_id = $2 AND work_id = $3
               AND first_send_at = $4 AND replay_until = $5
             """);
@@ -65,7 +65,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await ReconcileAsync("matching", proof)).Cleared).IsTrue();
 
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            UPDATE strategos_effects.review_case SET last_send_revision = $3
+            UPDATE bifrost_effects.review_case SET last_send_revision = $3
             WHERE tenant = $1 AND case_id = $2 RETURNING case_id
             """, scope.Tenant, latest.Id, original.LastSendRevision!.Value);
         var stale = await ReconcileAsync("stale-send", proof);
@@ -73,9 +73,9 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(stale.Reasons).Contains($"Independently authorized external effect {latest.Id:N} is missing or stale in the restored journal.");
 
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            WITH events AS (DELETE FROM strategos_effects.event WHERE tenant = $1 AND case_id = $2),
-                 publications AS (DELETE FROM strategos_effects.publication_anchor WHERE tenant = $1 AND case_id = $2)
-            DELETE FROM strategos_effects.review_case WHERE tenant = $1 AND case_id = $2 RETURNING case_id
+            WITH events AS (DELETE FROM bifrost_effects.event WHERE tenant = $1 AND case_id = $2),
+                 publications AS (DELETE FROM bifrost_effects.publication_anchor WHERE tenant = $1 AND case_id = $2)
+            DELETE FROM bifrost_effects.review_case WHERE tenant = $1 AND case_id = $2 RETURNING case_id
             """, scope.Tenant, latest.Id);
         var missing = await ReconcileAsync("missing-send", null);
         await Assert.That(missing.Cleared).IsFalse();

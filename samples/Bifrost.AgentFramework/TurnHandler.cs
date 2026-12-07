@@ -1,6 +1,6 @@
 using Microsoft.Agents.AI;
 
-namespace Strategos.AgentFramework;
+namespace Bifrost.AgentFramework;
 
 internal sealed class TurnHandler(SessionStore store, AIAgent agent) : IDisposable
 {

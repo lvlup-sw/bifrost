@@ -5,9 +5,9 @@
 // =============================================================================
 
 using System.Collections.Concurrent;
-using Strategos.Abstractions;
-using Strategos.Primitives;
-using Strategos.Selection;
+using Bifrost.Abstractions;
+using Bifrost.Primitives;
+using Bifrost.Selection;
 
 namespace MultiModelRouter.Services;
 

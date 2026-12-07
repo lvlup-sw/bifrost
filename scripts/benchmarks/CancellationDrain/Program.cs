@@ -2,9 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime;
 using Bifrost.Concurrency;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 const int count = 65_536;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
@@ -30,7 +30,7 @@ if (contendedCancellation)
         var random = new Random(block * 1987 + round * 113);
         foreach (var (scenario, ordering, threads, workers) in contendedCases.OrderBy(_ => random.Next()))
         {
-            var row = await ContendedCancel(scenario, ordering, threads, workers).ConfigureAwait(false);
+            var row = await ContendedCancel(scenario, ordering, threads, workers);
             Console.WriteLine($"{label},{block},{round},{scenario},{threads},{workers},{row.Ops},{row.ElapsedMs:F6},{row.Bytes},{row.BytesPerOp:F2}");
         }
     }
@@ -50,7 +50,7 @@ if (activeCancellation)
         var random = new Random(block * 1987 + round * 113);
         foreach (var (activeMode, policy, workers) in activeCases.OrderBy(_ => random.Next()))
         {
-            var row = await ActiveCancel(activeMode, policy, workers).ConfigureAwait(false);
+            var row = await ActiveCancel(activeMode, policy, workers);
             Console.WriteLine($"{label},{block},{round},{activeMode},{policy},{workers},{count},{row.CancelMs:F6},{row.CancelBytes},{row.CancelPauseMs:F6},{row.Gen0},{row.Gen1},{row.Gen2},{row.Survivors},{row.DrainMs:F6},{row.DrainBytes}");
         }
     }
@@ -145,7 +145,7 @@ static async Task<Timing> Dispatch(string mode, int workers, bool profileGc)
     var gc = GcSnapshot.Capture(profileGc);
     long release = Stopwatch.GetTimestamp();
     dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
-    var results = await observed.ConfigureAwait(false);
+    var results = await observed;
     var timing = Timing.Measure(first, release, Stopwatch.GetTimestamp(), gc, profileGc);
     for (int i = 0; i < count; ++i)
     {
@@ -233,7 +233,7 @@ static async Task<ActiveTiming> ActiveCancel(string mode, ActivePolicy policy, i
 
         if (mode == "abort")
         {
-            await dispatcher.AbortAsync().ConfigureAwait(false);
+            await dispatcher.AbortAsync();
             long cancelEnd = Stopwatch.GetTimestamp();
             var cancelFinish = GcSnapshot.Capture(detailed: true);
             for (int i = 0; i < count; ++i)
@@ -270,7 +270,7 @@ static async Task<ActiveTiming> ActiveCancel(string mode, ActivePolicy policy, i
         long drainBytesStart = GC.GetTotalAllocatedBytes(precise: true);
         long drainStart = Stopwatch.GetTimestamp();
         dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
-        var results = await allSurvivors.ConfigureAwait(false);
+        var results = await allSurvivors;
         long drainEnd = Stopwatch.GetTimestamp();
         long drainBytes = GC.GetTotalAllocatedBytes(precise: true) - drainBytesStart;
         for (int i = 0; i < results.Length; ++i)
@@ -351,10 +351,10 @@ static async Task<ContendedCancelTiming> ContendedCancel(string scenario, PoolOr
         long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
         long start = Stopwatch.GetTimestamp();
         go.Set();
-        await Task.WhenAll(producerTasks).ConfigureAwait(false);
+        await Task.WhenAll(producerTasks);
         if (abortMode)
         {
-            await dispatcher.AbortAsync().ConfigureAwait(false);
+            await dispatcher.AbortAsync();
             for (int i = 0; i < ops; ++i)
             {
                 if (!tickets[i].IsCanceled) throw new InvalidOperationException("Expected aborted ticket.");
@@ -380,7 +380,7 @@ static async Task<ContendedCancelTiming> ContendedCancel(string scenario, PoolOr
             }
 
 #pragma warning disable VSTHRD003
-            await Task.WhenAll(survivors).ConfigureAwait(false);
+            await Task.WhenAll(survivors);
 #pragma warning restore VSTHRD003
         }
 

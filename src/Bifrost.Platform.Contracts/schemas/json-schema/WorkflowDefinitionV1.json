@@ -80,11 +80,11 @@
         "contentHash": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "SHA-256 over this definition's STRUCTURAL fields, lowercase hex (#193\nkernel `identity.contentHash`). Prose is excluded, on the same rules\n`OntologyGraphHasher` already applies: documentation churn must not change\nthe hash, because the hash exists to say when the shape changed.\n\nOPTIONAL and additive. A producer that does not stamp one omits the slot,\nand no Strategos path requires it. #204 reads it for tamper and skew\ndetection across an assembly boundary."
+            "description": "SHA-256 over this definition's STRUCTURAL fields, lowercase hex (#193\nkernel `identity.contentHash`). Prose is excluded, on the same rules\n`OntologyGraphHasher` already applies: documentation churn must not change\nthe hash, because the hash exists to say when the shape changed.\n\nOPTIONAL and additive. A producer that does not stamp one omits the slot,\nand no Bifrost path requires it. #204 reads it for tamper and skew\ndetection across an assembly boundary."
         },
         "authority": {
             "$ref": "WorkflowAuthorityV1.json",
-            "description": "The #193 kernel's authority frame — invariants, goals, assumptions,\ndelegated decisions and escalation boundaries (#193, DR-kernel).\n\n**Carried, not proved in 3.0.** Strategos serializes this block and checks\nnone of it. See `WorkflowAuthorityV1`."
+            "description": "The #193 kernel's authority frame — invariants, goals, assumptions,\ndelegated decisions and escalation boundaries (#193, DR-kernel).\n\n**Carried, not proved in 3.0.** Bifrost serializes this block and checks\nnone of it. See `WorkflowAuthorityV1`."
         },
         "entryStepId": {
             "type": "string",
@@ -106,5 +106,5 @@
         "failureHandlers",
         "approvalPoints"
     ],
-    "description": "Wire-IR root for a serialized Strategos workflow (issue #50).\n\nThis is the **wire contract** — the flat, language-neutral document that\ncross-product consumers (Exarchos Zod, Basileus, visualization, schema diff)\nread. It is the export-only projection target of the in-memory builder IR\n`WorkflowDefinition<TState>` (see `WorkflowDefinitionProjection.ToContract`):\nthe projection drops executable code (LB-1) and reduces CLR `System.Type`\nhandles to simple-name string monikers (LB-2).\n\n`schemaVersion` is a pinned literal `1.0`. While the Contracts package is\npre-1.0 a minor may narrow this document in place, and every narrowing must\nbe listed in `schemas/breaking-changes.allowlist.json`; after 1.0 a breaking\nchange requires a V2 root."
+    "description": "Wire-IR root for a serialized Bifrost workflow (issue #50).\n\nThis is the **wire contract** — the flat, language-neutral document that\ncross-product consumers (Exarchos Zod, Basileus, visualization, schema diff)\nread. It is the export-only projection target of the in-memory builder IR\n`WorkflowDefinition<TState>` (see `WorkflowDefinitionProjection.ToContract`):\nthe projection drops executable code (LB-1) and reduces CLR `System.Type`\nhandles to simple-name string monikers (LB-2).\n\n`schemaVersion` is a pinned literal `1.0`. While the Contracts package is\npre-1.0 a minor may narrow this document in place, and every narrowing must\nbe listed in `schemas/breaking-changes.allowlist.json`; after 1.0 a breaking\nchange requires a V2 root."
 }

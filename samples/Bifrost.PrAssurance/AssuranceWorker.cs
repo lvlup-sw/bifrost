@@ -4,11 +4,11 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Execution;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal sealed class AssuranceWorker : IAsyncDisposable
 {
@@ -46,7 +46,7 @@ internal sealed class AssuranceWorker : IAsyncDisposable
                 return new(IsolatedWorkerState.Failed, 0);
             }
 
-            var result = await this.handlers.InvokeAsync(assignment, cancellationToken).ConfigureAwait(false);
+            var result = await this.handlers.InvokeAsync(assignment, cancellationToken);
             var artifact = assignment.ResultSchema == RepairFinding.ResultSchema
                 ? AssuranceJson.Read<Patch>(result).Artifact : AssuranceJson.Read<ArtifactRefV1>(result);
             return new(IsolatedWorkerState.Succeeded, 0, new WorkerResultArtifact(artifact, artifact.Sha256),
@@ -86,7 +86,7 @@ internal sealed class StaticReviewWorker(PrivateEvidence evidence) : IJobHandler
             notes.Add("The submitted summary passed the sample's static readability checks.");
         }
 
-        return await evidence.WriteAsync(new ReviewEvidence(request.Snapshot, notes.ToImmutable()), cancellationToken).ConfigureAwait(false);
+        return await evidence.WriteAsync(new ReviewEvidence(request.Snapshot, notes.ToImmutable()), cancellationToken);
     }
 }
 
@@ -95,7 +95,7 @@ internal sealed class PreparePatchWorker(PrivateEvidence evidence) : IJobHandler
     public async ValueTask<Patch> HandleAsync(RepairRequest request, JobAttemptContext context, CancellationToken cancellationToken)
     {
         var candidate = request.BuildCandidate();
-        var artifact = await evidence.WriteAsync(candidate, cancellationToken).ConfigureAwait(false);
+        var artifact = await evidence.WriteAsync(candidate, cancellationToken);
         return new(artifact);
     }
 }
@@ -120,14 +120,14 @@ internal sealed class PrivateEvidence
         var staged = Path.Combine(this.directory, $".{Guid.NewGuid():N}.tmp");
         try
         {
-            await File.WriteAllBytesAsync(staged, bytes, cancellationToken).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(staged, bytes, cancellationToken);
             try
             {
                 File.Move(staged, target, overwrite: false);
             }
             catch (IOException) when (File.Exists(target))
             {
-                _ = await this.ReadAsync<T>(artifact, cancellationToken).ConfigureAwait(false);
+                _ = await this.ReadAsync<T>(artifact, cancellationToken);
             }
         }
         finally
@@ -157,7 +157,7 @@ internal sealed class PrivateEvidence
         }
 
         var bytes = new byte[(int)artifact.Length];
-        await file.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+        await file.ReadExactlyAsync(bytes, cancellationToken);
         if (file.ReadByte() != -1 || Convert.ToHexStringLower(SHA256.HashData(bytes)) != artifact.Sha256)
         {
             throw new InvalidDataException("The review artifact digest differs from its receipt.");
@@ -178,12 +178,12 @@ internal sealed class AssuranceArtifactVerifier(PrivateEvidence evidence) : IWor
             {
                 var patch = AssuranceJson.Read<Patch>(result);
                 return patch.Artifact == artifact.Reference && artifact.ObjectVersion == artifact.Reference.Sha256 &&
-                    await evidence.ReadAsync<PatchCandidate>(artifact.Reference, cancellationToken).ConfigureAwait(false) ==
+                    await evidence.ReadAsync<PatchCandidate>(artifact.Reference, cancellationToken) ==
                     AssuranceJson.Read<RepairRequest>(request.Input).BuildCandidate();
             }
 
             return request.ResultSchema == AssuranceDefinition.ResultSchema && AssuranceJson.Read<ArtifactRefV1>(result) == artifact.Reference && artifact.ObjectVersion == artifact.Reference.Sha256 &&
-                (await evidence.ReadAsync(artifact.Reference, cancellationToken).ConfigureAwait(false)).Snapshot ==
+                (await evidence.ReadAsync(artifact.Reference, cancellationToken)).Snapshot ==
                 AssuranceJson.Read<ReviewRequest>(request.Input).Snapshot;
         }
         catch (Exception error) when (error is IOException or JsonException or ArgumentException)

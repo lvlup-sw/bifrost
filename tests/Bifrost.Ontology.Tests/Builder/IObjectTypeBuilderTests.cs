@@ -1,7 +1,7 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology.Builder;
 
-namespace Strategos.Ontology.Tests.Builder;
+namespace Bifrost.Ontology.Tests.Builder;
 
 public record TestPosition(Guid Id, string Symbol, decimal Quantity, decimal UnrealizedPnL, string DisplayDescription);
 public record TestTradeOrder(Guid Id, string Symbol);

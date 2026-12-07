@@ -8,13 +8,13 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Configuration;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Configuration;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Integration;
+namespace Bifrost.Agents.Tests.Integration;
 
 /// <summary>
 /// Parity and concurrency stress tests for pooled zero-copy streaming accumulation,
@@ -128,7 +128,7 @@ public sealed class AgentStepBaseStreamingOptimizationParityTests
     }
 
     [Test]
-    public async Task StrategosFunctionsChatClient_LargeAndSmallHostToolLists_PreserveExactPrecedenceAndCacheSource()
+    public async Task BifrostFunctionsChatClient_LargeAndSmallHostToolLists_PreserveExactPrecedenceAndCacheSource()
     {
         var instanceA = new StatefulToolTarget("instance-A");
         var instanceB = new StatefulToolTarget("instance-B");
@@ -153,7 +153,7 @@ public sealed class AgentStepBaseStreamingOptimizationParityTests
         ChatOptions? capturedOptions = null;
         var inner = new CapturingSyncChatClient(opts => capturedOptions = opts);
         var stratTool = AIFunctionFactory.Create(static () => "strat", name: "shared_tool");
-        var middleware = new StrategosFunctionsChatClient(inner, [stratTool], [sourceA]);
+        var middleware = new BifrostFunctionsChatClient(inner, [stratTool], [sourceA]);
 
         var manyHostTools = new List<AITool>(12);
         for (int i = 0; i < 10; i++)

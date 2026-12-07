@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Provenance;
+namespace Bifrost.Ontology.Provenance;
 
 /// <summary>
 /// A W3C PROV-DM <b>Entity</b> (DR-16, T23, #126): a thing whose provenance is

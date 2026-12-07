@@ -1,7 +1,7 @@
 using Bifrost.Contracts;
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>The workload class explicitly bound to a durable job route at admission.</summary>
 public enum WorkflowWorkClass

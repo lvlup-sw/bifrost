@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 public sealed record ActionDescriptor
 {
@@ -47,7 +47,7 @@ public sealed record ActionDescriptor
     /// <summary>
     /// Indicates whether the action is read-only. When <c>true</c>, the action
     /// is dispatchable via
-    /// <see cref="Strategos.Ontology.Actions.IActionDispatcher.DispatchReadOnlyAsync"/>
+    /// <see cref="Bifrost.Ontology.Actions.IActionDispatcher.DispatchReadOnlyAsync"/>
     /// and must not declare write postconditions. Defaults to <c>false</c>.
     /// </summary>
     public bool IsReadOnly { get; init; }

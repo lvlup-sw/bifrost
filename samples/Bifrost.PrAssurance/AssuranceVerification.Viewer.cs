@@ -5,9 +5,9 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Strategos.Durable.Workflow;
+using Bifrost.Durable.Workflow;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal static partial class AssuranceVerification
 {
@@ -120,12 +120,12 @@ internal static partial class AssuranceVerification
             var start = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, UseShellExecute = false };
             start.ArgumentList.Add(typeof(AssuranceViewer).Assembly.Location);
             start.ArgumentList.Add("--viewer");
-            start.Environment["STRATEGOS_ASSURANCE_POSTGRES"] = database;
-            start.Environment["STRATEGOS_ASSURANCE_TENANT"] = snapshot.Tenant;
-            start.Environment["STRATEGOS_ASSURANCE_INSTALLATION"] = snapshot.Installation.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            start.Environment["STRATEGOS_ASSURANCE_REPOSITORY"] = snapshot.Repository;
-            start.Environment["STRATEGOS_ASSURANCE_VIEWER_PASSWORD"] = this.password;
-            start.Environment["STRATEGOS_ASSURANCE_VIEWER_PORT"] = "0";
+            start.Environment["BIFROST_ASSURANCE_POSTGRES"] = database;
+            start.Environment["BIFROST_ASSURANCE_TENANT"] = snapshot.Tenant;
+            start.Environment["BIFROST_ASSURANCE_INSTALLATION"] = snapshot.Installation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            start.Environment["BIFROST_ASSURANCE_REPOSITORY"] = snapshot.Repository;
+            start.Environment["BIFROST_ASSURANCE_VIEWER_PASSWORD"] = this.password;
+            start.Environment["BIFROST_ASSURANCE_VIEWER_PORT"] = "0";
             this.process = Process.Start(start) ?? throw new InvalidOperationException("Could not start viewer.");
             const string prefix = "Workflow history listening at ";
             string? line;

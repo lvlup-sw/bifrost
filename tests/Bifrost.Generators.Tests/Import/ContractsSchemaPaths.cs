@@ -7,11 +7,11 @@
 using System.IO;
 using System.Text.Json;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// Locates the Contracts-emitted JSON Schema tree from the test output directory.
-/// The schemas are emitter-owned build output of <c>Strategos.Contracts</c>, not
+/// The schemas are emitter-owned build output of <c>Bifrost.Contracts</c>, not
 /// test content, so they are read from the repository rather than copied.
 /// </summary>
 internal static class ContractsSchemaPaths

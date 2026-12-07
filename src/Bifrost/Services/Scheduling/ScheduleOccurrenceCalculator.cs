@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
@@ -15,18 +15,18 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-#if STRATEGOS_ANALYZER
-using Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+using Bifrost.Generators.ServiceModel;
 #else
-using Strategos.Services;
+using Bifrost.Services;
 #endif
 
 using Cronos;
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Scheduling;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Scheduling;
 #else
-namespace Strategos.Services.Scheduling;
+namespace Bifrost.Services.Scheduling;
 #endif
 
 /// <summary>Evaluates portable calendars and missed occurrences independently of the wake provider.</summary>
@@ -37,7 +37,7 @@ public static class ScheduleOccurrenceCalculator
     private const long MaxGeneration = 9_007_199_254_740_991;
     private static readonly Encoding ManualRequestEncoding = new UTF8Encoding(false, true);
 
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
     private const int MaxCachedExpressions = 4096;
     private const int MaxPooledFingerprintBytes = 16_384;
     private static readonly ConcurrentDictionary<string, TimeZoneInfo> TimeZoneCache = new(StringComparer.Ordinal);
@@ -346,7 +346,7 @@ public static class ScheduleOccurrenceCalculator
         PortablePlatform.ThrowIfGreaterThan(generation, MaxGeneration, nameof(generation));
         long canonicalTicks = CanonicalUtc(nominal).UtcTicks;
 
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         ReadOnlySpan<byte> prefix = "bifrost-schedule-v2\0"u8;
         int maxBytes = prefix.Length
             + Encoding.UTF8.GetMaxByteCount(scope.Service.Length)
@@ -392,7 +392,7 @@ public static class ScheduleOccurrenceCalculator
             throw new ArgumentException("Use at most 512 UTF-8 bytes without NUL.", nameof(requestId));
         }
 
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         ReadOnlySpan<byte> prefix = "bifrost-manual-schedule-v2\0"u8;
         int maxBytes = prefix.Length
             + Encoding.UTF8.GetMaxByteCount(scope.Service.Length)
@@ -497,7 +497,7 @@ public static class ScheduleOccurrenceCalculator
     /// <summary>Encodes the exact installed generation settings for same-generation conflict detection.</summary>
     public static string RegistrationFingerprint(WorkflowSchedule schedule)
     {
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         var buffer = t_fingerprintBuffer ??= new ArrayBufferWriter<byte>(512);
         buffer.Clear();
         var writer = t_fingerprintWriter;
@@ -572,7 +572,7 @@ public static class ScheduleOccurrenceCalculator
             return TimeZoneInfo.Utc;
         }
 
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         if (TimeZoneCache.TryGetValue(definition.TimeZone, out var cachedZone))
         {
             return cachedZone;
@@ -585,7 +585,7 @@ public static class ScheduleOccurrenceCalculator
         }
 
         var resolved = TimeZoneInfo.FindSystemTimeZoneById(definition.TimeZone);
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         if (TimeZoneCache.Count < MaxCachedExpressions)
         {
             TimeZoneCache.TryAdd(definition.TimeZone, resolved);
@@ -596,7 +596,7 @@ public static class ScheduleOccurrenceCalculator
 
     private static PreparedCadence PrepareCron(string expression, TimeZoneInfo zone, ScheduleDefinition definition)
     {
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         if (CronCache.TryGetValue(expression, out var cached))
         {
             return new PreparedCadence(cached.Expression, zone, cached.UtcExactPeriod);
@@ -609,7 +609,7 @@ public static class ScheduleOccurrenceCalculator
         }
 
         var parsed = CronExpression.Parse(expression, CronFormat.Standard);
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         if (CronCache.Count < MaxCachedExpressions)
         {
             CronCache.TryAdd(expression, new CachedCron(parsed, utcPeriod));
@@ -803,7 +803,7 @@ public static class ScheduleOccurrenceCalculator
         public TimeSpan? UtcExactPeriod => utcExactPeriod;
     }
 
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
     private readonly record struct CachedCron(CronExpression Expression, TimeSpan? UtcExactPeriod);
 #endif
 }

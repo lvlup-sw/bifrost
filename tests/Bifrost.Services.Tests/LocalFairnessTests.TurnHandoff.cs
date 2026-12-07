@@ -1,10 +1,10 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 
-using Strategos.Execution;
-using Strategos.Services;
+using Bifrost.Execution;
+using Bifrost.Services;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 public sealed partial class LocalFairnessTests
 {

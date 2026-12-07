@@ -24,7 +24,7 @@ cp tests/installed-schema/Archive.csproj.in "$run/probe/Recovery.InventoryProbe.
 cp tests/installed-schema/NuGet.Config.in "$run/probe/NuGet.Config"
 cp tests/Bifrost.Durable.Tests/RecoveryInventoryAssemblyTests.cs "$run/probe/"
 export BIFROST_ARCHIVE_FEED="$feed"
-export BIFROST_ARCHIVE_DEPENDENCIES="${STRATEGOS_ROLE_DEPENDENCY_SOURCE:-https://api.nuget.org/v3/index.json}"
+export BIFROST_ARCHIVE_DEPENDENCIES="${BIFROST_ROLE_DEPENDENCY_SOURCE:-https://api.nuget.org/v3/index.json}"
 dotnet restore "$run/probe/Recovery.InventoryProbe.csproj" --configfile "$run/probe/NuGet.Config" \
     --packages "$run/inventory-packages" -p:CandidateVersion="$version"
 dotnet build "$run/probe/Recovery.InventoryProbe.csproj" -c Release --no-restore \

@@ -1,7 +1,7 @@
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.ObjectSets;
+namespace Bifrost.Ontology.Tests.ObjectSets;
 
 public sealed record WriterTestEntity(string Name) : ISearchable
 {

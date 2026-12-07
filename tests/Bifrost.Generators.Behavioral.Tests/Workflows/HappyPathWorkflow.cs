@@ -4,14 +4,14 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Steps;
 
-namespace Strategos.Generators.Behavioral.Tests.Workflows;
+namespace Bifrost.Generators.Behavioral.Tests.Workflows;
 
 /// <summary>
 /// Immutable state for the happy-path fixture workflow.
@@ -85,7 +85,7 @@ public sealed class RecordSecondStep(WorkflowInvocationLog log) : IWorkflowStep<
 
 /// <summary>
 /// The happy-path fixture workflow definition. The
-/// <see cref="WorkflowAttribute"/> drives the Strategos source generator to
+/// <see cref="WorkflowAttribute"/> drives the Bifrost source generator to
 /// emit, at build time, the Wolverine saga (<c>HappyPathSaga</c>), the worker
 /// handlers, the command records (notably <c>StartHappyPathCommand</c>), the
 /// <c>HappyPathPhase</c> enum, and the <c>AddHappyPathWorkflow()</c> DI

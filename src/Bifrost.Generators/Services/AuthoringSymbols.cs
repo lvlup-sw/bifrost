@@ -6,7 +6,7 @@
 
 using Microsoft.CodeAnalysis;
 
-namespace Strategos.Generators.Services;
+namespace Bifrost.Generators.Services;
 
 /// <summary>Identifies descriptor types from the workflow authoring assembly.</summary>
 internal static class AuthoringSymbols
@@ -15,7 +15,7 @@ internal static class AuthoringSymbols
     {
         foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
         {
-            if (StringComparer.Ordinal.Equals(assembly.Identity.Name, "Strategos"))
+            if (StringComparer.Ordinal.Equals(assembly.Identity.Name, "Bifrost"))
             {
                 return assembly;
             }
@@ -28,7 +28,7 @@ internal static class AuthoringSymbols
     {
         foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
         {
-            if (StringComparer.Ordinal.Equals(assembly.Identity.Name, "Strategos")
+            if (StringComparer.Ordinal.Equals(assembly.Identity.Name, "Bifrost")
                 && assembly.GetTypeByMetadataName(metadataName) is { } symbol)
             {
                 return symbol;

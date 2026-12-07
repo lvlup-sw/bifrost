@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Benchmarks.Fixtures;
+using Bifrost.Benchmarks.Fixtures;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.VectorSearch;
+namespace Bifrost.Benchmarks.Subsystems.VectorSearch;
 
 /// <summary>
 /// Benchmarks for seeded keyword similarity with varying document counts and top-K limits.

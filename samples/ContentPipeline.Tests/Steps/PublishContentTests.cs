@@ -4,8 +4,8 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Steps;
 using ContentPipeline.Services;
 using ContentPipeline.State;
 using ContentPipeline.Steps;

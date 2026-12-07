@@ -3,7 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
-namespace Strategos.Ontology.Embeddings.Tests;
+namespace Bifrost.Ontology.Embeddings.Tests;
 
 public class OpenAiCompatibleEmbeddingProviderTests
 {

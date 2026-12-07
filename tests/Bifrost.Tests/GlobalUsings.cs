@@ -4,12 +4,12 @@
 // </copyright>
 // =============================================================================
 
-global using Strategos.Abstractions;
-global using Strategos.Builders;
-global using Strategos.Definitions;
-global using Strategos.Services;
-global using Strategos.Steps;
-global using Strategos.Tests.Fixtures;
+global using Bifrost.Abstractions;
+global using Bifrost.Builders;
+global using Bifrost.Definitions;
+global using Bifrost.Services;
+global using Bifrost.Steps;
+global using Bifrost.Tests.Fixtures;
 
 global using NSubstitute;
 

@@ -1,11 +1,11 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Strategos.Models;
-using Strategos.Services;
-using Strategos.Services.Routes;
+using Bifrost.Models;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
-namespace Strategos.Generators.Tests.Services;
+namespace Bifrost.Generators.Tests.Services;
 
 public sealed partial class ServiceDeclarationTests
 {
@@ -14,8 +14,8 @@ public sealed partial class ServiceDeclarationTests
         {
             Prompt = "Review the change.",
             Options = [
-                new("ship", "Ship", "Publish it", Strategos.Models.ApprovalDecision.Approved),
-                new("hold", "Hold", "Request changes", Strategos.Models.ApprovalDecision.Rejected),
+                new("ship", "Ship", "Publish it", Bifrost.Models.ApprovalDecision.Approved),
+                new("hold", "Hold", "Request changes", Bifrost.Models.ApprovalDecision.Rejected),
             ],
         },
         """;
@@ -91,7 +91,7 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(emitted.Success).IsTrue().Because(string.Join("\n", emitted.Diagnostics));
         var catalog = System.Reflection.Assembly.Load(binary.ToArray()).GetType("Assurance")!;
         var anchor = DateTimeOffset.UnixEpoch;
-        var graph = (Strategos.Services.Compilation.CompiledService)catalog.GetMethod("Compile")!.Invoke(null, [anchor])!;
+        var graph = (Bifrost.Services.Compilation.CompiledService)catalog.GetMethod("Compile")!.Invoke(null, [anchor])!;
         var review = ((ImmutableArray<ApprovalReviewContract>)catalog.GetProperty("ApprovalReviews")!.GetValue(null)!).Single();
 
         var gate = graph.Transitions.Single(table => table.Key == review.Workflow).Nodes[review.Node];

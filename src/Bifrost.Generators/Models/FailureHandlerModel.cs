@@ -4,15 +4,15 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Specifies the scope at which a failure handler operates.
 /// </summary>
 /// <remarks>
-/// This enum mirrors <c>Strategos.Definitions.FailureHandlerScope</c> for source generation.
+/// This enum mirrors <c>Bifrost.Definitions.FailureHandlerScope</c> for source generation.
 /// </remarks>
 internal enum FailureHandlerScope
 {

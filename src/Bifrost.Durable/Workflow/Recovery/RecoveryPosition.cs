@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>An exact write-ahead log position on one PostgreSQL database system and timeline.</summary>
 public sealed record RecoveryPosition

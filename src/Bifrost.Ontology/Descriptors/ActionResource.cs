@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>A stable, local resource identifier in an action's declared frame.</summary>
 /// <param name="Kind">The resource family.</param>

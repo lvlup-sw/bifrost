@@ -4,13 +4,13 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Infrastructure.Budget;
-using Strategos.Orchestration.Budget;
+using Bifrost.Abstractions;
+using Bifrost.Infrastructure.Budget;
+using Bifrost.Orchestration.Budget;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.Budget;
+namespace Bifrost.Benchmarks.Subsystems.Budget;
 
 /// <summary>
 /// Benchmarks for <see cref="WorkflowBudget"/> scarcity computation and state updates.

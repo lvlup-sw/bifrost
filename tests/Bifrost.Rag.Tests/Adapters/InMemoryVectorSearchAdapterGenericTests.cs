@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Rag.Adapters;
+using Bifrost.Rag.Adapters;
 
-namespace Strategos.Rag.Tests.Adapters;
+namespace Bifrost.Rag.Tests.Adapters;
 
 /// <summary>
 /// Unit tests for the <see cref="InMemoryVectorSearchAdapter{TCollection}"/> class.

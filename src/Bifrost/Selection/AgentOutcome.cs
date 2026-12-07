@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Selection;
+namespace Bifrost.Selection;
 
 /// <summary>
 /// Outcome of an agent execution for belief updates.

@@ -1,7 +1,7 @@
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Effects;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Effects;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -61,16 +61,16 @@ public sealed partial class WorkflowCoordinatorTests
         var historicalCaseId = Guid.NewGuid();
         await fixture.ExecuteEffectFixtureSqlAsync("""
             WITH imported AS (
-                INSERT INTO strategos_effects.review_case
+                INSERT INTO bifrost_effects.review_case
                     (tenant, scope, generation, invocation_id, case_id, work_id, kind, occurrence_id, item_key,
                      destination, account, adapter_version, payload_digest, replay_ticks, first_send_at, replay_until,
                      last_send_revision, revision)
                 SELECT tenant, $1, $2, $3, $4, $5, kind, occurrence_id, item_key, destination, account,
                        adapter_version, payload_digest, replay_ticks, first_send_at, replay_until, 1, 1
-                FROM strategos_effects.review_case WHERE tenant = $6 AND case_id = $7
+                FROM bifrost_effects.review_case WHERE tenant = $6 AND case_id = $7
                 RETURNING tenant, case_id
             )
-            INSERT INTO strategos_effects.event (tenant, case_id, revision)
+            INSERT INTO bifrost_effects.event (tenant, case_id, revision)
             SELECT tenant, case_id, 1 FROM imported
             RETURNING case_id
             """, other.Address.Scope, other.Address.Generation, other.Address.InvocationId, historicalCaseId, other.WorkId,

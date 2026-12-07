@@ -3,7 +3,7 @@ import "./Enums.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Base envelope for all SDLC workflow events.

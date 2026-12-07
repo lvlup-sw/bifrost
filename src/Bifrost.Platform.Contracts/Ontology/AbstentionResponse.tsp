@@ -2,14 +2,14 @@ import "@typespec/json-schema";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * The polyglot STRING identity of one ontology record (DR-16): a descriptor NAME
  * (INV-8 — never a CLR type) paired with the projected record id. Citations and
  * nearest-record monikers cross the wire as language-neutral string pairs a
  * non-.NET consumer (Exarchos, Basileus) can read without a shared type system.
- * The wire twin of the Strategos.Ontology.MCP `RecordRef` — same string pair, so
+ * The wire twin of the Bifrost.Ontology.MCP `RecordRef` — same string pair, so
  * the two serialize to one shape.
  */
 model RecordRef {
@@ -25,7 +25,7 @@ model RecordRef {
  * `citations` is NON-EMPTY (`@minItems(1)`) — a free-text uncited answer is
  * unrepresentable, so an answer that cites nothing fails schema validation. Each
  * citation is a polyglot `RecordRef` moniker (INV-8), never a CLR type. The wire
- * twin of the Strategos.Ontology.MCP `Answer`.
+ * twin of the Bifrost.Ontology.MCP `Answer`.
  */
 model Answer {
   /** Discriminator — pins this arm to the `answer` branch of the union. */
@@ -44,7 +44,7 @@ model Answer {
  * recorded abstention. `nearestRecords` surfaces the closest non-matching records
  * (may be empty) so the caller sees WHAT was searched — never a silent null. Each
  * is a polyglot `RecordRef` moniker (INV-8), never a CLR type. The wire twin of
- * the Strategos.Ontology.MCP `NoAnswerRecorded`.
+ * the Bifrost.Ontology.MCP `NoAnswerRecorded`.
  */
 model NoAnswerRecorded {
   /** Discriminator — pins this arm to the `no_answer_recorded` branch of the union. */
@@ -61,7 +61,7 @@ model NoAnswerRecorded {
  *
  * The discriminated-union emission path lowers this to a `[JsonPolymorphic]`
  * abstract record carrying one `[JsonDerivedType]` per arm — the mechanical wire
- * twin of the Strategos.Ontology.MCP `OntologyAnswerUnion` (same `answerKind`
+ * twin of the Bifrost.Ontology.MCP `OntologyAnswerUnion` (same `answerKind`
  * discriminator, same `answer` / `no_answer_recorded` arms, same RecordRef shape),
  * so the C# union serializes to exactly this schema.
  *

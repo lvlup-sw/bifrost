@@ -3,14 +3,14 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.Builders;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Builders;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 public sealed class LocalScheduleRetentionTests
 {
@@ -41,10 +41,10 @@ public sealed class LocalScheduleRetentionTests
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<TimeProvider>(clock);
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosLocalExecution(compiled, worker,
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostLocalExecution(compiled, worker,
             new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(32, 16, 2, TimeSpan.Zero) }, schedules: bindings);
-        builder.Services.AddStrategosLocalScheduleRetention(
+        builder.Services.AddBifrostLocalScheduleRetention(
             [new(scope, 1, TimeSpan.FromMinutes(14))], interval, batchSize: 1);
 
         var host = builder.Build();

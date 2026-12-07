@@ -2,9 +2,9 @@ using System;
 using System.Globalization;
 using System.Numerics;
 
-using Strategos.Ontology.ActionLogic;
+using Bifrost.Ontology.ActionLogic;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>
 /// An arbitrary-precision, exact base-10 value used by the action-predicate

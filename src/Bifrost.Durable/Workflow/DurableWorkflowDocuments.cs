@@ -6,13 +6,13 @@ using System.Text.Json;
 
 using Marten;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution.Continuation;
-using Strategos.Services.Compilation;
-using Strategos.Services;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services.Compilation;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>The immutable activation facts and current cursor of one workflow generation.</summary>
 public sealed record WorkflowRunDocument(
@@ -49,7 +49,7 @@ public sealed record WorkflowRunDocument(
     {
         ArgumentNullException.ThrowIfNull(run);
         var key = FormattableString.Invariant(
-            $"strategos-run-v1:{run.Tenant.Length}:{run.Tenant}{run.Scope.Length}:{run.Scope}{run.Generation}:{run.Workflow.Version}:{run.Workflow.Name}");
+            $"bifrost-run-v1:{run.Tenant.Length}:{run.Tenant}{run.Scope.Length}:{run.Scope}{run.Generation}:{run.Workflow.Version}:{run.Workflow.Name}");
         return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
     }
 }
@@ -197,10 +197,10 @@ public static class DurableWorkflowDocuments
         DateTimeOffset openedAt, CancellationToken cancellationToken)
     {
         string id = WorkflowReconciliationDocument.Key(address.InvocationId, revision);
-        if (await context.Documents.LoadAsync<WorkflowReconciliationDocument>(id, cancellationToken).ConfigureAwait(false) is null)
+        if (await context.Documents.LoadAsync<WorkflowReconciliationDocument>(id, cancellationToken) is null)
         {
             context.Documents.Insert(new WorkflowReconciliationDocument(id, address, revision, reason, openedAt));
-            await context.ObserveWriteAsync("reconciliation", cancellationToken).ConfigureAwait(false);
+            await context.ObserveWriteAsync("reconciliation", cancellationToken);
         }
     }
 }

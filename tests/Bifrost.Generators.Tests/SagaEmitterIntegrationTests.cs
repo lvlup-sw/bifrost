@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Integration tests for the SagaEmitter functionality.
@@ -75,8 +75,8 @@ public class SagaEmitterIntegrationTests
     // Assert
     // Fully qualified [JasperFx.Identity] (the Marten document-identity
     // attribute) to avoid CS0616: the short [Identity] form collides with
-    // the Strategos.Identity namespace in consumers that reference
-    // Strategos.Identity.Abstractions.
+    // the Bifrost.Identity namespace in consumers that reference
+    // Bifrost.Identity.Abstractions.
 
     /// <summary>
     /// Verifies that the saga has the Identity attribute for Marten.
@@ -273,11 +273,11 @@ public class SagaEmitterIntegrationTests
     public async Task Generator_VersionedWorkflow_GeneratesVersionedSagaName()
     {
         const string versionedWorkflow = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 

@@ -1,6 +1,6 @@
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public class CoreDiagnosticTests
 {
@@ -10,8 +10,8 @@ public class CoreDiagnosticTests
     public async Task NamedObjectDeclarationChecksTheDeclaredKey(bool hasKey, int expectedErrors)
     {
         var source = $$"""
-            using Strategos.Ontology;
-            using Strategos.Ontology.Builder;
+            using Bifrost.Ontology;
+            using Bifrost.Ontology.Builder;
 
             public record CaseUpdate(System.Guid Id, string Digest);
             public class Sample : DomainOntology
@@ -33,8 +33,8 @@ public class CoreDiagnosticTests
     public async Task AONT001_MissingKey_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public string Name { get; set; } }
 
@@ -59,8 +59,8 @@ public class TestDomain : DomainOntology
     public async Task AONT001_WithKey_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public string Name { get; set; } }
 
@@ -86,8 +86,8 @@ public class TestDomain : DomainOntology
     public async Task AONT006_DuplicateObjectType_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 
@@ -110,8 +110,8 @@ public class TestDomain : DomainOntology
     public async Task AONT004_ActionNotBound_ReportsWarning()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 
@@ -137,8 +137,8 @@ public class TestDomain : DomainOntology
     public async Task AONT004_ActionBoundToWorkflow_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 
@@ -164,8 +164,8 @@ public class TestDomain : DomainOntology
     public async Task AONT007_CrossDomainLink_ReportsWarning()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 
@@ -190,8 +190,8 @@ public class TestDomain : DomainOntology
     public async Task AONT002_PropertyExpressionNotSimpleMember_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public string Name { get; set; } }
 
@@ -217,8 +217,8 @@ public class TestDomain : DomainOntology
     public async Task AONT002_SimpleMemberAccess_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } public string Name { get; set; } }
 
@@ -244,8 +244,8 @@ public class TestDomain : DomainOntology
     public async Task AONT005_InterfaceMappingNonexistentProperty_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISearchable { string Query { get; set; } }
 public class TestModel : ISearchable { public System.Guid Id { get; set; } public string Query { get; set; } public string Name { get; set; } }
@@ -280,8 +280,8 @@ public class TestDomain : DomainOntology
     public async Task AONT005_ValidMapping_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISearchable { string Query { get; set; } }
 public class TestModel : ISearchable { public System.Guid Id { get; set; } public string Query { get; set; } }
@@ -321,8 +321,8 @@ public class TestDomain : DomainOntology
     public async Task AONT003_LinkTargetNotRegistered_ReportsError()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 public class UnregisteredModel { public System.Guid Id { get; set; } }
@@ -349,8 +349,8 @@ public class TestDomain : DomainOntology
     public async Task AONT003_Registered_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 public class OtherModel { public System.Guid Id { get; set; } }

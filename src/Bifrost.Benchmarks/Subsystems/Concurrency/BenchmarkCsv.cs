@@ -4,7 +4,7 @@
 using System.Globalization;
 using Microsoft.VisualBasic.FileIO;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static class BenchmarkCsv
 {

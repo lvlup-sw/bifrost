@@ -1,6 +1,6 @@
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology.Builder;
 
-namespace Strategos.Ontology.Tests;
+namespace Bifrost.Ontology.Tests;
 
 public class TestDomainOntology : DomainOntology
 {

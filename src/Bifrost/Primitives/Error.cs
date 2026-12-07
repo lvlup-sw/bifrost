@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Primitives;
+namespace Bifrost.Primitives;
 
 /// <summary>
 /// Represents an error with a code, message, and type for categorization.

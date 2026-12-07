@@ -7,13 +7,13 @@ using System.Text.Json;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Certifies the exact application effect occurrence for a committed success.</summary>
 public interface IDurableCompensationEvidence
@@ -68,17 +68,16 @@ public sealed partial class DurableCoordinator
         return transactions.ExecuteScopedAsync<DurableCompensationResult>(ExecutionTransaction.Resume, request.DecisionId, null,
             new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
         {
-            var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
-                .ConfigureAwait(false);
+            var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct);
             Guid id = CompensationIdentity("visit", address.Tenant, address.InvocationId);
             Guid decision = CompensationIdentity("decision", address.Tenant, request.DecisionId);
-            var owner = await context.Documents.LoadAsync<WorkflowCompensationDecisionDocument>(decision, ct).ConfigureAwait(false);
+            var owner = await context.Documents.LoadAsync<WorkflowCompensationDecisionDocument>(decision, ct);
             if (owner is not null && owner.CompensationId != id)
             {
                 return new(false, Reason: "The decision already names another compensation.");
             }
 
-            var current = await context.Documents.LoadAsync<WorkflowCompensationDocument>(id, ct).ConfigureAwait(false);
+            var current = await context.Documents.LoadAsync<WorkflowCompensationDocument>(id, ct);
             if (current is not null)
             {
                 return current.Run == run && current.Proof == notice &&
@@ -94,8 +93,8 @@ public sealed partial class DurableCoordinator
                 return new(false, Reason: "The original committed effect could not be established.");
             }
 
-            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct).ConfigureAwait(false);
-            var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
+            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct);
             if (document is null || document.Run != run || document.ParentCallId is not null || visit is null || visit.ForkArm is not null ||
                 visit.Visit.Intent.Run != run || visit.Visit.Intent.Address != address || visit.Visit.WorkId != notice.WorkId)
             {
@@ -111,8 +110,8 @@ public sealed partial class DurableCoordinator
                 return new(false, Reason: "The effect is no longer the workflow's eligible visit.");
             }
 
-            var original = await ReadOutcomeAsync(context, visit.Visit.Intent, notice, receipt, ct).ConfigureAwait(false);
-            var effect = await compensationEvidence.FindAppliedEffectAsync(context.Transaction, notice, ct).ConfigureAwait(false);
+            var original = await ReadOutcomeAsync(context, visit.Visit.Intent, notice, receipt, ct);
+            var effect = await compensationEvidence.FindAppliedEffectAsync(context.Transaction, notice, ct);
             var execution = this.RestoreExecution(document, receipt.RecordedAt);
             if (original is null || string.IsNullOrWhiteSpace(effect) ||
                 execution.Table.FindCompensation(visit.Visit.Intent.Node, new CompensationContext(address.InvocationId.ToString("N"), effect))
@@ -142,7 +141,7 @@ public sealed partial class DurableCoordinator
                 throw new InvalidOperationException("The compensation requires a valid workflow state result.");
             }
 
-            var recordedAt = await DatabaseNowAsync(context, ct).ConfigureAwait(false);
+            var recordedAt = await DatabaseNowAsync(context, ct);
             var saved = new WorkflowCompensationDocument(id, request.DecisionId, run, notice, effect, compensation.Compensation,
                 request.Actor, result, recordedAt);
             context.Documents.Insert(saved);
@@ -162,14 +161,14 @@ public sealed partial class DurableCoordinator
                 LastTerminalInvocation = address.InvocationId,
             };
             context.Documents.Store(advanced);
-            await context.ObserveWriteAsync("workflow-compensation", ct).ConfigureAwait(false);
+            await context.ObserveWriteAsync("workflow-compensation", ct);
             return new(true, saved);
         }, cancellationToken);
     }
 
     private static Guid CompensationIdentity(string kind, string tenant, Guid identity)
     {
-        const string prefix = "strategos-compensation:";
+        const string prefix = "bifrost-compensation:";
         int maxBytes = prefix.Length + Encoding.UTF8.GetMaxByteCount(kind.Length) + 1 + 11 + 1
             + Encoding.UTF8.GetMaxByteCount(tenant.Length) + 1 + 32;
         byte[]? rented = null;
@@ -179,7 +178,7 @@ public sealed partial class DurableCoordinator
         try
         {
             int offset = 0;
-            "strategos-compensation:"u8.CopyTo(buffer);
+            "bifrost-compensation:"u8.CopyTo(buffer);
             offset += prefix.Length;
             offset += Encoding.UTF8.GetBytes(kind.AsSpan(), buffer[offset..]);
             buffer[offset++] = (byte)':';

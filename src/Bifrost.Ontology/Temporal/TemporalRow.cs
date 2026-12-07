@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Temporal;
+namespace Bifrost.Ontology.Temporal;
 
 /// <summary>
 /// The in-memory bitemporal projection of ONE reified-association assertion

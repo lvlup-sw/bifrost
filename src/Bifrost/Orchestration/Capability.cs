@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Orchestration;
+namespace Bifrost.Orchestration;
 
 /// <summary>
 /// Defines the capabilities that executors can possess.

@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Infrastructure.Tests.LoopDetection;
+namespace Bifrost.Infrastructure.Tests.LoopDetection;
 
 /// <summary>
 /// Unit tests for <see cref="LoopDetector"/> covering loop detection algorithm,

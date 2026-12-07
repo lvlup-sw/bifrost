@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using ForkTrigger = Strategos.Contracts.Generated.ForkTrigger;
+using ForkTrigger = Bifrost.Contracts.Generated.ForkTrigger;
 
-namespace Strategos.Definitions;
+namespace Bifrost.Definitions;
 
 /// <summary>
 /// Immutable builder-IR pairing of one closed <see cref="ForkTrigger"/> the workflow
@@ -14,7 +14,7 @@ namespace Strategos.Definitions;
 /// NAMES of the evidence fields a future fork occurrence must carry to justify it
 /// (DR-7 / DR-8, #151). This is the in-memory half that
 /// <c>WorkflowDefinitionProjection</c> projects to the wire
-/// <see cref="Strategos.Contracts.Generated.PermittedForkTrigger"/>.
+/// <see cref="Bifrost.Contracts.Generated.PermittedForkTrigger"/>.
 /// </summary>
 /// <remarks>
 /// <para>

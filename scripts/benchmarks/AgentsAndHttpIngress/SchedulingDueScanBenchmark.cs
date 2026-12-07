@@ -5,9 +5,9 @@
 // =============================================================================
 
 using System.Diagnostics;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
 namespace AgentsAndHttpIngress.Benchmarks;
 
@@ -46,7 +46,7 @@ internal static class SchedulingDueScanBenchmark
                 BaseAnchor.AddDays(10),
                 TimeSpan.Zero,
                 TimeSpan.FromMinutes(10));
-            _ = await journal.RegisterAsync(futureSchedule, cancellationToken).ConfigureAwait(false);
+            _ = await journal.RegisterAsync(futureSchedule, cancellationToken);
         }
 
         for (int i = 0; i < 4; i++)
@@ -58,13 +58,13 @@ internal static class SchedulingDueScanBenchmark
                 BaseAnchor,
                 TimeSpan.Zero,
                 TimeSpan.FromDays(30));
-            _ = await journal.RegisterAsync(activeSchedule, cancellationToken).ConfigureAwait(false);
+            _ = await journal.RegisterAsync(activeSchedule, cancellationToken);
         }
 
         var cursorNow = BaseAnchor.AddMinutes(1);
         for (int warmup = 0; warmup < 100; warmup++)
         {
-            cursorNow = await RunJournalCycleAsync(journal, cursorNow, cancellationToken).ConfigureAwait(false);
+            cursorNow = await RunJournalCycleAsync(journal, cursorNow, cancellationToken);
         }
 
         var journalMicros = new double[Samples];
@@ -75,7 +75,7 @@ internal static class SchedulingDueScanBenchmark
             long start = Stopwatch.GetTimestamp();
             for (int i = 0; i < JournalScanIterations; i++)
             {
-                cursorNow = await RunJournalCycleAsync(journal, cursorNow, cancellationToken).ConfigureAwait(false);
+                cursorNow = await RunJournalCycleAsync(journal, cursorNow, cancellationToken);
             }
 
             double elapsedMicros = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
@@ -165,18 +165,18 @@ internal static class SchedulingDueScanBenchmark
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        var due = await journal.ReadDueAsync("svc-bench", now, 4, cancellationToken).ConfigureAwait(false);
+        var due = await journal.ReadDueAsync("svc-bench", now, 4, cancellationToken);
         for (int i = 0; i < due.Count; i++)
         {
-            _ = await journal.ReconcileAsync(due[i], now, cancellationToken).ConfigureAwait(false);
+            _ = await journal.ReconcileAsync(due[i], now, cancellationToken);
         }
 
-        while (await journal.ClaimAsync("svc-bench", now, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false) is { } claim)
+        while (await journal.ClaimAsync("svc-bench", now, TimeSpan.FromSeconds(30), cancellationToken) is { } claim)
         {
-            _ = await journal.SettleAsync(claim, ScheduleSettlement.Delivered, now, cancellationToken: cancellationToken).ConfigureAwait(false);
+            _ = await journal.SettleAsync(claim, ScheduleSettlement.Delivered, now, cancellationToken: cancellationToken);
         }
 
-        _ = await journal.ReadDueAsync("svc-bench", now, 4, cancellationToken).ConfigureAwait(false);
+        _ = await journal.ReadDueAsync("svc-bench", now, 4, cancellationToken);
         return now.AddMinutes(1);
     }
 

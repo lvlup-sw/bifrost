@@ -6,9 +6,9 @@
 
 using System.Reflection;
 
-using Strategos.Definitions;
+using Bifrost.Definitions;
 
-namespace Strategos.Generators.Tests.Parity;
+namespace Bifrost.Generators.Tests.Parity;
 
 /// <summary>
 /// Forcing-function parity guard over the diagnostic-fork declarable surface (DR-7,

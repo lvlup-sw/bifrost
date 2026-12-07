@@ -5,7 +5,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Text.Json;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static class QueueCampaignSummary
 {

@@ -31,7 +31,7 @@ internal partial class SchedulerContext : DbContext
     {
         modelBuilder.Entity<CalendarChange>(entity =>
         {
-            entity.ToTable("calendar_change", "strategos_schedule", table =>
+            entity.ToTable("calendar_change", "bifrost_schedule", table =>
                 table.HasCheckConstraint("calendar_change_sequence_check", "(sequence > 0)"));
             entity.HasKey(e => new { e.Service, e.Tenant, e.ScheduleKey, e.Sequence }).HasName("calendar_change_pkey");
             entity.Property(e => e.Service).HasColumnName("service").UseCollation("C");
@@ -54,7 +54,7 @@ internal partial class SchedulerContext : DbContext
         {
             entity.HasKey(e => e.Id).HasName("archived_occurrence_pkey");
 
-            entity.ToTable("archived_occurrence", "strategos_schedule");
+            entity.ToTable("archived_occurrence", "bifrost_schedule");
 
             entity.Property(e => e.Id)
                 .UseCollation("C")
@@ -73,7 +73,7 @@ internal partial class SchedulerContext : DbContext
         {
             entity.HasKey(e => e.Service).HasName("capacity_pkey");
 
-            entity.ToTable("capacity", "strategos_schedule", table =>
+            entity.ToTable("capacity", "bifrost_schedule", table =>
             {
                 table.HasCheckConstraint("capacity_pending_per_service_check", "(pending_per_service > 0)");
                 table.HasCheckConstraint("capacity_schedules_per_tenant_check", "(schedules_per_tenant > 0)");
@@ -96,7 +96,7 @@ internal partial class SchedulerContext : DbContext
         {
             entity.HasKey(e => e.Version).HasName("migration_pkey");
 
-            entity.ToTable("migration", "strategos_schedule");
+            entity.ToTable("migration", "bifrost_schedule");
 
             entity.Property(e => e.Version)
                 .ValueGeneratedNever()
@@ -107,7 +107,7 @@ internal partial class SchedulerContext : DbContext
         {
             entity.HasKey(e => e.Id).HasName("occurrence_pkey");
 
-            entity.ToTable("occurrence", "strategos_schedule", table =>
+            entity.ToTable("occurrence", "bifrost_schedule", table =>
             {
                 table.HasCheckConstraint("occurrence_generation_check", "(generation > 0)");
                 table.HasCheckConstraint("occurrence_check", "((lease_token IS NULL) = (lease_expires_at IS NULL))");
@@ -175,7 +175,7 @@ internal partial class SchedulerContext : DbContext
         {
             entity.HasKey(e => e.SourceKey).HasName("portable_handover_pkey");
 
-            entity.ToTable("portable_handover", "strategos_schedule");
+            entity.ToTable("portable_handover", "bifrost_schedule");
 
             entity.HasIndex(e => e.Decision, "portable_handover_decision_key").IsUnique();
 
@@ -204,7 +204,7 @@ internal partial class SchedulerContext : DbContext
         {
             entity.HasKey(e => new { e.Service, e.Tenant, e.ScheduleKey, e.RequestId }).HasName("portable_manual_receipt_pkey");
 
-            entity.ToTable("portable_manual_receipt", "strategos_schedule");
+            entity.ToTable("portable_manual_receipt", "bifrost_schedule");
 
             entity.Property(e => e.Service)
                 .UseCollation("C")
@@ -233,7 +233,7 @@ internal partial class SchedulerContext : DbContext
         {
             entity.HasKey(e => new { e.Service, e.Tenant, e.ScheduleKey }).HasName("schedule_pkey");
 
-            entity.ToTable("schedule", "strategos_schedule", table =>
+            entity.ToTable("schedule", "bifrost_schedule", table =>
             {
                 table.HasCheckConstraint("schedule_generation_check", "(generation > 0)");
             });

@@ -1,17 +1,17 @@
 using System.Text.Json;
 using Bifrost.Contracts;
-using Strategos.Execution;
+using Bifrost.Execution;
 #if FLUENT
-using ExportOrders = Strategos.Services.Tests.OrderExportDeclaration.ExportOrders;
+using ExportOrders = Bifrost.Services.Tests.OrderExportDeclaration.ExportOrders;
 #else
 using ExportOrders = OrderExport.Design.ExportOrders;
 #endif
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 #if FLUENT
-var builder = Strategos.Builders.Service.Create("order-export");
-Strategos.Services.Tests.OrderExportDeclaration.Define(builder);
+var builder = Bifrost.Builders.Service.Create("order-export");
+Bifrost.Services.Tests.OrderExportDeclaration.Define(builder);
 var service = ServiceCompiler.Compile(builder.Build()).Service ?? throw new InvalidOperationException("Invalid fluent catalog.");
 var previewJob = new TypedJob<ExportOrders, ArtifactRefV1>(new("preview-orders", 1), new("orders.request.v1"), new("orders.preview.v1"));
 var writeJob = new TypedJob<ExportOrders, ArtifactRefV1>(new("export-orders", 1), new("orders.request.v1"), new("orders.file.v1"));
@@ -21,9 +21,9 @@ var previewJob = OrderExport.Design.Orders.Preview.ToTypedJob();
 var writeJob = OrderExport.Design.Orders.Export.ToTypedJob();
 var core = typeof(ServiceDefinition).Assembly;
 var leaks = core.GetExportedTypes().Where(type =>
-    type.Namespace == "Strategos.Builders" ||
-    (type.Namespace == "Strategos.Services" && type.Name.Split('`')[0].EndsWith("Builder", StringComparison.Ordinal)) ||
-    type.FullName == "Strategos.Definitions.BranchCase`2").ToArray();
+    type.Namespace == "Bifrost.Builders" ||
+    (type.Namespace == "Bifrost.Services" && type.Name.Split('`')[0].EndsWith("Builder", StringComparison.Ordinal)) ||
+    type.FullName == "Bifrost.Definitions.BranchCase`2").ToArray();
 if (leaks.Length != 0)
 {
     throw new InvalidOperationException("Legacy authoring exports: " + string.Join(", ", leaks.Select(t => t.FullName)));

@@ -1,8 +1,8 @@
 using System.Linq.Expressions;
 
-using Strategos.Ontology.Embeddings;
+using Bifrost.Ontology.Embeddings;
 
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 /// <summary>
 /// Abstract base for composable object set query expression nodes.

@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -65,7 +65,7 @@ public static partial class JobHttpEndpoints
         }
 
         JobEffectFreeRerunRequestV1? body;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, 8192, context.RequestAborted).ConfigureAwait(false);
+        var pooledBody = await ReadPooledRequestAsync(context.Request, 8192, context.RequestAborted);
         try
         {
             if (pooledBody.IsTooLarge)
@@ -90,9 +90,9 @@ public static partial class JobHttpEndpoints
         var actor = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
         var result = caseId is { } effect
             ? await context.RequestServices.GetRequiredService<IRemoteJobExternalRerun>()
-                .IssueExternalRerunAsync(actor, job, workId, decisionId, effect, caseRevision, body!, context.RequestAborted).ConfigureAwait(false)
+                .IssueExternalRerunAsync(actor, job, workId, decisionId, effect, caseRevision, body!, context.RequestAborted)
             : await context.RequestServices.GetRequiredService<IRemoteJobEffectFreeRerun>()
-                .IssueEffectFreeRerunAsync(actor, job, workId, decisionId, body!, context.RequestAborted).ConfigureAwait(false);
+                .IssueEffectFreeRerunAsync(actor, job, workId, decisionId, body!, context.RequestAborted);
         if (result.Status != RemoteJobEffectFreeRerunStatus.Recorded)
         {
             context.Response.StatusCode = result.Status switch
@@ -114,7 +114,7 @@ public static partial class JobHttpEndpoints
 
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK,
             RerunLineageHttpProtocol.Write(result.Receipt!),
-            context.RequestAborted).ConfigureAwait(false);
+            context.RequestAborted);
     }
 
     private static JobEffectFreeRerunRequestV1? ReadRerunRequest(ReadOnlyMemory<byte> bytes)

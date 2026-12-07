@@ -7,11 +7,11 @@
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Strategos.Contracts;
-using Strategos.Contracts.SchemaDiff;
-using Strategos.Tests.FixtureExport;
+using Bifrost.Contracts;
+using Bifrost.Contracts.SchemaDiff;
+using Bifrost.Tests.FixtureExport;
 
-namespace Strategos.Tests.Contracts;
+namespace Bifrost.Tests.Contracts;
 
 /// <summary>
 /// The DR-14 (marking half) lossiness guard: the honest generalization of the
@@ -118,7 +118,7 @@ public class LossinessMarkerTests
 
     /// <summary>
     /// T-LM1 — a static-context approval
-    /// (<see cref="Strategos.Abstractions.IApprovalBuilder{TState, TApprover}.WithContext"/>)
+    /// (<see cref="Bifrost.Abstractions.IApprovalBuilder{TState, TApprover}.WithContext"/>)
     /// projects with the <c>hasContext: true</c> marker.
     /// </summary>
     [Test]
@@ -137,7 +137,7 @@ public class LossinessMarkerTests
 
     /// <summary>
     /// T-LM2 — a dynamic context-factory approval
-    /// (<see cref="Strategos.Abstractions.IApprovalBuilder{TState, TApprover}.WithContextFrom"/>)
+    /// (<see cref="Bifrost.Abstractions.IApprovalBuilder{TState, TApprover}.WithContextFrom"/>)
     /// projects with the <c>hasContext: true</c> marker; the factory body itself is
     /// dropped (LB-1) exactly like the delegate step's lambda body.
     /// </summary>

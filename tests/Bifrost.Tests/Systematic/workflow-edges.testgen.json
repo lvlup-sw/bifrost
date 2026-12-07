@@ -5,11 +5,11 @@
   "propertyRef": "workflow-definition/transitions/immutable-replacement",
   "assumptions": [],
   "target": {
-    "project": "tests/Bifrost.Tests/Strategos.Tests.csproj",
+    "project": "tests/Bifrost.Tests/Bifrost.Tests.csproj",
     "path": "tests/Bifrost.Tests/Systematic/WorkflowEdgesGeneratedTests.cs",
-    "namespace": "Strategos.Tests.Systematic",
+    "namespace": "Bifrost.Tests.Systematic",
     "className": "WorkflowEdgesGeneratedTests",
-    "binding": "Strategos.Tests.Systematic.WorkflowEdgesBinding"
+    "binding": "Bifrost.Tests.Systematic.WorkflowEdgesBinding"
   },
   "operations": [
     {

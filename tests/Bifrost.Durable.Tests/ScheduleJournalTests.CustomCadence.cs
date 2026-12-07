@@ -3,18 +3,18 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Builders;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Builders;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
 using Wolverine;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
@@ -40,7 +40,7 @@ public sealed partial class ScheduleJournalTests
         await using var owner = (IAsyncDisposable)host;
         if (postgres)
         {
-            await host.Services.MigrateStrategosWorkflowStorageAsync();
+            await host.Services.MigrateBifrostWorkflowStorageAsync();
             await host.Services.GetRequiredService<PostgresWorkflowScheduleJournal>().InitializeAsync();
         }
 
@@ -96,19 +96,19 @@ public sealed partial class ScheduleJournalTests
                 return Host.CreateDefaultBuilder().UseWolverine(options =>
                 {
                     options.Discovery.DisableConventionalDiscovery();
-                    options.UseStrategosWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
-                    options.Services.AddStrategosPostgresSchedules();
-                    options.Services.AddStrategosScheduleCadence(_ => new MinuteCadence(version, faultySpacing));
+                    options.UseBifrostWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+                    options.Services.AddBifrostPostgresSchedules();
+                    options.Services.AddBifrostScheduleCadence(_ => new MinuteCadence(version, faultySpacing));
                 }).Build();
             }
 
             var local = Host.CreateApplicationBuilder();
-            local.Services.AddStrategosHostProfile(HostProfile.Development);
-            local.Services.AddStrategosScheduleCadence(_ => new MinuteCadence(version, faultySpacing));
+            local.Services.AddBifrostHostProfile(HostProfile.Development);
+            local.Services.AddBifrostScheduleCadence(_ => new MinuteCadence(version, faultySpacing));
             var typedJob = TypedJob<string, string>.From(job);
             var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
                 .Bind(typedJob, "report.worker", static (_, input, _) => ValueTask.FromResult(input)).Build();
-            local.Services.AddStrategosLocalExecution(compiled, worker,
+            local.Services.AddBifrostLocalExecution(compiled, worker,
                 new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) },
                 schedules: new LocalScheduleBindings(compiled.Dispatcher,
                     [LocalScheduleBinding.Create(scope.Key, "report.request", typedJob, ProjectHistory)]));

@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Contracts;
+namespace Bifrost.Ontology.Contracts;
 
 /// <summary>
 /// Contract-authored ontology descriptors generated from TypeSpec operations.

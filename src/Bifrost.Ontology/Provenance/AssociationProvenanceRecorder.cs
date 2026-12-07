@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Ontology.Provenance;
+namespace Bifrost.Ontology.Provenance;
 
 /// <summary>
 /// Builds the W3C PROV-DM core provenance for a reified association (DR-16, T23,

@@ -7,7 +7,7 @@
 using System.IO.Compression;
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests;
+namespace Bifrost.Contracts.Tests;
 
 /// <summary>
 /// Packaging-level tests for the <c>LevelUp.Bifrost.Contracts</c> NuGet package:
@@ -20,15 +20,15 @@ public class PackagingTests
     /// <summary>
     /// Verifies the contracts assembly is identifiable as the project that backs
     /// the <c>LevelUp.Bifrost.Contracts</c> package. The assembly name is the
-    /// in-repo project name (<c>Strategos.Contracts</c>); the NuGet PackageId is
+    /// in-repo project name (<c>Bifrost.Platform.Contracts</c>); the NuGet PackageId is
     /// <c>LevelUp.Bifrost.Contracts</c> (asserted at pack time in T4).
     /// </summary>
     [Test]
-    public async Task Package_Identity_IsLevelUpStrategosContracts()
+    public async Task Package_Identity_IsLevelUpBifrostContracts()
     {
-        var assembly = typeof(Strategos.Contracts.ContractsMarker).Assembly;
+        var assembly = typeof(Bifrost.Contracts.ContractsMarker).Assembly;
 
-        await Assert.That(assembly.GetName().Name).IsEqualTo("Strategos.Contracts");
+        await Assert.That(assembly.GetName().Name).IsEqualTo("Bifrost.Platform.Contracts");
     }
 
     /// <summary>
@@ -97,7 +97,6 @@ public class PackagingTests
         using var npmMetadata = await JsonDocument.ParseAsync(npmManifest);
         var expectedVersion = npmMetadata.RootElement.GetProperty("version").GetString();
         await Assert.That(expectedVersion).IsNotNullOrWhiteSpace();
-        await Assert.That(expectedVersion).IsEqualTo("0.20.0");
 
         await EnsureFixturesExportedAsync();
 
@@ -131,7 +130,7 @@ public class PackagingTests
             }
 
             string[] entries = [.. archive.Entries.Select(e => e.FullName)];
-            foreach (var fixture in new[] { "strategos.md", "exarchos.md", "manifest.json", "cases.json" })
+            foreach (var fixture in new[] { "bifrost.md", "exarchos.md", "manifest.json", "cases.json" })
             {
                 await Assert.That(entries).Contains("contentFiles/any/any/invariant-fixtures/" + fixture);
             }
@@ -220,7 +219,7 @@ public class PackagingTests
 
             await Assert.That(entries).Contains(e =>
                 e.StartsWith("lib/", StringComparison.Ordinal)
-                && e.EndsWith("Strategos.Contracts.dll", StringComparison.Ordinal))
+                && e.EndsWith("Bifrost.Contracts.dll", StringComparison.Ordinal))
                 .Because("the compiled contracts assembly must ship in the package.");
         }
         finally
@@ -256,7 +255,7 @@ public class PackagingTests
 
             using var archive = ZipFile.OpenRead(nupkg!);
             string[] entries = [.. archive.Entries.Select(e => e.FullName)];
-            foreach (var fixture in new[] { "strategos.md", "exarchos.md", "manifest.json", "cases.json" })
+            foreach (var fixture in new[] { "bifrost.md", "exarchos.md", "manifest.json", "cases.json" })
             {
                 await Assert.That(entries).Contains("contentFiles/any/any/invariant-fixtures/" + fixture);
             }

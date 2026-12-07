@@ -7,10 +7,10 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-using Strategos.Ontology.MCP.Hosting;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.MCP.Hosting;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 public sealed class AddOntologyToolsTests
 {

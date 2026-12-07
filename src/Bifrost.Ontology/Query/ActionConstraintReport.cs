@@ -1,9 +1,9 @@
 // Copyright (c) Levelup Software. All rights reserved.
 
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 public sealed record ActionConstraintReport(
     ActionDescriptor Action,

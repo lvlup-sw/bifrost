@@ -6,9 +6,9 @@
 
 using System.ComponentModel.DataAnnotations;
 
-using Strategos.Configuration;
+using Bifrost.Configuration;
 
-namespace Strategos.Tests.Configuration;
+namespace Bifrost.Tests.Configuration;
 
 /// <summary>
 /// Tests for <see cref="LoopDetectionOptions"/> validation logic.

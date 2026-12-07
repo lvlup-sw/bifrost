@@ -1,9 +1,9 @@
 using System.Linq.Expressions;
 using System.Numerics;
 using System.Reflection;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 internal static class ActionPredicateExpressionTranslator
 {

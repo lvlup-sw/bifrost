@@ -9,10 +9,10 @@ internal sealed class InitialRunner : Microsoft.EntityFrameworkCore.Migrations.M
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.EnsureSchema("strategos_worker_runner");
+        migrationBuilder.EnsureSchema("bifrost_worker_runner");
 
         migrationBuilder.CreateTable(
-            name: "launch", schema: "strategos_worker_runner",
+            name: "launch", schema: "bifrost_worker_runner",
             columns: table => new
             {
                 launch_id = table.Column<Guid>(type: "uuid", nullable: false),

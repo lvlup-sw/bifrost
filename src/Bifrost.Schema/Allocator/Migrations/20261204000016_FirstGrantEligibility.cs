@@ -9,9 +9,9 @@ internal sealed class FirstGrantEligibility : Microsoft.EntityFrameworkCore.Migr
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.AddColumn<DateTime>(name: "first_grant_after", schema: "strategos_allocation", table: "intent",
+        migrationBuilder.AddColumn<DateTime>(name: "first_grant_after", schema: "bifrost_allocation", table: "intent",
             type: "timestamp with time zone", nullable: true);
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 16, schema: "strategos_allocation");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 16, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

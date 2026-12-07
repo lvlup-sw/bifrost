@@ -1,0 +1,253 @@
+---
+import type { RunSummary } from '../lib/types';
+
+interface Props {
+  run: RunSummary;
+}
+
+const { run } = Astro.props;
+const payloadJson = JSON.stringify({
+  suites: run.suites,
+  benchmarks: run.benchmarks,
+});
+---
+
+<section id="microbenchmarks" class="panel">
+  <div class="panel-header">
+    <div>
+      <h2>BenchmarkDotNet Suites</h2>
+      <p class="panel-subtitle">
+        Interactive latency, error bounds (Mean +/- Error), P95 tail, and managed allocation breakdown.
+      </p>
+    </div>
+    <div class="controls-row">
+      <select id="mb-suite" class="control-select" aria-label="Select benchmark suite"></select>
+      <select id="mb-metric" class="control-select" aria-label="Select metric">
+        <option value="mean">Mean +/- Error (ns)</option>
+        <option value="p95">P95 Latency (ns)</option>
+        <option value="allocated">Allocated Memory (B)</option>
+      </select>
+      <button id="mb-chart-type" type="button" class="control-btn" aria-pressed="false">Line View</button>
+      <button id="mb-scale" type="button" class="control-btn" aria-pressed="false">Log Y</button>
+    </div>
+  </div>
+  <div id="mb-chart" class="chart-box"></div>
+  <div class="data-table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Method</th>
+          <th>Params</th>
+          <th class="num">Mean</th>
+          <th class="num">Error</th>
+          <th class="num">P95</th>
+          <th class="num">Allocated</th>
+          <th class="num">Gen0</th>
+        </tr>
+      </thead>
+      <tbody id="mb-table-body"></tbody>
+    </table>
+  </div>
+</section>
+
+<script id="mb-payload" type="application/json" set:html={payloadJson}></script>
+
+<script>
+  import type { BenchmarkEntry, SuiteSummary } from '../lib/types';
+  import { formatBytes, formatDurationNs, mountChart } from '../lib/echarts';
+
+  const payloadEl = document.getElementById('mb-payload');
+  const suiteEl = document.getElementById('mb-suite') as HTMLSelectElement | null;
+  const metricEl = document.getElementById('mb-metric') as HTMLSelectElement | null;
+  const typeBtn = document.getElementById('mb-chart-type') as HTMLButtonElement | null;
+  const scaleBtn = document.getElementById('mb-scale') as HTMLButtonElement | null;
+  const chartEl = document.getElementById('mb-chart');
+  const tableBodyEl = document.getElementById('mb-table-body');
+
+  if (payloadEl && suiteEl && metricEl && typeBtn && scaleBtn && chartEl && tableBodyEl) {
+    const data = JSON.parse(payloadEl.textContent || '{}') as {
+      suites: SuiteSummary[];
+      benchmarks: BenchmarkEntry[];
+    };
+
+    for (const suite of data.suites) {
+      const opt = document.createElement('option');
+      opt.value = suite.name;
+      opt.textContent = `${suite.name} (${suite.benchmarkCount})`;
+      suiteEl.appendChild(opt);
+    }
+
+    let useLine = false;
+    let useLog = false;
+
+    const selectedBenchmarks = () => {
+      const targetSuite = suiteEl.value;
+      return data.benchmarks.filter((item) => item.suite === targetSuite);
+    };
+
+    const renderTable = (items: BenchmarkEntry[]) => {
+      tableBodyEl.innerHTML = '';
+      for (const item of items) {
+        const tr = document.createElement('tr');
+        const cells = [
+          { text: item.method, cls: '' },
+          { text: item.rawParameters || 'default', cls: '' },
+          { text: formatDurationNs(item.meanNs), cls: 'num' },
+          { text: formatDurationNs(item.errorNs), cls: 'num' },
+          { text: formatDurationNs(item.p95Ns), cls: 'num' },
+          { text: formatBytes(item.allocatedBytes), cls: 'num' },
+          { text: item.gen0 !== null ? item.gen0.toFixed(4) : '—', cls: 'num' },
+        ];
+        for (const cell of cells) {
+          const td = document.createElement('td');
+          td.textContent = cell.text;
+          if (cell.cls) {
+            td.className = cell.cls;
+          }
+          tr.appendChild(td);
+        }
+        tableBodyEl.appendChild(tr);
+      }
+    };
+
+    const mounted = mountChart(chartEl, (palette) => {
+      const items = selectedBenchmarks();
+      renderTable(items);
+      const metric = metricEl.value;
+      const categories = items.map((item) => (item.rawParameters ? `${item.method}\n${item.rawParameters}` : item.method));
+      const values = items.map((item) => {
+        if (metric === 'p95') {
+          return item.p95Ns ?? 0;
+        }
+        if (metric === 'allocated') {
+          return item.allocatedBytes ?? 0;
+        }
+        return item.meanNs ?? 0;
+      });
+      const whiskerData = items.map((item, idx) => {
+        const mean = item.meanNs ?? 0;
+        const err = item.errorNs ?? 0;
+        return [idx, Math.max(0, mean - err), mean + err];
+      });
+
+      const seriesName =
+        metric === 'p95' ? 'P95 Latency' : metric === 'allocated' ? 'Allocated Memory' : 'Mean Latency';
+
+      const mainSeries = {
+        name: seriesName,
+        type: useLine ? 'line' : 'bar',
+        data: values,
+        itemStyle: {
+          color: metric === 'allocated' ? palette.secondary : palette.primary,
+          borderRadius: useLine ? 0 : [6, 6, 0, 0],
+        },
+        smooth: useLine,
+        symbolSize: 8,
+        barMaxWidth: 52,
+      };
+
+      const series: unknown[] = [mainSeries];
+      if (metric === 'mean' && !useLog) {
+        series.push({
+          name: 'Error Interval',
+          type: 'custom',
+          renderItem: (_params: unknown, api: { value: (i: number) => number; coord: (pt: [number, number]) => [number, number] }) => {
+            const xIdx = api.value(0);
+            const low = api.coord([xIdx, api.value(1)]);
+            const high = api.coord([xIdx, api.value(2)]);
+            return {
+              type: 'group',
+              children: [
+                {
+                  type: 'line',
+                  shape: { x1: high[0], y1: high[1], x2: low[0], y2: low[1] },
+                  style: { stroke: palette.text, lineWidth: 1.5 },
+                },
+                {
+                  type: 'line',
+                  shape: { x1: high[0] - 6, y1: high[1], x2: high[0] + 6, y2: high[1] },
+                  style: { stroke: palette.text, lineWidth: 1.5 },
+                },
+                {
+                  type: 'line',
+                  shape: { x1: low[0] - 6, y1: low[1], x2: low[0] + 6, y2: low[1] },
+                  style: { stroke: palette.text, lineWidth: 1.5 },
+                },
+              ],
+            };
+          },
+          data: whiskerData,
+          z: 5,
+        });
+      }
+
+      return {
+        backgroundColor: 'transparent',
+        textStyle: { color: palette.text },
+        grid: { left: 68, right: 24, top: 44, bottom: 56 },
+        toolbox: {
+          feature: {
+            saveAsImage: {
+              name: `${suiteEl.value}-${metric}`,
+              title: 'Export PNG',
+            },
+          },
+          iconStyle: { borderColor: palette.muted },
+        },
+        tooltip: {
+          trigger: 'axis',
+          backgroundColor: palette.tooltipBg,
+          borderColor: palette.border,
+          textStyle: { color: palette.text },
+          formatter: (paramsList: Array<{ dataIndex: number }>) => {
+            const idx = paramsList[0]?.dataIndex ?? 0;
+            const entry = items[idx];
+            if (!entry) {
+              return '';
+            }
+            return [
+              `<strong>${entry.id}</strong>`,
+              `Mean: ${formatDurationNs(entry.meanNs)} +/- ${formatDurationNs(entry.errorNs)}`,
+              `P95: ${formatDurationNs(entry.p95Ns)}`,
+              `Allocated: ${formatBytes(entry.allocatedBytes)}`,
+            ].join('<br/>');
+          },
+        },
+        legend: {
+          top: 6,
+          textStyle: { color: palette.muted },
+        },
+        xAxis: {
+          type: 'category',
+          data: categories,
+          axisLine: { lineStyle: { color: palette.border } },
+          axisLabel: { color: palette.muted },
+        },
+        yAxis: {
+          type: useLog ? 'log' : 'value',
+          min: useLog ? 1 : 0,
+          splitLine: { lineStyle: { color: palette.splitLine } },
+          axisLabel: {
+            color: palette.muted,
+            formatter: (val: number) => (metric === 'allocated' ? formatBytes(val) : formatDurationNs(val)),
+          },
+        },
+        series,
+      };
+    });
+
+    suiteEl.addEventListener('change', () => mounted.refresh());
+    metricEl.addEventListener('change', () => mounted.refresh());
+    typeBtn.addEventListener('click', () => {
+      useLine = !useLine;
+      typeBtn.setAttribute('aria-pressed', String(useLine));
+      typeBtn.textContent = useLine ? 'Bar View' : 'Line View';
+      mounted.refresh();
+    });
+    scaleBtn.addEventListener('click', () => {
+      useLog = !useLog;
+      scaleBtn.setAttribute('aria-pressed', String(useLog));
+      mounted.refresh();
+    });
+  }
+</script>

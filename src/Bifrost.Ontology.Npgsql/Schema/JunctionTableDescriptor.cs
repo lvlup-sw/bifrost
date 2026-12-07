@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Npgsql.Schema;
+namespace Bifrost.Ontology.Npgsql.Schema;
 
 /// <summary>
 /// The resolved per-<c>(link, target-descriptor)</c> identity of one junction

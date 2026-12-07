@@ -2,10 +2,10 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
 
-using Strategos.Ontology.ActionLogic;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.ActionLogic;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Descriptors;
+namespace Bifrost.Ontology.Tests.Descriptors;
 
 public sealed class TypedActionCalculusTests
 {

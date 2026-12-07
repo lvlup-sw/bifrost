@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Logging;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>
 /// Decorator that calls <see cref="IOntologyQuery.GetActionConstraintReport"/>

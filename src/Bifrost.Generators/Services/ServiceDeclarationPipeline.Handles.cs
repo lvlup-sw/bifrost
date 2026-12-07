@@ -1,9 +1,9 @@
-using Strategos.Generators.Helpers;
-using Strategos.Generators.ServiceModel;
-using Strategos.Generators.ServiceModel.Compilation;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.ServiceModel;
+using Bifrost.Generators.ServiceModel.Compilation;
 using System.Text.Json;
 
-namespace Strategos.Generators.Services;
+namespace Bifrost.Generators.Services;
 
 internal static partial class ServiceDeclarationPipeline
 {
@@ -31,8 +31,8 @@ internal static partial class ServiceDeclarationPipeline
         source.Append("static partial class @").Append(type.Name).Append("\n{\n");
         if (installationOffsets.Count == 0)
         {
-            source.Append("    private static readonly global::System.Lazy<global::Strategos.Services.Compilation.CompiledService> ")
-                .Append("__bifrostCompiled = new(() => global::Strategos.Services.Compilation.ServiceCompiler.CompileJson(")
+            source.Append("    private static readonly global::System.Lazy<global::Bifrost.Services.Compilation.CompiledService> ")
+                .Append("__bifrostCompiled = new(() => global::Bifrost.Services.Compilation.ServiceCompiler.CompileJson(")
                 .Append(Quoted(service.PortableJson));
         }
         else
@@ -42,12 +42,12 @@ internal static partial class ServiceDeclarationPipeline
 
         if (!service.Modules.IsEmpty)
         {
-            source.Append(", new global::System.Collections.Generic.Dictionary<global::Strategos.Services.VersionedKey, global::Strategos.Services.ServiceDefinition>\n        {\n");
+            source.Append(", new global::System.Collections.Generic.Dictionary<global::Bifrost.Services.VersionedKey, global::Bifrost.Services.ServiceDefinition>\n        {\n");
             foreach (var module in service.Modules)
             {
                 var json = JsonSerializer.Serialize(module.Graph, CompilerJsonContext.Default.ServiceDefinition);
                 source.Append("            [new(").Append(Quoted(module.Key.Name)).Append(", ").Append(module.Key.Version)
-                    .Append(")] = global::Strategos.Services.Compilation.ServiceCompiler.ReadPortableJson(")
+                    .Append(")] = global::Bifrost.Services.Compilation.ServiceCompiler.ReadPortableJson(")
                     .Append(Quoted(json)).Append(", out _)!,\n");
             }
 
@@ -58,7 +58,7 @@ internal static partial class ServiceDeclarationPipeline
             .Append(Quoted("The generated service graph failed to compile.")).Append(')');
         if (installationOffsets.Count == 0)
         {
-            source.Append(");\n    public static global::Strategos.Services.Compilation.CompiledService CompiledService => __bifrostCompiled.Value;\n");
+            source.Append(");\n    public static global::Bifrost.Services.Compilation.CompiledService CompiledService => __bifrostCompiled.Value;\n");
         }
         else
         {
@@ -115,7 +115,7 @@ internal static partial class ServiceDeclarationPipeline
         contract.Append("}\n");
         var id = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));
         sources.Add(($"BifrostProducerContract_{id}.g.cs", contract.ToString()));
-        sources.Add(($"StrategosHandles_{id}.g.cs", source.ToString()));
+        sources.Add(($"BifrostHandles_{id}.g.cs", source.ToString()));
     }
 
     private static string HandleMember(VersionedKey key)
