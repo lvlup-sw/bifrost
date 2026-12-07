@@ -108,4 +108,40 @@ internal sealed record ApprovalModel(
             IsEscalationTerminal: isEscalationTerminal,
             IsRejectionTerminal: isRejectionTerminal);
     }
+
+    /// <inheritdoc />
+    public bool Equals(ApprovalModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && string.Equals(ApprovalPointName, other.ApprovalPointName, StringComparison.Ordinal)
+            && string.Equals(ApproverTypeName, other.ApproverTypeName, StringComparison.Ordinal)
+            && string.Equals(PrecedingStepName, other.PrecedingStepName, StringComparison.Ordinal)
+            && IsEscalationTerminal == other.IsEscalationTerminal
+            && IsRejectionTerminal == other.IsRejectionTerminal
+            && ModelSequenceEquality.ListEquals(EscalationSteps, other.EscalationSteps)
+            && ModelSequenceEquality.ListEquals(RejectionSteps, other.RejectionSteps)
+            && ModelSequenceEquality.ListEquals(NestedEscalationApprovals, other.NestedEscalationApprovals);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = StringComparer.Ordinal.GetHashCode(ApprovalPointName);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(ApproverTypeName);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(PrecedingStepName);
+            hash = (hash * 31) + (IsEscalationTerminal ? 1 : 0);
+            hash = (hash * 31) + (IsRejectionTerminal ? 1 : 0);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(EscalationSteps);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(RejectionSteps);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(NestedEscalationApprovals);
+            return hash;
+        }
+    }
 }

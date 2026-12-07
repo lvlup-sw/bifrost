@@ -56,6 +56,7 @@ public sealed record PredicatePropertyReference
         ScalarKind = scalarKind;
         IsNullable = isNullable;
         EnumTypeName = enumTypeName;
+        CanonicalToken = BuildPropertyToken(name, scalarKind, isNullable, enumTypeName ?? string.Empty);
     }
 
     /// <summary>Gets the property name.</summary>
@@ -70,9 +71,33 @@ public sealed record PredicatePropertyReference
     /// <summary>Gets the language-neutral enum type name for enum properties.</summary>
     public string? EnumTypeName { get; }
 
-    internal string CanonicalToken =>
-        $"property:{PredicateLiteral.Segment(Name)}:{(int)ScalarKind}:{(IsNullable ? 1 : 0)}:"
-        + PredicateLiteral.Segment(EnumTypeName ?? string.Empty);
+    internal string CanonicalToken { get; }
+
+    private static string BuildPropertyToken(
+        string name,
+        PredicateScalarKind scalarKind,
+        bool isNullable,
+        string enumType)
+    {
+        var kindInt = (int)scalarKind;
+        var totalLength = 9
+            + PredicateLiteral.DigitCount(name.Length) + 1 + name.Length + 1
+            + PredicateLiteral.DigitCount(kindInt) + 3
+            + PredicateLiteral.DigitCount(enumType.Length) + 1 + enumType.Length;
+        return string.Create(totalLength, (name, kindInt, isNullable, enumType), static (span, state) =>
+        {
+            "property:".AsSpan().CopyTo(span);
+            var offset = 9;
+            PredicateLiteral.WriteSegment(span, ref offset, state.name);
+            span[offset++] = ':';
+            _ = state.kindInt.TryFormat(span.Slice(offset), out var written, provider: System.Globalization.CultureInfo.InvariantCulture);
+            offset += written;
+            span[offset++] = ':';
+            span[offset++] = state.isNullable ? '1' : '0';
+            span[offset++] = ':';
+            PredicateLiteral.WriteSegment(span, ref offset, state.enumType);
+        });
+    }
 
     private static void RequireName(string value, string parameterName)
     {
@@ -234,7 +259,55 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
             throw new ArgumentNullException(nameof(operands));
         }
 
-        var unique = new SortedDictionary<string, ActionPredicate>(StringComparer.Ordinal);
+        if (operands is IReadOnlyList<ActionPredicate> list)
+        {
+            if (list.Count == 0)
+            {
+                return all ? True : False;
+            }
+
+            if (list.Count == 1)
+            {
+                var single = list[0];
+                if (single is null)
+                {
+                    throw new ArgumentException("Predicate aggregates cannot contain null operands.", nameof(operands));
+                }
+
+                return single;
+            }
+
+            if (list.Count == 2)
+            {
+                var first = list[0];
+                var second = list[1];
+                if (first is null || second is null)
+                {
+                    throw new ArgumentException("Predicate aggregates cannot contain null operands.", nameof(operands));
+                }
+
+                if (first is not ConstantActionPredicate
+                    && second is not ConstantActionPredicate
+                    && !(all && (first is AllPredicate || second is AllPredicate))
+                    && !(!all && (first is AnyPredicate || second is AnyPredicate)))
+                {
+                    var cmp = string.CompareOrdinal(first.CanonicalToken, second.CanonicalToken);
+                    if (cmp == 0)
+                    {
+                        return first;
+                    }
+
+                    var pair = cmp < 0
+                        ? ImmutableArray.Create(first, second)
+                        : ImmutableArray.Create(second, first);
+                    return all ? new AllPredicate(pair) : new AnyPredicate(pair);
+                }
+            }
+        }
+
+        var collected = operands is ICollection<ActionPredicate> collection
+            ? new List<ActionPredicate>(collection.Count)
+            : new List<ActionPredicate>();
         foreach (var operand in operands)
         {
             if (operand is null)
@@ -260,38 +333,60 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
 
             if (all && operand is AllPredicate nestedAll)
             {
-                AddRange(unique, nestedAll.Operands);
+                foreach (var nested in nestedAll.Operands)
+                {
+                    collected.Add(nested);
+                }
             }
             else if (!all && operand is AnyPredicate nestedAny)
             {
-                AddRange(unique, nestedAny.Operands);
+                foreach (var nested in nestedAny.Operands)
+                {
+                    collected.Add(nested);
+                }
             }
             else
             {
-                unique[operand.CanonicalToken] = operand;
+                collected.Add(operand);
             }
         }
 
-        if (unique.Count == 0)
+        if (collected.Count == 0)
         {
             return all ? True : False;
         }
 
-        if (unique.Count == 1)
+        if (collected.Count == 1)
         {
-            return unique.Values.First();
+            return collected[0];
         }
 
-        var normalized = unique.Values.ToImmutableArray();
+        collected.Sort(static (left, right) => string.CompareOrdinal(left.CanonicalToken, right.CanonicalToken));
+        var write = 1;
+        var prevToken = collected[0].CanonicalToken;
+        for (var read = 1; read < collected.Count; read++)
+        {
+            var token = collected[read].CanonicalToken;
+            if (!string.Equals(prevToken, token, StringComparison.Ordinal))
+            {
+                collected[write++] = collected[read];
+                prevToken = token;
+            }
+        }
+
+        if (write == 1)
+        {
+            return collected[0];
+        }
+
+        var builder = ImmutableArray.CreateBuilder<ActionPredicate>(write);
+        for (var i = 0; i < write; i++)
+        {
+            builder.Add(collected[i]);
+        }
+
+        var normalized = builder.MoveToImmutable();
         return all ? new AllPredicate(normalized) : new AnyPredicate(normalized);
-    }
-
-    private static void AddRange(IDictionary<string, ActionPredicate> destination, IEnumerable<ActionPredicate> operands)
-    {
-        foreach (var operand in operands)
-        {
-            destination[operand.CanonicalToken] = operand;
-        }
     }
 
     private static void ValidateComparison(
@@ -404,13 +499,145 @@ public abstract class ActionPredicate : IEquatable<ActionPredicate>
         }
     }
 
-    internal static ImmutableArray<ActionResource> UnionResources(IEnumerable<ActionPredicate> predicates)
+    internal static ImmutableArray<ActionResource> UnionResources(ImmutableArray<ActionPredicate> predicates)
     {
-        return CanonicalResources(predicates.SelectMany(predicate => predicate.ReferencedResources), "predicates");
+        if (predicates.IsEmpty)
+        {
+            return ImmutableArray<ActionResource>.Empty;
+        }
+
+        var firstRefs = predicates[0].ReferencedResources;
+        if (firstRefs.Length == 1)
+        {
+            var singleResource = firstRefs[0];
+            var allSameSingle = true;
+            for (var i = 1; i < predicates.Length; i++)
+            {
+                var currentRefs = predicates[i].ReferencedResources;
+                if (currentRefs.Length != 1 || !currentRefs[0].Equals(singleResource))
+                {
+                    allSameSingle = false;
+                    break;
+                }
+            }
+
+            if (allSameSingle)
+            {
+                return firstRefs;
+            }
+
+            if (predicates.Length == 2 && predicates[1].ReferencedResources.Length == 1)
+            {
+                var secondResource = predicates[1].ReferencedResources[0];
+                return CompareCanonicalResourceOrder(singleResource, secondResource) < 0
+                    ? ImmutableArray.Create(singleResource, secondResource)
+                    : ImmutableArray.Create(secondResource, singleResource);
+            }
+        }
+
+        var list = new List<ActionResource>(predicates.Length * 2);
+        for (var i = 0; i < predicates.Length; i++)
+        {
+            foreach (var resource in predicates[i].ReferencedResources)
+            {
+                list.Add(resource);
+            }
+        }
+
+        if (list.Count == 0)
+        {
+            return ImmutableArray<ActionResource>.Empty;
+        }
+
+        list.Sort(CompareCanonicalResourceOrder);
+        var write = 1;
+        for (var read = 1; read < list.Count; read++)
+        {
+            if (!list[read].Equals(list[write - 1]))
+            {
+                list[write++] = list[read];
+            }
+        }
+
+        var builder = ImmutableArray.CreateBuilder<ActionResource>(write);
+        for (var i = 0; i < write; i++)
+        {
+            builder.Add(list[i]);
+        }
+
+        return builder.MoveToImmutable();
     }
 
-    internal static string AggregateToken(string prefix, ImmutableArray<ActionPredicate> operands) =>
-        prefix + ":" + string.Concat(operands.Select(operand => PredicateLiteral.Segment(operand.CanonicalToken)));
+    internal static int CompareCanonicalResourceOrder(ActionResource left, ActionResource right)
+    {
+        var kindCmp = ((int)left.Kind).CompareTo((int)right.Kind);
+        if (kindCmp != 0)
+        {
+            return kindCmp;
+        }
+
+        var leftLenDigits = PredicateLiteral.DigitCount(left.Name.Length);
+        var rightLenDigits = PredicateLiteral.DigitCount(right.Name.Length);
+        if (leftLenDigits == rightLenDigits)
+        {
+            var lenCmp = left.Name.Length.CompareTo(right.Name.Length);
+            return lenCmp != 0 ? lenCmp : string.CompareOrdinal(left.Name, right.Name);
+        }
+
+        return string.CompareOrdinal(
+            PredicateLiteral.Segment(left.Name),
+            PredicateLiteral.Segment(right.Name));
+    }
+
+    internal static string AggregateToken(string prefix, ImmutableArray<ActionPredicate> operands)
+    {
+        var totalLength = prefix.Length + 1;
+        for (var i = 0; i < operands.Length; i++)
+        {
+            var token = operands[i].CanonicalToken;
+            totalLength += PredicateLiteral.DigitCount(token.Length) + 1 + token.Length;
+        }
+
+        return string.Create(totalLength, (prefix, operands), static (span, state) =>
+        {
+            state.prefix.AsSpan().CopyTo(span);
+            var offset = state.prefix.Length;
+            span[offset++] = ':';
+            for (var i = 0; i < state.operands.Length; i++)
+            {
+                PredicateLiteral.WriteSegment(span, ref offset, state.operands[i].CanonicalToken);
+            }
+        });
+    }
+
+    internal static string FormatJoinedExpression(string separator, ImmutableArray<ActionPredicate> operands)
+    {
+        var totalLength = 2 + ((operands.Length - 1) * separator.Length);
+        for (var i = 0; i < operands.Length; i++)
+        {
+            totalLength += operands[i].Expression.Length;
+        }
+
+        return string.Create(totalLength, (separator, operands), static (span, state) =>
+        {
+            span[0] = '(';
+            var offset = 1;
+            for (var i = 0; i < state.operands.Length; i++)
+            {
+                if (i > 0)
+                {
+                    state.separator.AsSpan().CopyTo(span.Slice(offset));
+                    offset += state.separator.Length;
+                }
+
+                var expr = state.operands[i].Expression;
+                expr.AsSpan().CopyTo(span.Slice(offset));
+                offset += expr.Length;
+            }
+
+            span[offset] = ')';
+        });
+    }
 }
 
 /// <summary>An explicit Boolean constant predicate.</summary>
@@ -536,11 +763,19 @@ public sealed class AllPredicate : ActionPredicate
     internal AllPredicate(ImmutableArray<ActionPredicate> operands)
     {
         Operands = operands;
-        Expression = "(" + string.Join(" && ", operands.Select(operand => operand.Expression)) + ")";
+        Expression = FormatJoinedExpression(" && ", operands);
         CanonicalToken = AggregateToken("all", operands);
         ReferencedResources = UnionResources(operands);
-        ContainsCustom = operands.Any(operand => operand.ContainsCustom);
-        ContainsRelation = operands.Any(operand => operand.ContainsRelation);
+        var containsCustom = false;
+        var containsRelation = false;
+        for (var i = 0; i < operands.Length; i++)
+        {
+            containsCustom |= operands[i].ContainsCustom;
+            containsRelation |= operands[i].ContainsRelation;
+        }
+
+        ContainsCustom = containsCustom;
+        ContainsRelation = containsRelation;
     }
 
     public ImmutableArray<ActionPredicate> Operands { get; }
@@ -562,11 +797,19 @@ public sealed class AnyPredicate : ActionPredicate
     internal AnyPredicate(ImmutableArray<ActionPredicate> operands)
     {
         Operands = operands;
-        Expression = "(" + string.Join(" || ", operands.Select(operand => operand.Expression)) + ")";
+        Expression = FormatJoinedExpression(" || ", operands);
         CanonicalToken = AggregateToken("any", operands);
         ReferencedResources = UnionResources(operands);
-        ContainsCustom = operands.Any(operand => operand.ContainsCustom);
-        ContainsRelation = operands.Any(operand => operand.ContainsRelation);
+        var containsCustom = false;
+        var containsRelation = false;
+        for (var i = 0; i < operands.Length; i++)
+        {
+            containsCustom |= operands[i].ContainsCustom;
+            containsRelation |= operands[i].ContainsRelation;
+        }
+
+        ContainsCustom = containsCustom;
+        ContainsRelation = containsRelation;
     }
 
     public ImmutableArray<ActionPredicate> Operands { get; }

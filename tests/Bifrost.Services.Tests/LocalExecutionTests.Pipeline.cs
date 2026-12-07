@@ -136,6 +136,39 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
+    public async Task UseLocalExecutionDefaultsPoolConcurrencyAcrossProcessorsWhilePreservingPerTenantConcurrency()
+    {
+        var definition = Service.Create("default-concurrency");
+        var pool = definition.Pool("shared").PerTenantConcurrency(1).PendingCapacity(16, 1, 64);
+        definition.Job("work", 1, new Schema<int>("int"), new Schema<int>("int"))
+            .In(pool)
+            .Handler("work");
+        var graph = ServiceCompiler.Compile(definition.Build()).Service!;
+        var declaredPool = graph.Dispatcher.Pools.Single();
+
+        await Assert.That(BifrostServiceBuilder.ResolveDefaultPoolConcurrency(declaredPool, 1)).IsEqualTo(1);
+        await Assert.That(BifrostServiceBuilder.ResolveDefaultPoolConcurrency(declaredPool, 8)).IsEqualTo(8);
+        await Assert.That(BifrostServiceBuilder.ResolveDefaultPoolConcurrency(declaredPool, 64)).IsEqualTo(16);
+
+        var highPerTenant = declaredPool with { Capacity = 4, PerTenantConcurrency = 6 };
+        await Assert.That(BifrostServiceBuilder.ResolveDefaultPoolConcurrency(highPerTenant, 2)).IsEqualTo(6);
+
+        var handle = graph.JobsFor(ServiceRole.Worker).ResolveJob(new("work", 1), new Schema<int>("int"), new Schema<int>("int"));
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
+        builder.Services.AddBifrost(graph, new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() })
+            .UseLocalExecution()
+            .Bind(handle, static (_, input, _, _) => ValueTask.FromResult(input));
+
+        using var host = builder.Build();
+        await host.StartAsync();
+        var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+        int expectedCeiling = Math.Max(1, Math.Min(16, Environment.ProcessorCount));
+        await Assert.That(dispatcher.ReadPoolConcurrency("shared")).IsEqualTo(new LocalPoolConcurrency(expectedCeiling, 0, expectedCeiling));
+        await host.StopAsync();
+    }
+
+    [Test]
     public async Task StandaloneRetryReentersBothDecoratorsWithFreshScopesAndOneReceipt()
     {
         var order = new ConcurrentQueue<string>();

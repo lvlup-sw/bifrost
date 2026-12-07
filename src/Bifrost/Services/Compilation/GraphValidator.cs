@@ -24,27 +24,129 @@ namespace Strategos.Services.Compilation;
 
 internal static partial class GraphValidator
 {
-    internal static ServiceDefinition Normalize(ServiceDefinition graph) => graph with
+    private static readonly Comparison<PoolDefinition?> ComparePools =
+        static (left, right) => StringComparer.Ordinal.Compare(left?.Key, right?.Key);
+
+    private static readonly Comparison<JobDefinition?> CompareJobs = static (left, right) =>
     {
-        NormalizationVersion = graph.NormalizationVersion is null or 1 ? null : graph.NormalizationVersion,
-        Pools = [.. Items(graph.Pools).OrderBy(pool => pool?.Key, StringComparer.Ordinal)],
-        Jobs = [.. Items(graph.Jobs).OrderBy(job => job?.Key?.Name, StringComparer.Ordinal).ThenBy(job => job?.Key?.Version)],
-        Workflows = [.. Items(graph.Workflows).OrderBy(flow => flow?.Key?.Name, StringComparer.Ordinal).ThenBy(flow => flow?.Key?.Version)
-            .Select(flow => NormalizeWorkflow(flow, graph.NormalizationVersion ?? 1))],
-        Schedules = [.. Items(graph.Schedules).OrderBy(schedule => schedule?.Key, StringComparer.Ordinal).ThenBy(schedule => schedule?.Generation)
-            .Select(schedule => schedule is { TimeZone: null } ? schedule with { TimeZone = "UTC" } : schedule)],
-        RequiredCapabilities = [.. Items(graph.RequiredCapabilities).OrderBy(static item => item, StringComparer.Ordinal)],
-        RoleContracts = [.. Items(graph.RoleContracts).OrderBy(role => role?.Role).ThenBy(role => role?.SchemaVersion)
-            .Select(role => role is null ? role! : role with
-            {
-                RequiredCapabilities = [.. Items(role.RequiredCapabilities).OrderBy(static item => item, StringComparer.Ordinal)],
-            })],
-        Imports = [.. Items(graph.Imports).OrderBy(import => import?.Key?.Name, StringComparer.Ordinal).ThenBy(import => import?.Key?.Version)],
+        var cmp = StringComparer.Ordinal.Compare(left?.Key?.Name, right?.Key?.Name);
+        return cmp != 0 ? cmp : Nullable.Compare(left?.Key?.Version, right?.Key?.Version);
     };
+
+    private static readonly Comparison<WorkflowDefinition?> CompareWorkflows = static (left, right) =>
+    {
+        var cmp = StringComparer.Ordinal.Compare(left?.Key?.Name, right?.Key?.Name);
+        return cmp != 0 ? cmp : Nullable.Compare(left?.Key?.Version, right?.Key?.Version);
+    };
+
+    private static readonly Comparison<ScheduleDefinition?> CompareSchedules = static (left, right) =>
+    {
+        var cmp = StringComparer.Ordinal.Compare(left?.Key, right?.Key);
+        return cmp != 0 ? cmp : Nullable.Compare(left?.Generation, right?.Generation);
+    };
+
+    private static readonly Comparison<RoleContractDefinition?> CompareRoles = static (left, right) =>
+    {
+        var cmp = Nullable.Compare(left?.Role, right?.Role);
+        return cmp != 0 ? cmp : Nullable.Compare(left?.SchemaVersion, right?.SchemaVersion);
+    };
+
+    private static readonly Comparison<ModuleReference?> CompareImports = static (left, right) =>
+    {
+        var cmp = StringComparer.Ordinal.Compare(left?.Key?.Name, right?.Key?.Name);
+        return cmp != 0 ? cmp : Nullable.Compare(left?.Key?.Version, right?.Key?.Version);
+    };
+
+    private static readonly Comparison<NodeDefinition?> CompareNodes =
+        static (left, right) => StringComparer.Ordinal.Compare(left?.Key, right?.Key);
+
+    private static readonly Comparison<EdgeDefinition?> CompareEdges = static (left, right) =>
+    {
+        var cmp = Nullable.Compare(left?.Kind, right?.Kind);
+        return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(left?.Label, right?.Label);
+    };
+
+    private static readonly Comparison<string?> CompareStrings = StringComparer.Ordinal.Compare;
+
+    internal static ImmutableArray<T> WrapImmutable<T>(T[] items) =>
+#if STRATEGOS_ANALYZER
+        ImmutableArray.Create(items);
+#else
+        System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(items);
+#endif
+
+    internal static HashSet<T> CreateHashSet<T>(int capacity, IEqualityComparer<T>? comparer = null) =>
+#if STRATEGOS_ANALYZER
+        new HashSet<T>(comparer);
+#else
+        new HashSet<T>(capacity, comparer);
+#endif
+
+    internal static HashSet<string> CreateStringHashSet(int capacity) =>
+#if STRATEGOS_ANALYZER
+        new HashSet<string>(StringComparer.Ordinal);
+#else
+        new HashSet<string>(capacity, StringComparer.Ordinal);
+#endif
+
+    internal static ServiceDefinition Normalize(ServiceDefinition graph)
+    {
+        var normVersion = graph.NormalizationVersion is null or 1 ? null : graph.NormalizationVersion;
+        var effectiveNorm = graph.NormalizationVersion ?? 1;
+
+        var pools = NormalizeSorted(graph.Pools, ComparePools, out var poolsChanged);
+        var jobs = NormalizeSorted(graph.Jobs, CompareJobs, out var jobsChanged);
+        var workflows = NormalizeWorkflows(graph.Workflows, effectiveNorm, out var workflowsChanged);
+        var schedules = NormalizeSchedules(graph.Schedules, out var schedulesChanged);
+        var capabilities = NormalizeSorted(graph.RequiredCapabilities, CompareStrings, out var capsChanged);
+        var roles = NormalizeRoles(graph.RoleContracts, out var rolesChanged);
+        var imports = NormalizeSorted(graph.Imports, CompareImports, out var importsChanged);
+
+        if (normVersion == graph.NormalizationVersion
+            && !poolsChanged && !jobsChanged && !workflowsChanged
+            && !schedulesChanged && !capsChanged && !rolesChanged && !importsChanged)
+        {
+            return graph;
+        }
+
+        return graph with
+        {
+            NormalizationVersion = normVersion,
+            Pools = pools,
+            Jobs = jobs,
+            Workflows = workflows,
+            Schedules = schedules,
+            RequiredCapabilities = capabilities,
+            RoleContracts = roles,
+            Imports = imports,
+        };
+    }
 
     internal static void Validate(ServiceDefinition graph, List<CompilerDiagnostic> errors)
     {
-        bool emits = graph.Workflows.OfType<WorkflowDefinition>().Any(flow => flow.Nodes.Any(node => node?.Emit is not null));
+        var emits = false;
+        foreach (var flow in graph.Workflows)
+        {
+            if (flow is null)
+            {
+                continue;
+            }
+
+            foreach (var node in Items(flow.Nodes))
+            {
+                if (node?.Emit is not null)
+                {
+                    emits = true;
+                    break;
+                }
+            }
+
+            if (emits)
+            {
+                break;
+            }
+        }
+
         if (graph.FormatVersion != (emits ? 2 : 1))
         {
             Add(errors, "BF102", "formatVersion", "Unsupported service graph format version.");
@@ -56,40 +158,72 @@ internal static partial class GraphValidator
         }
 
         RequireId(graph.ServiceKey, "serviceKey", errors);
-        var pools = Index(graph.Pools, pool => pool.Key, "pools", errors);
-        var jobs = Index(graph.Jobs, job => job.Key, "jobs", errors);
-        var workflows = Index(graph.Workflows, flow => flow.Key, "workflows", errors);
-        _ = Index(graph.Schedules, schedule => (schedule.Key, schedule.Generation), "schedules", errors);
-        _ = Index(graph.RoleContracts, contract => contract.Role, "roles", errors);
-        _ = Index(graph.Imports, reference => reference.Key, "imports", errors);
+        var pools = Index(graph.Pools, static pool => pool.Key, "pools", errors);
+        var jobs = Index(graph.Jobs, static job => job.Key, "jobs", errors);
+        var workflows = Index(graph.Workflows, static flow => flow.Key, "workflows", errors);
+        _ = Index(graph.Schedules, static schedule => (schedule.Key, schedule.Generation), "schedules", errors);
+        _ = Index(graph.RoleContracts, static contract => contract.Role, "roles", errors);
+        _ = Index(graph.Imports, static reference => reference.Key, "imports", errors);
         ValidateIds(graph.RequiredCapabilities, "capabilities", errors);
 
-        if (emits && (graph.RequiredCapabilities.Contains(TerminalEmission.Capability) || graph.RoleContracts.OfType<RoleContractDefinition>().Any(role =>
-            role.Role != ServiceRole.Coordinator && role.RequiredCapabilities.Contains(TerminalEmission.Capability))))
+        if (emits)
         {
-            Add(errors, "BF102", "capabilities", "The terminal capability belongs to an emitting coordinator.");
-        }
-
-        if (emits && !graph.RoleContracts.OfType<RoleContractDefinition>().Any(role => role.Role == ServiceRole.Coordinator &&
-            role.RequiredCapabilities.Contains(TerminalEmission.Capability, StringComparer.Ordinal)))
-        {
-            Add(errors, "BF102", "roles/Coordinator", "An emitting graph requires the PostgreSQL terminal emission capability.");
-        }
-
-        foreach (var role in graph.RoleContracts.OfType<RoleContractDefinition>())
-        {
-            var path = $"roles/{role.Role}";
-            if (!PortablePlatform.IsDefined(role.Role) || role.SchemaVersion != (emits && role.Role == ServiceRole.Coordinator ? 2 : 1))
+            var nonCoordinatorHasTerminalCap = ContainsString(graph.RequiredCapabilities, TerminalEmission.Capability);
+            var coordinatorHasTerminalCap = false;
+            foreach (var role in graph.RoleContracts)
             {
-                Add(errors, "BF102", path, "Unsupported role or role schema version.");
+                if (role is null)
+                {
+                    continue;
+                }
+
+                if (role.Role == ServiceRole.Coordinator)
+                {
+                    if (ContainsString(Items(role.RequiredCapabilities), TerminalEmission.Capability))
+                    {
+                        coordinatorHasTerminalCap = true;
+                    }
+                }
+                else if (ContainsString(Items(role.RequiredCapabilities), TerminalEmission.Capability))
+                {
+                    nonCoordinatorHasTerminalCap = true;
+                }
             }
 
-            ValidateIds(role.RequiredCapabilities, $"{path}/capabilities", errors);
+            if (nonCoordinatorHasTerminalCap)
+            {
+                Add(errors, "BF102", "capabilities", "The terminal capability belongs to an emitting coordinator.");
+            }
+
+            if (!coordinatorHasTerminalCap)
+            {
+                Add(errors, "BF102", "roles/Coordinator", "An emitting graph requires the PostgreSQL terminal emission capability.");
+            }
         }
 
-        foreach (var import in graph.Imports.OfType<ModuleReference>())
+        foreach (var role in graph.RoleContracts)
         {
-            if (import.Digest is not { Length: 64 } || import.Digest.Any(character => character is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
+            if (role is null)
+            {
+                continue;
+            }
+
+            if (!IsDefinedRole(role.Role) || role.SchemaVersion != (emits && role.Role == ServiceRole.Coordinator ? 2 : 1))
+            {
+                Add(errors, "BF102", $"roles/{role.Role}", "Unsupported role or role schema version.");
+            }
+
+            ValidateRoleCapabilities(Items(role.RequiredCapabilities), role.Role, errors);
+        }
+
+        foreach (var import in graph.Imports)
+        {
+            if (import is null)
+            {
+                continue;
+            }
+
+            if (!IsLowerHexSha256(import.Digest))
             {
                 Add(errors, "BF110", $"imports/{import.Key?.Name}", "A module digest must be a lowercase SHA-256 value.");
             }
@@ -108,18 +242,306 @@ internal static partial class GraphValidator
         ValidateBindingIds(graph, errors);
     }
 
-    private static WorkflowDefinition NormalizeWorkflow(WorkflowDefinition flow, int normalization) => flow is null ? flow! : flow with
+    private static ImmutableArray<T> NormalizeSorted<T>(
+        ImmutableArray<T> source,
+        Comparison<T?> comparison,
+        out bool changed)
     {
-        Nodes = [.. Items(flow.Nodes).OrderBy(node => node?.Key, StringComparer.Ordinal).Select(node => node is null ? node! : node with
+        if (source.IsDefault)
         {
-            Edges = node.Kind is NodeKind.Branch or NodeKind.Fork
-                ? Items(node.Edges)
-                : [.. (node.Kind == NodeKind.Dispatch && normalization == ServiceCompiler.CurrentNormalizationVersion
-                    ? DispatchOutcomeDefaults.Fill(Items(node.Edges)) : Items(node.Edges))
-                    .OrderBy(edge => edge?.Kind).ThenBy(edge => edge?.Label, StringComparer.Ordinal)],
-            JoinSources = normalization == 1 ? [.. Items(node.JoinSources).OrderBy(static item => item, StringComparer.Ordinal)] : Items(node.JoinSources),
-        })],
-    };
+            changed = true;
+            return [];
+        }
+
+        if (source.Length <= 1 || IsSorted(source, comparison))
+        {
+            changed = false;
+            return source;
+        }
+
+        var copy = new T[source.Length];
+        source.CopyTo(copy);
+        Array.Sort(copy, comparison!);
+        changed = true;
+        return WrapImmutable(copy);
+    }
+
+    private static bool IsSorted<T>(ImmutableArray<T> items, Comparison<T?> comparison)
+    {
+        for (var i = 1; i < items.Length; i++)
+        {
+            if (comparison(items[i - 1], items[i]) > 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static ImmutableArray<ScheduleDefinition> NormalizeSchedules(
+        ImmutableArray<ScheduleDefinition> source,
+        out bool changed)
+    {
+        if (source.IsDefault)
+        {
+            changed = true;
+            return [];
+        }
+
+        var needsChange = !IsSorted(source, CompareSchedules);
+        if (!needsChange)
+        {
+            for (var i = 0; i < source.Length; i++)
+            {
+                if (source[i] is { TimeZone: null })
+                {
+                    needsChange = true;
+                    break;
+                }
+            }
+        }
+
+        if (!needsChange)
+        {
+            changed = false;
+            return source;
+        }
+
+        var copy = new ScheduleDefinition[source.Length];
+        for (var i = 0; i < source.Length; i++)
+        {
+            var s = source[i];
+            copy[i] = s is { TimeZone: null } ? s with { TimeZone = "UTC" } : s;
+        }
+
+        Array.Sort(copy, CompareSchedules!);
+        changed = true;
+        return WrapImmutable(copy);
+    }
+
+    private static ImmutableArray<RoleContractDefinition> NormalizeRoles(
+        ImmutableArray<RoleContractDefinition> source,
+        out bool changed)
+    {
+        if (source.IsDefault)
+        {
+            changed = true;
+            return [];
+        }
+
+        var sorted = IsSorted(source, CompareRoles);
+        if (sorted)
+        {
+            var capsClean = true;
+            for (var i = 0; i < source.Length; i++)
+            {
+                var r = source[i];
+                if (r is not null && (r.RequiredCapabilities.IsDefault || !IsSorted(r.RequiredCapabilities, CompareStrings)))
+                {
+                    capsClean = false;
+                    break;
+                }
+            }
+
+            if (capsClean)
+            {
+                changed = false;
+                return source;
+            }
+        }
+
+        var copy = new RoleContractDefinition[source.Length];
+        for (var i = 0; i < source.Length; i++)
+        {
+            var r = source[i];
+            copy[i] = r is null
+                ? r!
+                : r with { RequiredCapabilities = NormalizeSorted(r.RequiredCapabilities, CompareStrings, out _) };
+        }
+
+        Array.Sort(copy, CompareRoles!);
+        changed = true;
+        return WrapImmutable(copy);
+    }
+
+    private static ImmutableArray<WorkflowDefinition> NormalizeWorkflows(
+        ImmutableArray<WorkflowDefinition> source,
+        int normalization,
+        out bool changed)
+    {
+        if (source.IsDefault)
+        {
+            changed = true;
+            return [];
+        }
+
+        var orderChanged = !IsSorted(source, CompareWorkflows);
+        WorkflowDefinition[]? copy = orderChanged ? new WorkflowDefinition[source.Length] : null;
+        if (copy is not null)
+        {
+            source.CopyTo(copy);
+            Array.Sort(copy, CompareWorkflows!);
+        }
+
+        var anyFlowChanged = false;
+        var count = source.Length;
+        for (var i = 0; i < count; i++)
+        {
+            var current = copy is not null ? copy[i] : source[i];
+            var normalized = NormalizeWorkflow(current, normalization, out var flowChanged);
+            if (flowChanged)
+            {
+                if (copy is null)
+                {
+                    copy = new WorkflowDefinition[count];
+                    source.CopyTo(copy);
+                }
+
+                copy[i] = normalized;
+                anyFlowChanged = true;
+            }
+        }
+
+        if (copy is null)
+        {
+            changed = false;
+            return source;
+        }
+
+        changed = orderChanged || anyFlowChanged;
+        return WrapImmutable(copy);
+    }
+
+    private static WorkflowDefinition NormalizeWorkflow(WorkflowDefinition flow, int normalization, out bool changed)
+    {
+        if (flow is null)
+        {
+            changed = false;
+            return flow!;
+        }
+
+        if (flow.Nodes.IsDefault)
+        {
+            changed = true;
+            return flow with { Nodes = [] };
+        }
+
+        var nodes = flow.Nodes;
+        var orderChanged = !IsSorted(nodes, CompareNodes);
+        NodeDefinition[]? copy = orderChanged ? new NodeDefinition[nodes.Length] : null;
+        if (copy is not null)
+        {
+            nodes.CopyTo(copy);
+            Array.Sort(copy, CompareNodes!);
+        }
+
+        var anyNodeChanged = false;
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            var node = copy is not null ? copy[i] : nodes[i];
+            var normalized = NormalizeNode(node, normalization, out var nodeChanged);
+            if (nodeChanged)
+            {
+                if (copy is null)
+                {
+                    copy = new NodeDefinition[nodes.Length];
+                    nodes.CopyTo(copy);
+                }
+
+                copy[i] = normalized;
+                anyNodeChanged = true;
+            }
+        }
+
+        if (copy is null)
+        {
+            changed = false;
+            return flow;
+        }
+
+        changed = orderChanged || anyNodeChanged;
+        return flow with { Nodes = WrapImmutable(copy) };
+    }
+
+    private static NodeDefinition NormalizeNode(NodeDefinition node, int normalization, out bool changed)
+    {
+        if (node is null)
+        {
+            changed = false;
+            return node!;
+        }
+
+        var edges = node.Edges;
+        var edgesChanged = false;
+        ImmutableArray<EdgeDefinition> normalizedEdges;
+        if (node.Kind is NodeKind.Branch or NodeKind.Fork)
+        {
+            if (edges.IsDefault)
+            {
+                normalizedEdges = [];
+                edgesChanged = true;
+            }
+            else
+            {
+                normalizedEdges = edges;
+            }
+        }
+        else if (node.Kind == NodeKind.Dispatch && normalization == ServiceCompiler.CurrentNormalizationVersion)
+        {
+            if (!edges.IsDefault
+                && edges.Length == 5
+                && edges[0]?.Kind == EdgeKind.Success
+                && edges[1]?.Kind == EdgeKind.Failure
+                && edges[2]?.Kind == EdgeKind.Cancelled
+                && edges[3]?.Kind == EdgeKind.Superseded
+                && edges[4]?.Kind == EdgeKind.ReviewRequired)
+            {
+                normalizedEdges = edges;
+            }
+            else
+            {
+                var filled = DispatchOutcomeDefaults.Fill(Items(edges)).ToArray();
+                Array.Sort(filled, CompareEdges!);
+                normalizedEdges = WrapImmutable(filled);
+                edgesChanged = true;
+            }
+        }
+        else
+        {
+            normalizedEdges = NormalizeSorted(edges, CompareEdges, out edgesChanged);
+        }
+
+        var joinSources = node.JoinSources;
+        var joinsChanged = false;
+        ImmutableArray<string> normalizedJoins;
+        if (normalization == 1)
+        {
+            normalizedJoins = NormalizeSorted(joinSources, CompareStrings, out joinsChanged);
+        }
+        else if (joinSources.IsDefault)
+        {
+            normalizedJoins = [];
+            joinsChanged = true;
+        }
+        else
+        {
+            normalizedJoins = joinSources;
+        }
+
+        if (!edgesChanged && !joinsChanged)
+        {
+            changed = false;
+            return node;
+        }
+
+        changed = true;
+        return node with
+        {
+            Edges = normalizedEdges,
+            JoinSources = normalizedJoins,
+        };
+    }
 
     private static void ValidatePools(Dictionary<string, PoolDefinition> pools, List<CompilerDiagnostic> errors)
     {
@@ -127,22 +549,27 @@ internal static partial class GraphValidator
         {
             var key = entry.Key;
             var pool = entry.Value;
-            var path = $"pools/{DisplayId(key)}";
-            RequireId(key, path, errors);
-            if (!PortablePlatform.IsDefined(pool.Ordering) || pool.MinimumCapacity < 1 || pool.PerTenantConcurrency < 1 ||
+            if (!IsPortableId(key))
+            {
+                Add(errors, "BF103", $"pools/{DisplayId(key)}", "A stable portable identifier is required.");
+            }
+
+            if (!IsDefinedOrdering(pool.Ordering) || pool.MinimumCapacity < 1 || pool.PerTenantConcurrency < 1 ||
                 pool.Capacity < pool.MinimumCapacity || pool.MaximumCapacity < pool.Capacity)
             {
-                Add(errors, "BF103", path, "The pool must specify a supported ordering and valid capacity bounds.");
+                Add(errors, "BF103", $"pools/{DisplayId(key)}", "The pool must specify a supported ordering and valid capacity bounds.");
             }
 
             if (pool.Tenant is { } selector)
             {
-                Binding(selector, $"{path}/tenant", PlatformSchemas.Tenant, errors, Items(selector.InputSchemas).Length > 0 ? selector.InputSchemas[0] : "");
+                var input = Items(selector.InputSchemas);
+                Binding1(selector, "pools", DisplayId(key), "tenant", PlatformSchemas.Tenant, input.Length > 0 ? input[0] : string.Empty, errors);
             }
 
             if (pool.FairnessKey is { } fairness)
             {
-                Binding(fairness, $"{path}/fairnessKey", PlatformSchemas.FairnessKey, errors, Items(fairness.InputSchemas).Length > 0 ? fairness.InputSchemas[0] : "");
+                var input = Items(fairness.InputSchemas);
+                Binding1(fairness, "pools", DisplayId(key), "fairnessKey", PlatformSchemas.FairnessKey, input.Length > 0 ? input[0] : string.Empty, errors);
             }
         }
     }
@@ -154,57 +581,122 @@ internal static partial class GraphValidator
         {
             var key = entry.Key;
             var job = entry.Value;
-            var path = $"jobs/{key.Name}:{key.Version}";
             if (job.Pool is null || !pools.ContainsKey(job.Pool))
             {
-                Add(errors, "BF104", $"{path}/pool", "The job must reference a declared pool.");
+                Add(errors, "BF104", $"jobs/{key.Name}:{key.Version}/pool", "The job must reference a declared pool.");
             }
 
-            RequireId(job.InputSchema, $"{path}/inputSchema", errors);
-            RequireId(job.ResultSchema, $"{path}/resultSchema", errors);
-            if (!PortablePlatform.IsDefined(job.Recovery) || job.ReceiptRetention is { Ticks: <= 0 })
+            if (!IsPortableId(job.InputSchema))
             {
-                Add(errors, "BF103", path, "The job recovery and receipt retention policy is invalid.");
+                Add(errors, "BF103", $"jobs/{key.Name}:{key.Version}/inputSchema", "A stable portable identifier is required.");
+            }
+
+            if (!IsPortableId(job.ResultSchema))
+            {
+                Add(errors, "BF103", $"jobs/{key.Name}:{key.Version}/resultSchema", "A stable portable identifier is required.");
+            }
+
+            if (!IsDefinedRecovery(job.Recovery) || job.ReceiptRetention is { Ticks: <= 0 })
+            {
+                Add(errors, "BF103", $"jobs/{key.Name}:{key.Version}", "The job recovery and receipt retention policy is invalid.");
             }
 
             if (job.StandaloneRetry is { MaxAttempts: <= 0 } or { Delay.Ticks: < 0 })
             {
-                Add(errors, "BF103", $"{path}/standaloneRetry", "Standalone attempts require a positive limit and nonnegative delay.");
+                Add(errors, "BF103", $"jobs/{key.Name}:{key.Version}/standaloneRetry", "Standalone attempts require a positive limit and nonnegative delay.");
             }
 
-            if (job.Dependency is not null)
+            if (job.Dependency is not null && !IsPortableId(job.Dependency))
             {
-                RequireId(job.Dependency, $"{path}/dependency", errors);
+                Add(errors, "BF103", $"jobs/{key.Name}:{key.Version}/dependency", "A stable portable identifier is required.");
             }
 
-            Binding(job.Handler, $"{path}/handler", job.ResultSchema, errors, job.InputSchema);
+            if (!IsValidBinding1(job.Handler, job.ResultSchema, job.InputSchema))
+            {
+                BindingSlow(job.Handler, $"jobs/{key.Name}:{key.Version}/handler", job.ResultSchema, errors, job.InputSchema);
+            }
         }
     }
 
-    private static void ValidateSchedules(ImmutableArray<ScheduleDefinition> schedules,
-        Dictionary<VersionedKey, JobDefinition> jobs, List<CompilerDiagnostic> errors)
+    private static void ValidateSchedules(
+        ImmutableArray<ScheduleDefinition> schedules,
+        Dictionary<VersionedKey, JobDefinition> jobs,
+        List<CompilerDiagnostic> errors)
     {
-        foreach (var schedule in schedules.OfType<ScheduleDefinition>())
+        foreach (var schedule in schedules)
         {
-            var path = $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}";
-            RequireId(schedule.Key, path, errors);
+            if (schedule is null)
+            {
+                continue;
+            }
+
+            if (!IsPortableId(schedule.Key))
+            {
+                Add(errors, "BF103", $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}", "A stable portable identifier is required.");
+            }
+
             if (!ScheduleOccurrenceCalculator.IsValid(schedule))
             {
-                Add(errors, "BF103", path, "A schedule requires a valid generation, cadence, time zone and missed-fire policy.");
+                Add(errors, "BF103", $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}", "A schedule requires a valid generation, cadence, time zone and missed-fire policy.");
             }
 
             if (schedule.Job is null || !jobs.TryGetValue(schedule.Job, out var job))
             {
-                Add(errors, "BF104", $"{path}/job", "The schedule's versioned job was not declared.");
+                Add(errors, "BF104", $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}/job", "The schedule's versioned job was not declared.");
             }
-            else
+            else if (!IsValidBinding1(schedule.Input, job.InputSchema, PlatformSchemas.Occurrence))
             {
-                Binding(schedule.Input, $"{path}/input", job.InputSchema, errors, PlatformSchemas.Occurrence);
+                BindingSlow(schedule.Input, $"schedules/{DisplayId(schedule.Key)}:{schedule.Generation}/input", job.InputSchema, errors, PlatformSchemas.Occurrence);
             }
         }
     }
 
-    private static void Binding(BindingReference? binding, string path, string output, List<CompilerDiagnostic> errors, params string[] inputs)
+    private static bool IsValidBinding1(BindingReference? binding, string output, string input0)
+    {
+        if (binding is null || !IsPortableId(binding.Id) || !IsPortableId(binding.OutputSchema))
+        {
+            return false;
+        }
+
+        var schemas = Items(binding.InputSchemas);
+        return schemas.Length == 1
+            && IsPortableId(schemas[0])
+            && StringComparer.Ordinal.Equals(binding.OutputSchema, output)
+            && StringComparer.Ordinal.Equals(schemas[0], input0);
+    }
+
+    private static bool IsValidBinding2(BindingReference? binding, string output, string input0, string input1)
+    {
+        if (binding is null || !IsPortableId(binding.Id) || !IsPortableId(binding.OutputSchema))
+        {
+            return false;
+        }
+
+        var schemas = Items(binding.InputSchemas);
+        return schemas.Length == 2
+            && IsPortableId(schemas[0])
+            && IsPortableId(schemas[1])
+            && StringComparer.Ordinal.Equals(binding.OutputSchema, output)
+            && StringComparer.Ordinal.Equals(schemas[0], input0)
+            && StringComparer.Ordinal.Equals(schemas[1], input1);
+    }
+
+    private static void Binding1(
+        BindingReference? binding,
+        string prefix,
+        string key,
+        string leaf,
+        string output,
+        string input0,
+        List<CompilerDiagnostic> errors)
+    {
+        if (!IsValidBinding1(binding, output, input0))
+        {
+            BindingSlow(binding, $"{prefix}/{key}/{leaf}", output, errors, input0);
+        }
+    }
+
+    private static void BindingSlow(BindingReference? binding, string path, string output, List<CompilerDiagnostic> errors, params string[] inputs)
     {
         if (binding is null)
         {
@@ -215,8 +707,21 @@ internal static partial class GraphValidator
         RequireId(binding.Id, $"{path}/id", errors);
         RequireId(binding.OutputSchema, $"{path}/outputSchema", errors);
         ValidateIds(Items(binding.InputSchemas), $"{path}/inputSchemas", errors, requireUnique: false);
-        if (!StringComparer.Ordinal.Equals(binding.OutputSchema, output) ||
-            !Items(binding.InputSchemas).SequenceEqual(inputs, StringComparer.Ordinal))
+        var actualInputs = Items(binding.InputSchemas);
+        var matchesInputs = actualInputs.Length == inputs.Length;
+        if (matchesInputs)
+        {
+            for (var i = 0; i < inputs.Length; i++)
+            {
+                if (!StringComparer.Ordinal.Equals(actualInputs[i], inputs[i]))
+                {
+                    matchesInputs = false;
+                    break;
+                }
+            }
+        }
+
+        if (!StringComparer.Ordinal.Equals(binding.OutputSchema, output) || !matchesInputs)
         {
             Add(errors, "BF105", path, "The binding's input and output schemas do not match the transition contract.");
         }
@@ -224,43 +729,133 @@ internal static partial class GraphValidator
 
     private static void ValidateBindingIds(ServiceDefinition graph, List<CompilerDiagnostic> errors)
     {
-        var coordinator = graph.Workflows.OfType<WorkflowDefinition>().SelectMany(flow => flow.Nodes)
-            .OfType<NodeDefinition>().SelectMany(node => RoleArtifacts.CoordinatorBindings(node with
-            {
-                Edges = [.. node.Edges.OfType<EdgeDefinition>()],
-            }));
-        var dispatcher = graph.Pools.OfType<PoolDefinition>().SelectMany(pool => new[] { pool.Tenant, pool.FairnessKey })
-            .Concat(graph.Schedules.OfType<ScheduleDefinition>().Select(schedule => schedule.Input)).OfType<BindingReference>();
-        CheckSignatures(coordinator, "coordinator", errors);
-        CheckSignatures(dispatcher, "dispatcher", errors);
-    }
-
-    private static void CheckSignatures(IEnumerable<BindingReference> bindings, string role, List<CompilerDiagnostic> errors)
-    {
-        foreach (var group in bindings.Where(binding => IsPortableId(binding.Id)).GroupBy(binding => binding.Id, StringComparer.Ordinal))
+        var coordinatorSeen = new Dictionary<string, BindingReference>(StringComparer.Ordinal);
+        HashSet<string>? coordinatorReported = null;
+        foreach (var flow in graph.Workflows)
         {
-            var first = group.First();
-            if (group.Skip(1).Any(binding => !SameSignature(binding, first)))
+            if (flow is null)
             {
-                Add(errors, "BF105", $"bindings/{role}/{group.Key}", "A repeated binding id must retain the same schema signature in this role.");
+                continue;
             }
+
+            foreach (var node in Items(flow.Nodes))
+            {
+                if (node is null)
+                {
+                    continue;
+                }
+
+                CheckSignature(coordinatorSeen, ref coordinatorReported, node.Function, "coordinator", errors);
+                if (node.Dispatch is { } dispatch)
+                {
+                    CheckSignature(coordinatorSeen, ref coordinatorReported, dispatch.Request, "coordinator", errors);
+                    CheckSignature(coordinatorSeen, ref coordinatorReported, dispatch.Operation, "coordinator", errors);
+                    CheckSignature(coordinatorSeen, ref coordinatorReported, dispatch.Deadline, "coordinator", errors);
+                }
+
+                if (node.Subworkflow is { } subworkflow)
+                {
+                    CheckSignature(coordinatorSeen, ref coordinatorReported, subworkflow.Input, "coordinator", errors);
+                    CheckSignature(coordinatorSeen, ref coordinatorReported, subworkflow.Completion, "coordinator", errors);
+                }
+
+                CheckSignature(coordinatorSeen, ref coordinatorReported, node.Compensation?.Function, "coordinator", errors);
+                CheckSignature(coordinatorSeen, ref coordinatorReported, node.Emit?.Projection, "coordinator", errors);
+                foreach (var edge in Items(node.Edges))
+                {
+                    CheckSignature(coordinatorSeen, ref coordinatorReported, edge?.Function, "coordinator", errors);
+                }
+            }
+        }
+
+        var dispatcherSeen = new Dictionary<string, BindingReference>(StringComparer.Ordinal);
+        HashSet<string>? dispatcherReported = null;
+        foreach (var pool in graph.Pools)
+        {
+            if (pool is null)
+            {
+                continue;
+            }
+
+            CheckSignature(dispatcherSeen, ref dispatcherReported, pool.Tenant, "dispatcher", errors);
+            CheckSignature(dispatcherSeen, ref dispatcherReported, pool.FairnessKey, "dispatcher", errors);
+        }
+
+        foreach (var schedule in graph.Schedules)
+        {
+            if (schedule is null)
+            {
+                continue;
+            }
+
+            CheckSignature(dispatcherSeen, ref dispatcherReported, schedule.Input, "dispatcher", errors);
         }
     }
 
-    internal static bool SameSignature(BindingReference left, BindingReference right) =>
-        StringComparer.Ordinal.Equals(left.OutputSchema, right.OutputSchema) &&
-        Items(left.InputSchemas).SequenceEqual(Items(right.InputSchemas), StringComparer.Ordinal);
+    private static void CheckSignature(
+        Dictionary<string, BindingReference> seen,
+        ref HashSet<string>? reported,
+        BindingReference? binding,
+        string role,
+        List<CompilerDiagnostic> errors)
+    {
+        if (binding is null || !IsPortableId(binding.Id))
+        {
+            return;
+        }
+
+        if (!seen.TryGetValue(binding.Id, out var first))
+        {
+            seen.Add(binding.Id, binding);
+            return;
+        }
+
+        if (!SameSignature(binding, first) && (reported ??= new HashSet<string>(StringComparer.Ordinal)).Add(binding.Id))
+        {
+            Add(errors, "BF105", $"bindings/{role}/{binding.Id}", "A repeated binding id must retain the same schema signature in this role.");
+        }
+    }
+
+    internal static bool SameSignature(BindingReference left, BindingReference right)
+    {
+        if (!StringComparer.Ordinal.Equals(left.OutputSchema, right.OutputSchema))
+        {
+            return false;
+        }
+
+        var a = Items(left.InputSchemas);
+        var b = Items(right.InputSchemas);
+        if (a.Length != b.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Length; i++)
+        {
+            if (!StringComparer.Ordinal.Equals(a[i], b[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static ImmutableArray<T> Items<T>(ImmutableArray<T> values) => values.IsDefault ? [] : values;
 
     private static Dictionary<TKey, T> Index<T, TKey>(
-        ImmutableArray<T> items, Func<T, TKey> key, string path, List<CompilerDiagnostic> errors)
+        ImmutableArray<T> items,
+        Func<T, TKey> key,
+        string path,
+        List<CompilerDiagnostic> errors)
         where T : class
         where TKey : notnull
     {
-        var result = new Dictionary<TKey, T>();
-        foreach (var item in Items(items))
+        var source = Items(items);
+        var result = new Dictionary<TKey, T>(source.Length);
+        for (var i = 0; i < source.Length; i++)
         {
+            var item = source[i];
             if (item is null || key(item) is not { } id)
             {
                 Add(errors, "BF103", path, "A declaration requires a non-null key.");
@@ -278,18 +873,146 @@ internal static partial class GraphValidator
         return result;
     }
 
-    private static void ValidateIds(ImmutableArray<string> ids, string path, List<CompilerDiagnostic> errors, bool requireUnique = true)
+    private static Dictionary<string, T> IndexByString<T>(
+        ImmutableArray<T> items,
+        Func<T, string> key,
+        string prefix,
+        string middle,
+        string suffix,
+        List<CompilerDiagnostic> errors)
+        where T : class
     {
-        foreach (var id in ids)
+        var source = Items(items);
+        var result = new Dictionary<string, T>(source.Length, StringComparer.Ordinal);
+        for (var i = 0; i < source.Length; i++)
         {
-            RequireId(id, path, errors);
+            var item = source[i];
+            if (item is null || key(item) is not { } id)
+            {
+                Add(errors, "BF103", FormatSubPath(prefix, middle, suffix), "A declaration requires a non-null key.");
+            }
+            else if (result.ContainsKey(id))
+            {
+                Add(errors, "BF101", $"{FormatSubPath(prefix, middle, suffix)}/{DisplayId(id)}", "Duplicate declaration key.");
+            }
+            else
+            {
+                result.Add(id, item);
+            }
         }
 
-        if (requireUnique && ids.Distinct(StringComparer.Ordinal).Count() != ids.Length)
+        return result;
+    }
+
+    private static string FormatSubPath(string prefix, string middle, string suffix) =>
+        string.IsNullOrEmpty(suffix) ? $"{prefix}/{middle}" : $"{prefix}/{middle}/{suffix}";
+
+    private static void ValidateRoleCapabilities(ImmutableArray<string> ids, ServiceRole role, List<CompilerDiagnostic> errors)
+    {
+        var hasDuplicate = false;
+        for (var i = 0; i < ids.Length; i++)
+        {
+            if (!IsPortableId(ids[i]))
+            {
+                Add(errors, "BF103", $"roles/{role}/capabilities", "A stable portable identifier is required.");
+            }
+        }
+
+        if (ids.Length > 1)
+        {
+            hasDuplicate = HasDuplicateStrings(ids);
+        }
+
+        if (hasDuplicate)
+        {
+            Add(errors, "BF101", $"roles/{role}/capabilities", "Duplicate identifier.");
+        }
+    }
+
+    private static void ValidateIds(ImmutableArray<string> ids, string path, List<CompilerDiagnostic> errors, bool requireUnique = true)
+    {
+        for (var i = 0; i < ids.Length; i++)
+        {
+            RequireId(ids[i], path, errors);
+        }
+
+        if (requireUnique && ids.Length > 1 && HasDuplicateStrings(ids))
         {
             Add(errors, "BF101", path, "Duplicate identifier.");
         }
     }
+
+    private static bool HasDuplicateStrings(ImmutableArray<string> ids)
+    {
+        if (ids.Length <= 8)
+        {
+            for (var i = 0; i < ids.Length; i++)
+            {
+                for (var j = i + 1; j < ids.Length; j++)
+                {
+                    if (StringComparer.Ordinal.Equals(ids[i], ids[j]))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        var seen = CreateStringHashSet(ids.Length);
+        for (var i = 0; i < ids.Length; i++)
+        {
+            if (!seen.Add(ids[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsString(ImmutableArray<string> items, string target)
+    {
+        for (var i = 0; i < items.Length; i++)
+        {
+            if (StringComparer.Ordinal.Equals(items[i], target))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsLowerHexSha256(string? digest)
+    {
+        if (digest is not { Length: 64 })
+        {
+            return false;
+        }
+
+        for (var i = 0; i < 64; i++)
+        {
+            var ch = digest[i];
+            if (ch is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsDefinedRole(ServiceRole role) => (uint)role <= (uint)ServiceRole.Worker;
+
+    private static bool IsDefinedOrdering(PoolOrdering ordering) => (uint)ordering <= (uint)PoolOrdering.PoolWidePriority;
+
+    private static bool IsDefinedRecovery(JobRecovery recovery) => (uint)recovery <= (uint)JobRecovery.Idempotent;
+
+    private static bool IsDefinedNodeKind(NodeKind kind) => (uint)kind <= (uint)NodeKind.End;
+
+    private static bool IsDefinedEdgeKind(EdgeKind kind) => (uint)kind <= (uint)EdgeKind.Rejected;
 
     internal static string DisplayId(string? id) => IsPortableId(id) ? id! : "<invalid>";
 
@@ -302,9 +1025,24 @@ internal static partial class GraphValidator
         _ => "<invalid>",
     };
 
-    private static bool IsPortableId(string? id) =>
-        id is { Length: > 0 and <= 128 } && PortablePlatform.IsAsciiLetterOrDigit(id[0]) &&
-        id.All(character => PortablePlatform.IsAsciiLetterOrDigit(character) || character is '.' or '_' or ':' or '-');
+    private static bool IsPortableId(string? id)
+    {
+        if (id is not { Length: > 0 and <= 128 } || !PortablePlatform.IsAsciiLetterOrDigit(id[0]))
+        {
+            return false;
+        }
+
+        for (var i = 1; i < id.Length; i++)
+        {
+            var ch = id[i];
+            if (!PortablePlatform.IsAsciiLetterOrDigit(ch) && ch is not ('.' or '_' or ':' or '-'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static void RequireId(string? id, string path, List<CompilerDiagnostic> errors)
     {

@@ -479,4 +479,66 @@ internal sealed record WorkflowModel(
             ConfidenceHandlerStepNames: confidenceHandlerStepNames,
             DiagnosticForks: diagnosticForks);
     }
+
+    /// <inheritdoc />
+    public bool Equals(WorkflowModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && Version == other.Version
+            && PersistenceMode == other.PersistenceMode
+            && StateHasPhaseProperty == other.StateHasPhaseProperty
+            && HasFluentDefinition == other.HasFluentDefinition
+            && string.Equals(WorkflowName, other.WorkflowName, StringComparison.Ordinal)
+            && string.Equals(PascalName, other.PascalName, StringComparison.Ordinal)
+            && string.Equals(Namespace, other.Namespace, StringComparison.Ordinal)
+            && string.Equals(StateTypeName, other.StateTypeName, StringComparison.Ordinal)
+            && ModelSequenceEquality.ListEquals(StepNames, other.StepNames)
+            && ModelSequenceEquality.ListEquals(Steps, other.Steps)
+            && ModelSequenceEquality.ListEquals(Loops, other.Loops)
+            && ModelSequenceEquality.ListEquals(Branches, other.Branches)
+            && ModelSequenceEquality.ListEquals(FailureHandlers, other.FailureHandlers)
+            && ModelSequenceEquality.ListEquals(ApprovalPoints, other.ApprovalPoints)
+            && ModelSequenceEquality.ListEquals(Forks, other.Forks)
+            && ModelSequenceEquality.ListEquals(ConfidenceHandlerStepNames, other.ConfidenceHandlerStepNames)
+            && ModelSequenceEquality.ListEquals(DiagnosticForks, other.DiagnosticForks)
+            && ModelSequenceEquality.CollectionEquals(MainFlowStepPhaseNames, other.MainFlowStepPhaseNames)
+            && ModelSequenceEquality.CollectionEquals(ForwardStepPhaseNames, other.ForwardStepPhaseNames)
+            && ModelSequenceEquality.CollectionEquals(ForwardStepTypeNames, other.ForwardStepTypeNames)
+            && ModelSequenceEquality.ImmutableArrayEquals(TopologyClosureFailures, other.TopologyClosureFailures);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = StringComparer.Ordinal.GetHashCode(WorkflowName);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(PascalName);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(Namespace);
+            hash = (hash * 31) + (StateTypeName is null ? 0 : StringComparer.Ordinal.GetHashCode(StateTypeName));
+            hash = (hash * 31) + Version;
+            hash = (hash * 31) + (int)PersistenceMode;
+            hash = (hash * 31) + (StateHasPhaseProperty ? 1 : 0);
+            hash = (hash * 31) + (HasFluentDefinition ? 1 : 0);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(StepNames);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Steps);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Loops);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Branches);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(FailureHandlers);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(ApprovalPoints);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Forks);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(ConfidenceHandlerStepNames);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(DiagnosticForks);
+            hash = (hash * 31) + ModelSequenceEquality.CollectionHashCode(MainFlowStepPhaseNames);
+            hash = (hash * 31) + ModelSequenceEquality.CollectionHashCode(ForwardStepPhaseNames);
+            hash = (hash * 31) + ModelSequenceEquality.CollectionHashCode(ForwardStepTypeNames);
+            hash = (hash * 31) + ModelSequenceEquality.ImmutableArrayHashCode(TopologyClosureFailures);
+            return hash;
+        }
+    }
 }

@@ -44,7 +44,40 @@ internal sealed record RetrievalContextSourceModel(
     string? LiteralQuery,
     int TopK,
     decimal MinRelevance,
-    IReadOnlyList<RetrievalFilterModel> Filters) : ContextSourceModel;
+    IReadOnlyList<RetrievalFilterModel> Filters) : ContextSourceModel
+{
+    /// <inheritdoc />
+    public bool Equals(RetrievalContextSourceModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && string.Equals(CollectionTypeName, other.CollectionTypeName, StringComparison.Ordinal)
+            && string.Equals(QueryExpression, other.QueryExpression, StringComparison.Ordinal)
+            && string.Equals(LiteralQuery, other.LiteralQuery, StringComparison.Ordinal)
+            && TopK == other.TopK
+            && MinRelevance == other.MinRelevance
+            && ModelSequenceEquality.ListEquals(Filters, other.Filters);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = StringComparer.Ordinal.GetHashCode(CollectionTypeName);
+            hash = (hash * 31) + (QueryExpression is null ? 0 : StringComparer.Ordinal.GetHashCode(QueryExpression));
+            hash = (hash * 31) + (LiteralQuery is null ? 0 : StringComparer.Ordinal.GetHashCode(LiteralQuery));
+            hash = (hash * 31) + TopK;
+            hash = (hash * 31) + MinRelevance.GetHashCode();
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Filters);
+            return hash;
+        }
+    }
+}
 
 /// <summary>
 /// A metadata filter for RAG retrieval.

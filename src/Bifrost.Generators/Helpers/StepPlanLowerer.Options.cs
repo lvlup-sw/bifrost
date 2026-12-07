@@ -183,10 +183,19 @@ internal sealed partial class StepPlanLowerer
 
     private string Parameter(string role)
     {
-        reservedIdentifiers ??= new HashSet<string>(
-            owner.SyntaxTree.GetRoot(cancellation).DescendantTokens()
-                .Where(token => token.IsKind(SyntaxKind.IdentifierToken)).Select(token => token.ValueText),
-            StringComparer.Ordinal);
+        if (reservedIdentifiers is null)
+        {
+            reservedIdentifiers = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var token in owner.DescendantTokens())
+            {
+                if (token.IsKind(SyntaxKind.IdentifierToken)
+                    && token.ValueText.StartsWith("__bifrost_", StringComparison.Ordinal))
+                {
+                    reservedIdentifiers.Add(token.ValueText);
+                }
+            }
+        }
+
         string name;
         do
         {

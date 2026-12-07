@@ -89,13 +89,36 @@ public static class ServiceCompiler
         }
 
         var (json, digest) = Serialize(graph);
+        var transitions = ImmutableArray.CreateBuilder<WorkflowTransitionTable>(graph.Workflows.Length);
+        foreach (var workflow in graph.Workflows)
+        {
+            transitions.Add(new WorkflowTransitionTable(workflow));
+        }
+
+        ImmutableArray<ResolvedModule> orderedModules;
+        if (resolved.Count == 0)
+        {
+            orderedModules = [];
+        }
+        else
+        {
+            var moduleArray = new ResolvedModule[resolved.Count];
+            resolved.Values.CopyTo(moduleArray, 0);
+            Array.Sort(moduleArray, static (left, right) =>
+            {
+                var cmp = StringComparer.Ordinal.Compare(left.Key.Name, right.Key.Name);
+                return cmp != 0 ? cmp : left.Key.Version.CompareTo(right.Key.Version);
+            });
+            orderedModules = ImmutableArray.Create(moduleArray);
+        }
+
         var service = new CompiledService(
             graph, digest, json,
             RoleArtifacts.Coordinator(graph, digest),
             RoleArtifacts.Dispatcher(graph, digest),
             RoleArtifacts.Worker(graph, digest),
-            [.. graph.Workflows.Select(workflow => new WorkflowTransitionTable(workflow))],
-            [.. resolved.Values.OrderBy(module => module.Key.Name, StringComparer.Ordinal).ThenBy(module => module.Key.Version)]);
+            transitions.MoveToImmutable(),
+            orderedModules);
         return new(service, []);
     }
 
@@ -105,9 +128,12 @@ public static class ServiceCompiler
 
     private static (string Json, string Digest) Serialize(ServiceDefinition graph)
     {
-        var json = JsonSerializer.Serialize(graph, CompilerJsonContext.Default.ServiceDefinition);
-        return (json, PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(json)));
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(graph, CompilerJsonContext.Default.ServiceDefinition);
+        return (Encoding.UTF8.GetString(utf8), PortablePlatform.Sha256Hex(utf8));
     }
+
+    private static string ComputeDigest(ServiceDefinition graph) =>
+        PortablePlatform.Sha256Hex(JsonSerializer.SerializeToUtf8Bytes(graph, CompilerJsonContext.Default.ServiceDefinition));
 
     private static void ResolveImports(
         ServiceDefinition graph,
@@ -150,7 +176,7 @@ public static class ServiceCompiler
                 }
                 else
                 {
-                    var (_, digest) = Serialize(normalized);
+                    var digest = ComputeDigest(normalized);
                     if (!StringComparer.Ordinal.Equals(reference.Key.Name, normalized.ServiceKey) ||
                         !StringComparer.Ordinal.Equals(reference.Digest, digest))
                     {

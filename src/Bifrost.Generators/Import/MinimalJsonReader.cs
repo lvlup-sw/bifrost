@@ -73,6 +73,12 @@ internal sealed class JsonValue
 
     private static readonly IReadOnlyList<JsonValue> EmptyItems = new List<JsonValue>(0);
 
+    private static readonly JsonValue NullSingleton = new JsonValue(JsonKind.Null);
+    private static readonly JsonValue TrueSingleton = new JsonValue(JsonKind.Boolean, boolean: true);
+    private static readonly JsonValue FalseSingleton = new JsonValue(JsonKind.Boolean, boolean: false);
+    private static readonly JsonValue EmptyObjectSingleton = new JsonValue(JsonKind.Object);
+    private static readonly JsonValue EmptyArraySingleton = new JsonValue(JsonKind.Array);
+
     private readonly Dictionary<string, JsonValue>? _members;
     private readonly List<JsonValue>? _items;
     private readonly string? _text;
@@ -129,11 +135,19 @@ internal sealed class JsonValue
     /// <param name="value">The boolean value.</param>
     /// <returns>A boolean <see cref="JsonValue"/>.</returns>
     public static JsonValue NewBoolean(bool value) =>
-        new JsonValue(JsonKind.Boolean, boolean: value);
+        value ? TrueSingleton : FalseSingleton;
 
     /// <summary>Creates a null node.</summary>
     /// <returns>A null <see cref="JsonValue"/>.</returns>
-    public static JsonValue NewNull() => new JsonValue(JsonKind.Null);
+    public static JsonValue NewNull() => NullSingleton;
+
+    /// <summary>Gets the shared empty object node.</summary>
+    /// <returns>An empty object <see cref="JsonValue"/>.</returns>
+    public static JsonValue EmptyObject() => EmptyObjectSingleton;
+
+    /// <summary>Gets the shared empty array node.</summary>
+    /// <returns>An empty array <see cref="JsonValue"/>.</returns>
+    public static JsonValue EmptyArray() => EmptyArraySingleton;
 
     /// <summary>Attempts to get a member of an object node.</summary>
     /// <param name="name">The member name.</param>
@@ -147,7 +161,7 @@ internal sealed class JsonValue
             return true;
         }
 
-        value = NewNull();
+        value = NullSingleton;
         return false;
     }
 
@@ -297,13 +311,13 @@ internal static class MinimalJsonReader
     private static JsonValue ParseObject(ref Cursor cursor, int depth)
     {
         cursor.Advance();
-        var members = new Dictionary<string, JsonValue>(StringComparer.Ordinal);
         cursor.SkipWhitespace();
         if (cursor.TryConsume('}'))
         {
-            return JsonValue.NewObject(members);
+            return JsonValue.EmptyObject();
         }
 
+        var members = new Dictionary<string, JsonValue>(8, StringComparer.Ordinal);
         while (true)
         {
             cursor.SkipWhitespace();
@@ -343,13 +357,13 @@ internal static class MinimalJsonReader
     private static JsonValue ParseArray(ref Cursor cursor, int depth)
     {
         cursor.Advance();
-        var items = new List<JsonValue>();
         cursor.SkipWhitespace();
         if (cursor.TryConsume(']'))
         {
-            return JsonValue.NewArray(items);
+            return JsonValue.EmptyArray();
         }
 
+        var items = new List<JsonValue>(4);
         while (true)
         {
             cursor.SkipWhitespace();
@@ -442,7 +456,8 @@ internal static class MinimalJsonReader
     private static string ParseString(ref Cursor cursor)
     {
         cursor.Advance();
-        var sb = new StringBuilder();
+        var start = cursor.Position;
+        StringBuilder? sb = null;
         while (true)
         {
             if (cursor.AtEnd)
@@ -453,11 +468,23 @@ internal static class MinimalJsonReader
             var c = cursor.Next();
             if (c == '"')
             {
-                break;
+                return sb is null
+                    ? cursor.SliceRange(start, cursor.Position - 1 - start)
+                    : sb.ToString();
             }
 
             if (c == '\\')
             {
+                if (sb is null)
+                {
+                    var prefixLength = cursor.Position - 1 - start;
+                    sb = new StringBuilder(prefixLength + 16);
+                    if (prefixLength > 0)
+                    {
+                        cursor.AppendSlice(sb, start, prefixLength);
+                    }
+                }
+
                 sb.Append(ParseEscape(ref cursor));
                 continue;
             }
@@ -467,10 +494,8 @@ internal static class MinimalJsonReader
                 throw cursor.Error("unescaped control character in string");
             }
 
-            sb.Append(c);
+            sb?.Append(c);
         }
-
-        return sb.ToString();
     }
 
     private static char ParseEscape(ref Cursor cursor)
@@ -564,6 +589,12 @@ internal static class MinimalJsonReader
         public void Advance() => this._pos++;
 
         public string Slice(int start) => this._text.Substring(start, this._pos - start);
+
+        public string SliceRange(int start, int length) =>
+            length == 0 ? string.Empty : this._text.Substring(start, length);
+
+        public void AppendSlice(StringBuilder sb, int start, int length) =>
+            sb.Append(this._text, start, length);
 
         public void SkipWhitespace()
         {
@@ -963,15 +994,19 @@ internal static class WireWorkflowReader
 
     private static List<T> ReadList<T>(JsonValue obj, string name, Func<JsonValue, T> map)
     {
-        var result = new List<T>();
-        if (obj.TryGetMember(name, out var array) && array.Kind == JsonKind.Array)
+        if (!obj.TryGetMember(name, out var array) || array.Kind != JsonKind.Array)
         {
-            foreach (var item in array.Items)
+            return new List<T>(0);
+        }
+
+        var items = array.Items;
+        var result = new List<T>(items.Count);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (item.Kind == JsonKind.Object)
             {
-                if (item.Kind == JsonKind.Object)
-                {
-                    result.Add(map(item));
-                }
+                result.Add(map(item));
             }
         }
 
@@ -980,16 +1015,19 @@ internal static class WireWorkflowReader
 
     private static List<string> ReadStringList(JsonValue obj, string name)
     {
-        var result = new List<string>();
-        if (obj.TryGetMember(name, out var array) && array.Kind == JsonKind.Array)
+        if (!obj.TryGetMember(name, out var array) || array.Kind != JsonKind.Array)
         {
-            foreach (var item in array.Items)
+            return new List<string>(0);
+        }
+
+        var items = array.Items;
+        var result = new List<string>(items.Count);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var s = items[i].AsStringOrNull();
+            if (s is not null)
             {
-                var s = item.AsStringOrNull();
-                if (s is not null)
-                {
-                    result.Add(s);
-                }
+                result.Add(s);
             }
         }
 

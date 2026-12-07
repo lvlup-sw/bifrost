@@ -6,9 +6,11 @@
 
 using System.Data;
 
+using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Effects;
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
+using Strategos.Execution.Continuation;
 using Marten;
 using Marten.Services;
 using Microsoft.Extensions.Logging;
@@ -32,6 +34,14 @@ public sealed partial class WorkflowTransactions
     internal DurableDispatchRoutes? DispatchRoutes => this.runtime.Services.GetService<DurableDispatchRoutes>();
 
     internal DurableCompletionBatch? CompletionBatch => this.runtime.Services.GetService<DurableCompletionBatch>();
+
+    internal DurableEagerCoordinatorBridge? EagerBridge => this.runtime.Services.GetService<DurableEagerCoordinatorBridge>();
+
+    internal PostgresWakeNotifier? WakeNotifier => this.runtime.Services.GetService<PostgresWakeNotifier>();
+
+    internal bool FastPathEnabled => this.observer is null && this.recovery is null;
+
+    internal TimeProvider Clock => this.clock;
 
     internal Supervisor.SupervisorRefillSlot? RefillSlot { get; init; }
 
@@ -153,54 +163,66 @@ public sealed partial class WorkflowTransactions
             ExecutionTransaction.Outcome or ExecutionTransaction.Resume => RecoveryMutation.WorkflowWrite,
             _ => throw new ArgumentOutOfRangeException(nameof(step)),
         }, invocationId, cancellationToken).ConfigureAwait(false);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
-        await using var session = this.documents.LightweightSession(
-            SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        var outbox = new MessageContext(this.runtime);
-        await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction)).ConfigureAwait(false);
-        await using var context = new WorkflowTransactionContext(
-            transaction, session, outbox, step, invocationId, this.observer, this.recovery, this.recordHistory);
-
-        T result = await work(context, cancellationToken).ConfigureAwait(false);
-        await context.WriteHistoryAsync(cancellationToken).ConfigureAwait(false);
-        await session.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        await context.ObserveWriteAsync("documents", cancellationToken).ConfigureAwait(false);
-        if (incoming is not null)
+        T result;
+        MessageContext outbox;
+        List<AdmissionResult>? stagedAdmissions;
+        HashSet<string>? stagedPoolWakes;
+        List<OutcomeNotification>? stagedOutcomeResumes;
+        await using (var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false))
+        await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false))
+        await using (var session = this.documents.LightweightSession(
+            SessionOptions.ForTransaction(transaction, shouldAutoCommit: false)))
         {
-            var keepUntil = this.clock.GetUtcNow().Add(this.runtime.Options.Durability.KeepAfterMessageHandling);
-            await database.MarkIncomingEnvelopeAsHandledInTransactionAsync(
-                connection, transaction, incoming, keepUntil, cancellationToken).ConfigureAwait(false);
-            await context.ObserveWriteAsync("inbox", cancellationToken).ConfigureAwait(false);
+            outbox = new MessageContext(this.runtime);
+            await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction)).ConfigureAwait(false);
+            await using var context = new WorkflowTransactionContext(
+                transaction, session, outbox, step, invocationId, this.observer, this.recovery, this.recordHistory);
+
+            result = await work(context, cancellationToken).ConfigureAwait(false);
+            await context.WriteHistoryAsync(cancellationToken).ConfigureAwait(false);
+            await session.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await context.ObserveWriteAsync("documents", cancellationToken).ConfigureAwait(false);
+            if (incoming is not null)
+            {
+                var keepUntil = this.clock.GetUtcNow().Add(this.runtime.Options.Durability.KeepAfterMessageHandling);
+                await database.MarkIncomingEnvelopeAsHandledInTransactionAsync(
+                    connection, transaction, incoming, keepUntil, cancellationToken).ConfigureAwait(false);
+                await context.ObserveWriteAsync("inbox", cancellationToken).ConfigureAwait(false);
+            }
+
+            await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+            await context.StageChildScopeReceiptsAsync(cancellationToken).ConfigureAwait(false);
+            await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (NpgsqlException exception) when (exception is not PostgresException server
+                || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
+            {
+                throw new WorkflowCommitUncertainException(step, invocationId, exception);
+            }
+
+            if (permit is not null)
+            {
+                await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+
+            await context.RecordChildScopesCommittedAsync().ConfigureAwait(false);
+            if (incoming is not null)
+            {
+                incoming.Status = EnvelopeStatus.Handled;
+            }
+
+            await context.ObserveAsync(TransactionMoment.AfterCommit, cancellationToken).ConfigureAwait(false);
+            context.ConfirmRefills();
+            stagedAdmissions = context.TakeStagedAdmissions();
+            stagedPoolWakes = context.TakeStagedPoolWakes();
+            stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
         }
 
-        await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
-        await context.StageChildScopeReceiptsAsync(cancellationToken).ConfigureAwait(false);
-        await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        try
-        {
-            await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (NpgsqlException exception) when (exception is not PostgresException server
-            || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
-        {
-            throw new WorkflowCommitUncertainException(step, invocationId, exception);
-        }
-
-        if (permit is not null)
-        {
-            await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-
-        await context.RecordChildScopesCommittedAsync().ConfigureAwait(false);
-        if (incoming is not null)
-        {
-            incoming.Status = EnvelopeStatus.Handled;
-        }
-
-        await context.ObserveAsync(TransactionMoment.AfterCommit, cancellationToken).ConfigureAwait(false);
         try
         {
             await outbox.FlushOutgoingMessagesAsync().ConfigureAwait(false);
@@ -210,7 +232,35 @@ public sealed partial class WorkflowTransactions
             LogFlushFailure(this.logger, step, invocationId, exception);
         }
 
-        context.ConfirmRefills();
+        if (stagedAdmissions is not null)
+        {
+            for (int i = 0; i < stagedAdmissions.Count; i++)
+            {
+                DurableExecutionTelemetry.RecordAdmission(stagedAdmissions[i]);
+            }
+        }
+
+        if (stagedPoolWakes is not null && this.WakeNotifier is { } notifier)
+        {
+            bool remoteNotify = this.EagerBridge?.Options.EnableRemotePoolNotify == true;
+            foreach (string pool in stagedPoolWakes)
+            {
+                if (remoteNotify)
+                {
+                    notifier.ScheduleNotify(pool);
+                }
+                else
+                {
+                    notifier.PulseLocal(pool);
+                }
+            }
+        }
+
+        if (stagedOutcomeResumes is { Count: > 0 } && this.FastPathEnabled && this.EagerBridge is { } eagerBridge)
+        {
+            await eagerBridge.ResumeOutcomesAsync(stagedOutcomeResumes).ConfigureAwait(false);
+        }
+
         return result;
     }
 

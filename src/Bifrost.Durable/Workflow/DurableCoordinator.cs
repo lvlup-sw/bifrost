@@ -34,7 +34,30 @@ public sealed partial class DurableCoordinator(
     DurableDispatchRoutes routes,
     IDurableCompensationEvidence? compensationEvidence = null)
 {
+    private const int MaxVerifiedResultCacheEntries = 256;
     private static readonly JsonDocumentOptions StrictOutcomeJsonOptions = new() { AllowDuplicateProperties = false };
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Digest, string Json), JsonElement> VerifiedResults = new();
+
+    [ThreadStatic]
+    private static (string? Digest, string? Json, JsonElement Element, bool Initialized) mruVerifiedResult;
+
+    internal static void CacheVerifiedResult(string digest, string json, JsonElement value)
+    {
+        if (json.Length > 16_384)
+        {
+            return;
+        }
+
+        var cloned = value.Clone();
+        if (VerifiedResults.Count >= MaxVerifiedResultCacheEntries)
+        {
+            VerifiedResults.Clear();
+        }
+
+        VerifiedResults.TryAdd((digest, json), cloned);
+        mruVerifiedResult = (digest, json, cloned, true);
+    }
+
     /// <summary>Persists the first cursor and admission intent for an activated workflow.</summary>
     public Task<DispatchIntent?> StartAsync(
         WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
@@ -151,7 +174,7 @@ public sealed partial class DurableCoordinator(
         }
 
         var run = requested with { ActivationId = activation.Manifest.Identity };
-        var execution = GetExecution(activation, run, inputs, ingressActor: ingressActor);
+        var execution = this.GetExecution(activation, run, inputs, ingressActor: ingressActor);
         var cursor = ResolveCursor(execution, execution.Table.Entry, initialState, ImmutableDictionary<string, int>.Empty);
         var entry = await this.EnterCursorAsync(context, execution, run, 1, cursor, null, null, inputs.CapturedAt, cancellationToken)
             .ConfigureAwait(false);
@@ -280,6 +303,20 @@ public sealed partial class DurableCoordinator(
                 return null;
             }
 
+            var mru = mruVerifiedResult;
+            if (mru.Initialized &&
+                string.Equals(mru.Digest, record.Digest, StringComparison.Ordinal) &&
+                string.Equals(mru.Json, record.Json, StringComparison.Ordinal))
+            {
+                return new(notice, EdgeKind.Success, record.Schema, mru.Element);
+            }
+
+            if (VerifiedResults.TryGetValue((record.Digest, record.Json), out var cachedPayload))
+            {
+                mruVerifiedResult = (record.Digest, record.Json, cachedPayload, true);
+                return new(notice, EdgeKind.Success, record.Schema, cachedPayload);
+            }
+
             byte[] rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(record.Json.Length));
             try
             {
@@ -294,7 +331,19 @@ public sealed partial class DurableCoordinator(
                 try
                 {
                     using var payload = JsonDocument.Parse(rented.AsMemory(0, byteCount), StrictOutcomeJsonOptions);
-                    return new(notice, EdgeKind.Success, record.Schema, payload.RootElement.Clone());
+                    var cloned = payload.RootElement.Clone();
+                    if (record.Json.Length <= 16_384)
+                    {
+                        if (VerifiedResults.Count >= MaxVerifiedResultCacheEntries)
+                        {
+                            VerifiedResults.Clear();
+                        }
+
+                        VerifiedResults.TryAdd((record.Digest, record.Json), cloned);
+                        mruVerifiedResult = (record.Digest, record.Json, cloned, true);
+                    }
+
+                    return new(notice, EdgeKind.Success, record.Schema, cloned);
                 }
                 catch (JsonException)
                 {
@@ -366,10 +415,10 @@ public sealed partial class DurableCoordinator(
         var route = visit.Route;
         var outcome = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
             route.Pending, route.Priority, route.Limits, cancellationToken).ConfigureAwait(false);
-        await StageWorkflowVisitAsync(context, visit, outcome, recordedAt, cancellationToken).ConfigureAwait(false);
+        await this.StageWorkflowVisitAsync(context, visit, outcome, recordedAt, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task StageWorkflowVisitAsync(
+    private async Task StageWorkflowVisitAsync(
         WorkflowTransactionContext context, WorkflowVisitDocument document, IntentStatus outcome,
         DateTimeOffset recordedAt, CancellationToken cancellationToken)
     {
@@ -391,31 +440,53 @@ public sealed partial class DurableCoordinator(
             throw new InvalidOperationException("A new workflow visit needs a fresh allocator intent under its active generation.");
         }
 
-        context.Documents.Insert(document with { PendingReserved = true });
+        var reservedVisit = document with { PendingReserved = true };
+        if (transactions.FastPathEnabled &&
+            transactions.EagerBridge is { } bridge &&
+            bridge.CanEagerAdmit(reservedVisit))
+        {
+            var request = DurableDispatchRoutes.Request(reservedVisit);
+            var now = transactions.Clock.GetUtcNow();
+            if (request.Deadline > now && request.LatestExternalAdmission >= now)
+            {
+                var admission = await allocator.AdmitRecordedWorkflowIntentAsync(
+                    context.Transaction,
+                    request,
+                    reservedVisit.Route.Limits,
+                    cancellationToken,
+                    releaseOnFailure: false).ConfigureAwait(false);
+                if (admission.Status == AdmissionStatus.Accepted && admission.Receipt is { } receipt)
+                {
+                    context.Documents.Insert(reservedVisit.LinkReceipt(receipt) with
+                    {
+                        WakeAt = null,
+                        WakeToken = null,
+                        CapacityRetry = false,
+                    });
+                    context.StageCommittedAdmission(admission);
+                    return;
+                }
+            }
+        }
+
+        context.Documents.Insert(reservedVisit);
+        context.StagePoolWake(reservedVisit.Route.Pool);
         await context.Outbox.SendAsync(new DurableAdmissionMessage(document.Visit.Intent.Address)).ConfigureAwait(false);
         await context.ObserveWriteAsync("admission-wake", cancellationToken).ConfigureAwait(false);
     }
 
     private CoordinatorExecution RestoreExecution(WorkflowRunDocument run, DateTimeOffset recordedAt)
     {
-        if (run.Run.ActivationId is not { } activationId || activations.Find(activationId) is not { } activation ||
-            activation.Manifest.CanonicalJson != run.ActivationManifest)
-        {
-            throw new InvalidOperationException("The original workflow executable activation is unavailable.");
-        }
-
-        return GetExecution(activation, run.Run, run.Inputs, recordedAt, run.IngressActor);
+        var plan = DurableActivationExecutionCache.Restore(activations, run, recordedAt);
+        return new CoordinatorExecution(plan.Table, plan.Planner, plan.Bindings, plan.Activation, plan.Inputs, plan.IngressActor);
     }
 
-    private static CoordinatorExecution GetExecution(
+    private CoordinatorExecution GetExecution(
         WorkflowActivation activation, WorkflowRunIdentity run, WorkflowActivationInputs inputs,
         DateTimeOffset? recordedAt = null, string? ingressActor = null)
     {
-        var table = activation.FindWorkflow(run.Workflow)
-            ?? throw new InvalidOperationException("The activated workflow is unavailable.");
-        var bindings = activation.Bind(inputs, recordedAt);
-        return new(table, new ContinuationPlanner(table, activation.Coordinator, bindings, activation.Manifest, null),
-            bindings, activation, inputs, ingressActor);
+        var plan = DurableActivationExecutionCache.ResolveCurrent(activations, activation, run, inputs, recordedAt, ingressActor);
+        return new CoordinatorExecution(plan.Table, plan.Planner, plan.Bindings, plan.Activation, plan.Inputs, plan.IngressActor);
     }
 
     private static DispatchIntent? Prepare(
@@ -514,9 +585,13 @@ public sealed partial class DurableCoordinator(
 
     private static ContinuationDecision Reconcile(string reason) => new(ContinuationDisposition.Reconcile, Reason: reason);
 
-    private sealed record CoordinatorExecution(
-        WorkflowTransitionTable Table, ContinuationPlanner Planner, IContinuationBindings Bindings,
-        WorkflowActivation Activation, WorkflowActivationInputs Inputs, string? IngressActor);
+    private readonly record struct CoordinatorExecution(
+        WorkflowTransitionTable Table,
+        DurableActivationExecutionCache.BoundContinuationPlanner Planner,
+        IContinuationBindings Bindings,
+        WorkflowActivation Activation,
+        WorkflowActivationInputs Inputs,
+        string? IngressActor);
 
     private sealed record Cursor(string? Node, JsonElement State, ImmutableDictionary<string, int> Iterations, string? End = null);
 }

@@ -135,7 +135,30 @@ internal sealed record CompensationModel(
 /// </remarks>
 internal sealed record LowConfidenceHandlerChainModel(
     IReadOnlyList<StepModel> Steps,
-    bool RejoinsMainFlow = false);
+    bool RejoinsMainFlow = false)
+{
+    /// <inheritdoc />
+    public bool Equals(LowConfidenceHandlerChainModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && RejoinsMainFlow == other.RejoinsMainFlow
+            && ModelSequenceEquality.ListEquals(Steps, other.Steps);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            return (ModelSequenceEquality.ListHashCode(Steps) * 31) + (RejoinsMainFlow ? 1 : 0);
+        }
+    }
+}
 
 /// <summary>
 /// Generator IR for a step's confidence-gating policy.

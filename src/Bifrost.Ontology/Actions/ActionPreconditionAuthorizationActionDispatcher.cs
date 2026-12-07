@@ -59,65 +59,104 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
         var authorizedContext = ReferenceEquals(descriptor, context.ActionDescriptor)
             ? context
             : context with { ActionDescriptor = descriptor };
-        var enforceAll = context.Options?.EnforcePreconditions ?? true;
-        var enforcedHard = descriptor.Preconditions
-            .Where(candidate => candidate.Strength == ConstraintStrength.Hard)
-            .Where(candidate => enforceAll || candidate.Predicate.ContainsRelation)
-            .ToArray();
-        var advisoryHard = reportSoftConstraints
-            ? descriptor.Preconditions
-                .Where(candidate => candidate.Strength == ConstraintStrength.Hard)
-                .Where(candidate => !enforceAll && !candidate.Predicate.ContainsRelation)
-                .ToArray()
-            : [];
-        var reportableSoft = reportSoftConstraints
-            ? descriptor.Preconditions
-                .Where(candidate => candidate.Strength == ConstraintStrength.Soft)
-                .ToArray()
-            : [];
-        if (enforcedHard.Length == 0 && advisoryHard.Length == 0 && reportableSoft.Length == 0)
+        var preconditions = descriptor.Preconditions;
+        if (preconditions.Count == 0)
         {
             return await inner.DispatchAsync(authorizedContext, request, ct);
         }
 
-        var needsFacts = enforcedHard
-            .Concat(advisoryHard)
-            .Concat(reportableSoft)
-            .Any(candidate => RequiresTargetFacts(candidate.Predicate));
+        var enforceAll = context.Options?.EnforcePreconditions ?? true;
+        var hasApplicable = false;
+        var needsFacts = false;
+        for (var i = 0; i < preconditions.Count; i++)
+        {
+            var candidate = preconditions[i];
+            var isEnforcedHard = candidate.Strength == ConstraintStrength.Hard
+                && (enforceAll || candidate.Predicate.ContainsRelation);
+            var isAdvisoryHard = reportSoftConstraints
+                && candidate.Strength == ConstraintStrength.Hard
+                && !enforceAll
+                && !candidate.Predicate.ContainsRelation;
+            var isReportableSoft = reportSoftConstraints
+                && candidate.Strength == ConstraintStrength.Soft;
+            if (!isEnforcedHard && !isAdvisoryHard && !isReportableSoft)
+            {
+                continue;
+            }
+
+            hasApplicable = true;
+            if (!needsFacts && RequiresTargetFacts(candidate.Predicate))
+            {
+                needsFacts = true;
+            }
+        }
+
+        if (!hasApplicable)
+        {
+            return await inner.DispatchAsync(authorizedContext, request, ct);
+        }
+
         var facts = needsFacts
             ? await ResolveAuthoritativeFactsAsync(authorizedContext, ct)
             : ActionFacts.Empty;
 
         var evaluation = predicateEvaluator.BeginEvaluation(facts, authorizedContext, request);
-        var enforcedHardViolations = await EvaluateConstraintsAsync(
-            enforcedHard,
-            evaluation,
-            ct);
-        var advisoryHardViolations = await EvaluateConstraintsAsync(
-            advisoryHard,
-            evaluation,
-            ct);
-        var softViolations = await EvaluateConstraintsAsync(
-            reportableSoft,
-            evaluation,
-            ct);
+        List<ConstraintEvaluation>? enforcedHardViolations = null;
+        List<ConstraintEvaluation>? advisoryHardViolations = null;
+        List<ConstraintEvaluation>? softViolations = null;
 
-        if (enforcedHardViolations.Count > 0)
+        for (var i = 0; i < preconditions.Count; i++)
         {
-            enforcedHardViolations.AddRange(advisoryHardViolations);
+            var precondition = preconditions[i];
+            if (precondition.Strength == ConstraintStrength.Hard)
+            {
+                if (enforceAll || precondition.Predicate.ContainsRelation)
+                {
+                    enforcedHardViolations = await EvaluateSingleConstraintAsync(
+                        precondition,
+                        evaluation,
+                        enforcedHardViolations,
+                        ct);
+                }
+                else if (reportSoftConstraints)
+                {
+                    advisoryHardViolations = await EvaluateSingleConstraintAsync(
+                        precondition,
+                        evaluation,
+                        advisoryHardViolations,
+                        ct);
+                }
+            }
+            else if (reportSoftConstraints && precondition.Strength == ConstraintStrength.Soft)
+            {
+                softViolations = await EvaluateSingleConstraintAsync(
+                    precondition,
+                    evaluation,
+                    softViolations,
+                    ct);
+            }
+        }
+
+        if (enforcedHardViolations is { Count: > 0 })
+        {
+            if (advisoryHardViolations is { Count: > 0 })
+            {
+                enforcedHardViolations.AddRange(advisoryHardViolations);
+            }
+
             return new ActionResult(
                 false,
                 Error: $"Action '{descriptor.Name}' was denied because one or more hard requirements were unsatisfied or indeterminate.",
                 Violations: new ConstraintViolationReport(
                     descriptor.Name,
                     enforcedHardViolations.AsReadOnly(),
-                    softViolations.AsReadOnly(),
+                    softViolations is { Count: > 0 } ? softViolations.AsReadOnly() : [],
                     SuggestedCorrection: null));
         }
 
         var result = await inner.DispatchAsync(authorizedContext, request, ct);
         if (result.Violations is not null ||
-            (advisoryHardViolations.Count == 0 && softViolations.Count == 0))
+            (advisoryHardViolations is null && softViolations is null))
         {
             return result;
         }
@@ -126,38 +165,35 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
         {
             Violations = new ConstraintViolationReport(
                 descriptor.Name,
-                advisoryHardViolations.AsReadOnly(),
-                softViolations.AsReadOnly(),
+                advisoryHardViolations is { Count: > 0 } ? advisoryHardViolations.AsReadOnly() : [],
+                softViolations is { Count: > 0 } ? softViolations.AsReadOnly() : [],
                 SuggestedCorrection: null),
         };
     }
 
-    private static async ValueTask<List<ConstraintEvaluation>> EvaluateConstraintsAsync(
-        IReadOnlyList<ActionPrecondition> constraints,
+    private static async ValueTask<List<ConstraintEvaluation>?> EvaluateSingleConstraintAsync(
+        ActionPrecondition precondition,
         ActionPredicateEvaluator.EvaluationSession evaluation,
+        List<ConstraintEvaluation>? violations,
         CancellationToken ct)
     {
-        var violations = new List<ConstraintEvaluation>();
-        foreach (var precondition in constraints)
+        var truthValue = await evaluation.EvaluateAsync(
+            precondition.Predicate,
+            ct);
+        if (truthValue == PredicateTruthValue.Satisfied)
         {
-            var truthValue = await evaluation.EvaluateAsync(
-                precondition.Predicate,
-                ct);
-            if (truthValue == PredicateTruthValue.Satisfied)
-            {
-                continue;
-            }
-
-            violations.Add(new ConstraintEvaluation(
-                precondition,
-                truthValue,
-                precondition.Strength,
-                truthValue == PredicateTruthValue.Unsatisfied
-                    ? $"Requirement '{precondition.Expression}' is not satisfied."
-                    : $"Could not determine whether requirement '{precondition.Expression}' is satisfied from authoritative facts.",
-                BuildExpectedShape(precondition.Predicate)));
+            return violations;
         }
 
+        violations ??= new List<ConstraintEvaluation>();
+        violations.Add(new ConstraintEvaluation(
+            precondition,
+            truthValue,
+            precondition.Strength,
+            truthValue == PredicateTruthValue.Unsatisfied
+                ? $"Requirement '{precondition.Expression}' is not satisfied."
+                : $"Could not determine whether requirement '{precondition.Expression}' is satisfied from authoritative facts.",
+            BuildExpectedShape(precondition.Predicate)));
         return violations;
     }
 

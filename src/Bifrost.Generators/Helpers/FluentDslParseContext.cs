@@ -118,23 +118,20 @@ internal sealed class FluentDslParseContext
         ThrowHelper.ThrowIfNull(typeDeclaration, nameof(typeDeclaration));
         ThrowHelper.ThrowIfNull(semanticModel, nameof(semanticModel));
 
-        var typeInvocations = typeDeclaration
-            .DescendantNodes()
-            .OfType<InvocationExpressionSyntax>()
-            .ToList();
-
         var (definitionExpression, closedFinally, definitionClosureFailure) = typeDeclaration is TypeDeclarationSyntax type
             ? FindDefinitionFinally(type, semanticModel, cancellationToken)
             : (null, null, null);
         var allInvocations = closedFinally is null
-            ? typeInvocations
+            ? typeDeclaration
+                .DescendantNodes()
+                .OfType<InvocationExpressionSyntax>()
+                .ToList()
             : definitionExpression!
                 .DescendantNodesAndSelf()
                 .OfType<InvocationExpressionSyntax>()
                 .ToList();
-        var syntacticFinally = allInvocations
-            .FirstOrDefault(inv => SyntaxHelper.IsMethodCall(inv, "Finally"));
-        var finallyInvocation = closedFinally ?? syntacticFinally;
+        var finallyInvocation = closedFinally
+            ?? allInvocations.FirstOrDefault(inv => SyntaxHelper.IsMethodCall(inv, "Finally"));
 
         return new FluentDslParseContext(
             typeDeclaration,
@@ -145,6 +142,24 @@ internal sealed class FluentDslParseContext
             definitionClosureFailure,
             cancellationToken);
     }
+
+    /// <summary>
+    /// Returns a view of this context carrying the specified <paramref name="workflowName"/>
+    /// while reusing the pre-computed syntax invocations and <c>Finally</c> lookup.
+    /// </summary>
+    /// <param name="workflowName">The workflow name to attach.</param>
+    /// <returns>A context sharing the same syntax and semantic state.</returns>
+    public FluentDslParseContext WithWorkflowName(string? workflowName) =>
+        string.Equals(WorkflowName, workflowName, StringComparison.Ordinal)
+            ? this
+            : new FluentDslParseContext(
+                TypeDeclaration,
+                SemanticModel,
+                workflowName,
+                AllInvocations,
+                FinallyInvocation,
+                DefinitionClosureFailure,
+                CancellationToken);
 
     // A block getter is closed only when its body is literally one
     // return statement. Looking only at top-level returns allowed a

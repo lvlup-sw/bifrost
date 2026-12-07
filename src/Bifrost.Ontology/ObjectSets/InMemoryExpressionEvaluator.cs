@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using System.Runtime.CompilerServices;
 using Strategos.Ontology.Descriptors;
 using Strategos.Ontology.Identity;
 
@@ -41,6 +42,8 @@ internal delegate IReadOnlyList<RelationRow> RelationResolver(
 /// </remarks>
 public sealed class InMemoryExpressionEvaluator
 {
+    private static readonly ConditionalWeakTable<LambdaExpression, CompiledPredicateEntry> CompiledPredicates = new();
+
     private readonly Dictionary<string, ObjectTypeDescriptor> _descriptorIndex;
     private readonly Dictionary<string, string> _descriptorNameBySymbolKey;
     private readonly RelationResolver? _relationResolver;
@@ -149,14 +152,44 @@ public sealed class InMemoryExpressionEvaluator
         ObjectSetExpression expression,
         Func<string, IReadOnlyList<object>> itemResolver) where T : class
     {
+        Dictionary<string, PartitionLookupCursor>? partitionLookups = null;
+        return EvaluateCore<T>(expression, itemResolver, ref partitionLookups);
+    }
+
+    internal static CompiledPredicateEntry GetOrCompilePredicate(LambdaExpression predicate) =>
+        CompiledPredicates.GetValue(predicate, static expr => new CompiledPredicateEntry(expr));
+
+    internal static bool TryExtractDirectObjectPredicate(LambdaExpression predicate, out Func<object, bool>? directPredicate)
+    {
+        if (predicate.Parameters.Count == 1
+            && predicate.Parameters[0].Type == typeof(object)
+            && predicate.Body is InvocationExpression invocation
+            && invocation.Arguments.Count == 1
+            && invocation.Arguments[0] == predicate.Parameters[0]
+            && invocation.Expression is ConstantExpression constant
+            && constant.Value is Func<object, bool> fn)
+        {
+            directPredicate = fn;
+            return true;
+        }
+
+        directPredicate = null;
+        return false;
+    }
+
+    private List<T> EvaluateCore<T>(
+        ObjectSetExpression expression,
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups) where T : class
+    {
         return expression switch
         {
             RootExpression root => EvaluateRoot<T>(root, itemResolver),
-            FilterExpression filter => EvaluateFilter<T>(filter, itemResolver),
-            IncludeExpression include => Evaluate<T>(include.Source, itemResolver),
-            TraverseLinkExpression traverse => EvaluateTraverseLink<T>(traverse, itemResolver),
-            InterfaceNarrowExpression narrow => EvaluateInterfaceNarrow<T>(narrow, itemResolver),
-            PageExpression page => Evaluate<T>(page.Source, itemResolver).Skip(page.Offset).Take(page.Limit).ToList(),
+            FilterExpression filter => EvaluateFilter<T>(filter, itemResolver, ref partitionLookups),
+            IncludeExpression include => EvaluateCore<T>(include.Source, itemResolver, ref partitionLookups),
+            TraverseLinkExpression traverse => EvaluateTraverseLink<T>(traverse, itemResolver, ref partitionLookups),
+            InterfaceNarrowExpression narrow => EvaluateInterfaceNarrow<T>(narrow, itemResolver, ref partitionLookups),
+            PageExpression page => SlicePage(EvaluateCore<T>(page.Source, itemResolver, ref partitionLookups), page.Offset, page.Limit),
             RawFilterExpression => throw new NotSupportedException(
                 "RawFilterExpression evaluation is not supported by InMemoryExpressionEvaluator. " +
                 "Use ObjectSet<T>.Where() with typed predicates instead of raw filter strings."),
@@ -168,68 +201,156 @@ public sealed class InMemoryExpressionEvaluator
         };
     }
 
+    private static List<T> SlicePage<T>(List<T> source, int offset, int limit)
+    {
+        if (offset >= source.Count || limit <= 0)
+        {
+            return [];
+        }
+
+        var count = Math.Min(limit, source.Count - offset);
+        if (offset == 0 && count == source.Count)
+        {
+            return source;
+        }
+
+        return source.GetRange(offset, count);
+    }
+
     private static List<T> EvaluateRoot<T>(
         RootExpression root,
         Func<string, IReadOnlyList<object>> itemResolver) where T : class
     {
         var items = itemResolver(root.ObjectTypeName);
-        return items.Cast<T>().ToList();
+        var result = new List<T>(items.Count);
+        for (var i = 0; i < items.Count; i++)
+        {
+            result.Add((T)items[i]);
+        }
+
+        return result;
     }
 
     private List<T> EvaluateFilter<T>(
         FilterExpression filter,
-        Func<string, IReadOnlyList<object>> itemResolver) where T : class
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups) where T : class
     {
-        var sourceItems = Evaluate<T>(filter.Source, itemResolver);
-        var compiled = filter.Predicate.Compile();
-
-        if (compiled is Func<T, bool> typedPredicate)
+        var sourceItems = EvaluateCore<T>(filter.Source, itemResolver, ref partitionLookups);
+        if (sourceItems.Count == 0)
         {
-            return sourceItems.Where(typedPredicate).ToList();
+            return sourceItems;
         }
 
-        return sourceItems
-            .Where(item => (bool)compiled.DynamicInvoke(item)!)
-            .ToList();
+        if (TryExtractDirectObjectPredicate(filter.Predicate, out var directObjFunc))
+        {
+            var filteredDirect = new List<T>(sourceItems.Count);
+            for (var i = 0; i < sourceItems.Count; i++)
+            {
+                var item = sourceItems[i];
+                if (directObjFunc!(item))
+                {
+                    filteredDirect.Add(item);
+                }
+            }
+
+            return filteredDirect;
+        }
+
+        var entry = GetOrCompilePredicate(filter.Predicate);
+        if (entry.CompiledDelegate is Func<T, bool> typedPredicate)
+        {
+            var filteredTyped = new List<T>(sourceItems.Count);
+            for (var i = 0; i < sourceItems.Count; i++)
+            {
+                var item = sourceItems[i];
+                if (typedPredicate(item))
+                {
+                    filteredTyped.Add(item);
+                }
+            }
+
+            return filteredTyped;
+        }
+
+        var untypedPred = entry.UntypedPredicate;
+        var filteredUntyped = new List<T>(sourceItems.Count);
+        for (var i = 0; i < sourceItems.Count; i++)
+        {
+            var item = sourceItems[i];
+            if (untypedPred(item))
+            {
+                filteredUntyped.Add(item);
+            }
+        }
+
+        return filteredUntyped;
     }
 
-    // A chained traversal: resolve the prior hop's results in object
-    // space via the same core, so the association-vs-target decision
-    // is driven by the expression's own ObjectType.
-
-    // Untyped (object-space) evaluation of a source expression, used by DR-3
-    // traversal to resolve the upstream instances regardless of their static
-    // element type. Filter predicates run by their own declared element type via
-    // DynamicInvoke, so a Func&lt;TSource, bool&gt; applies correctly even though
-    // the result list is typed as object. The id projection downstream is still
-    // reflection-free (DR-1 IdAccessor); this walk performs no reflection on the
-    // instance to LOCATE identity.
     private List<object> EvaluateUntyped(
         ObjectSetExpression expression,
-        Func<string, IReadOnlyList<object>> itemResolver)
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups)
     {
         switch (expression)
         {
             case RootExpression root:
-                return itemResolver(root.ObjectTypeName).ToList();
+            {
+                var raw = itemResolver(root.ObjectTypeName);
+                var copy = new List<object>(raw.Count);
+                for (var i = 0; i < raw.Count; i++)
+                {
+                    copy.Add(raw[i]);
+                }
+
+                return copy;
+            }
 
             case IncludeExpression include:
-                return EvaluateUntyped(include.Source, itemResolver);
+                return EvaluateUntyped(include.Source, itemResolver, ref partitionLookups);
 
             case FilterExpression filter:
-                var sourceItems = EvaluateUntyped(filter.Source, itemResolver);
-                var compiled = filter.Predicate.Compile();
-                return sourceItems
-                    .Where(item => (bool)compiled.DynamicInvoke(item)!)
-                    .ToList();
+            {
+                var sourceItems = EvaluateUntyped(filter.Source, itemResolver, ref partitionLookups);
+                if (sourceItems.Count == 0)
+                {
+                    return sourceItems;
+                }
+
+                var pred = TryExtractDirectObjectPredicate(filter.Predicate, out var directFn)
+                    ? directFn!
+                    : GetOrCompilePredicate(filter.Predicate).UntypedPredicate;
+                var matched = new List<object>(sourceItems.Count);
+                for (var i = 0; i < sourceItems.Count; i++)
+                {
+                    var item = sourceItems[i];
+                    if (pred(item))
+                    {
+                        matched.Add(item);
+                    }
+                }
+
+                return matched;
+            }
 
             case InterfaceNarrowExpression narrow:
-                return EvaluateUntyped(narrow.Source, itemResolver)
-                    .Where(item => narrow.InterfaceType.IsInstanceOfType(item))
-                    .ToList();
+            {
+                var sourceItems = EvaluateUntyped(narrow.Source, itemResolver, ref partitionLookups);
+                var narrowed = new List<object>(sourceItems.Count);
+                for (var i = 0; i < sourceItems.Count; i++)
+                {
+                    var item = sourceItems[i];
+                    if (narrow.InterfaceType.IsInstanceOfType(item))
+                    {
+                        narrowed.Add(item);
+                    }
+                }
+
+                return narrowed;
+            }
 
             case TraverseLinkExpression traverse:
-                return EvaluateTraverseLinkCore(traverse, itemResolver);
+                return EvaluateTraverseLinkCore(traverse, itemResolver, ref partitionLookups);
 
             default:
                 throw new NotSupportedException(
@@ -239,8 +360,18 @@ public sealed class InMemoryExpressionEvaluator
 
     private List<T> EvaluateTraverseLink<T>(
         TraverseLinkExpression traverse,
-        Func<string, IReadOnlyList<object>> itemResolver) where T : class
-        => EvaluateTraverseLinkCore(traverse, itemResolver).Cast<T>().ToList();
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups) where T : class
+    {
+        var raw = EvaluateTraverseLinkCore(traverse, itemResolver, ref partitionLookups);
+        var result = new List<T>(raw.Count);
+        for (var i = 0; i < raw.Count; i++)
+        {
+            result.Add((T)raw[i]);
+        }
+
+        return result;
+    }
 
     // The source descriptor of a traversal is the descriptor of the IMMEDIATE
     // upstream element type — not the chain root. A chained hop
@@ -281,7 +412,8 @@ public sealed class InMemoryExpressionEvaluator
     // decision regardless of the caller's generic argument.
     private List<object> EvaluateTraverseLinkCore(
         TraverseLinkExpression traverse,
-        Func<string, IReadOnlyList<object>> itemResolver)
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups)
     {
         var sourceDescriptorName = ResolveImmediateSourceDescriptorName(traverse.Source);
 
@@ -294,10 +426,19 @@ public sealed class InMemoryExpressionEvaluator
 
         if (sourceDescriptor.Kind == ObjectKind.Association)
         {
-            return EvaluateAssociationEndpointHop(traverse, sourceDescriptor, itemResolver);
+            return EvaluateAssociationEndpointHop(traverse, sourceDescriptor, itemResolver, ref partitionLookups);
         }
 
-        var link = sourceDescriptor.Links.FirstOrDefault(l => l.Name == traverse.LinkName);
+        LinkDescriptor? link = null;
+        for (var i = 0; i < sourceDescriptor.Links.Count; i++)
+        {
+            if (string.Equals(sourceDescriptor.Links[i].Name, traverse.LinkName, StringComparison.Ordinal))
+            {
+                link = sourceDescriptor.Links[i];
+                break;
+            }
+        }
+
         if (link is null)
         {
             var available = string.Join(", ", sourceDescriptor.Links.Select(l => l.Name));
@@ -305,23 +446,31 @@ public sealed class InMemoryExpressionEvaluator
                 $"Link '{traverse.LinkName}' not found on object type '{sourceDescriptorName}'. Available links: {available}");
         }
 
-        var sourceInstances = EvaluateUntyped(traverse.Source, itemResolver);
+        var sourceInstances = EvaluateUntyped(traverse.Source, itemResolver, ref partitionLookups);
 
         var rows = GatherRows(sourceDescriptor, sourceDescriptorName, traverse.LinkName, sourceInstances);
 
         if (TryResolveAssociationHopDescriptor(traverse, link, out var associationDescriptorName))
         {
-            return ResolveAssociationObjects(rows, associationDescriptorName, itemResolver);
+            return ResolveAssociationObjects(rows, associationDescriptorName, itemResolver, ref partitionLookups);
         }
 
         if (traverse.RequireDirectJunction)
         {
-            rows = rows
-                .Where(row => row.TargetDescriptor == traverse.TargetDescriptorName && row.AssociationObjectId is null)
-                .ToList();
+            var directRows = new List<RelationRow>(rows.Count);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                if (row.TargetDescriptor == traverse.TargetDescriptorName && row.AssociationObjectId is null)
+                {
+                    directRows.Add(row);
+                }
+            }
+
+            rows = directRows;
         }
 
-        return ResolveTargetEndpoints(rows, itemResolver);
+        return ResolveTargetEndpoints(rows, itemResolver, ref partitionLookups);
     }
 
     // No graph-resolvable target. Surface the link's own polyglot key (or its
@@ -503,7 +652,8 @@ public sealed class InMemoryExpressionEvaluator
     private List<object> EvaluateAssociationEndpointHop(
         TraverseLinkExpression traverse,
         ObjectTypeDescriptor associationDescriptor,
-        Func<string, IReadOnlyList<object>> itemResolver)
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups)
     {
         var role = traverse.LinkName;
         var endpointIndex = IndexOfEndpointRole(associationDescriptor, role);
@@ -526,20 +676,24 @@ public sealed class InMemoryExpressionEvaluator
                 $"Object type '{originSourceDescriptorName}' not found in ontology graph. Available types: {available}");
         }
 
-        var originInstances = EvaluateUntyped(originatingTraversal.Source, itemResolver);
+        var originInstances = EvaluateUntyped(originatingTraversal.Source, itemResolver, ref partitionLookups);
         var originRows = GatherRows(
             originSource,
             originSource.Name,
             originatingTraversal.LinkName,
             originInstances);
 
-        var survivingAssociationIds = EvaluateUntyped(traverse.Source, itemResolver)
-            .Select(a => _idProjector.ProjectId(associationDescriptor, a))
-            .ToHashSet(StringComparer.Ordinal);
-
-        var results = new List<object>();
-        foreach (var row in originRows)
+        var survivingAssocItems = EvaluateUntyped(traverse.Source, itemResolver, ref partitionLookups);
+        var survivingAssociationIds = new HashSet<string>(survivingAssocItems.Count, StringComparer.Ordinal);
+        for (var i = 0; i < survivingAssocItems.Count; i++)
         {
+            survivingAssociationIds.Add(_idProjector.ProjectId(associationDescriptor, survivingAssocItems[i]));
+        }
+
+        var results = new List<object>(survivingAssociationIds.Count);
+        for (var i = 0; i < originRows.Count; i++)
+        {
+            var row = originRows[i];
             if (row.AssociationObjectId is null
                 || !survivingAssociationIds.Contains(row.AssociationObjectId))
             {
@@ -547,8 +701,8 @@ public sealed class InMemoryExpressionEvaluator
             }
 
             var resolved = endpointIndex == 0
-                ? ResolveById(originSource.Name, ProjectedSourceIdForRow(originInstances, originSource, originatingTraversal, row), itemResolver)
-                : ResolveById(row.TargetDescriptor, row.TargetId, itemResolver);
+                ? ResolveById(originSource.Name, ProjectedSourceIdForRow(originInstances, originSource, originatingTraversal, row), itemResolver, ref partitionLookups)
+                : ResolveById(row.TargetDescriptor, row.TargetId, itemResolver, ref partitionLookups);
 
             if (resolved is not null)
             {
@@ -653,17 +807,16 @@ public sealed class InMemoryExpressionEvaluator
         return TryResolveAssociationHopDescriptor(traverse, link, out _);
     }
 
-    // Resolves the far-endpoint target instances referenced by the rows. Each row
-    // names a (TargetDescriptor, TargetId); the instance is the one in that
-    // descriptor's partition whose projected id matches TargetId.
     private List<object> ResolveTargetEndpoints(
         IReadOnlyList<RelationRow> rows,
-        Func<string, IReadOnlyList<object>> itemResolver)
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups)
     {
         var results = new List<object>(rows.Count);
-        foreach (var row in rows)
+        for (var i = 0; i < rows.Count; i++)
         {
-            var resolved = ResolveById(row.TargetDescriptor, row.TargetId, itemResolver);
+            var row = rows[i];
+            var resolved = ResolveById(row.TargetDescriptor, row.TargetId, itemResolver, ref partitionLookups);
             if (resolved is not null)
             {
                 results.Add(resolved);
@@ -673,23 +826,22 @@ public sealed class InMemoryExpressionEvaluator
         return results;
     }
 
-    // Resolves the association objects referenced by the rows' AssociationObjectId
-    // (DR-4) from the association descriptor's partition. Rows with no association
-    // (plain DR-2 relate) contribute nothing to an association hop.
     private List<object> ResolveAssociationObjects(
         IReadOnlyList<RelationRow> rows,
         string associationDescriptorName,
-        Func<string, IReadOnlyList<object>> itemResolver)
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups)
     {
         var results = new List<object>(rows.Count);
-        foreach (var row in rows)
+        for (var i = 0; i < rows.Count; i++)
         {
+            var row = rows[i];
             if (row.AssociationObjectId is null)
             {
                 continue;
             }
 
-            var resolved = ResolveById(associationDescriptorName, row.AssociationObjectId, itemResolver);
+            var resolved = ResolveById(associationDescriptorName, row.AssociationObjectId, itemResolver, ref partitionLookups);
             if (resolved is not null)
             {
                 results.Add(resolved);
@@ -699,39 +851,114 @@ public sealed class InMemoryExpressionEvaluator
         return results;
     }
 
-    // Resolves a single instance from a descriptor partition by matching its
-    // projected id (DR-1, reflection-free) against the requested id. Returns null
-    // when the partition has no matching instance.
     private object? ResolveById(
         string descriptorName,
         string id,
-        Func<string, IReadOnlyList<object>> itemResolver)
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups)
     {
         if (!_descriptorIndex.TryGetValue(descriptorName, out var descriptor))
         {
             return null;
         }
 
-        foreach (var candidate in itemResolver(descriptorName))
+        if (partitionLookups is not null && partitionLookups.TryGetValue(descriptorName, out var existingCursor))
         {
-            if (string.Equals(_idProjector.ProjectId(descriptor, candidate), id, StringComparison.Ordinal))
-            {
-                return candidate;
-            }
+            return existingCursor.Resolve(id);
         }
 
-        return null;
+        var items = itemResolver(descriptorName);
+        if (items.Count <= 4)
+        {
+            for (var i = 0; i < items.Count; i++)
+            {
+                var candidate = items[i];
+                if (string.Equals(_idProjector.ProjectId(descriptor, candidate), id, StringComparison.Ordinal))
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        partitionLookups ??= new Dictionary<string, PartitionLookupCursor>(4, StringComparer.Ordinal);
+        var cursor = new PartitionLookupCursor(descriptor, items, _idProjector);
+        partitionLookups[descriptorName] = cursor;
+        return cursor.Resolve(id);
     }
 
     private List<T> EvaluateInterfaceNarrow<T>(
         InterfaceNarrowExpression narrow,
-        Func<string, IReadOnlyList<object>> itemResolver) where T : class
+        Func<string, IReadOnlyList<object>> itemResolver,
+        ref Dictionary<string, PartitionLookupCursor>? partitionLookups) where T : class
     {
-        var sourceItems = Evaluate<object>(narrow.Source, itemResolver);
-        return sourceItems
-            .Where(item => typeof(T).IsAssignableFrom(item.GetType()))
-            .Cast<T>()
-            .ToList();
+        var sourceItems = EvaluateCore<object>(narrow.Source, itemResolver, ref partitionLookups);
+        var result = new List<T>(sourceItems.Count);
+        for (var i = 0; i < sourceItems.Count; i++)
+        {
+            if (sourceItems[i] is T typed)
+            {
+                result.Add(typed);
+            }
+        }
+
+        return result;
+    }
+
+    internal sealed class CompiledPredicateEntry
+    {
+        internal CompiledPredicateEntry(LambdaExpression predicate)
+        {
+            CompiledDelegate = predicate.Compile();
+            if (CompiledDelegate is Func<object, bool> directObj)
+            {
+                UntypedPredicate = directObj;
+                return;
+            }
+
+            var paramType = predicate.Parameters[0].Type;
+            var objParam = Expression.Parameter(typeof(object), "item");
+            var castArg = paramType.IsValueType
+                ? Expression.Unbox(objParam, paramType)
+                : Expression.Convert(objParam, paramType);
+            var invoke = Expression.Invoke(Expression.Constant(CompiledDelegate), castArg);
+            UntypedPredicate = Expression.Lambda<Func<object, bool>>(invoke, objParam).Compile();
+        }
+
+        internal Delegate CompiledDelegate { get; }
+
+        internal Func<object, bool> UntypedPredicate { get; }
+    }
+
+    private sealed class PartitionLookupCursor(
+        ObjectTypeDescriptor descriptor,
+        IReadOnlyList<object> items,
+        IObjectIdentityProjector projector)
+    {
+        private readonly Dictionary<string, object> _byId = new(items.Count, StringComparer.Ordinal);
+        private int _nextIndex;
+
+        internal object? Resolve(string targetId)
+        {
+            if (_byId.TryGetValue(targetId, out var cached))
+            {
+                return cached;
+            }
+
+            while (_nextIndex < items.Count)
+            {
+                var candidate = items[_nextIndex++];
+                var candidateId = projector.ProjectId(descriptor, candidate);
+                _byId.TryAdd(candidateId, candidate);
+                if (string.Equals(candidateId, targetId, StringComparison.Ordinal))
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
     }
 
     // Resolves the descriptor name of the IMMEDIATE upstream element type (not the

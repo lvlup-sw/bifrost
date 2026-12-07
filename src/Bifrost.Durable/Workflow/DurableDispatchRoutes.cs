@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime.InteropServices;
 using System.Text;
 
 using Strategos.Durable.Allocation;
@@ -383,8 +384,9 @@ public sealed class DurableDispatchRoutes
     internal static AllocationRequest Request(WorkflowVisitDocument document)
     {
         var intent = document.Visit.Intent;
+        ReadOnlyMemory<byte> utf8Payload = ImmutableCollectionsMarshal.AsArray(intent.InputBytes);
         return new(intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId, document.Route.Pool,
-            intent.OperationKey, Encoding.UTF8.GetString(intent.InputBytes.AsSpan()), intent.AdmissionDeadline)
+            intent.OperationKey, utf8Payload, intent.AdmissionDeadline)
         {
             FairnessKey = document.FairnessKey,
             LatestExternalAdmission = document.ExternalWork is { } external

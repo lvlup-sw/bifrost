@@ -8,7 +8,7 @@ namespace Strategos.Generators.Services;
 internal static partial class ServiceDeclarationPipeline
 {
     // The compiler's normalized portable graph includes resolved modules and the same bindings used for role emission.
-    private static void EmitTypedHandles(SourceProductionContext output, INamedTypeSymbol type, CompiledService service,
+    private static void EmitTypedHandles(List<(string HintName, string Source)> sources, INamedTypeSymbol type, CompiledService service,
         Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> types,
         Dictionary<(string Key, long Generation), TimeSpan> installationOffsets, IReadOnlyList<ApprovalReviewContract> reviews)
     {
@@ -114,8 +114,8 @@ internal static partial class ServiceDeclarationPipeline
         source.Append("}\n");
         contract.Append("}\n");
         var id = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));
-        GeneratedCodeStamper.AddStampedSource(output, $"BifrostProducerContract_{id}.g.cs", contract.ToString());
-        GeneratedCodeStamper.AddStampedSource(output, $"StrategosHandles_{id}.g.cs", source.ToString());
+        sources.Add(($"BifrostProducerContract_{id}.g.cs", contract.ToString()));
+        sources.Add(($"StrategosHandles_{id}.g.cs", source.ToString()));
     }
 
     private static string HandleMember(VersionedKey key)

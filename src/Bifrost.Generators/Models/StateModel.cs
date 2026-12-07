@@ -53,4 +53,30 @@ internal sealed record StateModel(
             Namespace: @namespace,
             Properties: properties);
     }
+
+    /// <inheritdoc />
+    public bool Equals(StateModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && string.Equals(TypeName, other.TypeName, StringComparison.Ordinal)
+            && string.Equals(Namespace, other.Namespace, StringComparison.Ordinal)
+            && ModelSequenceEquality.ListEquals(Properties, other.Properties);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = StringComparer.Ordinal.GetHashCode(TypeName);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(Namespace);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Properties);
+            return hash;
+        }
+    }
 }

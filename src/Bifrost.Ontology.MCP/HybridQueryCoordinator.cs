@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 
+using Strategos.Ontology.MCP.Internal;
 using Strategos.Ontology.ObjectSets;
 using Strategos.Ontology.Retrieval;
 
@@ -234,58 +235,80 @@ internal sealed class HybridQueryCoordinator
         HybridQueryOptions hybridOptions,
         SemanticQueryRequest request)
     {
-        var denseByDocId = new Dictionary<string, (object Item, double Score, int Rank)>(StringComparer.Ordinal);
-        var denseRanked = new List<RankedCandidate>(dense.Items.Count);
-        var denseScored = new List<ScoredCandidate>(dense.Items.Count);
-        for (int i = 0; i < dense.Items.Count; i++)
-        {
-            var id = ExtractDocumentId(dense.Items[i]);
-            if (id is null)
-            {
-                continue;
-            }
-
-            if (!denseByDocId.ContainsKey(id))
-            {
-                denseByDocId[id] = (dense.Items[i], dense.Scores[i], i + 1);
-                denseRanked.Add(new RankedCandidate(id, i + 1));
-                denseScored.Add(new ScoredCandidate(id, dense.Scores[i]));
-            }
-        }
-
-        var sparseRanked = sparse.Select(r => new RankedCandidate(r.DocumentId, r.Rank)).ToList();
+        var denseCount = dense.Items.Count;
+        var sparseCount = sparse.Count;
+        var denseByDocId = new Dictionary<string, (object Item, double Score)>(denseCount, StringComparer.Ordinal);
 
         IReadOnlyList<FusedResult> fused;
         if (hybridOptions.FusionMethod == FusionMethod.Reciprocal)
         {
+            var denseRanked = new List<RankedCandidate>(denseCount);
+            for (int i = 0; i < denseCount; i++)
+            {
+                var item = dense.Items[i];
+                var id = ExtractDocumentId(item);
+                if (id is not null && denseByDocId.TryAdd(id, (item, dense.Scores[i])))
+                {
+                    denseRanked.Add(new RankedCandidate(id, i + 1));
+                }
+            }
+
+            var sparseRanked = new RankedCandidate[sparseCount];
+            for (int i = 0; i < sparseCount; i++)
+            {
+                var r = sparse[i];
+                sparseRanked[i] = new RankedCandidate(r.DocumentId, r.Rank);
+            }
+
             fused = RankFusion.Reciprocal(
-                new IReadOnlyList<RankedCandidate>[] { denseRanked, sparseRanked },
+                [denseRanked, sparseRanked],
                 weights: hybridOptions.SourceWeights,
                 k: hybridOptions.RrfK,
                 topK: request.TopK);
         }
         else
         {
-            var sparseScored = sparse.Select(r => new ScoredCandidate(r.DocumentId, r.Score)).ToList();
+            var denseScored = new List<ScoredCandidate>(denseCount);
+            for (int i = 0; i < denseCount; i++)
+            {
+                var item = dense.Items[i];
+                var id = ExtractDocumentId(item);
+                if (id is not null)
+                {
+                    var score = dense.Scores[i];
+                    if (denseByDocId.TryAdd(id, (item, score)))
+                    {
+                        denseScored.Add(new ScoredCandidate(id, score));
+                    }
+                }
+            }
+
+            var sparseScored = new ScoredCandidate[sparseCount];
+            for (int i = 0; i < sparseCount; i++)
+            {
+                var r = sparse[i];
+                sparseScored[i] = new ScoredCandidate(r.DocumentId, r.Score);
+            }
 
             fused = RankFusion.DistributionBased(
-                new IReadOnlyList<ScoredCandidate>[] { denseScored, sparseScored },
+                [denseScored, sparseScored],
                 weights: hybridOptions.SourceWeights,
                 topK: request.TopK);
         }
 
-        var projectedItems = new List<object>(fused.Count);
-        var projectedScores = new List<double>(fused.Count);
-        foreach (var f in fused)
+        var fusedCount = fused.Count;
+        var projectedItems = new List<object>(fusedCount);
+        var projectedScores = new List<double>(fusedCount);
+        for (int i = 0; i < fusedCount; i++)
         {
-            if (denseByDocId.TryGetValue(f.DocumentId, out var hit))
+            if (denseByDocId.TryGetValue(fused[i].DocumentId, out var hit))
             {
                 projectedItems.Add(hit.Item);
                 projectedScores.Add(hit.Score);
             }
         }
 
-        var sparseTopScore = sparse.Count > 0 ? sparse[0].Score : (double?)null;
+        var sparseTopScore = sparseCount > 0 ? sparse[0].Score : (double?)null;
         var denseTopScore = dense.Scores.Count > 0 ? dense.Scores[0] : (double?)null;
         var fusionTag = hybridOptions.FusionMethod switch
         {
@@ -306,37 +329,6 @@ internal sealed class HybridQueryCoordinator
             request, projectedItems, projectedScores, hybridMeta, ResponseMeta.ForGraph(_graph));
     }
 
-    /// <summary>
-    /// Reads the <c>Id</c> property from a dense-leg item via reflection. The
-    /// hybrid coordinator needs a stable string identifier to align dense items
-    /// with sparse <see cref="KeywordSearchResult.DocumentId"/>; the ontology's
-    /// existing convention is a public <c>Id</c> property. Returns <c>null</c>
-    /// when no such property exists or its string projection is null.
-    /// </summary>
-    /// <remarks>
-    /// The trim-warning is suppressed because dense items are produced by
-    /// <see cref="IObjectSetProvider.ExecuteSimilarityAsync"/> which already
-    /// requires the underlying CLR types to be preserved end-to-end; the
-    /// ontology graph machinery keeps those types referenced.
-    /// </remarks>
-    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage(
-        "Trimming",
-        "IL2075:'this' argument does not satisfy 'DynamicallyAccessedMembersAttribute' in call to target method",
-        Justification = "Dense items' CLR types are retained by the ontology graph (see IObjectSetProvider). The 'Id' property is part of every ontology object descriptor that participates in similarity search.")]
-    private static string? ExtractDocumentId(object item)
-    {
-        if (item is null)
-        {
-            return null;
-        }
-
-        var prop = item.GetType().GetProperty("Id");
-        if (prop is null)
-        {
-            return null;
-        }
-
-        var value = prop.GetValue(item);
-        return value?.ToString();
-    }
+    private static string? ExtractDocumentId(object item) =>
+        CompiledPropertyAccessorCache.ExtractStringProperty(item, "Id");
 }

@@ -442,11 +442,7 @@ public static class GeneratorTestHelper
     {
         var references = new List<MetadataReference>();
         var paths = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var path in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll"))
-        {
-            AddReference(path);
-        }
+        var fileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string platformAssemblies)
         {
@@ -454,6 +450,11 @@ public static class GeneratorTestHelper
             {
                 AddReference(path);
             }
+        }
+
+        foreach (var path in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll"))
+        {
+            AddReference(path);
         }
 
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
@@ -486,7 +487,7 @@ public static class GeneratorTestHelper
 
         void AddReference(string path)
         {
-            if (!File.Exists(path) || !paths.Add(path))
+            if (!File.Exists(path) || !paths.Add(path) || !fileNames.Add(Path.GetFileName(path)))
             {
                 return;
             }

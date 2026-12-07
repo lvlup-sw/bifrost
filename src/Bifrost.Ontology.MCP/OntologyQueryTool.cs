@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 using Microsoft.Extensions.Logging;
 
 using Strategos.Ontology.Descriptors;
@@ -36,6 +38,8 @@ public sealed class OntologyQueryTool
 
     private const string CursorPrefix = "query:";
     private const int MaxEncodedCursorLength = 24; // Base64 of the prefix and up to 10 digits.
+
+    private static readonly ConditionalWeakTable<OntologyGraph, Dictionary<string, ObjectTypeDescriptor>> BareDescriptorCache = new();
 
     private readonly OntologyGraph _graph;
     private readonly IObjectSetProvider _objectSetProvider;
@@ -160,7 +164,22 @@ public sealed class OntologyQueryTool
         var result = await _objectSetProvider.ExecuteAsync<object>(paged, ct);
 
         var hasMore = result.Items.Count > MaxPageSize;
-        var items = hasMore ? result.Items.Take(MaxPageSize).ToList() : result.Items;
+        IReadOnlyList<object> items;
+        if (hasMore)
+        {
+            var sliced = new object[MaxPageSize];
+            for (var i = 0; i < MaxPageSize; i++)
+            {
+                sliced[i] = result.Items[i];
+            }
+
+            items = sliced;
+        }
+        else
+        {
+            items = result.Items;
+        }
+
         var nextOffset = offset + MaxPageSize;
         var nextCursor = hasMore && nextOffset <= MaxCursorOffset ? EncodeCursor(nextOffset) : null;
 
@@ -274,8 +293,7 @@ public sealed class OntologyQueryTool
 
         var descriptor = domain is not null
             ? _graph.GetObjectType(domain, objectType)
-            : _graph.ObjectTypes.FirstOrDefault(
-                candidate => string.Equals(candidate.Name, objectType, StringComparison.Ordinal));
+            : BareDescriptorCache.GetValue(_graph, BuildBareDescriptorMap).GetValueOrDefault(objectType);
 
         if (descriptor is null)
         {
@@ -285,6 +303,18 @@ public sealed class OntologyQueryTool
         }
 
         return descriptor;
+    }
+
+    private static Dictionary<string, ObjectTypeDescriptor> BuildBareDescriptorMap(OntologyGraph graph)
+    {
+        var map = new Dictionary<string, ObjectTypeDescriptor>(graph.ObjectTypes.Count, StringComparer.Ordinal);
+        for (var i = 0; i < graph.ObjectTypes.Count; i++)
+        {
+            var ot = graph.ObjectTypes[i];
+            map.TryAdd(ot.Name, ot);
+        }
+
+        return map;
     }
 
     // The descriptor name is exactly what RootExpression needs to dispatch against the

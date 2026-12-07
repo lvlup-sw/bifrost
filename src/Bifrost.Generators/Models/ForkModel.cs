@@ -40,6 +40,9 @@ internal sealed record ForkModel(
     /// <summary>Gets the authored Fork method location, if available.</summary>
     public Location? SourceLocation { get; init; }
 
+    /// <summary>Gets the SyntaxTree-free value descriptor of the authored Fork location for incremental caching.</summary>
+    public EquatableLocation AuthoredLocation { get; init; }
+
     /// <summary>
     /// Gets the number of parallel paths in this fork.
     /// </summary>
@@ -106,5 +109,37 @@ internal sealed record ForkModel(
             PreviousStepName: previousStepName,
             Paths: paths,
             JoinStepName: joinStepName);
+    }
+
+    /// <inheritdoc />
+    public bool Equals(ForkModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && string.Equals(ForkId, other.ForkId, StringComparison.Ordinal)
+            && string.Equals(PreviousStepName, other.PreviousStepName, StringComparison.Ordinal)
+            && string.Equals(JoinStepName, other.JoinStepName, StringComparison.Ordinal)
+            && ModelSequenceEquality.ListEquals(Paths, other.Paths)
+            && AuthoredLocation.Equals(other.AuthoredLocation)
+            && ModelSequenceEquality.LocationEquals(SourceLocation, other.SourceLocation);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = StringComparer.Ordinal.GetHashCode(ForkId);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(PreviousStepName);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(JoinStepName);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Paths);
+            hash = (hash * 31) + AuthoredLocation.GetHashCode();
+            hash = (hash * 31) + ModelSequenceEquality.LocationHashCode(SourceLocation);
+            return hash;
+        }
     }
 }

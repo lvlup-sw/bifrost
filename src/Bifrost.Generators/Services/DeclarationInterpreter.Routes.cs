@@ -103,10 +103,18 @@ internal sealed partial class DeclarationInterpreter
 
     private IOperation? Operation(SyntaxNode syntax)
     {
-        var model = this.compilation.GetSemanticModel(syntax.SyntaxTree);
-        if (model.GetDiagnostics(syntax.Span, this.cancellationToken).FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error) is { } error)
+        if (!this.semanticModels.TryGetValue(syntax.SyntaxTree, out var model))
         {
-            throw new DeclarationException(new("BF002", "declaration", error.GetMessage()) { Source = Source(error.Location) }, error.Location);
+            model = this.compilation.GetSemanticModel(syntax.SyntaxTree);
+            this.semanticModels.Add(syntax.SyntaxTree, model);
+        }
+
+        foreach (var diagnostic in model.GetDiagnostics(syntax.Span, this.cancellationToken))
+        {
+            if (diagnostic.Severity == DiagnosticSeverity.Error)
+            {
+                throw new DeclarationException(new("BF002", "declaration", diagnostic.GetMessage()) { Source = Source(diagnostic.Location) }, diagnostic.Location);
+            }
         }
 
         return model.GetOperation(syntax, this.cancellationToken);
