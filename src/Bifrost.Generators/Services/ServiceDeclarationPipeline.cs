@@ -21,7 +21,6 @@ namespace Strategos.Generators.Services;
 /// <summary>Compiles marked service declarations during build and emits only the requested role contract.</summary>
 internal static partial class ServiceDeclarationPipeline
 {
-{
     internal static void Register(IncrementalGeneratorInitializationContext context)
     {
         var declarations = context.SyntaxProvider.ForAttributeWithMetadataName(
@@ -33,7 +32,7 @@ internal static partial class ServiceDeclarationPipeline
         var configuration = context.AnalyzerConfigOptionsProvider.Combine(context.AdditionalTextsProvider.Collect());
         context.RegisterSourceOutput(inputs.Combine(configuration), static (output, data) =>
             Generate(output, data.Left.Left, data.Left.Right, data.Right.Left, data.Right.Right));
-
+    }
 
     private static void Generate(
         SourceProductionContext output,
@@ -158,7 +157,7 @@ internal static partial class ServiceDeclarationPipeline
         {
             GeneratedCodeStamper.AddStampedSource(output, "StrategosServiceCatalog.g.cs", EmitCatalog(emitted, role));
         }
-
+    }
 
     private static CompiledService? CompileRoutes(SourceProductionContext output, Compilation compilation, INamedTypeSymbol catalog, AttributeData[] includes,
         IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules,
@@ -190,10 +189,10 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         return null;
-
+    }
 
     private static bool IsRootService(AdditionalText text) =>
-
+        text.Path.EndsWith(".service.json", StringComparison.OrdinalIgnoreCase);
 
     private static bool EmitCompiled(
         SourceProductionContext output,
@@ -228,7 +227,7 @@ internal static partial class ServiceDeclarationPipeline
         emitted.Add(serviceKey, identifier);
         GeneratedCodeStamper.AddStampedSource(output, $"StrategosService_{identifier}.g.cs", Emit(identifier, service, role));
         return true;
-
+    }
 
     private static Location FileLocation(string path, SourceText? text, DeclarationSourceLocation? source)
     {
@@ -243,7 +242,7 @@ internal static partial class ServiceDeclarationPipeline
         var position = new LinePosition(line, column);
         var offset = text?.Lines[line].Start + column ?? 0;
         return Location.Create(path, new TextSpan(offset, 0), new LinePositionSpan(position, position));
-
+    }
 
     private static Dictionary<VersionedKey, ServiceDefinition> ReadModules(
         SourceProductionContext output, AnalyzerConfigOptionsProvider options, ImmutableArray<AdditionalText> files)
@@ -289,12 +288,12 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         return modules;
-
+    }
 
     private static ServiceRole? RequestedRole(AnalyzerConfigOptions options) =>
         options.TryGetValue("build_property.StrategosServiceRole", out var role) &&
         Enum.TryParse<ServiceRole>(role, ignoreCase: true, out var parsed) &&
-
+        string.Equals(parsed.ToString(), role, StringComparison.OrdinalIgnoreCase) ? parsed : null;
 
     private static string Emit(string className, CompiledService service, ServiceRole? role)
     {
@@ -320,7 +319,7 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         return source.Append("}\n").ToString();
-
+    }
 
     private static string EmitCatalog(SortedDictionary<string, string> emitted, ServiceRole? role)
     {
@@ -357,10 +356,12 @@ internal static partial class ServiceDeclarationPipeline
 
         source.AppendLine("        _ => throw new global::System.ArgumentException(\"Unknown Strategos service.\", nameof(serviceKey)),");
         return source.AppendLine("    };").AppendLine("}").ToString();
-
+    }
 
     private static void Constant(StringBuilder source, string name, string value) =>
+        source.Append("    internal const string ").Append(name).Append(" = ").Append(Quoted(value)).Append(";\n");
 
+    private static string Quoted(string value) => SymbolDisplay.FormatLiteral(value, quote: true);
 
     private static Location SourceLocation(SyntaxTree? tree, DeclarationSourceLocation? source, Location fallback)
     {
@@ -378,10 +379,11 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         return Location.Create(tree, new TextSpan(lines[line].Start + column, 0));
-
+    }
 
     private static void Report(SourceProductionContext output, Location location, CompilerDiagnostic diagnostic)
     {
         var descriptor = new DiagnosticDescriptor(diagnostic.Code, "Strategos service declaration", "{0} ({1})", "Strategos", DiagnosticSeverity.Error, true);
         output.ReportDiagnostic(Diagnostic.Create(descriptor, location, diagnostic.Message, diagnostic.Path));
+    }
 }
