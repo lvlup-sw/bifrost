@@ -17,7 +17,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(true)]
     public async Task WolverineCliReplaysTheIssuedRequestAfterProducerProcessDeath(bool afterCommit)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        using var timeout = new CancellationTokenSource(ProducerProcessDeadline);
         var ct = timeout.Token;
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled);
@@ -103,7 +103,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task WolverineCliDeadLettersAPermanentRemoteRejection()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(ProducerProcessDeadline);
         var ct = timeout.Token;
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled);
@@ -168,6 +168,12 @@ public sealed partial class WorkflowCoordinatorTests
             scratch.Delete(recursive: true);
         }
     }
+
+    /// <summary>
+    /// Bounds a test that starts producer processes. The bound only stops a hung test: an idle run finishes in a
+    /// few seconds, while a CPU-starved CI agent can take more than ten times as long to start each process.
+    /// </summary>
+    private static readonly TimeSpan ProducerProcessDeadline = TimeSpan.FromMinutes(3);
 
     // The test output uses the shared ASP.NET framework instead of copying its matching hosting assemblies.
     private static Process StartProducer(string bearer, params string[] command)
