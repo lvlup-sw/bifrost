@@ -476,7 +476,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
 
                 IF NOT p_skip_precheck THEN
                     SELECT p.* INTO rotation
-                    FROM strategos_allocation.pool AS p
+                    FROM bifrost_allocation.pool AS p
                     WHERE p.pool = p_pool;
                     IF NOT FOUND THEN
                         RETURN;
@@ -498,7 +498,7 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 END IF;
 
                 SELECT p.* INTO rotation
-                FROM strategos_allocation.pool AS p
+                FROM bifrost_allocation.pool AS p
                 WHERE p.pool = p_pool
                 FOR UPDATE;
                 IF NOT FOUND THEN
