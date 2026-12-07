@@ -1,4 +1,7 @@
+using System.Buffers;
 using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 using Bifrost.Contracts;
@@ -31,6 +34,7 @@ public sealed partial class DurableCoordinator(
     DurableDispatchRoutes routes,
     IDurableCompensationEvidence? compensationEvidence = null)
 {
+    private static readonly JsonDocumentOptions StrictOutcomeJsonOptions = new() { AllowDuplicateProperties = false };
     /// <summary>Persists the first cursor and admission intent for an activated workflow.</summary>
     public Task<DispatchIntent?> StartAsync(
         WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
@@ -65,10 +69,10 @@ public sealed partial class DurableCoordinator(
             return null;
         }
 
-        using var payload = JsonDocument.Parse(intent.InputBytes.ToArray());
+        var payload = ParseSingleJsonValue(intent.InputBytes.AsSpan());
         return new JobRequestV1(1, new JobKeyV1(activations.Current.Manifest.Service, intent.Job.Name, intent.Job.Version),
             intent.Run.Tenant, intent.InvocationId.ToString("N"), intent.OperationKey, intent.Run.Generation,
-            intent.InputSchema, payload.RootElement.Clone(), intent.AdmissionDeadline);
+            intent.InputSchema, payload, intent.AdmissionDeadline);
     }
 
     private Task<DispatchIntent?> StartAuthorizedAsync(
@@ -276,19 +280,30 @@ public sealed partial class DurableCoordinator(
                 return null;
             }
 
-            if (DurableOutcomeWriter.Digest(record.Json) != record.Digest)
-            {
-                return null;
-            }
-
+            byte[] rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(record.Json.Length));
             try
             {
-                using var payload = JsonDocument.Parse(record.Json, new JsonDocumentOptions { AllowDuplicateProperties = false });
-                return new(notice, EdgeKind.Success, record.Schema, payload.RootElement.Clone());
+                int byteCount = Encoding.UTF8.GetBytes(record.Json.AsSpan(), rented);
+                Span<byte> digestBytes = stackalloc byte[32];
+                SHA256.HashData(rented.AsSpan(0, byteCount), digestBytes);
+                if (!MatchesLowercaseHex(digestBytes, record.Digest))
+                {
+                    return null;
+                }
+
+                try
+                {
+                    using var payload = JsonDocument.Parse(rented.AsMemory(0, byteCount), StrictOutcomeJsonOptions);
+                    return new(notice, EdgeKind.Success, record.Schema, payload.RootElement.Clone());
+                }
+                catch (JsonException)
+                {
+                    return null;
+                }
             }
-            catch (JsonException)
+            finally
             {
-                return null;
+                ArrayPool<byte>.Shared.Return(rented);
             }
         }
 
@@ -310,7 +325,7 @@ public sealed partial class DurableCoordinator(
         bool awaitingReview = mutation.After.Phase == DispatchPhase.AwaitingReview;
         var cursor = awaitingReview
             ? new Cursor(run.NextNode, mutation.State, run.LoopIterations)
-            : ResolveCursor(execution, mutation.NextNode, mutation.State, run.LoopIterations);
+            : ResolveCursor(execution, mutation.NextNode, mutation.State, run.LoopIterations, stateAlreadyCloned: true);
         var entry = awaitingReview
             ? new CursorEntry(cursor, run.CursorId)
             : await this.EnterCursorAsync(context, execution, run.Run, checked(run.Revision + 1), cursor, mutation.NextCursorId, mutation.NextIntent,
@@ -410,36 +425,91 @@ public sealed partial class DurableCoordinator(
             : null;
 
     private static Cursor ResolveCursor(
-        CoordinatorExecution execution, string? node, JsonElement state, ImmutableDictionary<string, int> iterations)
+        CoordinatorExecution execution, string? node, JsonElement state, ImmutableDictionary<string, int> iterations,
+        bool stateAlreadyCloned = false)
     {
         var table = execution.Table;
         var bindings = execution.Bindings;
+        bool needsClone = !stateAlreadyCloned;
+        ImmutableArray<JsonElement> stateArgument = default;
         while (node is not null)
         {
             var definition = table.Nodes[node];
             switch (definition.Kind)
             {
                 case NodeKind.Step:
-                    state = bindings.Invoke(definition.Function!, [state]);
+                    if (stateArgument.IsDefault)
+                    {
+                        stateArgument = [state];
+                    }
+
+                    state = bindings.Invoke(definition.Function!, stateArgument);
+                    stateArgument = default;
+                    needsClone = true;
                     node = table.FindEdge(node, EdgeKind.Next)?.Target;
                     break;
                 case NodeKind.Branch:
-                    node = table.SelectBranch(node, guard => bindings.Invoke(guard, [state]).GetBoolean()).Target;
+                    if (stateArgument.IsDefault)
+                    {
+                        stateArgument = [state];
+                    }
+
+                    var branchArgs = stateArgument;
+                    node = table.SelectBranch(node, guard => bindings.Invoke(guard, branchArgs).GetBoolean()).Target;
                     break;
                 case NodeKind.Loop:
+                    if (stateArgument.IsDefault)
+                    {
+                        stateArgument = [state];
+                    }
+
+                    var loopArgs = stateArgument;
                     int count = iterations.GetValueOrDefault(node);
-                    var edge = table.SelectLoop(node, count, guard => bindings.Invoke(guard, [state]).GetBoolean());
+                    var edge = table.SelectLoop(node, count, guard => bindings.Invoke(guard, loopArgs).GetBoolean());
                     iterations = edge.Kind == EdgeKind.Iterate ? iterations.SetItem(node, count + 1) : iterations.Remove(node);
                     node = edge.Target;
                     break;
                 case NodeKind.End:
-                    return new Cursor(null, state.Clone(), iterations, End: node);
+                    return new Cursor(null, needsClone ? state.Clone() : state, iterations, End: node);
                 default:
-                    return new Cursor(node, state.Clone(), iterations);
+                    return new Cursor(node, needsClone ? state.Clone() : state, iterations);
             }
         }
 
-        return new Cursor(null, state.Clone(), iterations);
+        return new Cursor(null, needsClone ? state.Clone() : state, iterations);
+    }
+
+    internal static JsonElement ParseSingleJsonValue(ReadOnlySpan<byte> utf8Json)
+    {
+        var reader = new Utf8JsonReader(utf8Json);
+        var element = JsonElement.ParseValue(ref reader);
+        if (reader.Read())
+        {
+            throw new JsonException("Unexpected trailing JSON content.");
+        }
+
+        return element;
+    }
+
+    private static bool MatchesLowercaseHex(ReadOnlySpan<byte> hash, string expectedHex)
+    {
+        if (expectedHex.Length != hash.Length * 2)
+        {
+            return false;
+        }
+
+        const string hexAlphabet = "0123456789abcdef";
+        for (int i = 0; i < hash.Length; i++)
+        {
+            byte value = hash[i];
+            if (expectedHex[i * 2] != hexAlphabet[value >> 4]
+                || expectedHex[(i * 2) + 1] != hexAlphabet[value & 0xF])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static ContinuationDecision Reconcile(string reason) => new(ContinuationDisposition.Reconcile, Reason: reason);

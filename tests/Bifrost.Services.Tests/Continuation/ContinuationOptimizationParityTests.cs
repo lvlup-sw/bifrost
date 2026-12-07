@@ -1,0 +1,240 @@
+// -----------------------------------------------------------------------
+// <copyright file="ContinuationOptimizationParityTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// -----------------------------------------------------------------------
+
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Strategos.Execution.Continuation;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Services.Tests.Continuation;
+
+/// <summary>Verifies parity and strict validation of optimized activation binding and continuation planning paths.</summary>
+public sealed class ContinuationOptimizationParityTests
+{
+    private static readonly DateTimeOffset CapturedAt = new(2032, 4, 10, 8, 30, 0, TimeSpan.Zero);
+    private static readonly VersionedKey WorkflowKey = new("parity-flow", 1);
+
+    /// <summary>Verifies freshly deserialized inputs across empty, null, probation, promoted, cold, and oversized payloads.</summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    public async Task BindFreshDeserializedInputsAcrossEmptyNullRepeatedAndColdPayloads()
+    {
+        var compiled = CompileFixture();
+        var runtime = new EchoFactsBindings(compiled.Coordinator);
+        var activation = CreateActivation(compiled, runtime);
+        var echoRef = new BindingReference("parity.echo-facts", ["parity.state.v1"], "parity.input.v1");
+        var dummyState = ParseCloned("""{"seed":1}""");
+
+        var emptyBound = activation.Bind(new WorkflowActivationInputs(CapturedAt, new string(['{', '}'])), CapturedAt.AddSeconds(1));
+        await Assert.That(emptyBound.Invoke(echoRef, [dummyState]).GetRawText()).IsEqualTo("{}");
+
+        var nullBound = activation.Bind(new WorkflowActivationInputs(CapturedAt, new string("null".ToCharArray())), CapturedAt.AddSeconds(2));
+        await Assert.That(nullBound.Invoke(echoRef, [dummyState]).ValueKind).IsEqualTo(JsonValueKind.Null);
+
+        const string repeatedTemplate = """{"customer":"cust-77","tags":["alpha","beta"],"escaped":"a`b<c>&d+e'f"}""";
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            string freshCopy = new(repeatedTemplate.ToCharArray());
+            var outcomeTime = CapturedAt.AddSeconds(10 + attempt);
+            var bound = activation.Bind(new WorkflowActivationInputs(CapturedAt, freshCopy), outcomeTime);
+            var echoed = bound.Invoke(echoRef, [dummyState]);
+            await Assert.That(echoed.GetProperty("customer").GetString()).IsEqualTo("cust-77");
+            await Assert.That(echoed.GetProperty("escaped").GetString()).IsEqualTo("a`b<c>&d+e'f");
+            await Assert.That(echoed.GetProperty("outcomeAt").GetDateTimeOffset()).IsEqualTo(outcomeTime);
+        }
+
+        for (int cold = 0; cold < 320; cold++)
+        {
+            string coldJson = $$"""{"coldIndex":{{cold}},"token":"tok-{{cold:X4}}"}""";
+            var bound = activation.Bind(new WorkflowActivationInputs(CapturedAt, coldJson), CapturedAt);
+            var echoed = bound.Invoke(echoRef, [dummyState]);
+            await Assert.That(echoed.GetProperty("coldIndex").GetInt32()).IsEqualTo(cold);
+        }
+
+        string oversizedJson = JsonSerializer.Serialize(new { marker = "large", pad = new string('p', 5000) });
+        var oversizedBound = activation.Bind(new WorkflowActivationInputs(CapturedAt, oversizedJson), CapturedAt);
+        await Assert.That(oversizedBound.Invoke(echoRef, [dummyState]).GetProperty("marker").GetString()).IsEqualTo("large");
+    }
+
+    /// <summary>Verifies strict duplicate-property and trailing-token rejection in <see cref="WorkflowActivation.Bind"/>.</summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    public async Task BindRejectsDuplicatePropertiesAndTrailingTokens()
+    {
+        var compiled = CompileFixture();
+        var activation = CreateActivation(compiled, new EchoFactsBindings(compiled.Coordinator));
+
+        await Assert.That(() => activation.Bind(new WorkflowActivationInputs(CapturedAt, """{"dup":1,"dup":2}""")))
+            .Throws<JsonException>();
+        await Assert.That(() => activation.Bind(new WorkflowActivationInputs(CapturedAt, """{"dup":1,"\u0064up":2}""")))
+            .Throws<JsonException>();
+        await Assert.That(() => activation.Bind(new WorkflowActivationInputs(CapturedAt, """{"ok":1} {"trailing":2}""")))
+            .Throws<JsonException>();
+    }
+
+    /// <summary>Verifies manifest caching, scope UTF-8 byte bounds, and exact UTF-8 request byte parity in <see cref="ContinuationPlanner"/>.</summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    public async Task PlannerPreservesValidationScopeBoundsAndExactRawUtf8Bytes()
+    {
+        var compiled = CompileFixture();
+        var other = CompileOtherFixture();
+        var runtime = new EchoFactsBindings(compiled.Coordinator);
+        var activation = CreateActivation(compiled, runtime);
+        var table = activation.FindWorkflow(WorkflowKey)!;
+        var bound = activation.Bind(new WorkflowActivationInputs(CapturedAt, "{}"), CapturedAt);
+
+        _ = new ContinuationPlanner(table, activation.Coordinator, bound, activation.Manifest, null);
+        await Assert.That(() => new ContinuationPlanner(other.Transitions.Single(), activation.Coordinator, bound))
+            .Throws<ArgumentException>();
+
+        var nonCoordinator = activation.Coordinator with
+        {
+            Header = activation.Coordinator.Header with { Role = ServiceRole.Worker },
+        };
+        await Assert.That(() => new ContinuationPlanner(table, nonCoordinator, bound))
+            .Throws<ArgumentException>();
+
+        var planner = new ContinuationPlanner(table, activation.Coordinator, bound, activation.Manifest, Guid.NewGuid);
+        var complexState = ParseCloned("""{ "nested" : [ 1, true, null, "émoji-🚀-`-<>&+" ], "amount" : 12.50 }""");
+
+        string ascii512 = new('s', 512);
+        string ascii513 = new('s', 513);
+        string utf8510 = new('€', 170);
+        string utf8513 = new('€', 171);
+
+        var validRun512 = new WorkflowRunIdentity("tenant", ascii512, 1, WorkflowKey, activation.Manifest.GraphDigest)
+        {
+            ActivationId = activation.Manifest.Identity,
+        };
+        var intent = planner.Prepare(validRun512, "step-0", Guid.NewGuid(), complexState);
+        byte[] expectedBytes = Encoding.UTF8.GetBytes(complexState.GetRawText());
+        await Assert.That(intent.InputBytes.AsSpan().SequenceEqual(expectedBytes)).IsTrue();
+
+        var validRunUtf8 = validRun512 with { Scope = utf8510 };
+        _ = planner.Prepare(validRunUtf8, "step-0", Guid.NewGuid(), complexState);
+
+        await Assert.That(() => planner.Prepare(validRun512 with { Scope = ascii513 }, "step-0", Guid.NewGuid(), complexState))
+            .Throws<ArgumentException>();
+        await Assert.That(() => planner.Prepare(validRun512 with { Scope = utf8513 }, "step-0", Guid.NewGuid(), complexState))
+            .Throws<ArgumentException>();
+    }
+
+    private static CompiledService CompileFixture()
+    {
+        const string stateSchema = "parity.state.v1";
+        const string inputSchema = "parity.input.v1";
+        const string resultSchema = "parity.result.v1";
+        var pool = new PoolDefinition("default", PoolOrdering.TenantRotation, 16, 2, 1, 16);
+        var job = new JobDefinition(
+            new VersionedKey("work", 1),
+            pool.Key,
+            inputSchema,
+            resultSchema,
+            JobRecovery.Reconcile,
+            null,
+            null,
+            new BindingReference("parity.handler", [inputSchema], resultSchema));
+        var req = new BindingReference("parity.request", [stateSchema], inputSchema);
+        var dl = new BindingReference("parity.deadline", [stateSchema], PlatformSchemas.Instant);
+        var red = new BindingReference("parity.reduce", [stateSchema, resultSchema], stateSchema);
+        var node = new NodeDefinition(
+            "step-0",
+            NodeKind.Dispatch,
+            [
+                new EdgeDefinition(EdgeKind.Success, "success", null, red),
+                new EdgeDefinition(EdgeKind.Failure, "failure"),
+                new EdgeDefinition(EdgeKind.Cancelled, "cancelled"),
+                new EdgeDefinition(EdgeKind.Superseded, "superseded"),
+                new EdgeDefinition(EdgeKind.ReviewRequired, "review-required"),
+            ],
+            Dispatch: new DispatchDefinition(job.Key, req, null, dl));
+        var wf = new WorkflowDefinition(WorkflowKey, stateSchema, "step-0", [node]);
+        return ServiceCompiler.Compile(new ServiceDefinition("parity-svc", 1, [pool], [job], [wf], [], [], [], [])).Service!;
+    }
+
+    private static CompiledService CompileOtherFixture()
+    {
+        var wf = new WorkflowDefinition(new VersionedKey("other-flow", 1), "parity.state.v1", "done", [new NodeDefinition("done", NodeKind.End, [])]);
+        return ServiceCompiler.Compile(new ServiceDefinition("other-svc", 1, [], [], [wf], [], [], [], [])).Service!;
+    }
+
+    private static WorkflowActivation CreateActivation(CompiledService compiled, EchoFactsBindings runtime)
+    {
+        using var settings = JsonDocument.Parse("""{"mode":"parity"}""");
+        var manifest = ActivationManifest.Create(
+            compiled.Coordinator,
+            compiled.Worker,
+            runtime.ArtifactDigest,
+            runtime.Bindings,
+            runtime.Readers,
+            compiled.Worker.Jobs.Select(j => new ActivatedJobExecutable(
+                j.Key,
+                j.Handler!.Id,
+                Digest("worker"),
+                Digest("handler"),
+                Digest("in"),
+                Digest("out"))),
+            settings.RootElement);
+        return new WorkflowActivation(manifest, compiled.Coordinator, runtime);
+    }
+
+    private static JsonElement ParseCloned(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
+    private static string Digest(string value) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private sealed class EchoFactsBindings : IActivatedContinuationBindings
+    {
+        private static readonly JsonElement FixedDeadline = JsonSerializer.SerializeToElement(CapturedAt.AddMinutes(5));
+
+        public EchoFactsBindings(CoordinatorManifest coordinator)
+        {
+            var reqs = RoleArtifacts.Requirements(coordinator);
+            this.ArtifactDigest = Digest("parity-coord");
+            this.Bindings = reqs.Bindings.Select(b => new ActivationComponent(b.Id, Digest(b.Id))).ToImmutableArray();
+            this.Readers = reqs.SchemaIds.Select(s => new ActivationComponent(s, Digest(s))).ToImmutableArray();
+        }
+
+        public string ArtifactDigest { get; }
+
+        public ImmutableArray<ActivationComponent> Bindings { get; }
+
+        public ImmutableArray<ActivationComponent> Readers { get; }
+
+        public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context)
+        {
+            if (binding.Id == "parity.deadline")
+            {
+                return FixedDeadline;
+            }
+
+            if (binding.Id == "parity.echo-facts")
+            {
+                if (context.Facts.ValueKind == JsonValueKind.Object && context.Facts.TryGetProperty("customer", out var cust))
+                {
+                    return JsonSerializer.SerializeToElement(new
+                    {
+                        customer = cust.GetString(),
+                        escaped = context.Facts.GetProperty("escaped").GetString(),
+                        outcomeAt = context.OutcomeRecordedAt,
+                    });
+                }
+
+                return context.Facts;
+            }
+
+            return arguments[0];
+        }
+    }
+}

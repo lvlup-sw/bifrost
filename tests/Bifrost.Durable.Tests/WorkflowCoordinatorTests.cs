@@ -862,7 +862,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
-        private static HostActivationCheck Check(RoleRequirements requirements) =>
+        internal static HostActivationCheck Check(RoleRequirements requirements) =>
             new(requirements, new HostRegistration(HostExecutionMode.Durable, requirements.Bindings, requirements.SchemaIds,
                 requirements.Header.RequiredCapabilities, requirements.Resources), requirements.Header.Role,
                 requirements.Header.GraphDigest, HostConfigurationSource.CSharp("WorkflowCoordinatorTests.cs", 1), requirements.Header.RoleSchemaVersion);

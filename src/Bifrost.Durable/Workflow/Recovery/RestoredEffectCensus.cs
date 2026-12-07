@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 using Npgsql;
@@ -8,14 +10,109 @@ namespace Strategos.Durable.Workflow.Recovery;
 /// <summary>Identifies an external destination at the same granularity as the effect journal.</summary>
 public static class RecoveryEffectDestination
 {
+    private const int MaxPooledKeyBufferCapacity = 8 * 1024;
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? keyBuffer;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? keyWriter;
+
     /// <summary>Computes the opaque identity used in independent destination evidence.</summary>
     public static string Key(string destination, string account, string adapterVersion)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         ArgumentException.ThrowIfNullOrWhiteSpace(account);
         ArgumentException.ThrowIfNullOrWhiteSpace(adapterVersion);
-        return Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            new[] { destination, account, adapterVersion })));
+
+        if (destination.Length <= 512
+            && account.Length <= 512
+            && adapterVersion.Length <= 512
+            && destination.Length + account.Length + adapterVersion.Length + 10 <= 512
+            && IsUnescapedJsonAscii(destination)
+            && IsUnescapedJsonAscii(account)
+            && IsUnescapedJsonAscii(adapterVersion))
+        {
+            Span<byte> ascii = stackalloc byte[512];
+            int pos = 0;
+            ascii[pos++] = (byte)'[';
+            ascii[pos++] = (byte)'"';
+            pos += Encoding.ASCII.GetBytes(destination.AsSpan(), ascii[pos..]);
+            ascii[pos++] = (byte)'"';
+            ascii[pos++] = (byte)',';
+            ascii[pos++] = (byte)'"';
+            pos += Encoding.ASCII.GetBytes(account.AsSpan(), ascii[pos..]);
+            ascii[pos++] = (byte)'"';
+            ascii[pos++] = (byte)',';
+            ascii[pos++] = (byte)'"';
+            pos += Encoding.ASCII.GetBytes(adapterVersion.AsSpan(), ascii[pos..]);
+            ascii[pos++] = (byte)'"';
+            ascii[pos++] = (byte)']';
+
+            Span<byte> fastHash = stackalloc byte[32];
+            SHA256.HashData(ascii[..pos], fastHash);
+            return Convert.ToHexStringLower(fastHash);
+        }
+
+        var buffer = keyBuffer;
+        if (buffer is null)
+        {
+            buffer = new ArrayBufferWriter<byte>(256);
+        }
+        else
+        {
+            keyBuffer = null;
+            buffer.Clear();
+        }
+
+        var writer = keyWriter;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { SkipValidation = true });
+        }
+        else
+        {
+            keyWriter = null;
+            writer.Reset(buffer);
+        }
+
+        try
+        {
+            writer.WriteStartArray();
+            writer.WriteStringValue(destination);
+            writer.WriteStringValue(account);
+            writer.WriteStringValue(adapterVersion);
+            writer.WriteEndArray();
+            writer.Flush();
+
+            Span<byte> hash = stackalloc byte[32];
+            SHA256.HashData(buffer.WrittenSpan, hash);
+            return Convert.ToHexStringLower(hash);
+        }
+        finally
+        {
+            writer.Reset(Stream.Null);
+            keyWriter = writer;
+            if (buffer.Capacity <= MaxPooledKeyBufferCapacity)
+            {
+                buffer.Clear();
+                keyBuffer = buffer;
+            }
+        }
+    }
+
+    private static bool IsUnescapedJsonAscii(string value)
+    {
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c is < ' ' or >= '\u007f' or '"' or '\\' or '<' or '>' or '&' or '+' or '\'' or '`')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
 

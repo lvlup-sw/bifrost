@@ -4,12 +4,168 @@ using Npgsql;
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Recovery;
+using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution;
+using Strategos.Services.Compilation;
 
 namespace Strategos.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    [Test]
+    public Task BatchCommitsTwoOutcomesAndTheirFairReplacementsInOneTransaction() => VerifyCompletionBatchAsync(null);
+
+    [Test]
+    [PostgresAllocatorTests.RequiresCrashDriver]
+    public Task InterruptedCompletionBatchRecoversBothSlotsAfterDatabaseRestart() =>
+        VerifyCompletionBatchAsync(Environment.GetEnvironmentVariable("BIFROST_GRANT_CRASH_SIGNALS"));
+
+    private static async Task VerifyCompletionBatchAsync(string? crashSignals)
+    {
+        var barrier = new CompletionBarrier(crashSignals);
+        var service = Compile();
+        var role = Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher));
+        await using var fixture = await Fixture.StartAsync(service: service, allocationLimits: new(2, 2), pending: new(8, 8),
+            transactionObserver: barrier, configureProducer: services =>
+            {
+                services.AddSingleton(role);
+                services.AddSingleton<DurableCompletionBatch>();
+                services.AddSingleton<DurableCapacityWakes>();
+            });
+
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var work = new List<Guid>();
+        var finish = new List<Func<Task<OutcomeResult>>>();
+        for (int i = 0; i < 2; i++)
+        {
+            var visit = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i), inputs))!;
+            var receipt = (await fixture.Dispatcher.DispatchNextAsync(new(visit.Address), null, default)).Receipt!;
+            var lease = (await fixture.ClaimAsync(visit.Run.Tenant, receipt.WorkId))!;
+            work.Add(receipt.WorkId);
+            finish.Add(() => fixture.Writer.CompleteAsync(visit.Address, receipt.WorkId, lease.LeaseId,
+                new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1))));
+        }
+
+        var replacements = new List<Guid>();
+        for (int i = 0; i < 2; i++)
+        {
+            var visit = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(i + 2), inputs))!;
+            replacements.Add(visit.InvocationId);
+        }
+
+        var first = finish[0]();
+        await barrier.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var second = finish[1]();
+        barrier.Continue.TrySetResult();
+        if (crashSignals is not null)
+        {
+            bool uncertain = false;
+            try
+            {
+                await Task.WhenAll(first, second);
+            }
+            catch (WorkflowCommitUncertainException)
+            {
+                uncertain = true;
+            }
+
+            await Assert.That(uncertain).IsTrue();
+            var rolledBack = await fixture.ExecuteEffectFixtureSqlAsync("""
+                SELECT count(*)=4 FROM strategos_allocation.intent WHERE
+                    (work_id=ANY($1) AND outcome_kind IS NULL AND lease_id IS NOT NULL) OR
+                    (invocation_id=ANY($2) AND work_id IS NULL)
+                """, work.ToArray(), replacements.ToArray());
+            await Assert.That(rolledBack).IsEqualTo(true);
+            barrier.ResetForReplay();
+            first = finish[0]();
+            await barrier.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            second = finish[1]();
+            barrier.Continue.TrySetResult();
+        }
+
+        foreach (var result in await Task.WhenAll(first, second))
+            await Assert.That(result.Status).IsEqualTo(OutcomeStatus.Applied);
+        var singleCommit = await fixture.ExecuteEffectFixtureSqlAsync("""
+            SELECT count(*)=4 AND count(DISTINCT xmin::text)=1 FROM strategos_allocation.intent
+            WHERE (work_id=ANY($1) AND outcome_kind IS NOT NULL)
+                OR (invocation_id=ANY($2) AND work_id IS NOT NULL AND outcome_kind IS NULL)
+            """, work.ToArray(), replacements.ToArray());
+        await Assert.That(singleCommit).IsEqualTo(true);
+    }
+
+    private sealed class CompletionBarrier(string? crashSignals) : ITransactionObserver
+    {
+        internal TaskCompletionSource Started { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Continue { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void ResetForReplay()
+        {
+            this.Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            this.Continue = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public async ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        {
+            if (crashSignals is not null && checkpoint.Transaction == ExecutionTransaction.Outcome &&
+                checkpoint.Moment == TransactionMoment.BeforeCommit && !File.Exists(Path.Combine(crashSignals, "restarted")))
+            {
+                await File.WriteAllTextAsync(Path.Combine(crashSignals, "ready"), "staged outcomes and replacements", cancellationToken);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromMinutes(1));
+                while (!File.Exists(Path.Combine(crashSignals, "restarted"))) await Task.Delay(50, timeout.Token);
+            }
+
+            if (checkpoint.Transaction == ExecutionTransaction.Outcome && checkpoint.Moment == TransactionMoment.BeforeBegin)
+            {
+                this.Started.TrySetResult();
+                await this.Continue.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            }
+        }
+    }
+
+    [Test]
+    public async Task CombinedGrantAndLeaseRefillUsesTheWinningActivationAndRollsBackTogether()
+    {
+        string pool = "combined-" + Guid.NewGuid().ToString("N");
+        var service = Compile(keyed: true, relaxed: true);
+        var role = Fixture.Check(RoleArtifacts.Requirements(service.Dispatcher));
+        var slot = new SupervisorRefillSlot { Duration = TimeSpan.FromMinutes(1), Pools = [pool] };
+        await using var fixture = await Fixture.StartAsync(service: service, physicalPool: pool, pending: new(8, 8),
+            allocationLimits: new(1, 1) { FairnessKey = new(8, 1), RelaxedPriority = new(4, 4) },
+            fairnessKey: value => value.ToString(), configureProducer: services =>
+            {
+                services.AddSingleton(role);
+                services.AddSingleton(slot);
+                services.AddSingleton<DurableCapacityWakes>();
+                services.AddSingleton<DurableCompletionBatch>();
+            });
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(0), inputs))!;
+        var second = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs))!;
+        var duration = TimeSpan.FromMinutes(1);
+        await Assert.That(await fixture.Dispatcher.GrantAndClaimAsync(pool, [role with { ActivationId = "other" }], duration, default)).IsNull();
+        fixture.Fault.Cut(ExecutionTransaction.Admit);
+        await Assert.ThrowsAsync<FixtureFault>(() => fixture.Dispatcher.GrantAndClaimAsync(pool, [role], duration, default));
+        await Assert.That(await fixture.FindReceiptAsync(first)).IsNull();
+        var claim = (await fixture.Dispatcher.GrantAndClaimAsync(pool, [role], duration, default))!;
+        await Assert.That(claim.Address).IsEqualTo(first.Address);
+        await Assert.That(await fixture.ClaimAsync(first.Run.Tenant, claim.WorkId)).IsNull();
+        await Assert.That(await fixture.Dispatcher.GrantAndClaimAsync(pool, [role], duration, default)).IsNull();
+        slot.ReleasingWork = claim.WorkId;
+        fixture.Fault.Cut(ExecutionTransaction.Outcome, "capacity-refill");
+        Task<OutcomeResult> Complete() => fixture.Writer.CompleteAsync(first.Address, claim.WorkId, claim.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)));
+        await Assert.ThrowsAsync<FixtureFault>(Complete);
+        await Assert.That(await fixture.FindOutcomeAsync(first.Run.Tenant, claim.WorkId, 1)).IsNull();
+        await Assert.That(slot.Replacement).IsNull();
+        await Assert.That(await fixture.FindReceiptAsync(second)).IsNull();
+        await Assert.That((await Complete()).Status).IsEqualTo(OutcomeStatus.Applied);
+        await Assert.That(slot.Replacement!.Address).IsEqualTo(second.Address);
+        await Assert.That(await fixture.ClaimAsync(second.Run.Tenant, slot.Replacement.WorkId)).IsNull();
+        await Assert.That(await fixture.FindReceiptAsync(second)).IsNotNull();
+        await Assert.That((await Complete()).Status).IsEqualTo(OutcomeStatus.Duplicate);
+    }
+
     [Test]
     public async Task OutOfOrderWakeCommitsWinnerAndSourceRetryTogether()
     {

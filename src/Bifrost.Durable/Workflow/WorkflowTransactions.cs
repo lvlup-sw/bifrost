@@ -29,6 +29,12 @@ public sealed partial class WorkflowTransactions
 
     internal DurableCapacityWakes? CapacityWakes => this.runtime.Services.GetService<DurableCapacityWakes>();
 
+    internal DurableDispatchRoutes? DispatchRoutes => this.runtime.Services.GetService<DurableDispatchRoutes>();
+
+    internal DurableCompletionBatch? CompletionBatch => this.runtime.Services.GetService<DurableCompletionBatch>();
+
+    internal Supervisor.SupervisorRefillSlot? RefillSlot { get; init; }
+
     internal NpgsqlDataSource DataSource => this.dataSource;
     private readonly IDocumentStore documents;
     private readonly bool recordHistory;
@@ -88,6 +94,11 @@ public sealed partial class WorkflowTransactions
         Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
         CancellationToken cancellationToken = default) =>
         this.ExecuteScopedAsync(step, invocationId, incoming, null, work, cancellationToken);
+
+    internal bool SharesBoundary(WorkflowTransactions other) =>
+        ReferenceEquals(this.dataSource, other.dataSource) && ReferenceEquals(this.documents, other.documents) &&
+        ReferenceEquals(this.runtime, other.runtime) && ReferenceEquals(this.recovery, other.recovery) &&
+        ReferenceEquals(this.observer, other.observer);
 
     internal bool RecoveryEnabled => this.recovery is not null;
 
@@ -199,6 +210,7 @@ public sealed partial class WorkflowTransactions
             LogFlushFailure(this.logger, step, invocationId, exception);
         }
 
+        context.ConfirmRefills();
         return result;
     }
 

@@ -392,10 +392,13 @@ internal sealed class StepStartHandlerEmitter
         EmitPendingForkStartQuiescenceGuard(sb, model, compensationOccurrence);
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.{stepName};");
         sb.AppendLine();
-        sb.AppendLine("        logger.LogDebug(");
-        sb.AppendLine("            \"Dispatching {CommandType} for workflow {WorkflowId}\",");
-        sb.AppendLine($"            nameof({workerCommandName}),");
-        sb.AppendLine("            WorkflowId);");
+        sb.AppendLine("        if (logger.IsEnabled(LogLevel.Debug))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            logger.LogDebug(");
+        sb.AppendLine("                \"Dispatching {CommandType} for workflow {WorkflowId}\",");
+        sb.AppendLine($"                nameof({workerCommandName}),");
+        sb.AppendLine("                WorkflowId);");
+        sb.AppendLine("        }");
         sb.AppendLine();
         EmitWorkerCommandConstruction(
             sb,
@@ -693,7 +696,8 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine($"{indent}        {laneKey},");
         sb.AppendLine($"{indent}        {forkId},");
         sb.AppendLine($"{indent}        {pathIndex},");
-        sb.AppendLine($"{indent}        {SymbolDisplay.FormatLiteral(occurrence?.Step.StepName ?? "unresolved", quote: true)}))");
+        sb.AppendLine($"{indent}        {SymbolDisplay.FormatLiteral(occurrence?.Step.StepName ?? "unresolved", quote: true)},");
+        sb.AppendLine($"{indent}        journalAlreadyValidated: true))");
         sb.AppendLine($"{indent}{{");
         sb.AppendLine($"{indent}    yield break;");
         sb.AppendLine($"{indent}}}");

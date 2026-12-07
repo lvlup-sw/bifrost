@@ -9,6 +9,33 @@ public sealed partial class PostgresAllocatorTests
     private static ValueTask<DateTimeOffset?> AuthorizeNative(Strategos.Execution.Continuation.DispatchAddress address,
         CancellationToken cancellationToken) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue);
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task IndexedTurnsRecoverFromExpiredKeyAndStripeHeads(bool relaxed)
+    {
+        await using var database = await this.StartAsync();
+        await using var connection = await database.OpenConnectionAsync();
+        var limits = new AllocationLimits(4, 4) { FairnessKey = new(4, 1), RelaxedPriority = relaxed ? new(4, 1) : null };
+        var template = NewRequest();
+        var stale = template with { FairnessKey = "a", Deadline = DateTimeOffset.UtcNow.AddMinutes(-1) };
+        var cold = template with { FairnessKey = "b", InvocationId = Guid.NewGuid(), OperationKey = "cold" };
+        var fresh = template with { FairnessKey = "a", InvocationId = Guid.NewGuid(), OperationKey = "fresh" };
+        await InTransactionAsync(connection, async tx =>
+        {
+            await this.allocator.SetGenerationAsync(tx, template.Tenant, template.Scope, 1);
+            foreach (var req in new[] { stale, cold, fresh })
+                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, req, new(4, 4), 0, limits, default)).IsEqualTo(IntentStatus.Recorded);
+            foreach (var req in new[] { cold, fresh })
+            {
+                var next = await this.allocator.GrantNextWorkflowAsync(tx, template.Pool, limits, AuthorizeNative, default);
+                await Assert.That(next.Result.Receipt!.InvocationId).IsEqualTo(req.InvocationId);
+            }
+
+            return true;
+        });
+    }
+
     // Roll back a selection to learn the winning hot request with either ranking algorithm.
     [Test]
     [Arguments(false)]

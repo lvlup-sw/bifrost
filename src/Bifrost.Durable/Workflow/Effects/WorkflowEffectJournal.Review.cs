@@ -54,14 +54,20 @@ public sealed partial class WorkflowEffectJournal
 
         var observation = new WorkflowEffectObservation.Unknown(review.Reason);
         var encoded = Encode(observation);
-        await using var create = Command(tx, """
+        await using var create = Command(tx, $"""
             INSERT INTO strategos_effects.review_case
                 (tenant, scope, generation, invocation_id, case_id, kind, created_at, observation, evidence)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            RETURNING {Fields}
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, id, Admission, review.OpenedAt,
             encoded.Kind, encoded.Value);
-        await create.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        var effect = (await ReadAsync(tx.Connection!, tx, address, id, true, cancellationToken).ConfigureAwait(false))!.Case;
+        WorkflowEffectCase effect;
+        await using (var reader = await create.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            effect = ReadCase(reader, address).Case;
+        }
+
         await RecordEventAsync(context, effect, null, cancellationToken).ConfigureAwait(false);
         return new(WorkflowEffectDisposition.Recorded, effect);
     }

@@ -48,6 +48,7 @@ public static class SupervisorRegistration
         }
 
         options.Services.AddSingleton(polling);
+        options.Services.TryAddScoped<SupervisorRefillSlot>();
         options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorPollingService>());
         return options;
     }

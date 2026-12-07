@@ -130,21 +130,25 @@ internal sealed class ForkJoinHandlerEmitter
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(logger, nameof(logger));");
         sb.AppendLine();
 
+        var usesDerivedRuntime = CompensationTopology.UsesDerivedRuntime(model);
+        var usesIterator = usesDerivedRuntime || model.HasFailureHandlers;
+        var emptyExit = usesIterator ? "yield break;" : "return Array.Empty<object>();";
+
         CompensationJournalEmitter.EmitForwardCompletionGuard(
             sb,
             compensationOccurrence,
-            "yield break;");
+            emptyExit);
         StepDispatchBinding.EmitCompletionGuard(
             sb,
             model,
             StepDispatchBinding.StartCommandFor(model, phaseName, baseStepName, forkKey),
             phaseName: null,
-            "yield break;");
+            emptyExit);
 
         if (fork.HasConfidenceGate)
         {
             sb.Append($"        if (Fork_{sanitizedId}_Path{path.PathIndex}Status != Strategos.Definitions.ForkPathStatus.InProgress");
-            if (!CompensationTopology.UsesDerivedRuntime(model))
+            if (!usesDerivedRuntime)
             {
                 var executionSlot = fork.PathPropertyPrefix(path.PathIndex) + "ExecutionId";
                 sb.AppendLine();
@@ -153,7 +157,7 @@ internal sealed class ForkJoinHandlerEmitter
 
             sb.AppendLine(")");
             sb.AppendLine("        {");
-            sb.AppendLine("            yield break;");
+            sb.AppendLine($"            {emptyExit}");
             sb.AppendLine("        }");
             sb.AppendLine();
         }
@@ -175,7 +179,7 @@ internal sealed class ForkJoinHandlerEmitter
             model,
             compensationOccurrence);
 
-        if (model.HasFailureHandlers || CompensationTopology.UsesDerivedRuntime(model))
+        if (usesIterator)
         {
             if (model.StateHasPhaseProperty && !string.IsNullOrEmpty(model.StateTypeName))
             {
@@ -209,10 +213,13 @@ internal sealed class ForkJoinHandlerEmitter
         sb.AppendLine($"        Fork_{sanitizedId}_Path{path.PathIndex}Status = Strategos.Definitions.ForkPathStatus.Success;");
         sb.AppendLine();
 
-        sb.AppendLine($"        logger.LogDebug(");
-        sb.AppendLine($"            \"Fork path {{PathIndex}} completed for workflow {{WorkflowId}}\",");
-        sb.AppendLine($"            {path.PathIndex},");
-        sb.AppendLine("            WorkflowId);");
+        sb.AppendLine("        if (logger.IsEnabled(LogLevel.Debug))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            logger.LogDebug(");
+        sb.AppendLine("                \"Fork path {PathIndex} completed for workflow {WorkflowId}\",");
+        sb.AppendLine($"                {path.PathIndex},");
+        sb.AppendLine("                WorkflowId);");
+        sb.AppendLine("        }");
         sb.AppendLine();
 
         sb.AppendLine("        // Check if all paths are complete - yield join command if ready");
@@ -223,18 +230,43 @@ internal sealed class ForkJoinHandlerEmitter
             var session = model.IsEventSourced ? ", session" : string.Empty;
             sb.AppendLine($"            if (RouteLowConfidence_{sanitizedId}(logger{session}) is {{ }} route)");
             sb.AppendLine("            {");
-            sb.AppendLine("                yield return route;");
-            sb.AppendLine("                yield break;");
+            if (usesIterator)
+            {
+                sb.AppendLine("                yield return route;");
+                sb.AppendLine("                yield break;");
+            }
+            else
+            {
+                sb.AppendLine("                return new object[] { route };");
+            }
+
             sb.AppendLine("            }");
             sb.AppendLine();
         }
 
-        sb.AppendLine($"            logger.LogDebug(");
-        sb.AppendLine($"                \"All fork paths complete, joining for workflow {{WorkflowId}}\",");
-        sb.AppendLine("                WorkflowId);");
+        sb.AppendLine("            if (logger.IsEnabled(LogLevel.Debug))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                logger.LogDebug(");
+        sb.AppendLine("                    \"All fork paths complete, joining for workflow {WorkflowId}\",");
+        sb.AppendLine("                    WorkflowId);");
+        sb.AppendLine("            }");
         sb.AppendLine($"            Phase = {model.PhaseEnumName}.Joining_{sanitizedId};");
-        sb.AppendLine($"            yield return new JoinFork_{sanitizedId}_Command(WorkflowId);");
+        if (usesIterator)
+        {
+            sb.AppendLine($"            yield return new JoinFork_{sanitizedId}_Command(WorkflowId);");
+        }
+        else
+        {
+            sb.AppendLine($"            return new object[] {{ new JoinFork_{sanitizedId}_Command(WorkflowId) }};");
+        }
+
         sb.AppendLine("        }");
+        if (!usesIterator)
+        {
+            sb.AppendLine();
+            sb.AppendLine("        return Array.Empty<object>();");
+        }
+
         sb.AppendLine("        // IEnumerable return ensures Wolverine always persists saga state after handler");
         sb.AppendLine("    }");
     }
@@ -383,8 +415,7 @@ internal sealed class ForkJoinHandlerEmitter
         {
             sb.AppendLine("        // A join is valid only at its persisted synchronization phase. This also");
             sb.AppendLine("        // makes duplicate and rollback-racing join deliveries monotonic no-ops.");
-            sb.AppendLine($"        if (Phase != {model.PhaseEnumName}.Joining_{sanitizedId}");
-            sb.AppendLine("            || !HasStructurallyValidCompensationJournal()");
+            sb.AppendLine("        if (!HasStructurallyValidCompensationJournal()");
             sb.AppendLine("            || !HasStructurallyValidForwardDispatchClaims()");
             sb.AppendLine("            || !HasStructurallyValidFailureTriggerClaims()");
             sb.AppendLine("            || PendingPostCompletionFailureClaims.Count > 0");
@@ -393,17 +424,20 @@ internal sealed class ForkJoinHandlerEmitter
             sb.AppendLine("            || CompensationRollbackFinished");
             sb.AppendLine("            || CompensationOutcomeUnknown");
             sb.AppendLine("            || CompensationFailureMessage is not null");
-            sb.AppendLine("            || CompensationJournal?.Any(entry => entry?.Status is \"Failed\" or \"OutcomeUnknown\") == true)");
+            sb.AppendLine("            || HasTerminalCompensationJournalStatus(CompensationJournal))");
             sb.AppendLine("        {");
             sb.AppendLine("            return null;");
             sb.AppendLine("        }");
             sb.AppendLine();
         }
 
-        sb.AppendLine($"        logger.LogDebug(");
-        sb.AppendLine($"            \"Dispatching join step {{JoinStep}} for workflow {{WorkflowId}}\",");
-        sb.AppendLine($"            \"{fork.JoinStepName}\",");
-        sb.AppendLine("            WorkflowId);");
+        sb.AppendLine("        if (logger.IsEnabled(LogLevel.Debug))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            logger.LogDebug(");
+        sb.AppendLine("                \"Dispatching join step {JoinStep} for workflow {WorkflowId}\",");
+        sb.AppendLine($"                \"{fork.JoinStepName}\",");
+        sb.AppendLine("                WorkflowId);");
+        sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.{fork.JoinStepName};");
         sb.AppendLine($"        return {StepDispatchBinding.Dispatch(joinStepCommand)};");

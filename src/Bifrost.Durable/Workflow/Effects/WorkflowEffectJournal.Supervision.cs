@@ -5,12 +5,13 @@ public sealed partial class WorkflowEffectJournal
     internal async Task<IReadOnlyList<WorkflowEffectCase>?> ReadForSupervisionAsync(
         WorkflowTransactionContext context, WorkflowEffectClaim claim, int expectedCount, CancellationToken cancellationToken)
     {
-        if (!await this.OwnsAsync(context, claim, cancellationToken).ConfigureAwait(false))
+        var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken).ConfigureAwait(false);
+        if (!owned)
         {
             return null;
         }
 
-        var transfer = await ReadTransferAsync(context, claim, cancellationToken).ConfigureAwait(false);
+        var transfer = visit!.EffectTransfer;
         var address = transfer?.Original ?? claim.Address;
         await using var query = Command(context.Transaction, $"""
             SELECT {Fields} FROM strategos_effects.review_case

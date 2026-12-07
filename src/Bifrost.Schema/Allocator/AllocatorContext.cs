@@ -67,7 +67,9 @@ internal partial class AllocatorContext : DbContext
                 table.HasCheckConstraint("attempt_event_completion_check", "((kind = 3) = (outcome_revision IS NOT NULL))");
             });
 
-            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.OutcomeRevision }, "attempt_event_outcome_once").IsUnique();
+            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.OutcomeRevision }, "attempt_event_outcome_once")
+                .IsUnique()
+                .HasFilter("(outcome_revision IS NOT NULL)");
 
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
@@ -185,6 +187,10 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.EverLeased)
                 .HasDefaultValue(false)
                 .HasColumnName("ever_leased");
+            entity.Property(e => e.DispatchShard).HasColumnName("dispatch_shard");
+            entity.Property(e => e.FastClaim)
+                .HasDefaultValue(false)
+                .HasColumnName("fast_claim");
             entity.Property(e => e.ExternalRecheckAt).HasColumnName("external_recheck_at");
             entity.Property(e => e.FairnessKey)
                 .UseCollation("C")
@@ -246,9 +252,13 @@ internal partial class AllocatorContext : DbContext
                 table.HasCheckConstraint("outcome_kind_check", "((outcome_kind >= 1) AND (outcome_kind <= 5))");
             });
 
-            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.DecisionId }, "outcome_tenant_work_id_decision_id_key").IsUnique();
+            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.DecisionId }, "outcome_tenant_work_id_decision_id_key")
+                .IsUnique()
+                .HasFilter("(decision_id IS NOT NULL)");
 
-            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.LeaseId }, "outcome_tenant_work_id_lease_id_key").IsUnique();
+            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.LeaseId }, "outcome_tenant_work_id_lease_id_key")
+                .IsUnique()
+                .HasFilter("(lease_id IS NOT NULL)");
 
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
@@ -306,15 +316,71 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.WorkflowTenantCapacity).HasColumnName("workflow_tenant_capacity");
         });
 
+        modelBuilder.Entity<PoolShard>(entity =>
+        {
+            entity.ToTable("pool_shard", "strategos_allocation", table =>
+            {
+                table.HasCheckConstraint("pool_shard_bounds_check", "((shard >= 0) AND (shard < shard_count) AND (stripe_start >= 0) AND (stripe_end >= stripe_start) AND (capacity >= 0) AND (tenant_capacity >= 0) AND (key_capacity >= 0) AND (active_count >= 0))");
+            });
+            entity.HasKey(e => new { e.Pool, e.Shard }).HasName("pool_shard_pkey");
+            entity.Property(e => e.Pool).HasColumnName("pool").UseCollation("C");
+            entity.Property(e => e.Shard).HasColumnName("shard").ValueGeneratedNever();
+            entity.Property(e => e.ShardCount).HasColumnName("shard_count");
+            entity.Property(e => e.StripeStart).HasColumnName("stripe_start");
+            entity.Property(e => e.StripeEnd).HasColumnName("stripe_end");
+            entity.Property(e => e.Capacity).HasColumnName("capacity");
+            entity.Property(e => e.TenantCapacity).HasColumnName("tenant_capacity");
+            entity.Property(e => e.KeyCapacity).HasColumnName("key_capacity");
+            entity.Property(e => e.ActiveCount).HasColumnName("active_count");
+            entity.Property(e => e.RngState).HasColumnName("rng_state");
+        });
+
+        modelBuilder.Entity<PoolShardKey>(entity =>
+        {
+            entity.ToTable("pool_shard_key", "strategos_allocation", table =>
+            {
+                table.HasCheckConstraint("pool_shard_key_bounds_check", "((shard >= 0) AND (active_count >= 0) AND (last_turn >= 0))");
+            });
+            entity.HasKey(e => new { e.Pool, e.Shard, e.Tenant, e.Key }).HasName("pool_shard_key_pkey");
+            entity.Property(e => e.Pool).HasColumnName("pool").UseCollation("C");
+            entity.Property(e => e.Shard).HasColumnName("shard");
+            entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
+            entity.Property(e => e.Key).HasColumnName("key").UseCollation("C");
+            entity.Property(e => e.ActiveCount).HasColumnName("active_count");
+            entity.Property(e => e.LastTurn).HasColumnName("last_turn");
+        });
+
+        modelBuilder.Entity<WorkflowKeyTurn>(entity =>
+        {
+            entity.ToTable("workflow_key_turn", "strategos_allocation", table =>
+            {
+                table.HasCheckConstraint("workflow_key_turn_last_turn_check", "(last_turn >= 0)");
+            });
+            entity.HasKey(e => new { e.Pool, e.Tenant, e.Key }).HasName("workflow_key_turn_pkey");
+            entity.Property(e => e.Pool).HasColumnName("pool").UseCollation("C");
+            entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
+            entity.Property(e => e.Key).HasColumnName("key").UseCollation("C");
+            entity.Property(e => e.LastTurn).HasColumnName("last_turn");
+        });
+
         modelBuilder.Entity<WorkflowPending>(entity =>
         {
             entity.HasKey(e => new { e.Tenant, e.InvocationId }).HasName("workflow_pending_pkey");
 
             entity.ToTable("workflow_pending", "strategos_allocation");
 
-            entity.HasIndex(e => new { e.Pool, e.Tenant, e.Priority, e.Position }, "workflow_pending_pool_order")
-                .IsDescending(false, false, true, false)
-                .UseCollation(new[] { "C", "C", null!, null! });
+            entity.HasIndex(e => new { e.Pool, e.Position }, "workflow_pending_fifo")
+                .HasFilter("(dispatch_stripe = -2)")
+                .IncludeProperties(e => new { e.Tenant, e.DispatchKey, e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
+            entity.HasIndex(e => new { e.Pool, e.DispatchRank, e.Position }, "workflow_pending_pool_rank")
+                .HasFilter("(dispatch_stripe = -1)")
+                .IncludeProperties(e => new { e.Tenant, e.DispatchKey, e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
+            entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.Position }, "dispatch_key_position")
+                .HasFilter("((dispatch_stripe >= 0) AND (dispatch_key <> ''::text))")
+                .IncludeProperties(e => new { e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
+            entity.HasIndex(e => new { e.Pool, e.Tenant, e.DispatchKey, e.DispatchStripe, e.DispatchRank, e.Position }, "workflow_pending_lane_stripe_rank")
+                .HasFilter("(dispatch_stripe >= 0)")
+                .IncludeProperties(e => new { e.InvocationId, e.DispatchScope, e.DispatchGeneration, e.DispatchDeadline });
 
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
@@ -323,6 +389,12 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.Pool)
                 .UseCollation("C")
                 .HasColumnName("pool");
+            entity.Property(e => e.DispatchKey).HasColumnName("dispatch_key").UseCollation("C");
+            entity.Property(e => e.DispatchStripe).HasColumnName("dispatch_stripe");
+            entity.Property(e => e.DispatchRank).HasColumnName("dispatch_rank");
+            entity.Property(e => e.DispatchScope).HasColumnName("dispatch_scope").UseCollation("C");
+            entity.Property(e => e.DispatchGeneration).HasColumnName("dispatch_generation");
+            entity.Property(e => e.DispatchDeadline).HasColumnName("dispatch_deadline");
             entity.Property(e => e.KeyTurn).HasColumnName("key_turn");
             entity.Property(e => e.Position)
                 .ValueGeneratedOnAdd()

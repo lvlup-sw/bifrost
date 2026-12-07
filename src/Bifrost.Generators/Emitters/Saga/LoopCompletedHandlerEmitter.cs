@@ -161,11 +161,14 @@ internal sealed class LoopCompletedHandlerEmitter
             sb.AppendLine();
         }
 
-        sb.AppendLine($"        logger.LogDebug(");
-        sb.AppendLine($"            \"Loop {{LoopName}} evaluating iteration {{Iteration}} for workflow {{WorkflowId}}\",");
-        sb.AppendLine($"            \"{innermostLoop.LoopName}\",");
-        sb.AppendLine($"            {innermostLoop.IterationPropertyName},");
-        sb.AppendLine("            WorkflowId);");
+        sb.AppendLine("        if (logger.IsEnabled(LogLevel.Debug))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            logger.LogDebug(");
+        sb.AppendLine("                \"Loop {LoopName} evaluating iteration {Iteration} for workflow {WorkflowId}\",");
+        sb.AppendLine($"                \"{innermostLoop.LoopName}\",");
+        sb.AppendLine($"                {innermostLoop.IterationPropertyName},");
+        sb.AppendLine("                WorkflowId);");
+        sb.AppendLine("        }");
         sb.AppendLine();
 
         EmitLoopBodyConfidenceGate(
@@ -392,11 +395,18 @@ internal sealed class LoopCompletedHandlerEmitter
         string indent,
         bool usesIterator)
     {
-        var discriminatorAccess = branch.IsMethodDiscriminator
+        var rawDiscriminator = branch.IsMethodDiscriminator
             ? $"{model.PascalName}WorkflowDefinition.{branch.DiscriminatorPropertyPath}(State)"
             : $"State.{branch.DiscriminatorPropertyPath}";
+        var discriminatorAccess = rawDiscriminator;
 
         sb.AppendLine($"{indent}// Branch routing based on {branch.DiscriminatorPropertyPath}");
+        if (branch.IsMethodDiscriminator)
+        {
+            sb.AppendLine($"{indent}var branchDiscriminator = {rawDiscriminator};");
+            discriminatorAccess = "branchDiscriminator";
+        }
+
         sb.AppendLine(usesIterator
             ? $"{indent}yield return {discriminatorAccess} switch"
             : $"{indent}return {discriminatorAccess} switch");
