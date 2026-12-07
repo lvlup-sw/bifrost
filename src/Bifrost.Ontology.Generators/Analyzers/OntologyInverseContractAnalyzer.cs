@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Linq;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 using Strategos.Analyzers.Proof;
@@ -30,10 +31,21 @@ internal static class OntologyInverseContractAnalyzer
     // visible; this preserves the analyzer's no-false-positive contract.
     internal static void Analyze(CompilationAnalysisContext context)
     {
+        if (context.Compilation.GetTypeByMetadataName("Strategos.Ontology.DomainOntology") is null)
+        {
+            return;
+        }
+
+        if (!ContainsCompensationSyntax(context.Compilation, context.CancellationToken))
+        {
+            return;
+        }
+
         var catalog = OntologyActionCatalog.Build(
             context.Compilation,
             context.CancellationToken);
 
+        var proofCache = new Dictionary<OntologyActionContract, (bool Success, StaticContractProof? Proof, string? Failure)>();
         foreach (var forward in catalog.Actions
             .Where(static action => action.CompensatingActionName is not null)
             .OrderBy(static action => action.Identity.DomainName, StringComparer.Ordinal)
@@ -69,8 +81,9 @@ internal static class OntologyInverseContractAnalyzer
                 continue;
             }
 
-            if (!TryProveContract(
+            if (!TryProveContractMemoized(
                     forward,
+                    proofCache,
                     context.CancellationToken,
                     out var forwardProof,
                     out var proofFailure))
@@ -79,8 +92,9 @@ internal static class OntologyInverseContractAnalyzer
                 continue;
             }
 
-            if (!TryProveContract(
+            if (!TryProveContractMemoized(
                     inverse,
+                    proofCache,
                     context.CancellationToken,
                     out var inverseProof,
                     out proofFailure))
@@ -101,6 +115,69 @@ internal static class OntologyInverseContractAnalyzer
                 Report(context, forward, disagreement);
             }
         }
+    }
+
+    private static bool ContainsCompensationSyntax(
+        Compilation compilation,
+        System.Threading.CancellationToken cancellationToken)
+    {
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (NodeContainsCompensation(tree.GetRoot(cancellationToken)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool NodeContainsCompensation(SyntaxNode node)
+    {
+        if (node is InvocationExpressionSyntax invocation
+            && string.Equals(
+                ActionCompositionAnalyzer.GetInvokedIdentifierName(invocation.Expression),
+                "CompensatedBy",
+                StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (node is AssignmentExpressionSyntax { Left: IdentifierNameSyntax left }
+            && string.Equals(left.Identifier.ValueText, "CompensatingActionName", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        foreach (var child in node.ChildNodes())
+        {
+            if (NodeContainsCompensation(child))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryProveContractMemoized(
+        OntologyActionContract action,
+        Dictionary<OntologyActionContract, (bool Success, StaticContractProof? Proof, string? Failure)> cache,
+        System.Threading.CancellationToken cancellationToken,
+        out StaticContractProof proof,
+        out string? failureReason)
+    {
+        if (cache.TryGetValue(action, out var cached))
+        {
+            proof = cached.Proof!;
+            failureReason = cached.Failure;
+            return cached.Success;
+        }
+
+        var success = TryProveContract(action, cancellationToken, out proof, out failureReason);
+        cache[action] = (success, success ? proof : null, failureReason);
+        return success;
     }
 
     private static string? FindDisagreement(
@@ -188,7 +265,7 @@ internal static class OntologyInverseContractAnalyzer
         string rightName,
         System.Threading.CancellationToken cancellationToken)
     {
-        var leftToRight = FiniteDomainSolver.Implies(left, right, cancellationToken);
+        var leftToRight = ActionCompositionAnalyzer.FastImpliesValidated(left, right, validateDomains: true, cancellationToken);
         if (leftToRight.Kind != LogicDecisionKind.Unsatisfiable)
         {
             return leftToRight.Kind == LogicDecisionKind.Satisfiable
@@ -196,7 +273,7 @@ internal static class OntologyInverseContractAnalyzer
                 : $"{leftName} -> {rightName} could not be proved: {leftToRight.Reason ?? "unknown solver result"}";
         }
 
-        var rightToLeft = FiniteDomainSolver.Implies(right, left, cancellationToken);
+        var rightToLeft = ActionCompositionAnalyzer.FastImpliesValidated(right, left, validateDomains: false, cancellationToken);
         if (rightToLeft.Kind != LogicDecisionKind.Unsatisfiable)
         {
             return rightToLeft.Kind == LogicDecisionKind.Satisfiable
@@ -243,7 +320,7 @@ internal static class OntologyInverseContractAnalyzer
             return false;
         }
 
-        var requirementDecision = FiniteDomainSolver.IsSatisfiable(
+        var requirementDecision = ActionCompositionAnalyzer.FastIsSatisfiableValidated(
             action.Requirement.Formula,
             cancellationToken);
         if (requirementDecision.Kind != LogicDecisionKind.Satisfiable)
@@ -255,7 +332,7 @@ internal static class OntologyInverseContractAnalyzer
             return false;
         }
 
-        var guaranteeDecision = FiniteDomainSolver.IsSatisfiable(
+        var guaranteeDecision = ActionCompositionAnalyzer.FastIsSatisfiableValidated(
             action.Guarantee.Formula,
             cancellationToken);
         if (guaranteeDecision.Kind != LogicDecisionKind.Satisfiable)
@@ -275,9 +352,10 @@ internal static class OntologyInverseContractAnalyzer
             .Distinct(StringComparer.Ordinal)
             .OrderBy(static key => key, StringComparer.Ordinal)
             .ToImmutableArray();
-        if (!FiniteDomainSolver.TryForget(
+        if (!ActionCompositionAnalyzer.FastTryForgetValidated(
                 action.Guarantee.Formula,
                 writtenResources,
+                knownSatisfiable: true,
                 out var realizableGuarantee,
                 out failureReason,
                 cancellationToken))
@@ -287,9 +365,10 @@ internal static class OntologyInverseContractAnalyzer
             return false;
         }
 
-        var frameDecision = FiniteDomainSolver.Implies(
+        var frameDecision = ActionCompositionAnalyzer.FastImpliesValidated(
             action.Requirement.Formula,
             realizableGuarantee,
+            validateDomains: false,
             cancellationToken);
         if (frameDecision.Kind != LogicDecisionKind.Unsatisfiable)
         {
@@ -300,9 +379,10 @@ internal static class OntologyInverseContractAnalyzer
             return false;
         }
 
-        if (!FiniteDomainSolver.TryForget(
+        if (!ActionCompositionAnalyzer.FastTryForgetValidated(
                 action.Requirement.Formula,
                 writtenResources,
+                knownSatisfiable: true,
                 out var preservedRequirement,
                 out failureReason,
                 cancellationToken))

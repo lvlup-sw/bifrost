@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 using Strategos.Ontology.Descriptors;
 
 namespace Strategos.Ontology.MCP;
@@ -8,11 +10,16 @@ namespace Strategos.Ontology.MCP;
 /// </summary>
 public sealed class OntologyExploreTool
 {
+    private static readonly ConditionalWeakTable<OntologyGraph, GraphExploreCache> ExploreCaches = new();
+    private static readonly Dictionary<string, object?>[] EmptyItems = [];
+
     private readonly OntologyGraph _graph;
+    private readonly GraphExploreCache _cache;
 
     public OntologyExploreTool(OntologyGraph graph)
     {
         _graph = graph;
+        _cache = ExploreCaches.GetValue(graph, static g => new GraphExploreCache(g));
     }
 
     /// <summary>
@@ -49,118 +56,140 @@ public sealed class OntologyExploreTool
 
     private ExploreResult ExploreDomains()
     {
-        var items = _graph.Domains.Select(d => new Dictionary<string, object?>
+        var domains = _graph.Domains;
+        var items = new Dictionary<string, object?>[domains.Count];
+        for (var i = 0; i < domains.Count; i++)
         {
-            ["domainName"] = d.DomainName,
-            ["objectTypeCount"] = d.ObjectTypes.Count,
-        }).ToList();
+            var d = domains[i];
+            items[i] = new Dictionary<string, object?>(2, StringComparer.Ordinal)
+            {
+                ["domainName"] = d.DomainName,
+                ["objectTypeCount"] = d.ObjectTypes.Count,
+            };
+        }
 
         return new ExploreResult("domains", items, CurrentMeta());
     }
 
-    // In the lambda passed to Select:
-    // DR-15: surface ObjectKind so an association object is distinguishable
-    // from a plain entity IN THE RESULT SHAPE. An association additionally
-    // carries its endpoints (named by descriptor — INV-8); a plain entity
-    // carries an empty endpoint list.
     private ExploreResult ExploreObjectTypes(string? domain)
     {
-        var types = domain is null
-            ? _graph.ObjectTypes
-            : _graph.ObjectTypes.Where(t => t.DomainName == domain).ToList();
-
-        var items = types.Select(t => new Dictionary<string, object?>
+        var entries = _cache.GetObjectTypes(domain);
+        var items = new Dictionary<string, object?>[entries.Length];
+        for (var i = 0; i < entries.Length; i++)
         {
-            ["name"] = t.Name,
-            ["domain"] = t.DomainName,
-            ["objectKind"] = t.Kind.ToString(),
-            ["propertyCount"] = t.Properties.Count,
-            ["linkCount"] = t.Links.Count,
-            ["actionCount"] = t.Actions.Count,
-            ["eventCount"] = t.Events.Count,
-            ["isSemanticSearchable"] = t.Properties.Any(p => p.Kind == PropertyKind.Vector),
-            ["endpoints"] = ProjectEndpoints(t),
-        }).ToList();
+            var entry = entries[i];
+            var t = entry.Descriptor;
+            items[i] = new Dictionary<string, object?>(9, StringComparer.Ordinal)
+            {
+                ["name"] = t.Name,
+                ["domain"] = t.DomainName,
+                ["objectKind"] = entry.KindName,
+                ["propertyCount"] = entry.BoxedPropertyCount,
+                ["linkCount"] = entry.BoxedLinkCount,
+                ["actionCount"] = entry.BoxedActionCount,
+                ["eventCount"] = entry.BoxedEventCount,
+                ["isSemanticSearchable"] = entry.BoxedIsSemanticSearchable,
+                ["endpoints"] = CloneEndpoints(entry.EndpointTemplates),
+            };
+        }
 
         return new ExploreResult("objectTypes", items, CurrentMeta());
     }
 
-    // DR-15: project a reified association's endpoints, naming each endpoint's
-    // object type by descriptor name (INV-8 — never a CLR Type) plus its role and
-    // cardinality. Empty for non-association object types.
-    private static IReadOnlyList<Dictionary<string, object?>> ProjectEndpoints(ObjectTypeDescriptor type) =>
-        type.AssociationEndpoints
-            .Select(e => new Dictionary<string, object?>
+    private static IReadOnlyList<Dictionary<string, object?>> CloneEndpoints(
+        (string Role, string DescriptorName, string Cardinality)[] templates)
+    {
+        if (templates.Length == 0)
+        {
+            return EmptyItems;
+        }
+
+        var result = new Dictionary<string, object?>[templates.Length];
+        for (var i = 0; i < templates.Length; i++)
+        {
+            var ep = templates[i];
+            result[i] = new Dictionary<string, object?>(3, StringComparer.Ordinal)
             {
-                ["role"] = e.Role,
-                ["descriptorName"] = e.DescriptorName,
-                ["cardinality"] = e.Cardinality.ToString(),
-            })
-            .ToList();
+                ["role"] = ep.Role,
+                ["descriptorName"] = ep.DescriptorName,
+                ["cardinality"] = ep.Cardinality,
+            };
+        }
+
+        return result;
+    }
 
     private ExploreResult ExploreActions(string? domain, string? objectType)
     {
         var type = ResolveObjectType(domain, objectType);
-        if (type is null)
+        if (type is null || type.Actions.Count == 0)
         {
-            return new ExploreResult("actions", [], CurrentMeta());
+            return new ExploreResult("actions", EmptyItems, CurrentMeta());
         }
 
-        var items = type.Actions.Select(a => new Dictionary<string, object?>
+        var actions = type.Actions;
+        var items = new Dictionary<string, object?>[actions.Count];
+        for (var i = 0; i < actions.Count; i++)
         {
-            ["name"] = a.Name,
-            ["description"] = a.Description,
-            ["acceptsType"] = a.AcceptsType?.Name,
-            ["returnsType"] = a.ReturnsType?.Name,
-            ["bindingType"] = a.BindingType.ToString(),
-        }).ToList();
+            var a = actions[i];
+            items[i] = new Dictionary<string, object?>(5, StringComparer.Ordinal)
+            {
+                ["name"] = a.Name,
+                ["description"] = a.Description,
+                ["acceptsType"] = a.AcceptsType?.Name,
+                ["returnsType"] = a.ReturnsType?.Name,
+                ["bindingType"] = FormatActionBinding(a.BindingType),
+            };
+        }
 
         return new ExploreResult("actions", items, CurrentMeta());
     }
 
-    // In the lambda passed to Select:
-    // DR-15 (INV-8): surface the polyglot SymbolKey of the target so a
-    // SymbolKey-only (ingested, ClrType == null) target is fully addressable
-    // without any CLR type name. Null for hand-authored CLR targets.
     private ExploreResult ExploreLinks(string? domain, string? objectType)
     {
         var type = ResolveObjectType(domain, objectType);
-        if (type is null)
+        if (type is null || type.Links.Count == 0)
         {
-            return new ExploreResult("links", [], CurrentMeta());
+            return new ExploreResult("links", EmptyItems, CurrentMeta());
         }
 
-        var items = type.Links.Select(l => new Dictionary<string, object?>
+        var links = type.Links;
+        var items = new Dictionary<string, object?>[links.Count];
+        for (var i = 0; i < links.Count; i++)
         {
-            ["name"] = l.Name,
-            ["targetTypeName"] = l.TargetTypeName,
-            ["targetSymbolKey"] = l.TargetSymbolKey,
-            ["cardinality"] = l.Cardinality.ToString(),
-            ["description"] = l.Description,
-        }).ToList();
+            var l = links[i];
+            items[i] = new Dictionary<string, object?>(5, StringComparer.Ordinal)
+            {
+                ["name"] = l.Name,
+                ["targetTypeName"] = l.TargetTypeName,
+                ["targetSymbolKey"] = l.TargetSymbolKey,
+                ["cardinality"] = FormatLinkCardinality(l.Cardinality),
+                ["description"] = l.Description,
+            };
+        }
 
         return new ExploreResult("links", items, CurrentMeta());
     }
 
-    // DR-15 (T17): list every reified association (ObjectKind.Association) in the
-    // graph (optionally filtered by domain), each named by descriptor with its
-    // endpoints — the DR-10 metadata an agent reads before driving a traversal.
-    // Endpoints name their object type by descriptor name (INV-8); no CLR Type
-    // ever participates, so a SymbolKey-only endpoint is listed identically.
     private ExploreResult ExploreAssociations(string? domain)
     {
-        var associations = _graph.ObjectTypes
-            .Where(t => t.Kind == ObjectKind.Association)
-            .Where(t => domain is null || t.DomainName == domain);
-
-        var items = associations.Select(t => new Dictionary<string, object?>
+        var entries = _cache.GetAssociations(domain);
+        var items = new Dictionary<string, object?>[entries.Length];
+        for (var i = 0; i < entries.Length; i++)
         {
-            ["name"] = t.Name,
-            ["domain"] = t.DomainName,
-            ["objectKind"] = t.Kind.ToString(),
-            ["edgeAttributes"] = t.Properties.Select(p => p.Name).ToList(),
-            ["endpoints"] = ProjectEndpoints(t),
-        }).ToList();
+            var entry = entries[i];
+            var t = entry.Descriptor;
+            var edgeAttrs = new List<string>(entry.PropertyNames.Length);
+            edgeAttrs.AddRange(entry.PropertyNames);
+            items[i] = new Dictionary<string, object?>(5, StringComparer.Ordinal)
+            {
+                ["name"] = t.Name,
+                ["domain"] = t.DomainName,
+                ["objectKind"] = entry.KindName,
+                ["edgeAttributes"] = edgeAttrs,
+                ["endpoints"] = CloneEndpoints(entry.EndpointTemplates),
+            };
+        }
 
         return new ExploreResult("associations", items, CurrentMeta());
     }
@@ -168,42 +197,60 @@ public sealed class OntologyExploreTool
     private ExploreResult ExploreEvents(string? domain, string? objectType)
     {
         var type = ResolveObjectType(domain, objectType);
-        if (type is null)
+        if (type is null || type.Events.Count == 0)
         {
-            return new ExploreResult("events", [], CurrentMeta());
+            return new ExploreResult("events", EmptyItems, CurrentMeta());
         }
 
-        var items = type.Events.Select(e => new Dictionary<string, object?>
+        var events = type.Events;
+        var items = new Dictionary<string, object?>[events.Count];
+        for (var i = 0; i < events.Count; i++)
         {
-            ["eventType"] = e.EventType.Name,
-            ["description"] = e.Description,
-            ["severity"] = e.Severity.ToString(),
-            ["materializedLinks"] = e.MaterializedLinks,
-            ["updatedProperties"] = e.UpdatedProperties,
-        }).ToList();
+            var e = events[i];
+            items[i] = new Dictionary<string, object?>(5, StringComparer.Ordinal)
+            {
+                ["eventType"] = e.EventType.Name,
+                ["description"] = e.Description,
+                ["severity"] = e.Severity.ToString(),
+                ["materializedLinks"] = e.MaterializedLinks,
+                ["updatedProperties"] = e.UpdatedProperties,
+            };
+        }
 
         return new ExploreResult("events", items, CurrentMeta());
     }
 
     private ExploreResult ExploreInterfaces()
     {
-        var items = _graph.Interfaces.Select(i => new Dictionary<string, object?>
+        var interfaces = _graph.Interfaces;
+        var items = new Dictionary<string, object?>[interfaces.Count];
+        for (var i = 0; i < interfaces.Count; i++)
         {
-            ["name"] = i.Name,
-            ["propertyCount"] = i.Properties.Count,
-        }).ToList();
+            var iface = interfaces[i];
+            items[i] = new Dictionary<string, object?>(2, StringComparer.Ordinal)
+            {
+                ["name"] = iface.Name,
+                ["propertyCount"] = iface.Properties.Count,
+            };
+        }
 
         return new ExploreResult("interfaces", items, CurrentMeta());
     }
 
     private ExploreResult ExploreWorkflowChains()
     {
-        var items = _graph.WorkflowChains.Select(w => new Dictionary<string, object?>
+        var chains = _graph.WorkflowChains;
+        var items = new Dictionary<string, object?>[chains.Count];
+        for (var i = 0; i < chains.Count; i++)
         {
-            ["workflowName"] = w.WorkflowName,
-            ["consumedType"] = w.ConsumedType.Name,
-            ["producedType"] = w.ProducedType.Name,
-        }).ToList();
+            var w = chains[i];
+            items[i] = new Dictionary<string, object?>(3, StringComparer.Ordinal)
+            {
+                ["workflowName"] = w.WorkflowName,
+                ["consumedType"] = w.ConsumedType.Name,
+                ["producedType"] = w.ProducedType.Name,
+            };
+        }
 
         return new ExploreResult("workflowChains", items, CurrentMeta());
     }
@@ -211,40 +258,48 @@ public sealed class OntologyExploreTool
     private ExploreResult ExploreTraversal(string domain, string traverseFrom, int maxDepth)
     {
         var results = _graph.TraverseLinks(domain, traverseFrom, maxDepth);
-
-        var items = results.Select(r => new Dictionary<string, object?>
+        var items = new Dictionary<string, object?>[results.Count];
+        for (var i = 0; i < results.Count; i++)
         {
-            ["objectType"] = r.ObjectType.Name,
-            ["linkName"] = r.LinkName,
-            ["depth"] = r.Depth,
-            ["description"] = r.Description,
-        }).ToList();
+            var r = results[i];
+            items[i] = new Dictionary<string, object?>(4, StringComparer.Ordinal)
+            {
+                ["objectType"] = r.ObjectType.Name,
+                ["linkName"] = r.LinkName,
+                ["depth"] = r.Depth,
+                ["description"] = r.Description,
+            };
+        }
 
         return new ExploreResult("links", items, CurrentMeta());
     }
 
     private ExploreResult ExploreVectorProperties(string? domain)
     {
-        var types = domain is null
-            ? _graph.ObjectTypes
-            : _graph.ObjectTypes.Where(t => t.DomainName == domain).ToList();
+        var entries = _cache.GetVectorTypes(domain);
+        var items = new Dictionary<string, object?>[entries.Length];
+        for (var i = 0; i < entries.Length; i++)
+        {
+            var entry = entries[i];
+            var t = entry.Descriptor;
+            var vecProps = new Dictionary<string, object?>[entry.VectorProperties.Length];
+            for (var v = 0; v < entry.VectorProperties.Length; v++)
+            {
+                var vp = entry.VectorProperties[v];
+                vecProps[v] = new Dictionary<string, object?>(2, StringComparer.Ordinal)
+                {
+                    ["name"] = vp.Name,
+                    ["dimensions"] = vp.BoxedDimensions,
+                };
+            }
 
-        var items = types
-            .Where(t => t.Properties.Any(p => p.Kind == PropertyKind.Vector))
-            .Select(t => new Dictionary<string, object?>
+            items[i] = new Dictionary<string, object?>(3, StringComparer.Ordinal)
             {
                 ["name"] = t.Name,
                 ["domain"] = t.DomainName,
-                ["vectorProperties"] = t.Properties
-                    .Where(p => p.Kind == PropertyKind.Vector)
-                    .Select(p => new Dictionary<string, object?>
-                    {
-                        ["name"] = p.Name,
-                        ["dimensions"] = p.VectorDimensions,
-                    })
-                    .ToList(),
-            })
-            .ToList();
+                ["vectorProperties"] = vecProps,
+            };
+        }
 
         return new ExploreResult("vectorProperties", items, CurrentMeta());
     }
@@ -258,4 +313,168 @@ public sealed class OntologyExploreTool
 
         return _graph.GetObjectType(domain, objectType);
     }
+
+    private static string FormatObjectKind(ObjectKind kind) => kind switch
+    {
+        ObjectKind.Entity => nameof(ObjectKind.Entity),
+        ObjectKind.Association => nameof(ObjectKind.Association),
+        _ => kind.ToString(),
+    };
+
+    private static string FormatLinkCardinality(LinkCardinality cardinality) => cardinality switch
+    {
+        LinkCardinality.OneToOne => nameof(LinkCardinality.OneToOne),
+        LinkCardinality.OneToMany => nameof(LinkCardinality.OneToMany),
+        LinkCardinality.ManyToMany => nameof(LinkCardinality.ManyToMany),
+        _ => cardinality.ToString(),
+    };
+
+    private static string FormatActionBinding(ActionBindingType bindingType) => bindingType switch
+    {
+        ActionBindingType.Unbound => nameof(ActionBindingType.Unbound),
+        ActionBindingType.Workflow => nameof(ActionBindingType.Workflow),
+        ActionBindingType.Tool => nameof(ActionBindingType.Tool),
+        _ => bindingType.ToString(),
+    };
+
+    private sealed class GraphExploreCache
+    {
+        private static readonly ObjectTypeEntry[] EmptyEntries = [];
+        private static readonly object BoxedTrue = true;
+        private static readonly object BoxedFalse = false;
+
+        private readonly ObjectTypeEntry[] _allTypes;
+        private readonly Dictionary<string, ObjectTypeEntry[]> _typesByDomain;
+        private readonly ObjectTypeEntry[] _allAssociations;
+        private readonly Dictionary<string, ObjectTypeEntry[]> _associationsByDomain;
+        private readonly ObjectTypeEntry[] _allVectorTypes;
+        private readonly Dictionary<string, ObjectTypeEntry[]> _vectorTypesByDomain;
+
+        internal GraphExploreCache(OntologyGraph graph)
+        {
+            var count = graph.ObjectTypes.Count;
+            _allTypes = new ObjectTypeEntry[count];
+            var byDomainLists = new Dictionary<string, List<ObjectTypeEntry>>(graph.Domains.Count, StringComparer.Ordinal);
+            var assocList = new List<ObjectTypeEntry>();
+            var assocByDomainLists = new Dictionary<string, List<ObjectTypeEntry>>(StringComparer.Ordinal);
+            var vecList = new List<ObjectTypeEntry>();
+            var vecByDomainLists = new Dictionary<string, List<ObjectTypeEntry>>(StringComparer.Ordinal);
+
+            for (var i = 0; i < count; i++)
+            {
+                var t = graph.ObjectTypes[i];
+                var entry = CreateEntry(t);
+                _allTypes[i] = entry;
+
+                if (!byDomainLists.TryGetValue(t.DomainName, out var domList))
+                {
+                    domList = new List<ObjectTypeEntry>();
+                    byDomainLists[t.DomainName] = domList;
+                }
+
+                domList.Add(entry);
+
+                if (t.Kind == ObjectKind.Association)
+                {
+                    assocList.Add(entry);
+                    if (!assocByDomainLists.TryGetValue(t.DomainName, out var domAssoc))
+                    {
+                        domAssoc = new List<ObjectTypeEntry>();
+                        assocByDomainLists[t.DomainName] = domAssoc;
+                    }
+
+                    domAssoc.Add(entry);
+                }
+
+                if (entry.VectorProperties.Length > 0)
+                {
+                    vecList.Add(entry);
+                    if (!vecByDomainLists.TryGetValue(t.DomainName, out var domVec))
+                    {
+                        domVec = new List<ObjectTypeEntry>();
+                        vecByDomainLists[t.DomainName] = domVec;
+                    }
+
+                    domVec.Add(entry);
+                }
+            }
+
+            _typesByDomain = ToArrayMap(byDomainLists);
+            _allAssociations = assocList.ToArray();
+            _associationsByDomain = ToArrayMap(assocByDomainLists);
+            _allVectorTypes = vecList.ToArray();
+            _vectorTypesByDomain = ToArrayMap(vecByDomainLists);
+        }
+
+        internal ObjectTypeEntry[] GetObjectTypes(string? domain) =>
+            domain is null ? _allTypes : _typesByDomain.GetValueOrDefault(domain, EmptyEntries);
+
+        internal ObjectTypeEntry[] GetAssociations(string? domain) =>
+            domain is null ? _allAssociations : _associationsByDomain.GetValueOrDefault(domain, EmptyEntries);
+
+        internal ObjectTypeEntry[] GetVectorTypes(string? domain) =>
+            domain is null ? _allVectorTypes : _vectorTypesByDomain.GetValueOrDefault(domain, EmptyEntries);
+
+        private static Dictionary<string, ObjectTypeEntry[]> ToArrayMap(Dictionary<string, List<ObjectTypeEntry>> source)
+        {
+            var result = new Dictionary<string, ObjectTypeEntry[]>(source.Count, StringComparer.Ordinal);
+            foreach (var (key, list) in source)
+            {
+                result[key] = list.ToArray();
+            }
+
+            return result;
+        }
+
+        private static ObjectTypeEntry CreateEntry(ObjectTypeDescriptor t)
+        {
+            var propCount = t.Properties.Count;
+            var propNames = propCount == 0 ? [] : new string[propCount];
+            List<(string Name, object? BoxedDimensions)>? vectors = null;
+            for (var i = 0; i < propCount; i++)
+            {
+                var p = t.Properties[i];
+                propNames[i] = p.Name;
+                if (p.Kind == PropertyKind.Vector)
+                {
+                    (vectors ??= new List<(string, object?)>(2)).Add((p.Name, p.VectorDimensions));
+                }
+            }
+
+            var epCount = t.AssociationEndpoints.Count;
+            var endpoints = epCount == 0
+                ? []
+                : new (string Role, string DescriptorName, string Cardinality)[epCount];
+            for (var i = 0; i < epCount; i++)
+            {
+                var ep = t.AssociationEndpoints[i];
+                endpoints[i] = (ep.Role, ep.DescriptorName, ep.Cardinality.ToString());
+            }
+
+            var vectorArray = vectors is null ? [] : vectors.ToArray();
+            return new ObjectTypeEntry(
+                t,
+                FormatObjectKind(t.Kind),
+                propCount,
+                t.Links.Count,
+                t.Actions.Count,
+                t.Events.Count,
+                vectorArray.Length > 0 ? BoxedTrue : BoxedFalse,
+                propNames,
+                endpoints,
+                vectorArray);
+        }
+    }
+
+    private sealed record ObjectTypeEntry(
+        ObjectTypeDescriptor Descriptor,
+        string KindName,
+        object BoxedPropertyCount,
+        object BoxedLinkCount,
+        object BoxedActionCount,
+        object BoxedEventCount,
+        object BoxedIsSemanticSearchable,
+        string[] PropertyNames,
+        (string Role, string DescriptorName, string Cardinality)[] EndpointTemplates,
+        (string Name, object? BoxedDimensions)[] VectorProperties);
 }

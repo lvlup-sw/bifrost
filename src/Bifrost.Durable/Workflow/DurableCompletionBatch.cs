@@ -8,7 +8,17 @@ namespace Strategos.Durable.Workflow;
 internal sealed class DurableCompletionBatch
 {
     private readonly object gate = new();
+    private readonly int maxBatchSize;
     private List<Entry>? collecting;
+
+    public DurableCompletionBatch(DurableCompletionBatchOptions? options = null)
+    {
+        int configured = options?.MaxBatchSize ?? DurableCompletionBatchOptions.DefaultMaxBatchSize;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(configured, nameof(options));
+        this.maxBatchSize = configured;
+    }
+
+    internal int MaxBatchSize => this.maxBatchSize;
 
     internal Task<OutcomeResult> SubmitAsync(WorkflowTransactions transactions, DispatchAddress address,
         Func<WorkflowTransactionContext, CancellationToken, Task<OutcomeResult>> stage, CancellationToken cancellationToken)
@@ -17,18 +27,19 @@ internal sealed class DurableCompletionBatch
         var entry = new Entry(transactions, address, stage, cancellationToken, reply);
         lock (this.gate)
         {
-            if (this.collecting is not { } group || group[0].Cancellation != cancellationToken ||
+            if (this.collecting is not { } group || this.maxBatchSize == 1 ||
+                group[0].Cancellation != cancellationToken ||
                 !transactions.SharesBoundary(group[0].Transactions) ||
                 ContainsInvocation(group, address.InvocationId))
             {
-                var nextGroup = new List<Entry>(4) { entry };
-                this.collecting = nextGroup;
+                var nextGroup = new List<Entry>(Math.Min(this.maxBatchSize, 16)) { entry };
+                this.collecting = this.maxBatchSize > 1 ? nextGroup : null;
                 _ = this.FlushAsync(nextGroup);
             }
             else
             {
                 group.Add(entry);
-                if (group.Count == 4)
+                if (group.Count >= this.maxBatchSize)
                 {
                     this.collecting = null;
                 }

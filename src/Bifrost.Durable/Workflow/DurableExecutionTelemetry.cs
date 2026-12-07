@@ -87,6 +87,12 @@ internal static class DurableExecutionTelemetry
     internal static async Task<AdmissionResult> ObserveAdmissionAsync(Func<Task<AdmissionResult>> work)
     {
         var result = await work().ConfigureAwait(false);
+        RecordAdmission(result);
+        return result;
+    }
+
+    internal static void RecordAdmission(AdmissionResult result)
+    {
         try
         {
             Admissions.Add(1, new KeyValuePair<string, object?>("outcome", result.Status.ToString()));
@@ -102,8 +108,6 @@ internal static class DurableExecutionTelemetry
         catch (Exception)
         {
         }
-
-        return result;
     }
 
     // Preserve the original committed outcome even if a listener fails.

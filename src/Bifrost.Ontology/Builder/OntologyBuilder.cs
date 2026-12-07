@@ -27,6 +27,52 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
     // when the same (Domain, Name) collides (deltas are
     // last-write-wins on the merged side, this snapshot follows that).
     private readonly Dictionary<(string DomainName, string Name), ObjectTypeDescriptor> _ingestedOriginals = new();
+    private readonly Dictionary<(string DomainName, string Name), int> _firstIndexByKey = new();
+
+    internal int ObjectTypesCount => _objectTypes.Count;
+
+    internal int InterfacesCount => _interfaces.Count;
+
+    internal ObjectTypeDescriptor[] ToObjectTypeArray() => _objectTypes.ToArray();
+
+    internal AuthorityAxisDescriptor[] ToAuthorityAxisArray() => _authorityAxes.ToArray();
+
+    internal AuthorityDescriptor[] ToAuthorityArray()
+    {
+        if (_authorityBuilders.Count == 0)
+        {
+            return [];
+        }
+
+        var arr = new AuthorityDescriptor[_authorityBuilders.Count];
+        for (var i = 0; i < _authorityBuilders.Count; i++)
+        {
+            arr[i] = _authorityBuilders[i].Build();
+        }
+
+        return arr;
+    }
+
+    internal void AppendInterfacesTo(List<InterfaceDescriptor> destination) =>
+        destination.AddRange(_interfaces);
+
+    internal void AppendCrossDomainLinksTo(
+        string sourceDomain,
+        List<(string SourceDomain, CrossDomainLinkDescriptor Descriptor)> destination)
+    {
+        for (var i = 0; i < _crossDomainLinkBuilders.Count; i++)
+        {
+            destination.Add((sourceDomain, _crossDomainLinkBuilders[i].Build()));
+        }
+    }
+
+    internal void CopyIngestedOriginalsTo(Dictionary<(string DomainName, string Name), ObjectTypeDescriptor> destination)
+    {
+        foreach (var kvp in _ingestedOriginals)
+        {
+            destination[kvp.Key] = kvp.Value;
+        }
+    }
 
     // Defensive wrapper: callers must not be able to cast back to
     // Dictionary<,> and mutate the snapshot. A fresh ReadOnlyDictionary
@@ -79,7 +125,7 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
 
         var builder = new ObjectTypeBuilder<T>(domainName, explicitName: name);
         configure(builder);
-        _objectTypes.Add(builder.Build());
+        AddObjectTypeTracked(builder.Build());
     }
 
     public void Interface<T>(string name, Action<IInterfaceBuilder<T>> configure)
@@ -102,7 +148,7 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         var builder = new AssociationBuilder<TRel>(domainName, name);
         configure(builder);
 
-        _objectTypes.Add(builder.Build());
+        AddObjectTypeTracked(builder.Build());
     }
 
     public ICrossDomainLinkBuilder CrossDomainLink(string name)
@@ -146,7 +192,7 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
             return;
         }
 
-        _objectTypes.Add(descriptor);
+        AddObjectTypeTracked(descriptor);
     }
 
     /// <summary>
@@ -333,7 +379,7 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         var idx = FindObjectTypeIndex(d.DomainName, d.Name);
         if (idx < 0)
         {
-            _objectTypes.Add(d);
+            AddObjectTypeTracked(d);
             SyncIngestedOriginal(d);
             return;
         }
@@ -367,6 +413,7 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         if (idx >= 0)
         {
             _objectTypes.RemoveAt(idx);
+            RebuildIndexMap();
         }
 
         _ingestedOriginals.Remove((delta.DomainName, delta.TypeName));
@@ -405,7 +452,8 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         }
 
         var current = _objectTypes[idx];
-        var updated = current.Properties.ToList();
+        var updated = new List<PropertyDescriptor>(current.Properties.Count + 1);
+        updated.AddRange(current.Properties);
         updated.Add(delta.Descriptor);
         _objectTypes[idx] = current with { Properties = updated.AsReadOnly() };
 
@@ -474,7 +522,8 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         }
 
         var current = _objectTypes[idx];
-        var updated = current.Links.ToList();
+        var updated = new List<LinkDescriptor>(current.Links.Count + 1);
+        updated.AddRange(current.Links);
         updated.Add(delta.Descriptor);
         _objectTypes[idx] = current with { Links = updated.AsReadOnly() };
 
@@ -538,17 +587,23 @@ internal sealed class OntologyBuilder(string domainName) : IOntologyBuilder
         _ingestedOriginals[key] = current with { Links = links.AsReadOnly() };
     }
 
-    private int FindObjectTypeIndex(string domainName, string typeName)
+    private void AddObjectTypeTracked(ObjectTypeDescriptor descriptor)
     {
+        var idx = _objectTypes.Count;
+        _objectTypes.Add(descriptor);
+        _firstIndexByKey.TryAdd((descriptor.DomainName, descriptor.Name), idx);
+    }
+
+    private void RebuildIndexMap()
+    {
+        _firstIndexByKey.Clear();
         for (var i = 0; i < _objectTypes.Count; i++)
         {
             var ot = _objectTypes[i];
-            if (ot.DomainName == domainName && ot.Name == typeName)
-            {
-                return i;
-            }
+            _firstIndexByKey.TryAdd((ot.DomainName, ot.Name), i);
         }
-
-        return -1;
     }
+
+    private int FindObjectTypeIndex(string domainName, string typeName) =>
+        _firstIndexByKey.TryGetValue((domainName, typeName), out var idx) ? idx : -1;
 }

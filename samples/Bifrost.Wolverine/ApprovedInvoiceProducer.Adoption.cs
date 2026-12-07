@@ -1,6 +1,7 @@
 using Bifrost.Client;
 using Bifrost.Contracts;
 
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 using Wolverine.EntityFrameworkCore;
@@ -9,11 +10,54 @@ namespace Strategos.Wolverine;
 
 public static partial class ApprovedInvoiceProducer
 {
+    /// <summary>Restarts checks for adopted work awaiting an outcome.</summary>
+    /// <remarks>The sequential queue uses the persisted check number to discard duplicates.</remarks>
+    internal static async Task ResumeAdoptedChecksAsync(IServiceProvider services, CancellationToken ct)
+    {
+        await using var scope = services.CreateAsyncScope();
+        var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<ProducerStore>>();
+        var store = outbox.DbContext;
+        var pending = await store.ApprovedInvoices
+            .Where(invoice => invoice.Phase == ApprovedInvoicePhase.Waiting && invoice.WorkId != null
+                && store.ApprovedInvoiceAdoptions.Any(adoption => adoption.InvocationId == invoice.InvocationId))
+            .Select(invoice => new CheckApprovedInvoice(invoice.InvocationId, invoice.CheckNumber))
+            .ToListAsync(ct).ConfigureAwait(false);
+
+        foreach (var check in pending)
+        {
+            await outbox.SendAsync(check).ConfigureAwait(false);
+        }
+
+        if (pending.Count > 0)
+        {
+            await outbox.SaveChangesAndFlushMessagesAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Adopts a verified replacement for an invoice under review.</summary>
+    /// <remarks>If polling advances the invoice, retry from a fresh read of the invoice and its lineage.</remarks>
     public static async Task AdoptRerunAsync(IServiceProvider services, Guid invocationId, Guid childWorkId, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(invocationId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfEqual(childWorkId, Guid.Empty);
 
+        for (int retriesRemaining = 3; ; retriesRemaining--)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                await AdoptRerunOnceAsync(services, invocationId, childWorkId, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (DbUpdateConcurrencyException) when (retriesRemaining > 0)
+            {
+            }
+        }
+    }
+
+    private static async Task AdoptRerunOnceAsync(
+        IServiceProvider services, Guid invocationId, Guid childWorkId, CancellationToken ct)
+    {
         await using var scope = services.CreateAsyncScope();
         var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<ProducerStore>>();
         var store = outbox.DbContext;

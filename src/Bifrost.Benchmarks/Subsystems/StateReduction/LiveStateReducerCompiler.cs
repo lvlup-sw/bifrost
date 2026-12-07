@@ -15,6 +15,41 @@ using Strategos.Abstractions;
 namespace Strategos.Benchmarks.Subsystems.StateReduction;
 
 /// <summary>
+/// Delegate signature for generated span-based batch state reduction.
+/// </summary>
+/// <typeparam name="TState">The workflow state type.</typeparam>
+/// <param name="initial">The seed workflow state.</param>
+/// <param name="updates">The ordered span of state updates.</param>
+/// <returns>The folded workflow state.</returns>
+internal delegate TState ReduceBatchSpanDelegate<TState>(TState initial, ReadOnlySpan<TState> updates);
+
+/// <summary>
+/// Delegate signature for generated checkpoint-windowed state replay.
+/// </summary>
+/// <typeparam name="TState">The workflow state type.</typeparam>
+/// <param name="checkpointState">The periodic snapshot checkpoint state.</param>
+/// <param name="checkpointIndex">The stream offset captured in <paramref name="checkpointState"/>.</param>
+/// <param name="fullStream">The complete stream of state updates.</param>
+/// <returns>The rehydrated workflow state.</returns>
+internal delegate TState ReplayFromCheckpointDelegate<TState>(
+    TState checkpointState,
+    int checkpointIndex,
+    ReadOnlySpan<TState> fullStream);
+
+/// <summary>
+/// Delegate signature for periodic checkpoint extraction during multi-step folding.
+/// </summary>
+/// <typeparam name="TState">The workflow state type.</typeparam>
+/// <param name="initial">The seed workflow state.</param>
+/// <param name="updates">The ordered span of state updates.</param>
+/// <param name="checkpointInterval">The event interval between materialized checkpoints.</param>
+/// <returns>The final state alongside the latest checkpoint index and state.</returns>
+internal delegate (TState State, int CheckpointIndex, TState CheckpointState) ReduceWithCheckpointsDelegate<TState>(
+    TState initial,
+    ReadOnlySpan<TState> updates,
+    int checkpointInterval);
+
+/// <summary>
 /// Compiles live <c>StateReducerIncrementalGenerator</c> output in Release mode for benchmark fixtures.
 /// </summary>
 internal static class LiveStateReducerCompiler
@@ -80,6 +115,47 @@ internal static class LiveStateReducerCompiler
     /// </summary>
     public static Func<StateReductionMixedState, StateReductionMixedState, StateReductionMixedState> ReduceMixed =>
         Instance.Value.ReduceMixed;
+
+    /// <summary>
+    /// Gets the compiled <c>ReduceBatch</c> delegate for <see cref="StateReductionAppendState"/>,
+    /// falling back to sequential <c>Reduce</c> when running against baseline generator output.
+    /// </summary>
+    public static ReduceBatchSpanDelegate<StateReductionAppendState> ReduceBatchAppend =>
+        Instance.Value.ReduceBatchAppend;
+
+    /// <summary>
+    /// Gets the compiled <c>ReduceBatch</c> delegate for <see cref="StateReductionMergeState"/>,
+    /// falling back to sequential <c>Reduce</c> when running against baseline generator output.
+    /// </summary>
+    public static ReduceBatchSpanDelegate<StateReductionMergeState> ReduceBatchMerge =>
+        Instance.Value.ReduceBatchMerge;
+
+    /// <summary>
+    /// Gets the compiled <c>ReduceBatch</c> delegate for <see cref="StateReductionMixedState"/>,
+    /// falling back to sequential <c>Reduce</c> when running against baseline generator output.
+    /// </summary>
+    public static ReduceBatchSpanDelegate<StateReductionMixedState> ReduceBatchMixed =>
+        Instance.Value.ReduceBatchMixed;
+
+    /// <summary>
+    /// Gets the compiled <c>ReplayFromCheckpoint</c> delegate for <see cref="StateReductionMixedState"/>,
+    /// falling back to full-stream sequential replay when running against baseline generator output.
+    /// </summary>
+    public static ReplayFromCheckpointDelegate<StateReductionMixedState> ReplayFromCheckpointMixed =>
+        Instance.Value.ReplayFromCheckpointMixed;
+
+    /// <summary>
+    /// Gets the compiled <c>ReduceWithCheckpoints</c> delegate for <see cref="StateReductionMixedState"/>,
+    /// falling back to uncheckpointed sequential fold when running against baseline generator output.
+    /// </summary>
+    public static ReduceWithCheckpointsDelegate<StateReductionMixedState> ReduceWithCheckpointsMixed =>
+        Instance.Value.ReduceWithCheckpointsMixed;
+
+    /// <summary>
+    /// Gets a value indicating whether the loaded generator emitted native <c>ReduceBatch</c> and checkpoint helpers.
+    /// </summary>
+    public static bool HasGeneratedBatchAndCheckpointSupport =>
+        Instance.Value.HasNativeBatchSupport;
 
     private static CompiledReducers CompileLiveReducers()
     {
@@ -173,18 +249,120 @@ internal static class LiveStateReducerCompiler
         var compiledAssembly = new AssemblyLoadContext("StateReductionLiveReducersContext", isCollectible: false)
             .LoadFromStream(peStream);
 
+        const string appendReducerName = "Strategos.Benchmarks.Subsystems.StateReduction.StateReductionAppendStateReducer";
+        const string mergeReducerName = "Strategos.Benchmarks.Subsystems.StateReduction.StateReductionMergeStateReducer";
+        const string mixedReducerName = "Strategos.Benchmarks.Subsystems.StateReduction.StateReductionMixedStateReducer";
+
+        var reduceAppend = BindReduceDelegate<StateReductionAppendState>(compiledAssembly, appendReducerName);
+        var reduceMerge = BindReduceDelegate<StateReductionMergeState>(compiledAssembly, mergeReducerName);
+        var reduceMixed = BindReduceDelegate<StateReductionMixedState>(compiledAssembly, mixedReducerName);
+
+        var (batchAppend, hasNativeBatch) = BindReduceBatchOrFallback(compiledAssembly, appendReducerName, reduceAppend);
+        var (batchMerge, _) = BindReduceBatchOrFallback(compiledAssembly, mergeReducerName, reduceMerge);
+        var (batchMixed, _) = BindReduceBatchOrFallback(compiledAssembly, mixedReducerName, reduceMixed);
+        var replayCheckpointMixed = BindReplayFromCheckpointOrFallback(compiledAssembly, mixedReducerName, reduceMixed);
+        var reduceCheckpointsMixed = BindReduceWithCheckpointsOrFallback(compiledAssembly, mixedReducerName, reduceMixed);
+
         return new CompiledReducers(
-            BindReduceDelegate<StateReductionAppendState>(compiledAssembly, "Strategos.Benchmarks.Subsystems.StateReduction.StateReductionAppendStateReducer"),
-            BindReduceDelegate<StateReductionMergeState>(compiledAssembly, "Strategos.Benchmarks.Subsystems.StateReduction.StateReductionMergeStateReducer"),
-            BindReduceDelegate<StateReductionMixedState>(compiledAssembly, "Strategos.Benchmarks.Subsystems.StateReduction.StateReductionMixedStateReducer"));
+            reduceAppend,
+            reduceMerge,
+            reduceMixed,
+            batchAppend,
+            batchMerge,
+            batchMixed,
+            replayCheckpointMixed,
+            reduceCheckpointsMixed,
+            hasNativeBatch);
     }
 
     private static Func<TState, TState, TState> BindReduceDelegate<TState>(Assembly assembly, string reducerTypeName)
     {
         var reducerType = assembly.GetType(reducerTypeName, throwOnError: true)!;
-        var method = reducerType.GetMethod("Reduce", BindingFlags.Public | BindingFlags.Static)
+        var method = reducerType.GetMethod("Reduce", BindingFlags.Public | BindingFlags.Static, [typeof(TState), typeof(TState)])
             ?? throw new InvalidOperationException($"Reduce method not found on '{reducerTypeName}'.");
         return method.CreateDelegate<Func<TState, TState, TState>>();
+    }
+
+    private static (ReduceBatchSpanDelegate<TState> Delegate, bool IsNative) BindReduceBatchOrFallback<TState>(
+        Assembly assembly,
+        string reducerTypeName,
+        Func<TState, TState, TState> sequentialFallback)
+    {
+        var reducerType = assembly.GetType(reducerTypeName, throwOnError: true)!;
+        var batchMethod = reducerType.GetMethod(
+            "ReduceBatch",
+            BindingFlags.Public | BindingFlags.Static,
+            [typeof(TState), typeof(ReadOnlySpan<TState>)]);
+        if (batchMethod is not null)
+        {
+            return (batchMethod.CreateDelegate<ReduceBatchSpanDelegate<TState>>(), true);
+        }
+
+        ReduceBatchSpanDelegate<TState> fallback = (initial, updates) =>
+        {
+            var state = initial;
+            for (var i = 0; i < updates.Length; i++)
+            {
+                state = sequentialFallback(state, updates[i]);
+            }
+
+            return state;
+        };
+        return (fallback, false);
+    }
+
+    private static ReplayFromCheckpointDelegate<TState> BindReplayFromCheckpointOrFallback<TState>(
+        Assembly assembly,
+        string reducerTypeName,
+        Func<TState, TState, TState> sequentialFallback)
+    {
+        var reducerType = assembly.GetType(reducerTypeName, throwOnError: true)!;
+        var method = reducerType.GetMethod(
+            "ReplayFromCheckpoint",
+            BindingFlags.Public | BindingFlags.Static,
+            [typeof(TState), typeof(int), typeof(ReadOnlySpan<TState>)]);
+        if (method is not null)
+        {
+            return method.CreateDelegate<ReplayFromCheckpointDelegate<TState>>();
+        }
+
+        return (checkpointState, checkpointIndex, fullStream) =>
+        {
+            var state = checkpointState;
+            for (var i = checkpointIndex; i < fullStream.Length; i++)
+            {
+                state = sequentialFallback(state, fullStream[i]);
+            }
+
+            return state;
+        };
+    }
+
+    private static ReduceWithCheckpointsDelegate<TState> BindReduceWithCheckpointsOrFallback<TState>(
+        Assembly assembly,
+        string reducerTypeName,
+        Func<TState, TState, TState> sequentialFallback)
+    {
+        var reducerType = assembly.GetType(reducerTypeName, throwOnError: true)!;
+        var method = reducerType.GetMethod(
+            "ReduceWithCheckpoints",
+            BindingFlags.Public | BindingFlags.Static,
+            [typeof(TState), typeof(ReadOnlySpan<TState>), typeof(int)]);
+        if (method is not null)
+        {
+            return method.CreateDelegate<ReduceWithCheckpointsDelegate<TState>>();
+        }
+
+        return (initial, updates, _) =>
+        {
+            var state = initial;
+            for (var i = 0; i < updates.Length; i++)
+            {
+                state = sequentialFallback(state, updates[i]);
+            }
+
+            return (state, 0, initial);
+        };
     }
 
     private static string ResolveGeneratorAssemblyPath()
@@ -237,7 +415,13 @@ internal static class LiveStateReducerCompiler
     private sealed record CompiledReducers(
         Func<StateReductionAppendState, StateReductionAppendState, StateReductionAppendState> ReduceAppend,
         Func<StateReductionMergeState, StateReductionMergeState, StateReductionMergeState> ReduceMerge,
-        Func<StateReductionMixedState, StateReductionMixedState, StateReductionMixedState> ReduceMixed);
+        Func<StateReductionMixedState, StateReductionMixedState, StateReductionMixedState> ReduceMixed,
+        ReduceBatchSpanDelegate<StateReductionAppendState> ReduceBatchAppend,
+        ReduceBatchSpanDelegate<StateReductionMergeState> ReduceBatchMerge,
+        ReduceBatchSpanDelegate<StateReductionMixedState> ReduceBatchMixed,
+        ReplayFromCheckpointDelegate<StateReductionMixedState> ReplayFromCheckpointMixed,
+        ReduceWithCheckpointsDelegate<StateReductionMixedState> ReduceWithCheckpointsMixed,
+        bool HasNativeBatchSupport);
 
     private sealed class GeneratorLoadContext(string baseDirectory) : AssemblyLoadContext(nameof(GeneratorLoadContext), isCollectible: false)
     {

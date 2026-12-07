@@ -107,6 +107,24 @@ public sealed class HybridQueryOptionsTests
             .Throws<ArgumentException>();
     }
 
+    [Test]
+    public async Task Validate_SourceWeightsNaNElement_ThrowsArgumentException()
+    {
+        var options = new HybridQueryOptions { SourceWeights = new[] { double.NaN, 1.0 } };
+
+        await Assert.That(() => options.Validate())
+            .Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task Validate_SourceWeightsInfinityElement_ThrowsArgumentException()
+    {
+        var options = new HybridQueryOptions { SourceWeights = new[] { 1.0, double.PositiveInfinity } };
+
+        await Assert.That(() => options.Validate())
+            .Throws<ArgumentException>();
+    }
+
     // Sanity: every default must validate.
     [Test]
     public async Task Validate_HappyPath_DoesNotThrow()

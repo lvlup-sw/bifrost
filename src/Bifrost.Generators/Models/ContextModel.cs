@@ -16,4 +16,13 @@ namespace Strategos.Generators.Models;
 /// Context models aggregate multiple context sources that are assembled
 /// at runtime to provide RAG context for agent steps.
 /// </remarks>
-internal sealed record ContextModel(IReadOnlyList<ContextSourceModel> Sources);
+internal sealed record ContextModel(IReadOnlyList<ContextSourceModel> Sources)
+{
+    /// <inheritdoc />
+    public bool Equals(ContextModel? other) =>
+        ReferenceEquals(this, other)
+        || (other is not null && ModelSequenceEquality.ListEquals(Sources, other.Sources));
+
+    /// <inheritdoc />
+    public override int GetHashCode() => ModelSequenceEquality.ListHashCode(Sources);
+}

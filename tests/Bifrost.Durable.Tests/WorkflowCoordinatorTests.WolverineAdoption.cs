@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -39,6 +40,11 @@ public sealed partial class WorkflowCoordinatorTests
         var request = ToWire(visit);
 
         int submits = 0;
+        int advanceCheckOnLineageRead = 0;
+        var scratch = Directory.CreateTempSubdirectory("strategos-invoice-adoption-");
+        string dbFile = Path.Combine(scratch.FullName, "producer.sqlite");
+        string requestFile = Path.Combine(scratch.FullName, "issued.json");
+        var sqlite = new SqliteConnectionStringBuilder { DataSource = dbFile, Pooling = false }.ToString();
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(System.Net.IPAddress.Loopback, 0));
@@ -51,23 +57,25 @@ public sealed partial class WorkflowCoordinatorTests
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);
         await using var app = builder.Build();
-        app.Use((context, next) =>
+        app.Use(async (context, next) =>
         {
             if (context.Request.Path == "/bifrost/v1/jobs")
             {
                 Interlocked.Increment(ref submits);
             }
 
-            return next(context);
+            if (context.Request.Path.Value?.EndsWith("/rerun-lineage", StringComparison.Ordinal) == true &&
+                Interlocked.Exchange(ref advanceCheckOnLineageRead, 0) == 1)
+            {
+                await ReadProducerSqliteAsync(sqlite, "UPDATE ApprovedInvoices SET CheckNumber = CheckNumber + 1", ct);
+            }
+
+            await next(context);
         });
         app.MapBifrostJobHttp();
         app.MapBifrostWorkRerunLineage();
         await app.StartAsync(ct);
 
-        var scratch = Directory.CreateTempSubdirectory("strategos-invoice-adoption-");
-        string dbFile = Path.Combine(scratch.FullName, "producer.sqlite");
-        string requestFile = Path.Combine(scratch.FullName, "issued.json");
-        var sqlite = new SqliteConnectionStringBuilder { DataSource = dbFile, Pooling = false }.ToString();
         string address = app.Urls.Single();
         try
         {
@@ -97,8 +105,6 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await ReadProducerSqliteAsync(sqlite, "DROP TABLE ApprovedInvoiceAdoptions", ct);
-            await Assert.That(await AdoptAsync("producer-fixture", Guid.NewGuid())).IsNotEqualTo(0);
-            await Assert.That(await AdoptAsync("producer-fixture", firstWork)).IsNotEqualTo(0);
             await using var ops = fixture.OpenEffectScope();
             var reruns = ops.ServiceProvider.GetRequiredService<DurableWorkReruns>();
             var issued = await reruns.IssueAsync(new(run.Tenant, "operator"),
@@ -108,19 +114,31 @@ public sealed partial class WorkflowCoordinatorTests
             Guid replacement = child.Allocation.WorkId;
             await Assert.That(await AdoptAsync("other-actor-fixture", replacement)).IsNotEqualTo(0);
 
-            await ReadProducerSqliteAsync(sqlite, """
-                CREATE TRIGGER reject_local_adoption BEFORE INSERT ON ApprovedInvoiceAdoptions
-                BEGIN SELECT RAISE(ABORT, 'fixture vetoes adoption'); END
-                """, ct);
-            await Assert.That(await AdoptAsync("producer-fixture", replacement)).IsNotEqualTo(0);
-            await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM ApprovedInvoices", ct))
-                .IsEqualTo(firstWork.ToString("N"));
-            await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM ApprovedInvoiceAdoptions", ct))
-                .IsEqualTo(0L);
-            await ReadProducerSqliteAsync(sqlite, "DROP TRIGGER reject_local_adoption", ct);
+            var invoiceInvocation = Guid.Parse(request.InvocationId);
+            await WithApprovedInvoiceProducerAsync(sqlite, address, async services =>
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    ApprovedInvoiceProducer.AdoptRerunAsync(services, invoiceInvocation, Guid.NewGuid(), ct));
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    ApprovedInvoiceProducer.AdoptRerunAsync(services, invoiceInvocation, firstWork, ct));
 
-            await Assert.That(await AdoptAsync("producer-fixture", replacement)).IsEqualTo(0);
-            await Assert.That(await AdoptAsync("producer-fixture", replacement)).IsEqualTo(0);
+                await ReadProducerSqliteAsync(sqlite, """
+                    CREATE TRIGGER reject_local_adoption BEFORE INSERT ON ApprovedInvoiceAdoptions
+                    BEGIN SELECT RAISE(ABORT, 'fixture vetoes adoption'); END
+                    """, ct);
+                await Assert.ThrowsAsync<DbUpdateException>(() =>
+                    ApprovedInvoiceProducer.AdoptRerunAsync(services, invoiceInvocation, replacement, ct));
+                await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM ApprovedInvoices", ct))
+                    .IsEqualTo(firstWork.ToString("N"));
+                await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM ApprovedInvoiceAdoptions", ct))
+                    .IsEqualTo(0L);
+                await ReadProducerSqliteAsync(sqlite, "DROP TRIGGER reject_local_adoption", ct);
+
+                Volatile.Write(ref advanceCheckOnLineageRead, 1);
+                await ApprovedInvoiceProducer.AdoptRerunAsync(services, invoiceInvocation, replacement, ct);
+                await Assert.That(Volatile.Read(ref advanceCheckOnLineageRead)).IsEqualTo(0);
+                await ApprovedInvoiceProducer.AdoptRerunAsync(services, invoiceInvocation, replacement, ct);
+            }, ct);
             var original = WireJson.Deserialize<ReceiptV1>((byte[])(await ReadProducerSqliteAsync(sqlite,
                 "SELECT OriginalReceipt FROM ApprovedInvoiceAdoptions", ct))!);
             var adopted = WireJson.Deserialize<ReceiptV1>((byte[])(await ReadProducerSqliteAsync(sqlite,

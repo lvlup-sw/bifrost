@@ -320,19 +320,27 @@ public sealed partial class PostgresAllocator
         ValidateKey(tenant, nameof(tenant));
         ValidateKey(scope, nameof(scope));
         ValidateId(invocationId, nameof(invocationId));
-        var activeGeneration = await LockGenerationAsync(transaction, tenant, scope, cancellationToken)
-            .ConfigureAwait(false);
-        if (activeGeneration is null)
+        await using var batch = Batch(transaction);
+        var lockGen = new NpgsqlBatchCommand(LockGenerationForUpdateSql);
+        AddTextParam(lockGen, tenant);
+        AddTextParam(lockGen, scope);
+        batch.BatchCommands.Add(lockGen);
+
+        var observe = new NpgsqlBatchCommand(ObserveVisitSql);
+        AddTextParam(observe, tenant);
+        AddTextParam(observe, scope);
+        AddGuidParam(observe, invocationId);
+        batch.BatchCommands.Add(observe);
+
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             return null;
         }
 
-        await using var command = Command(transaction, ObserveVisitSql);
-        AddTextParam(command, tenant);
-        AddTextParam(command, scope);
-        AddGuidParam(command, invocationId);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        var activeGeneration = reader.GetInt64(0);
+        if (!await reader.NextResultAsync(cancellationToken).ConfigureAwait(false) ||
+            !await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             return null;
         }
@@ -340,7 +348,7 @@ public sealed partial class PostgresAllocator
         var outcome = await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : ReadOutcome(reader);
         var generation = reader.GetInt64(5);
         Guid? workId = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(6);
-        return new AllocationVisitSnapshot(activeGeneration.Value, generation, workId, outcome);
+        return new AllocationVisitSnapshot(activeGeneration, generation, workId, outcome);
     }
 
     internal static async Task<Guid?> FindRetainedInvocationAsync(

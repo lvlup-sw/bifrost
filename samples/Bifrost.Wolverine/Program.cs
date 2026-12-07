@@ -50,12 +50,16 @@ await host.StartAsync();
 try
 {
     var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
-    if (command == "adopt-rerun")
+    if (command == "run")
+    {
+        await ApprovedInvoiceProducer.ResumeAdoptedChecksAsync(host.Services, stopping);
+    }
+    else if (command == "adopt-rerun")
     {
         await ApprovedInvoiceProducer.AdoptRerunAsync(host.Services, invoiceInvocation, childWork, stopping);
         Console.WriteLine($"Tracking replacement work {childWork:N}");
     }
-    else if (command != "run")
+    else
     {
         var request = command == "originate"
             ? await WorkflowJobProducer.IssueAsync(http, args[3], await File.ReadAllBytesAsync(args[4], stopping), stopping)

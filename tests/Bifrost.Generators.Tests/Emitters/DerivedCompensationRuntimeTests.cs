@@ -2678,18 +2678,14 @@ public class DerivedCompensationRuntimeTests
         var allowedDiagnostics = allowedDiagnosticIds.ToHashSet(StringComparer.Ordinal);
         var references = new List<MetadataReference>();
         var paths = new HashSet<string>(StringComparer.Ordinal);
+        var fileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void AddReference(string path)
         {
-            if (!string.IsNullOrEmpty(path) && paths.Add(path))
+            if (!string.IsNullOrEmpty(path) && paths.Add(path) && fileNames.Add(Path.GetFileName(path)))
             {
                 references.Add(MetadataReference.CreateFromFile(path));
             }
-        }
-
-        foreach (var path in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll"))
-        {
-            AddReference(path);
         }
 
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string platformAssemblies)
@@ -2698,6 +2694,11 @@ public class DerivedCompensationRuntimeTests
             {
                 AddReference(path);
             }
+        }
+
+        foreach (var path in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll"))
+        {
+            AddReference(path);
         }
 
         foreach (var loadedAssembly in AppDomain.CurrentDomain.GetAssemblies())

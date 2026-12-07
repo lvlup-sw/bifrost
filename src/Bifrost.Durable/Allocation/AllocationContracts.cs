@@ -1,20 +1,115 @@
+using System.Text;
+using System.Text.Unicode;
+
 using Strategos.Execution;
 
 namespace Strategos.Durable.Allocation;
 
 /// <summary>An immutable dispatch request.</summary>
-/// <param name="Tenant">Authorized tenant.</param>
-/// <param name="Scope">Scope of the dispatch generation.</param>
-/// <param name="Generation">Generation of the dispatch visit.</param>
-/// <param name="InvocationId">Stable identifier of the visit.</param>
-/// <param name="Pool">Execution pool.</param>
-/// <param name="OperationKey">Stable key of the requested operation.</param>
-/// <param name="Payload">Serialized request body.</param>
-/// <param name="Deadline">Original admission deadline.</param>
-public sealed record AllocationRequest(
-    string Tenant, string Scope, long Generation, Guid InvocationId, string Pool, string OperationKey,
-    string Payload, DateTimeOffset Deadline)
+public sealed record AllocationRequest
 {
+    private string? payload;
+    private ReadOnlyMemory<byte> payloadUtf8;
+
+    /// <summary>Initializes an immutable dispatch request with a serialized UTF-16 payload.</summary>
+    /// <param name="Tenant">Authorized tenant.</param>
+    /// <param name="Scope">Scope of the dispatch generation.</param>
+    /// <param name="Generation">Generation of the dispatch visit.</param>
+    /// <param name="InvocationId">Stable identifier of the visit.</param>
+    /// <param name="Pool">Execution pool.</param>
+    /// <param name="OperationKey">Stable key of the requested operation.</param>
+    /// <param name="Payload">Serialized request body.</param>
+    /// <param name="Deadline">Original admission deadline.</param>
+    public AllocationRequest(
+        string Tenant,
+        string Scope,
+        long Generation,
+        Guid InvocationId,
+        string Pool,
+        string OperationKey,
+        string Payload,
+        DateTimeOffset Deadline)
+    {
+        this.Tenant = Tenant;
+        this.Scope = Scope;
+        this.Generation = Generation;
+        this.InvocationId = InvocationId;
+        this.Pool = Pool;
+        this.OperationKey = OperationKey;
+        this.payload = Payload;
+        this.Deadline = Deadline;
+    }
+
+    internal AllocationRequest(
+        string tenant,
+        string scope,
+        long generation,
+        Guid invocationId,
+        string pool,
+        string operationKey,
+        ReadOnlyMemory<byte> payloadUtf8,
+        DateTimeOffset deadline)
+    {
+        this.Tenant = tenant;
+        this.Scope = scope;
+        this.Generation = generation;
+        this.InvocationId = invocationId;
+        this.Pool = pool;
+        this.OperationKey = operationKey;
+        if (payloadUtf8.IsEmpty)
+        {
+            this.payload = string.Empty;
+            this.payloadUtf8 = default;
+        }
+        else if (Utf8.IsValid(payloadUtf8.Span))
+        {
+            this.payloadUtf8 = payloadUtf8;
+        }
+        else
+        {
+            this.payload = Encoding.UTF8.GetString(payloadUtf8.Span);
+            this.payloadUtf8 = default;
+        }
+
+        this.Deadline = deadline;
+    }
+
+    /// <summary>Authorized tenant.</summary>
+    public string Tenant { get; init; }
+
+    /// <summary>Scope of the dispatch generation.</summary>
+    public string Scope { get; init; }
+
+    /// <summary>Generation of the dispatch visit.</summary>
+    public long Generation { get; init; }
+
+    /// <summary>Stable identifier of the visit.</summary>
+    public Guid InvocationId { get; init; }
+
+    /// <summary>Execution pool.</summary>
+    public string Pool { get; init; }
+
+    /// <summary>Stable key of the requested operation.</summary>
+    public string OperationKey { get; init; }
+
+    /// <summary>Serialized request body.</summary>
+    public string Payload
+    {
+        get => this.payload ??= this.payloadUtf8.IsEmpty
+            ? this.payload!
+            : Encoding.UTF8.GetString(this.payloadUtf8.Span);
+        init
+        {
+            this.payload = value;
+            this.payloadUtf8 = default;
+        }
+    }
+
+    /// <summary>Original admission deadline.</summary>
+    public DateTimeOffset Deadline { get; init; }
+
+    internal ReadOnlyMemory<byte> PayloadUtf8 => this.payloadUtf8;
+
     /// <summary>The earliest trusted database time for the first execution grant, independent of admission.</summary>
     public DateTimeOffset? FirstGrantAfter { get; init; }
 
@@ -26,6 +121,71 @@ public sealed record AllocationRequest(
 
     /// <summary>The trusted, immutable fairness key projected from the compiled job input.</summary>
     public string? FairnessKey { get; init; }
+
+    /// <summary>Deconstructs the request into its positional components.</summary>
+    public void Deconstruct(
+        out string Tenant,
+        out string Scope,
+        out long Generation,
+        out Guid InvocationId,
+        out string Pool,
+        out string OperationKey,
+        out string Payload,
+        out DateTimeOffset Deadline)
+    {
+        Tenant = this.Tenant;
+        Scope = this.Scope;
+        Generation = this.Generation;
+        InvocationId = this.InvocationId;
+        Pool = this.Pool;
+        OperationKey = this.OperationKey;
+        Payload = this.Payload;
+        Deadline = this.Deadline;
+    }
+
+    /// <inheritdoc />
+    public bool Equals(AllocationRequest? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        if (other is null ||
+            this.Generation != other.Generation ||
+            this.InvocationId != other.InvocationId ||
+            this.Deadline != other.Deadline ||
+            this.FirstGrantAfter != other.FirstGrantAfter ||
+            this.LatestExternalAdmission != other.LatestExternalAdmission ||
+            this.WorkClass != other.WorkClass ||
+            !string.Equals(this.Tenant, other.Tenant, StringComparison.Ordinal) ||
+            !string.Equals(this.Scope, other.Scope, StringComparison.Ordinal) ||
+            !string.Equals(this.Pool, other.Pool, StringComparison.Ordinal) ||
+            !string.Equals(this.OperationKey, other.OperationKey, StringComparison.Ordinal) ||
+            !string.Equals(this.FairnessKey, other.FairnessKey, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!this.payloadUtf8.IsEmpty && !other.payloadUtf8.IsEmpty)
+        {
+            return this.payloadUtf8.Span.SequenceEqual(other.payloadUtf8.Span);
+        }
+
+        return string.Equals(this.Payload, other.Payload, StringComparison.Ordinal);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode() =>
+        HashCode.Combine(
+            this.Tenant,
+            this.Scope,
+            this.Generation,
+            this.InvocationId,
+            this.Pool,
+            this.OperationKey,
+            this.Payload,
+            this.Deadline);
 }
 
 /// <summary>Concurrent admission limits for a pool.</summary>

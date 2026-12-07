@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -13,6 +14,10 @@ namespace Strategos.Ontology.MCP.Internal;
 /// </summary>
 internal static class JsonSchemaHelper
 {
+    private static readonly ConcurrentDictionary<Type, JsonElement> SchemaCache = new();
+    private static readonly ConcurrentDictionary<Type, JsonElement> UnionSchemaCache = new();
+    private static CachedSchema? s_answerUnionSchema;
+
     /// <summary>
     /// Returns a JSON Schema describing the wire shape of <typeparamref name="T"/>.
     /// Preserves <see cref="JsonSchemaExporter"/>'s shape (in particular,
@@ -29,12 +34,19 @@ internal static class JsonSchemaHelper
     [RequiresDynamicCode("Schema generation may require runtime code generation.")]
     public static JsonElement JsonSchemaFor<T>()
     {
+        if (SchemaCache.TryGetValue(typeof(T), out var cached))
+        {
+            return cached;
+        }
+
         var node = JsonSchemaExporter.GetJsonSchemaAsNode(
             JsonSerializerOptions.Default,
             typeof(T),
             CreateWireContractExporterOptions());
 
-        return JsonSerializer.SerializeToElement(node);
+        var schema = JsonSerializer.SerializeToElement(node);
+        SchemaCache.TryAdd(typeof(T), schema);
+        return schema;
     }
 
     /// <summary>
@@ -61,6 +73,11 @@ internal static class JsonSchemaHelper
     [RequiresDynamicCode("Schema generation may require runtime code generation.")]
     public static JsonElement JsonSchemaForUnion<T>() where T : class
     {
+        if (UnionSchemaCache.TryGetValue(typeof(T), out var cached))
+        {
+            return cached;
+        }
+
         if (typeof(T).GetCustomAttributes(typeof(JsonPolymorphicAttribute), inherit: false).Length == 0)
         {
             throw new InvalidOperationException(
@@ -75,7 +92,9 @@ internal static class JsonSchemaHelper
 
         RewriteRootAnyOfToOneOf(node, typeof(T).Name);
 
-        return JsonSerializer.SerializeToElement(node);
+        var schema = JsonSerializer.SerializeToElement(node);
+        UnionSchemaCache.TryAdd(typeof(T), schema);
+        return schema;
     }
 
     // In the lambda assigned to TransformSchemaNode:
@@ -94,6 +113,26 @@ internal static class JsonSchemaHelper
     [RequiresUnreferencedCode("Schema generation reflects over the union types; not safe under trimming.")]
     [RequiresDynamicCode("Schema generation may require runtime code generation.")]
     public static JsonElement JsonSchemaForAnswerUnion()
+    {
+        var cached = Volatile.Read(ref s_answerUnionSchema);
+        if (cached is not null)
+        {
+            return cached.Element;
+        }
+
+        var built = new CachedSchema(BuildAnswerUnionSchema());
+        var existing = Interlocked.CompareExchange(ref s_answerUnionSchema, built, null);
+        return (existing ?? built).Element;
+    }
+
+    private sealed class CachedSchema(JsonElement element)
+    {
+        public JsonElement Element { get; } = element;
+    }
+
+    [RequiresUnreferencedCode("Schema generation reflects over the union types; not safe under trimming.")]
+    [RequiresDynamicCode("Schema generation may require runtime code generation.")]
+    private static JsonElement BuildAnswerUnionSchema()
     {
         var exporterOptions = new JsonSchemaExporterOptions
         {

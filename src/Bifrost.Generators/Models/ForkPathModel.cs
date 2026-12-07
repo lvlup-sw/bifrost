@@ -122,4 +122,34 @@ internal sealed record ForkPathModel(
             IsTerminalOnFailure: isTerminalOnFailure,
             FailureHandlerStepNames: failureHandlerStepNames);
     }
+
+    /// <inheritdoc />
+    public bool Equals(ForkPathModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && PathIndex == other.PathIndex
+            && HasFailureHandler == other.HasFailureHandler
+            && IsTerminalOnFailure == other.IsTerminalOnFailure
+            && ModelSequenceEquality.ListEquals(Steps, other.Steps)
+            && ModelSequenceEquality.ListEquals(FailureHandlerStepNames, other.FailureHandlerStepNames);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = PathIndex;
+            hash = (hash * 31) + (HasFailureHandler ? 1 : 0);
+            hash = (hash * 31) + (IsTerminalOnFailure ? 1 : 0);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Steps);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(FailureHandlerStepNames);
+            return hash;
+        }
+    }
 }

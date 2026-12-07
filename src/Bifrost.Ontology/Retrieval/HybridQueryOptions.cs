@@ -119,10 +119,10 @@ public sealed record HybridQueryOptions
 
             for (int i = 0; i < SourceWeights.Count; i++)
             {
-                if (SourceWeights[i] < 0.0)
+                if (!double.IsFinite(SourceWeights[i]) || SourceWeights[i] < 0.0)
                 {
                     throw new ArgumentException(
-                        $"SourceWeights[{i}] = {SourceWeights[i]} must be ≥ 0.",
+                        $"SourceWeights[{i}] = {SourceWeights[i]} must be finite and ≥ 0.",
                         nameof(SourceWeights));
                 }
             }

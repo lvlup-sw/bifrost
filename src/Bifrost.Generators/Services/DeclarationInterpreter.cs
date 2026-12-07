@@ -13,8 +13,12 @@ namespace Strategos.Generators.Services;
 internal sealed partial class DeclarationInterpreter
 {
     private readonly Compilation compilation;
+    private readonly IAssemblySymbol? authoringAssembly;
+    private readonly IAssemblySymbol coreAssembly;
     private readonly HashSet<IAssemblySymbol> bindingAssemblies;
     private readonly Dictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings = [];
+    private readonly Dictionary<SyntaxTree, SemanticModel> semanticModels = [];
+    private readonly Dictionary<string, INamedTypeSymbol?> resolvedTypes = new(StringComparer.Ordinal);
     private readonly CancellationToken cancellationToken;
 
     internal Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> HandleTypes { get; } = [];
@@ -23,6 +27,8 @@ internal sealed partial class DeclarationInterpreter
         Compilation compilation, IEnumerable<IAssemblySymbol>? allowedBindingAssemblies, CancellationToken cancellationToken)
     {
         this.compilation = compilation;
+        this.authoringAssembly = AuthoringSymbols.FindAuthoringAssembly(compilation);
+        this.coreAssembly = compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly;
         this.cancellationToken = cancellationToken;
         this.bindingAssemblies = new HashSet<IAssemblySymbol>(SymbolEqualityComparer.Default) { compilation.Assembly };
         if (allowedBindingAssemblies is not null)
@@ -169,9 +175,15 @@ internal sealed partial class DeclarationInterpreter
 
     private bool IsType(INamedTypeSymbol type, string metadataName)
     {
-        var expected = metadataName.StartsWith("Strategos.Services.", StringComparison.Ordinal)
-            ? AuthoringSymbols.GetAuthoringType(this.compilation, metadataName)
-            : this.compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly.GetTypeByMetadataName(metadataName);
+        if (!this.resolvedTypes.TryGetValue(metadataName, out var expected))
+        {
+            expected = metadataName.StartsWith("Strategos.Services.", StringComparison.Ordinal)
+                ? (this.authoringAssembly?.GetTypeByMetadataName(metadataName)
+                    ?? AuthoringSymbols.GetAuthoringType(this.compilation, metadataName))
+                : this.coreAssembly.GetTypeByMetadataName(metadataName);
+            this.resolvedTypes.Add(metadataName, expected);
+        }
+
         return AuthoringSymbols.Is(type, expected);
     }
 

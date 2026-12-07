@@ -127,46 +127,54 @@ public static partial class HostPreflight
         ArgumentNullException.ThrowIfNull(activation.Registration);
         ArgumentNullException.ThrowIfNull(activation.Source);
 
-        var configuration = ImmutableArray.CreateBuilder<HostPreflightDiagnostic>();
-        var readiness = ImmutableArray.CreateBuilder<HostPreflightDiagnostic>();
+        List<HostPreflightDiagnostic>? configuration = null;
+        List<HostPreflightDiagnostic>? readiness = null;
         var header = activation.Requirements.Header;
         if (header.Role != activation.Role)
         {
-            configuration.Add(Failure(activation, "BF208", "role", "different role", "/role",
+            (configuration ??= []).Add(Failure(activation, "BF208", "role", "different role", "/role",
                 "The role artifact must match the deployment role."));
         }
 
         if (!RoleArtifacts.SupportsHeader(header) || header.RoleSchemaVersion != activation.RoleSchemaVersion)
         {
-            configuration.Add(Failure(activation, "BF209", "role/schema", "incompatible schema", "/roleSchemaVersion",
+            (configuration ??= []).Add(Failure(activation, "BF209", "role/schema", "incompatible schema", "/roleSchemaVersion",
                 "The role artifact requires a supported format and matching role schema."));
         }
 
         if (!IsDigest(activation.GraphDigest) || !StringComparer.Ordinal.Equals(header.GraphDigest, activation.GraphDigest))
         {
-            configuration.Add(Failure(activation, "BF210", "graph-digest", "invalid or different digest", "/graphDigest",
+            (configuration ??= []).Add(Failure(activation, "BF210", "graph-digest", "invalid or different digest", "/graphDigest",
                 "The role artifact must match the configured graph digest."));
         }
 
         var registration = activation.Registration;
-        var requiredMode = activation.RequiredMode ?? (Enum.IsDefined(registration.Mode) ? registration.Mode : HostExecutionMode.Local);
-        bool validRequiredMode = Enum.IsDefined(requiredMode);
+        var validRegistrationMode = (uint)registration.Mode <= (uint)HostExecutionMode.Durable;
+        var requiredMode = activation.RequiredMode ?? (validRegistrationMode ? registration.Mode : HostExecutionMode.Local);
+        bool validRequiredMode = (uint)requiredMode <= (uint)HostExecutionMode.Durable;
         if (!validRequiredMode)
         {
-            configuration.Add(Failure(activation, "BF200", "execution", "invalid required mode", "/requiredMode",
+            (configuration ??= []).Add(Failure(activation, "BF200", "execution", "invalid required mode", "/requiredMode",
                 "The host must select a supported execution mode."));
         }
 
-        foreach (var error in Check(activation.Requirements, registration,
-            validRequiredMode ? requiredMode : HostExecutionMode.Local).Where(error => error.Code != "BF200" || validRequiredMode))
+        var preflightErrors = Check(
+            activation.Requirements,
+            registration,
+            validRequiredMode ? requiredMode : HostExecutionMode.Local);
+        for (var i = 0; i < preflightErrors.Length; i++)
         {
-            configuration.Add(RegistrationFailure(activation, error));
+            var error = preflightErrors[i];
+            if (error.Code != "BF200" || validRequiredMode)
+            {
+                (configuration ??= []).Add(RegistrationFailure(activation, error));
+            }
         }
 
         if (profile.RequiresDurableContinuation && registration.Mode != HostExecutionMode.Durable
             && requiredMode != HostExecutionMode.Durable)
         {
-            configuration.Add(Failure(activation, "BF207", "durable-continuation", ObservedMode(registration.Mode),
+            (configuration ??= []).Add(Failure(activation, "BF207", "durable-continuation", ObservedMode(registration.Mode),
                 "/registration/mode", "The deployment profile requires durable continuation."));
         }
 
@@ -174,59 +182,63 @@ public static partial class HostPreflight
         {
             if (profile.RequiresWorkerDeployment)
             {
-                configuration.Add(Failure(activation, "BF211", "worker-deployment", "missing registration", "/workerDeployment",
+                (configuration ??= []).Add(Failure(activation, "BF211", "worker-deployment", "missing registration", "/workerDeployment",
                     "The deployment profile requires a compatible worker deployment.", deploymentSource));
             }
         }
         else
         {
-            CheckWorker(activation, workerDeployment, deploymentSource, configuration, readiness);
+            CheckWorker(activation, workerDeployment, deploymentSource, ref configuration, ref readiness);
         }
 
-        return new(configuration.ToImmutable(), readiness.ToImmutable());
+        return new(
+            configuration is null ? ImmutableArray<HostPreflightDiagnostic>.Empty : ImmutableArray.CreateRange(configuration),
+            readiness is null ? ImmutableArray<HostPreflightDiagnostic>.Empty : ImmutableArray.CreateRange(readiness));
     }
 
     private static void CheckWorker(HostActivationCheck activation, HostWorkerDeployment worker,
-        HostConfigurationSource? source, ImmutableArray<HostPreflightDiagnostic>.Builder configuration,
-        ImmutableArray<HostPreflightDiagnostic>.Builder readiness)
+        HostConfigurationSource? source, ref List<HostPreflightDiagnostic>? configuration,
+        ref List<HostPreflightDiagnostic>? readiness)
     {
         if (!StringComparer.Ordinal.Equals(worker.ServiceKey, activation.Requirements.Header.ServiceKey))
         {
-            configuration.Add(Failure(activation, "BF212", "worker-deployment/service", "different service",
+            (configuration ??= []).Add(Failure(activation, "BF212", "worker-deployment/service", "different service",
                 "/workerDeployment/serviceKey", "The worker must belong to the compiled service.", source));
         }
         else if (!IsDigest(worker.GraphDigest) || !StringComparer.Ordinal.Equals(worker.GraphDigest, activation.GraphDigest))
         {
-            configuration.Add(Failure(activation, "BF212", "worker-deployment/graph-digest", "invalid or different digest",
+            (configuration ??= []).Add(Failure(activation, "BF212", "worker-deployment/graph-digest", "invalid or different digest",
                 "/workerDeployment/graphDigest", "The worker must advertise the configured graph digest.", source));
         }
         else if (activation.ActivationId is { } expected && !StringComparer.Ordinal.Equals(worker.ActivationId, expected))
         {
-            configuration.Add(Failure(activation, "BF212", "worker-deployment/activation", "different or missing activation",
+            (configuration ??= []).Add(Failure(activation, "BF212", "worker-deployment/activation", "different or missing activation",
                 "/workerDeployment/activationId", "The worker readiness observation must cover the pinned activation.", source));
         }
         else if (worker.AvailableReplicas < 0)
         {
-            configuration.Add(Failure(activation, "BF213", "worker-deployment/replicas", "negative count",
+            (configuration ??= []).Add(Failure(activation, "BF213", "worker-deployment/replicas", "negative count",
                 "/workerDeployment/availableReplicas", "The replica count must be nonnegative.", source));
         }
         else if (worker.AvailableReplicas == 0)
         {
-            readiness.Add(Failure(activation, "BF214", "worker-deployment/replicas", "zero available replicas",
+            (readiness ??= []).Add(Failure(activation, "BF214", "worker-deployment/replicas", "zero available replicas",
                 "/workerDeployment/availableReplicas", "The compatible worker deployment is registered and needs a replica to serve.", source));
         }
     }
 
     private static HostPreflightDiagnostic RegistrationFailure(HostActivationCheck activation, CompilerDiagnostic error)
     {
-        string category = error.Path.Split('/')[0];
+        var slashIndex = error.Path.IndexOf('/');
+        string category = slashIndex < 0 ? error.Path : error.Path[..slashIndex];
         string pointer = error.Code == "BF200" ? "/registration/mode" : $"/registration/{category}";
         if (error.Code == "BF202")
         {
             var bindings = Items(activation.Registration.Bindings);
+            var expectedId = error.Path.AsSpan("bindings/".Length);
             for (var i = 0; i < bindings.Length; i++)
             {
-                if (StringComparer.Ordinal.Equals(bindings[i].Id, error.Path["bindings/".Length..]))
+                if (bindings[i].Id.AsSpan().SequenceEqual(expectedId))
                 {
                     pointer += FormattableString.Invariant($"/{i}");
                     break;
@@ -251,8 +263,23 @@ public static partial class HostPreflight
         _ => "invalid backend mode",
     };
 
-    private static bool IsDigest(string value) =>
-        value is { Length: 64 } && value.All(character => char.IsAsciiHexDigitLower(character));
+    private static bool IsDigest(string value)
+    {
+        if (value is not { Length: 64 })
+        {
+            return false;
+        }
+
+        for (var i = 0; i < 64; i++)
+        {
+            if (!char.IsAsciiHexDigitLower(value[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static HostPreflightDiagnostic Failure(HostActivationCheck activation, string code, string requirement,
         string observed, string pointer, string message, HostConfigurationSource? source = null) =>

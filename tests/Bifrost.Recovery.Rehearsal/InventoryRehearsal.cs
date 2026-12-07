@@ -79,7 +79,7 @@ internal static class InventoryRehearsal
             }
 
             Environment.SetEnvironmentVariable("STRATEGOS_INVENTORY_RECOVERY_TARGET", $"{system}|1|{target}|{manifest}|{observed:O}");
-            var log = Run("/opt/dotnet/dotnet", "/opt/inventory/Strategos.Durable.Tests.dll", "--treenode-filter", "/*/*/RecoveryInventoryAssemblyTests/*",
+            var log = Run("/opt/dotnet/dotnet", "/opt/inventory/Recovery.InventoryProbe.dll", "--treenode-filter", "/*/*/RecoveryInventoryAssemblyTests/*",
                 "--results-directory", Path.Combine(root, "results"));
             Require(log.Contains("succeeded: 1", StringComparison.Ordinal), "Inventory assembly test did not execute.");
             Console.WriteLine($"Verified installed-hook physical inventory at {target} against independent PostgreSQL catalog and protected primary.");

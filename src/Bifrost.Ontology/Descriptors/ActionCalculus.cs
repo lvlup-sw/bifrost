@@ -40,8 +40,40 @@ public static class ActionCalculus
         ArgumentNullException.ThrowIfNull(authorityLattice);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var forwardProof = ActionContractProofEngine.Analyze(forwardAction, cancellationToken);
-        if (forwardProof.Kind == ActionContractProofKind.Invalid)
+        var session = new ActionCalculusProofKernel.ProofSession();
+        var forwardProof = session.AnalyzeAction(
+            forwardAction,
+            materializeRequirement: true,
+            materializeEffectiveGuarantee: true,
+            cancellationToken);
+        return AnalyzeInverseCore(
+            session,
+            in forwardProof,
+            authoredInverse,
+            authoredProofOpt: null,
+            authorityLattice,
+            cancellationToken);
+    }
+
+    internal static ActionInverseAnalysis AnalyzeInverseWithSession(
+        ActionCalculusProofKernel.ProofSession session,
+        in ActionCalculusProofKernel.KernelActionProof forwardProof,
+        ActionDescriptor? authoredInverse,
+        ActionCalculusProofKernel.KernelActionProof? authoredProofOpt,
+        AuthorityLattice authorityLattice,
+        CancellationToken cancellationToken = default) =>
+        AnalyzeInverseCore(session, in forwardProof, authoredInverse, authoredProofOpt, authorityLattice, cancellationToken);
+
+    private static ActionInverseAnalysis AnalyzeInverseCore(
+        ActionCalculusProofKernel.ProofSession session,
+        in ActionCalculusProofKernel.KernelActionProof forwardProof,
+        ActionDescriptor? authoredInverse,
+        ActionCalculusProofKernel.KernelActionProof? authoredProofOpt,
+        AuthorityLattice authorityLattice,
+        CancellationToken cancellationToken)
+    {
+        var forwardAction = forwardProof.Action;
+        if (forwardProof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
         {
             return InverseResult(
                 ActionInverseAnalysisStatus.Invalid,
@@ -52,7 +84,7 @@ public static class ActionCalculus
                 forwardProof.Reason ?? "The forward action contract is invalid.");
         }
 
-        if (forwardProof.Kind == ActionContractProofKind.Opaque)
+        if (forwardProof.Kind == ActionCalculusProofKernel.KernelProofKind.Opaque)
         {
             return InverseResult(
                 ActionInverseAnalysisStatus.Opaque,
@@ -83,27 +115,15 @@ public static class ActionCalculus
         var frame = new ActionFrame(forwardAction.TouchedResources);
         var derivedContract = new ActionInverseContract(
             new ActionContractIdentity(forwardAction.Subject, forwardAction.Name),
-            forwardProof.EffectiveGuarantee,
-            forwardProof.Requirement,
+            forwardProof.EffectiveGuarantee!,
+            forwardProof.Requirement!,
             forwardAuthority!,
             frame);
-        var derivedDescriptor = new ActionDescriptor(
-            forwardAction.Subject,
-            $"{forwardAction.Name}^-1",
-            $"Mechanically derived inverse contract for {forwardAction.Name}.")
-        {
-            RequiredAuthority = forwardAction.RequiredAuthority,
-            Preconditions =
-            [
-                new ActionPrecondition(
-                    derivedContract.Requirement,
-                    derivedContract.Requirement.Expression),
-            ],
-            Ensures = [new ActionGuarantee(derivedContract.Guarantee)],
-            TouchedResources = frame.Resources,
-        };
-        var derivedProof = ActionContractProofEngine.Analyze(derivedDescriptor, cancellationToken);
-        if (derivedProof.Kind != ActionContractProofKind.Closed)
+        if (!session.ValidateDerivedInverseContract(
+                in forwardProof,
+                frame.Resources,
+                cancellationToken,
+                out var derivedFailure))
         {
             return InverseResult(
                 ActionInverseAnalysisStatus.Invalid,
@@ -111,7 +131,7 @@ public static class ActionCalculus
                 authoredInverse,
                 derivedContract,
                 ActionInverseObligation.ForwardContract,
-                derivedProof.Reason ?? "The mechanically derived inverse contract is invalid.");
+                derivedFailure ?? "The mechanically derived inverse contract is invalid.");
         }
 
         if (authoredInverse is null)
@@ -169,8 +189,12 @@ public static class ActionCalculus
             hasRefuted = true;
         }
 
-        var authoredProof = ActionContractProofEngine.Analyze(authoredInverse, cancellationToken);
-        if (authoredProof.Kind == ActionContractProofKind.Invalid)
+        var authoredProof = authoredProofOpt ?? session.AnalyzeAction(
+            authoredInverse,
+            materializeRequirement: false,
+            materializeEffectiveGuarantee: false,
+            cancellationToken);
+        if (authoredProof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
         {
             failures.Add(new ActionInverseFailure(
                 ActionInverseObligation.AuthoredContract,
@@ -208,8 +232,7 @@ public static class ActionCalculus
             hasRefuted = true;
         }
 
-        var authoredFrame = new ActionFrame(
-            authoredInverse.TouchedResources.Where(resource => resource is not null));
+        var authoredFrame = new ActionFrame(FilterNonNullResources(authoredInverse.TouchedResources));
         if (!frame.Resources.SequenceEqual(authoredFrame.Resources))
         {
             var expected = FormatFrame(frame);
@@ -221,7 +244,7 @@ public static class ActionCalculus
             hasRefuted = true;
         }
 
-        if (authoredProof.Kind == ActionContractProofKind.Opaque)
+        if (authoredProof.Kind == ActionCalculusProofKernel.KernelProofKind.Opaque)
         {
             failures.Add(new ActionInverseFailure(
                 ActionInverseObligation.AuthoredContract,
@@ -230,24 +253,26 @@ public static class ActionCalculus
                 + "."));
             hasOpaque = true;
         }
-        else if (authoredProof.Kind == ActionContractProofKind.Closed)
+        else if (authoredProof.Kind == ActionCalculusProofKernel.KernelProofKind.Closed)
         {
-            AddEquivalenceFailures(
+            AddKernelEquivalenceFailures(
+                session,
                 failures,
                 ActionInverseObligation.Requirements,
-                forwardProof.EffectiveGuaranteeFormula,
-                authoredProof.RequirementFormula,
+                forwardProof.EffectiveGuaranteeId,
+                authoredProof.RequirementId,
                 "Derived inverse requirement does not imply the authored inverse requirement.",
                 "Authored inverse requirement does not imply the derived inverse requirement.",
                 cancellationToken,
                 ref hasInvalid,
                 ref hasRefuted,
                 ref hasOpaque);
-            AddEquivalenceFailures(
+            AddKernelEquivalenceFailures(
+                session,
                 failures,
                 ActionInverseObligation.Guarantees,
-                forwardProof.RequirementFormula,
-                authoredProof.EffectiveGuaranteeFormula,
+                forwardProof.RequirementId,
+                authoredProof.EffectiveGuaranteeId,
                 "Derived inverse guarantee does not imply the authored inverse guarantee.",
                 "Authored inverse guarantee does not imply the derived inverse guarantee.",
                 cancellationToken,
@@ -286,7 +311,14 @@ public static class ActionCalculus
         ArgumentNullException.ThrowIfNull(implementation);
         ArgumentNullException.ThrowIfNull(authorityLattice);
         cancellationToken.ThrowIfCancellationRequested();
-        var proof = ActionContractProofEngine.Analyze(implementation, cancellationToken);
+
+        var session = new ActionCalculusProofKernel.ProofSession();
+        var implProof = session.AnalyzeAction(
+            implementation,
+            materializeRequirement: false,
+            materializeEffectiveGuarantee: false,
+            cancellationToken);
+
         AuthorityRequirement implementationAuthority;
         try
         {
@@ -302,20 +334,59 @@ public static class ActionCalculus
                 exception.Message);
         }
 
+        var specProof = session.AnalyzeAction(
+            specification,
+            materializeRequirement: false,
+            materializeEffectiveGuarantee: false,
+            cancellationToken);
+        if (specProof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
+        {
+            return RefinementResult(
+                ActionRefinementStatus.Invalid,
+                ActionRefinementObligation.SpecificationContract,
+                specProof.Reason ?? "The specification contract is invalid.");
+        }
+
+        if (implProof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
+        {
+            return RefinementResult(
+                ActionRefinementStatus.Invalid,
+                ActionRefinementObligation.ImplementationContract,
+                implProof.Reason ?? "The implementation contract is invalid or refuted.");
+        }
+
+        if (specProof.Kind == ActionCalculusProofKernel.KernelProofKind.Closed
+            && implProof.Kind == ActionCalculusProofKernel.KernelProofKind.Closed)
+        {
+            return CompleteClosedRefinement(
+                session,
+                specification,
+                implementation.Subject,
+                specProof.RequirementId,
+                specProof.DeclaredGuaranteeId,
+                implProof.RequirementId,
+                implProof.EffectiveGuaranteeId,
+                implementationAuthority,
+                new ActionFrame(implementation.TouchedResources),
+                authorityLattice,
+                cancellationToken);
+        }
+
+        var fallbackImpl = ActionContractProofEngine.Analyze(implementation, cancellationToken);
         return AnalyzeRefinement(
             specification,
-            proof.Action.Subject,
-            proof.Requirement,
-            proof.Kind == ActionContractProofKind.Closed ? proof.EffectiveGuarantee : null,
+            fallbackImpl.Action.Subject,
+            fallbackImpl.Requirement,
+            fallbackImpl.Kind == ActionContractProofKind.Closed ? fallbackImpl.EffectiveGuarantee : null,
             implementationAuthority,
             new ActionFrame(implementation.TouchedResources),
-            proof.Kind switch
+            fallbackImpl.Kind switch
             {
                 ActionContractProofKind.Closed => ActionContractVerificationStatus.Proven,
                 ActionContractProofKind.Opaque => ActionContractVerificationStatus.PartiallyVerified,
                 _ => ActionContractVerificationStatus.Refuted,
             },
-            proof.Reason,
+            fallbackImpl.Reason,
             authorityLattice,
             cancellationToken);
     }
@@ -334,6 +405,45 @@ public static class ActionCalculus
         ArgumentNullException.ThrowIfNull(implementation);
         ArgumentNullException.ThrowIfNull(authorityLattice);
         cancellationToken.ThrowIfCancellationRequested();
+
+        if ((implementation.VerificationStatus == ActionContractVerificationStatus.Proven
+                || implementation.VerificationStatus == ActionContractVerificationStatus.Identity)
+            && !implementation.FirstRequirement.ContainsCustom
+            && implementation.FinalGuarantee is { ContainsCustom: false } finalGuarantee)
+        {
+            var session = new ActionCalculusProofKernel.ProofSession();
+            var specProof = session.AnalyzeAction(
+                specification,
+                materializeRequirement: false,
+                materializeEffectiveGuarantee: false,
+                cancellationToken);
+            if (specProof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
+            {
+                return RefinementResult(
+                    ActionRefinementStatus.Invalid,
+                    ActionRefinementObligation.SpecificationContract,
+                    specProof.Reason ?? "The specification contract is invalid.");
+            }
+
+            if (specProof.Kind == ActionCalculusProofKernel.KernelProofKind.Closed)
+            {
+                var implReqId = session.ImportPredicate(implementation.FirstRequirement, cancellationToken);
+                var implGuarId = session.ImportPredicate(finalGuarantee, cancellationToken);
+                return CompleteClosedRefinement(
+                    session,
+                    specification,
+                    implementation.Subject,
+                    specProof.RequirementId,
+                    specProof.DeclaredGuaranteeId,
+                    implReqId,
+                    implGuarId,
+                    implementation.RequiredAuthority,
+                    implementation.Frame,
+                    authorityLattice,
+                    cancellationToken);
+            }
+        }
+
         return AnalyzeRefinement(
             specification,
             implementation.Subject,
@@ -455,40 +565,61 @@ public static class ActionCalculus
                 []);
         }
 
-        var proofs = actions
-            .Select(action => ActionContractProofEngine.Analyze(action, cancellationToken))
-            .ToImmutableArray();
-        var invalidProofs = proofs
-            .Where(proof => proof.Kind == ActionContractProofKind.Invalid)
-            .ToImmutableArray();
-        if (!invalidProofs.IsEmpty)
+        var immutableActions = actions.ToImmutable();
+        var session = new ActionCalculusProofKernel.ProofSession();
+        var proofs = new ActionCalculusProofKernel.KernelActionProof[immutableActions.Length];
+        List<string>? invalidErrors = null;
+        ImmutableArray<ActionCompositionExclusion>.Builder? exclusionsBuilder = null;
+
+        for (var i = 0; i < immutableActions.Length; i++)
+        {
+            var proof = session.AnalyzeAction(
+                immutableActions[i],
+                materializeRequirement: i == 0,
+                materializeEffectiveGuarantee: i == immutableActions.Length - 1,
+                cancellationToken);
+            proofs[i] = proof;
+            if (proof.Kind == ActionCalculusProofKernel.KernelProofKind.Invalid)
+            {
+                invalidErrors ??= new List<string>(1);
+                invalidErrors.Add($"Invalid contract for '{proof.Action.Subject}/{proof.Action.Name}': {proof.Reason}");
+            }
+            else if (proof.Kind == ActionCalculusProofKernel.KernelProofKind.Opaque)
+            {
+                exclusionsBuilder ??= ImmutableArray.CreateBuilder<ActionCompositionExclusion>();
+                exclusionsBuilder.Add(new ActionCompositionExclusion(
+                    proof.Action.Subject,
+                    proof.Action.Name,
+                    proof.OpaqueKeys));
+            }
+        }
+
+        if (invalidErrors is not null)
         {
             return new ActionCompositionAnalysis(
                 ActionCompositionAnalysisStatus.Invalid,
                 null,
                 [],
-                invalidProofs.Select(proof =>
-                    $"Invalid contract for '{proof.Action.Subject}/{proof.Action.Name}': {proof.Reason}"));
+                invalidErrors);
         }
 
-        var exclusions = proofs
-            .Where(proof => proof.Kind == ActionContractProofKind.Opaque)
-            .Select(proof => new ActionCompositionExclusion(
-                proof.Action.Subject,
-                proof.Action.Name,
-                proof.OpaqueKeys))
-            .ToImmutableArray();
-        var seams = ImmutableArray.CreateBuilder<ActionCompositionSeamResult>();
-        var proofErrors = ImmutableArray.CreateBuilder<string>();
+        var exclusions = exclusionsBuilder is null
+            ? ImmutableArray<ActionCompositionExclusion>.Empty
+            : exclusionsBuilder.ToImmutable();
+        var seamCount = proofs.Length - 1;
+        var seams = seamCount == 0
+            ? null
+            : ImmutableArray.CreateBuilder<ActionCompositionSeamResult>(seamCount);
+        List<string>? proofErrors = null;
         for (var index = 0; index + 1 < proofs.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var upstream = proofs[index];
             var downstream = proofs[index + 1];
-            if (upstream.Kind == ActionContractProofKind.Opaque
-                || downstream.Kind == ActionContractProofKind.Opaque)
+            if (upstream.Kind == ActionCalculusProofKernel.KernelProofKind.Opaque
+                || downstream.Kind == ActionCalculusProofKernel.KernelProofKind.Opaque)
             {
-                seams.Add(new ActionCompositionSeamResult(
+                seams!.Add(new ActionCompositionSeamResult(
                     upstream.Action,
                     downstream.Action,
                     ActionCompositionSeamStatus.Opaque,
@@ -496,13 +627,13 @@ public static class ActionCalculus
                 continue;
             }
 
-            var decision = FiniteDomainSolver.Implies(
-                upstream.EffectiveGuaranteeFormula,
-                downstream.RequirementFormula,
+            var decision = session.Implies(
+                upstream.EffectiveGuaranteeId,
+                downstream.RequirementId,
                 cancellationToken);
             if (decision.Kind == LogicDecisionKind.Unsatisfiable)
             {
-                seams.Add(new ActionCompositionSeamResult(
+                seams!.Add(new ActionCompositionSeamResult(
                     upstream.Action,
                     downstream.Action,
                     ActionCompositionSeamStatus.Proven));
@@ -511,16 +642,15 @@ public static class ActionCalculus
 
             if (decision.Kind == LogicDecisionKind.Satisfiable)
             {
-                var facts = decision.Witness
-                    .Select(pair => new ActionCounterexampleFact(pair.Key, pair.Value))
-                    .ToImmutableArray();
+                var facts = ToCounterexample(decision.Witness);
                 var message = IllegalSeamMessage(upstream.Action, downstream.Action, facts);
-                seams.Add(new ActionCompositionSeamResult(
+                seams!.Add(new ActionCompositionSeamResult(
                     upstream.Action,
                     downstream.Action,
                     ActionCompositionSeamStatus.Refuted,
                     facts,
                     message));
+                proofErrors ??= new List<string>(1);
                 proofErrors.Add(message);
                 continue;
             }
@@ -530,55 +660,70 @@ public static class ActionCalculus
                 ?? $"The seam '{upstream.Action.Name}' to '{downstream.Action.Name}' could not be decided.");
         }
 
-        var frame = actions.Aggregate(
-            ActionFrame.Empty,
-            (current, action) => current.Union(new ActionFrame(action.TouchedResources)));
-        var requiredAuthorities = actions
-            .Select(action => action.RequiredAuthority)
-            .Where(authority => authority is not null)
-            .Cast<string>()
-            .ToImmutableArray();
+        var frame = ActionFrame.UnionTouchedResources(immutableActions);
+        List<string>? requiredAuthorities = null;
+        for (var i = 0; i < immutableActions.Length; i++)
+        {
+            if (immutableActions[i].RequiredAuthority is { } auth)
+            {
+                requiredAuthorities ??= new List<string>(immutableActions.Length);
+                requiredAuthorities.Add(auth);
+            }
+        }
+
         AuthorityRequirement requiredAuthority;
         try
         {
-            foreach (var authority in requiredAuthorities)
+            if (requiredAuthorities is null)
             {
-                _ = authorityLattice.Resolve(authority);
+                requiredAuthority = authorityLattice.Join([]);
             }
+            else
+            {
+                for (var i = 0; i < requiredAuthorities.Count; i++)
+                {
+                    _ = authorityLattice.Resolve(requiredAuthorities[i]);
+                }
 
-            requiredAuthority = authorityLattice.Join(requiredAuthorities);
+                requiredAuthority = authorityLattice.Join(requiredAuthorities);
+            }
         }
         catch (KeyNotFoundException exception)
         {
             return Invalid(exception.Message);
         }
 
+        var immutableSeams = seams is null
+            ? ImmutableArray<ActionCompositionSeamResult>.Empty
+            : seams.MoveToImmutable();
         var hasOpaque = !exclusions.IsEmpty;
+        var hasErrors = proofErrors is { Count: > 0 };
+        var lastProof = proofs[proofs.Length - 1];
         var contract = new CompositeActionContract(
             subject,
-            actions,
-            proofs[0].Requirement,
-            proofs[proofs.Length - 1].Kind == ActionContractProofKind.Closed
-                ? proofs[proofs.Length - 1].EffectiveGuarantee
+            immutableActions,
+            proofs[0].Requirement!,
+            lastProof.Kind == ActionCalculusProofKernel.KernelProofKind.Closed
+                ? lastProof.EffectiveGuarantee
                 : null,
             requiredAuthority,
             frame,
-            proofErrors.Count != 0
+            hasErrors
                 ? ActionContractVerificationStatus.Refuted
                 : hasOpaque
                 ? ActionContractVerificationStatus.PartiallyVerified
                 : ActionContractVerificationStatus.Proven,
-            seams,
+            immutableSeams,
             exclusions,
             isIdentity: false);
 
-        if (proofErrors.Count != 0)
+        if (hasErrors)
         {
             return new ActionCompositionAnalysis(
                 ActionCompositionAnalysisStatus.Refuted,
                 contract,
-                seams,
-                proofErrors);
+                immutableSeams,
+                proofErrors!);
         }
 
         return new ActionCompositionAnalysis(
@@ -586,7 +731,7 @@ public static class ActionCalculus
                 ? ActionCompositionAnalysisStatus.PartiallyVerified
                 : ActionCompositionAnalysisStatus.Proven,
             contract,
-            seams,
+            immutableSeams,
             []);
     }
 
@@ -863,11 +1008,181 @@ public static class ActionCalculus
         ", ",
         frame.Resources.Select(resource => $"{resource.Kind}:{resource.Name}"));
 
-    private static void AddEquivalenceFailures(
+    private static IReadOnlyList<ActionResource> FilterNonNullResources(IReadOnlyList<ActionResource> resources)
+    {
+        for (var i = 0; i < resources.Count; i++)
+        {
+            if (resources[i] is null)
+            {
+                var filtered = new List<ActionResource>(resources.Count);
+                for (var j = 0; j < resources.Count; j++)
+                {
+                    if (resources[j] is not null)
+                    {
+                        filtered.Add(resources[j]);
+                    }
+                }
+
+                return filtered;
+            }
+        }
+
+        return resources;
+    }
+
+    private static ActionRefinementAnalysis CompleteClosedRefinement(
+        ActionCalculusProofKernel.ProofSession session,
+        ActionDescriptor specification,
+        ActionSubject implementationSubject,
+        int specRequirementId,
+        int specDeclaredGuaranteeId,
+        int implRequirementId,
+        int implGuaranteeId,
+        AuthorityRequirement implementationAuthority,
+        ActionFrame implementationFrame,
+        AuthorityLattice authorityLattice,
+        CancellationToken cancellationToken)
+    {
+        List<ActionRefinementFailure>? failures = null;
+        var hasInvalidObligation = false;
+        var hasRefutedObligation = false;
+        var hasOpaqueObligation = false;
+
+        if (!specification.Subject.Equals(implementationSubject))
+        {
+            (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                ActionRefinementObligation.Subject,
+                $"Implementation subject '{implementationSubject}' does not match specification subject "
+                + $"'{specification.Subject}'."));
+            hasRefutedObligation = true;
+        }
+
+        AddKernelRefinementImplicationFailure(
+            ref failures,
+            ActionRefinementObligation.Requirements,
+            session.Implies(specRequirementId, implRequirementId, cancellationToken),
+            "The specification requirement does not imply the implementation requirement.",
+            ref hasInvalidObligation,
+            ref hasRefutedObligation,
+            ref hasOpaqueObligation);
+
+        AddKernelRefinementImplicationFailure(
+            ref failures,
+            ActionRefinementObligation.Guarantees,
+            session.Implies(implGuaranteeId, specDeclaredGuaranteeId, cancellationToken),
+            "The implementation guarantee does not imply the specification guarantee.",
+            ref hasInvalidObligation,
+            ref hasRefutedObligation,
+            ref hasOpaqueObligation);
+
+        AuthorityRequirement? specificationAuthority = null;
+        try
+        {
+            specificationAuthority = specification.RequiredAuthority is null
+                ? authorityLattice.Join([])
+                : authorityLattice.Join(specification.RequiredAuthority);
+        }
+        catch (Exception exception) when (exception is KeyNotFoundException or ArgumentException)
+        {
+            (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                ActionRefinementObligation.SpecificationContract,
+                exception.Message));
+            hasInvalidObligation = true;
+        }
+
+        if (specificationAuthority is not null)
+        {
+            try
+            {
+                if (!authorityLattice.IsAtMost(implementationAuthority, specificationAuthority))
+                {
+                    (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                        ActionRefinementObligation.Authority,
+                        "The implementation requires more authority than the specification permits."));
+                    hasRefutedObligation = true;
+                }
+            }
+            catch (ArgumentException exception)
+            {
+                (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                    ActionRefinementObligation.ImplementationContract,
+                    exception.Message));
+                hasInvalidObligation = true;
+            }
+        }
+
+        var specificationFrame = new ActionFrame(specification.TouchedResources);
+        List<ActionResource>? outsideFrame = null;
+        var implResources = implementationFrame.Resources;
+        for (var i = 0; i < implResources.Length; i++)
+        {
+            if (!specificationFrame.Contains(implResources[i]))
+            {
+                (outsideFrame ??= new List<ActionResource>()).Add(implResources[i]);
+            }
+        }
+
+        if (outsideFrame is { Count: > 0 })
+        {
+            (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+                ActionRefinementObligation.Frame,
+                "The implementation writes outside the specification frame: "
+                + string.Join(", ", outsideFrame.Select(static resource => $"{resource.Kind}:{resource.Name}"))
+                + "."));
+            hasRefutedObligation = true;
+        }
+
+        return new ActionRefinementAnalysis(
+            hasInvalidObligation
+                ? ActionRefinementStatus.Invalid
+                : hasRefutedObligation
+                    ? ActionRefinementStatus.Refuted
+                    : hasOpaqueObligation
+                        ? ActionRefinementStatus.Opaque
+                        : ActionRefinementStatus.Proven,
+            failures is null ? [] : failures);
+    }
+
+    private static void AddKernelRefinementImplicationFailure(
+        ref List<ActionRefinementFailure>? failures,
+        ActionRefinementObligation obligation,
+        ActionCalculusProofKernel.KernelDecision decision,
+        string fallbackMessage,
+        ref bool hasInvalidObligation,
+        ref bool hasRefutedObligation,
+        ref bool hasOpaqueObligation)
+    {
+        if (decision.Kind == LogicDecisionKind.Unsatisfiable)
+        {
+            return;
+        }
+
+        (failures ??= new List<ActionRefinementFailure>()).Add(new ActionRefinementFailure(
+            obligation,
+            decision.Kind == LogicDecisionKind.Satisfiable
+                ? fallbackMessage
+                : decision.Reason ?? "The implication could not be decided.",
+            ToCounterexample(decision.Witness)));
+        switch (decision.Kind)
+        {
+            case LogicDecisionKind.Satisfiable:
+                hasRefutedObligation = true;
+                break;
+            case LogicDecisionKind.Opaque:
+                hasOpaqueObligation = true;
+                break;
+            default:
+                hasInvalidObligation = true;
+                break;
+        }
+    }
+
+    private static void AddKernelEquivalenceFailures(
+        ActionCalculusProofKernel.ProofSession session,
         ICollection<ActionInverseFailure> failures,
         ActionInverseObligation obligation,
-        LogicFormula derived,
-        LogicFormula authored,
+        int derivedId,
+        int authoredId,
         string derivedToAuthoredMessage,
         string authoredToDerivedMessage,
         CancellationToken cancellationToken,
@@ -875,28 +1190,28 @@ public static class ActionCalculus
         ref bool hasRefuted,
         ref bool hasOpaque)
     {
-        AddInverseImplicationFailure(
+        AddKernelInverseImplicationFailure(
             failures,
             obligation,
-            FiniteDomainSolver.Implies(derived, authored, cancellationToken),
+            session.Implies(derivedId, authoredId, cancellationToken),
             derivedToAuthoredMessage,
             ref hasInvalid,
             ref hasRefuted,
             ref hasOpaque);
-        AddInverseImplicationFailure(
+        AddKernelInverseImplicationFailure(
             failures,
             obligation,
-            FiniteDomainSolver.Implies(authored, derived, cancellationToken),
+            session.Implies(authoredId, derivedId, cancellationToken),
             authoredToDerivedMessage,
             ref hasInvalid,
             ref hasRefuted,
             ref hasOpaque);
     }
 
-    private static void AddInverseImplicationFailure(
+    private static void AddKernelInverseImplicationFailure(
         ICollection<ActionInverseFailure> failures,
         ActionInverseObligation obligation,
-        LogicDecision decision,
+        ActionCalculusProofKernel.KernelDecision decision,
         string refutationMessage,
         ref bool hasInvalid,
         ref bool hasRefuted,
@@ -928,9 +1243,21 @@ public static class ActionCalculus
     }
 
     private static ImmutableArray<ActionCounterexampleFact> ToCounterexample(
-        ImmutableArray<KeyValuePair<string, string>> witness) => witness
-        .Select(pair => new ActionCounterexampleFact(pair.Key, pair.Value))
-        .ToImmutableArray();
+        ImmutableArray<KeyValuePair<string, string>> witness)
+    {
+        if (witness.IsEmpty)
+        {
+            return ImmutableArray<ActionCounterexampleFact>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<ActionCounterexampleFact>(witness.Length);
+        for (var i = 0; i < witness.Length; i++)
+        {
+            builder.Add(new ActionCounterexampleFact(witness[i].Key, witness[i].Value));
+        }
+
+        return builder.MoveToImmutable();
+    }
 
     private static ImmutableArray<ActionRollbackPlan> MaterializeRollbackChildren(
         ActionSubject subject,

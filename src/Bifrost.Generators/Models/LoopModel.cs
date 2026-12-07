@@ -173,4 +173,40 @@ internal sealed record LoopModel(
             BranchOnExitId: branchOnExitId,
             BranchOnExit: branchOnExit);
     }
+
+    /// <inheritdoc />
+    public bool Equals(LoopModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && string.Equals(LoopName, other.LoopName, StringComparison.Ordinal)
+            && string.Equals(ConditionId, other.ConditionId, StringComparison.Ordinal)
+            && MaxIterations == other.MaxIterations
+            && string.Equals(ContinuationStepName, other.ContinuationStepName, StringComparison.Ordinal)
+            && string.Equals(ParentLoopName, other.ParentLoopName, StringComparison.Ordinal)
+            && string.Equals(BranchOnExitId, other.BranchOnExitId, StringComparison.Ordinal)
+            && Equals(BranchOnExit, other.BranchOnExit)
+            && ModelSequenceEquality.ListEquals(BodySteps, other.BodySteps);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = StringComparer.Ordinal.GetHashCode(LoopName);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(ConditionId);
+            hash = (hash * 31) + MaxIterations;
+            hash = (hash * 31) + (ContinuationStepName is null ? 0 : StringComparer.Ordinal.GetHashCode(ContinuationStepName));
+            hash = (hash * 31) + (ParentLoopName is null ? 0 : StringComparer.Ordinal.GetHashCode(ParentLoopName));
+            hash = (hash * 31) + (BranchOnExitId is null ? 0 : StringComparer.Ordinal.GetHashCode(BranchOnExitId));
+            hash = (hash * 31) + (BranchOnExit?.GetHashCode() ?? 0);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(BodySteps);
+            return hash;
+        }
+    }
 }

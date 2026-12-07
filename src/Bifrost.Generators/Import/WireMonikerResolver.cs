@@ -4,6 +4,8 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+using System.Runtime.CompilerServices;
+
 using Strategos.Generators.Diagnostics;
 
 namespace Strategos.Generators.Import;
@@ -23,10 +25,6 @@ namespace Strategos.Generators.Import;
 // INV-8: resolution CONSUMES the moniker string and yields a Roslyn symbol
 // (a compile-time INamedTypeSymbol) — never a CLR System.Type, and nothing is
 // written back onto the wire DTO. The moniker field on the DTO stays a string.
-//
-// SCOPE: this is the resolver only. The wire-IR -> WorkflowModel bridge that
-// consumes the resolved symbol is task 017; carrier/semantic rejection
-// (dangling gateId, reliability-bearing carrier steps) is task 018.
 // =============================================================================
 
 /// <summary>
@@ -34,28 +32,13 @@ namespace Strategos.Generators.Import;
 /// <see cref="INamedTypeSymbol"/> implementing the workflow-step contract, against a
 /// <see cref="Compilation"/>'s symbol table.
 /// </summary>
-/// <remarks>
-/// <para>
-/// A candidate is any type in the compilation symbol table (source or referenced metadata)
-/// whose simple name equals the moniker, that implements
-/// <c>Strategos.Abstractions.IWorkflowStep&lt;TState&gt;</c>, and that is accessible from the
-/// compilation's own assembly (where the generator's output is compiled). The step-contract
-/// filter is what keeps unrelated same-named BCL types (e.g. <c>List</c>) from being candidates.
-/// </para>
-/// <para>
-/// Resolution is a pure function of (compilation, moniker): the same moniker resolves to the same
-/// canonical symbol every time. It does NOT rename, wrap, or synthesize per-import types, so a
-/// moniker shared across two imported workflow definitions maps to the SAME CLR type — the
-/// one-step-type-per-workflow-definition collision (the CS0101 class) is preserved for the
-/// downstream generator to surface, not masked here.
-/// </para>
-/// <para>
-/// The resolver walks the merged global namespace per call; a caller resolving many monikers over
-/// one compilation (the task-017 bridge) may cache the walk. Kept out of scope here.
-/// </para>
-/// </remarks>
 internal static class WireMonikerResolver
 {
+    private const string WorkflowStepMetadataName = "Strategos.Abstractions.IWorkflowStep`1";
+
+    private static readonly ConditionalWeakTable<Compilation, StepMonikerIndex> IndexCache = new();
+    private static readonly ConditionalWeakTable<IAssemblySymbol, INamedTypeSymbol[]> ReferencedAssemblyStepCache = new();
+
     /// <summary>
     /// Deterministic, human-readable fully-qualified name format for candidate listing — namespace
     /// and containing types, no <c>global::</c> prefix. Ordering the display strings ordinally makes
@@ -87,9 +70,7 @@ internal static class WireMonikerResolver
             throw new ArgumentNullException(nameof(compilation));
         }
 
-        var candidates = FindStepCandidates(compilation, moniker).ToList();
-
-        if (candidates.Count == 0)
+        if (string.IsNullOrEmpty(moniker))
         {
             return WireMonikerResolution.Unresolved(Diagnostic.Create(
                 WorkflowDiagnostics.UnresolvableStepMoniker,
@@ -98,110 +79,63 @@ internal static class WireMonikerResolver
                 moniker ?? string.Empty));
         }
 
-        if (candidates.Count > 1)
+        var index = IndexCache.GetValue(compilation, static c => StepMonikerIndex.Build(c));
+        if (!index.TryGetCandidates(moniker, out var candidates) || candidates.Count == 0)
         {
-            var listed = string.Join(
-                ", ",
-                candidates
-                    .Select(c => c.ToDisplayString(FullyQualifiedName))
-                    .OrderBy(name => name, StringComparer.Ordinal));
-
-            return WireMonikerResolution.Ambiguous(Diagnostic.Create(
-                WorkflowDiagnostics.AmbiguousStepMoniker,
+            return WireMonikerResolution.Unresolved(Diagnostic.Create(
+                WorkflowDiagnostics.UnresolvableStepMoniker,
                 Location.None,
                 jsonFilePath,
-                moniker ?? string.Empty,
-                listed));
+                moniker));
         }
 
-        return WireMonikerResolution.Resolved(candidates[0]);
-    }
-
-    // A moniker names a concrete step implementation, not an interface that extends the
-    // contract. The IWorkflowStep interface itself never lists itself in AllInterfaces, so
-    // it is excluded regardless.
-
-    /// <summary>
-    /// Enumerates every accessible <c>IWorkflowStep&lt;TState&gt;</c> implementation in the
-    /// compilation symbol table whose simple name equals <paramref name="moniker"/>.
-    /// </summary>
-    private static IEnumerable<INamedTypeSymbol> FindStepCandidates(Compilation compilation, string moniker)
-    {
-        if (string.IsNullOrEmpty(moniker))
+        if (candidates.Count == 1)
         {
-            yield break;
+            return WireMonikerResolution.Resolved(candidates[0]);
         }
 
-        foreach (var type in EnumerateTypes(compilation.GlobalNamespace))
+        var names = new string[candidates.Count];
+        for (var i = 0; i < candidates.Count; i++)
         {
-            if (!string.Equals(type.Name, moniker, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (type.TypeKind == TypeKind.Interface)
-            {
-                continue;
-            }
-
-            if (!ImplementsWorkflowStep(type))
-            {
-                continue;
-            }
-
-            if (!compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
-            {
-                continue;
-            }
-
-            yield return type;
+            names[i] = candidates[i].ToDisplayString(FullyQualifiedName);
         }
-    }
 
-    /// <summary>
-    /// Depth-first walk of every named type reachable from <paramref name="root"/> — namespaces,
-    /// their types, and nested types — across source and referenced metadata (the merged global
-    /// namespace is the compilation symbol table).
-    /// </summary>
-    private static IEnumerable<INamedTypeSymbol> EnumerateTypes(INamespaceSymbol root)
-    {
-        var stack = new Stack<INamespaceOrTypeSymbol>();
-        stack.Push(root);
+        Array.Sort(names, StringComparer.Ordinal);
+        var listed = string.Join(", ", names);
 
-        while (stack.Count > 0)
-        {
-            var current = stack.Pop();
-
-            switch (current)
-            {
-                case INamespaceSymbol ns:
-                    foreach (var member in ns.GetMembers())
-                    {
-                        stack.Push(member);
-                    }
-
-                    break;
-
-                case INamedTypeSymbol type:
-                    yield return type;
-                    foreach (var nested in type.GetTypeMembers())
-                    {
-                        stack.Push(nested);
-                    }
-
-                    break;
-            }
-        }
+        return WireMonikerResolution.Ambiguous(Diagnostic.Create(
+            WorkflowDiagnostics.AmbiguousStepMoniker,
+            Location.None,
+            jsonFilePath,
+            moniker,
+            listed));
     }
 
     /// <summary>
     /// Determines whether <paramref name="type"/> implements
-    /// <c>Strategos.Abstractions.IWorkflowStep&lt;TState&gt;</c> (any state type argument). Mirrors
-    /// the C#-authored path's step-contract recognition so imported and authored steps are judged
-    /// by one rule.
+    /// <c>Strategos.Abstractions.IWorkflowStep&lt;TState&gt;</c> (any state type argument).
     /// </summary>
-    private static bool ImplementsWorkflowStep(INamedTypeSymbol type) =>
-        type.AllInterfaces.Any(IsWorkflowStepInterface);
+    private static bool ImplementsWorkflowStep(INamedTypeSymbol type)
+    {
+        if (type.Interfaces.IsEmpty
+            && (type.BaseType is null
+                || type.BaseType.SpecialType is SpecialType.System_Object
+                    or SpecialType.System_ValueType
+                    or SpecialType.System_Enum))
+        {
+            return false;
+        }
+
+        foreach (var iface in type.AllInterfaces)
+        {
+            if (IsWorkflowStepInterface(iface))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Determines whether <paramref name="iface"/> is the generic
@@ -217,10 +151,186 @@ internal static class WireMonikerResolver
 
         var original = iface.OriginalDefinition;
         return string.Equals(original.MetadataName, "IWorkflowStep`1", StringComparison.Ordinal)
-            && string.Equals(
-                original.ContainingNamespace?.ToDisplayString(),
-                "Strategos.Abstractions",
-                StringComparison.Ordinal);
+            && original.ContainingNamespace is { Name: "Abstractions", ContainingNamespace: { Name: "Strategos", ContainingNamespace.IsGlobalNamespace: true } };
+    }
+
+    private sealed class StepMonikerIndex
+    {
+        private readonly Dictionary<string, List<INamedTypeSymbol>> _byMoniker;
+
+        private StepMonikerIndex(Dictionary<string, List<INamedTypeSymbol>> byMoniker)
+        {
+            _byMoniker = byMoniker;
+        }
+
+        public static StepMonikerIndex Build(Compilation compilation)
+        {
+            var byMoniker = new Dictionary<string, List<INamedTypeSymbol>>(StringComparer.Ordinal);
+            var stack = new Stack<INamespaceOrTypeSymbol>(64);
+
+            CollectFromNamespace(compilation, compilation.Assembly.GlobalNamespace, stack, byMoniker);
+
+            var eligibility = new Dictionary<IAssemblySymbol, bool>(SymbolEqualityComparer.Default);
+            var visiting = new HashSet<IAssemblySymbol>(SymbolEqualityComparer.Default);
+            foreach (var referenced in compilation.SourceModule.ReferencedAssemblySymbols)
+            {
+                var metadataRef = compilation.GetMetadataReference(referenced);
+                if (metadataRef is not null
+                    && !metadataRef.Properties.Aliases.IsDefaultOrEmpty
+                    && !metadataRef.Properties.Aliases.Contains("global", StringComparer.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!MayContainWorkflowSteps(referenced, eligibility, visiting))
+                {
+                    continue;
+                }
+
+                var refSteps = ReferencedAssemblyStepCache.GetValue(
+                    referenced,
+                    static asm => CollectAssemblySteps(asm));
+                for (var i = 0; i < refSteps.Length; i++)
+                {
+                    var type = refSteps[i];
+                    if (compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
+                    {
+                        AddCandidate(byMoniker, type);
+                    }
+                }
+            }
+
+            return new StepMonikerIndex(byMoniker);
+        }
+
+        public bool TryGetCandidates(string moniker, out List<INamedTypeSymbol> candidates) =>
+            _byMoniker.TryGetValue(moniker, out candidates!);
+
+        private static INamedTypeSymbol[] CollectAssemblySteps(IAssemblySymbol assembly)
+        {
+            List<INamedTypeSymbol>? steps = null;
+            var stack = new Stack<INamespaceOrTypeSymbol>(64);
+            stack.Push(assembly.GlobalNamespace);
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop();
+                switch (current)
+                {
+                    case INamespaceSymbol ns:
+                        foreach (var member in ns.GetMembers())
+                        {
+                            stack.Push(member);
+                        }
+
+                        break;
+
+                    case INamedTypeSymbol type:
+                        foreach (var nested in type.GetTypeMembers())
+                        {
+                            stack.Push(nested);
+                        }
+
+                        if (type.TypeKind != TypeKind.Interface && ImplementsWorkflowStep(type))
+                        {
+                            (steps ??= new List<INamedTypeSymbol>()).Add(type);
+                        }
+
+                        break;
+                }
+            }
+
+            return steps is null ? Array.Empty<INamedTypeSymbol>() : steps.ToArray();
+        }
+
+        private static void AddCandidate(Dictionary<string, List<INamedTypeSymbol>> byMoniker, INamedTypeSymbol type)
+        {
+            if (!byMoniker.TryGetValue(type.Name, out var list))
+            {
+                list = new List<INamedTypeSymbol>(1);
+                byMoniker.Add(type.Name, list);
+            }
+
+            list.Add(type);
+        }
+
+        private static bool MayContainWorkflowSteps(
+            IAssemblySymbol assembly,
+            Dictionary<IAssemblySymbol, bool> memo,
+            HashSet<IAssemblySymbol> visiting)
+        {
+            if (memo.TryGetValue(assembly, out var cached))
+            {
+                return cached;
+            }
+
+            if (!visiting.Add(assembly))
+            {
+                return false;
+            }
+
+            var result = assembly.GetTypeByMetadataName(WorkflowStepMetadataName) is not null;
+            if (!result)
+            {
+                foreach (var module in assembly.Modules)
+                {
+                    foreach (var dep in module.ReferencedAssemblySymbols)
+                    {
+                        if (MayContainWorkflowSteps(dep, memo, visiting))
+                        {
+                            result = true;
+                            break;
+                        }
+                    }
+
+                    if (result)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            visiting.Remove(assembly);
+            memo[assembly] = result;
+            return result;
+        }
+
+        private static void CollectFromNamespace(
+            Compilation compilation,
+            INamespaceSymbol root,
+            Stack<INamespaceOrTypeSymbol> stack,
+            Dictionary<string, List<INamedTypeSymbol>> byMoniker)
+        {
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop();
+                switch (current)
+                {
+                    case INamespaceSymbol ns:
+                        foreach (var member in ns.GetMembers())
+                        {
+                            stack.Push(member);
+                        }
+
+                        break;
+
+                    case INamedTypeSymbol type:
+                        foreach (var nested in type.GetTypeMembers())
+                        {
+                            stack.Push(nested);
+                        }
+
+                        if (type.TypeKind != TypeKind.Interface
+                            && ImplementsWorkflowStep(type)
+                            && compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
+                        {
+                            AddCandidate(byMoniker, type);
+                        }
+
+                        break;
+                }
+            }
+        }
     }
 }
 

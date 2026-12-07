@@ -147,4 +147,36 @@ internal sealed record FailureHandlerModel(
             TriggerStepName: triggerStepName,
             Steps: steps);
     }
+
+    /// <inheritdoc />
+    public bool Equals(FailureHandlerModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && string.Equals(HandlerId, other.HandlerId, StringComparison.Ordinal)
+            && Scope == other.Scope
+            && IsTerminal == other.IsTerminal
+            && string.Equals(TriggerStepName, other.TriggerStepName, StringComparison.Ordinal)
+            && ModelSequenceEquality.ListEquals(StepNames, other.StepNames)
+            && ModelSequenceEquality.ListEquals(Steps, other.Steps);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = StringComparer.Ordinal.GetHashCode(HandlerId);
+            hash = (hash * 31) + (int)Scope;
+            hash = (hash * 31) + (IsTerminal ? 1 : 0);
+            hash = (hash * 31) + (TriggerStepName is null ? 0 : StringComparer.Ordinal.GetHashCode(TriggerStepName));
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(StepNames);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Steps);
+            return hash;
+        }
+    }
 }

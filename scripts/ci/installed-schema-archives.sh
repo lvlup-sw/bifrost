@@ -21,19 +21,7 @@ cp "$root/tests/Bifrost.Durable.Tests/Fixtures/ArchivedPortableJournal.sql" "$qu
 # Use fixed source names in the config and pass source locations as environment substitutions.
 export BIFROST_ARCHIVE_FEED="$feed"
 export BIFROST_ARCHIVE_DEPENDENCIES="${STRATEGOS_ROLE_DEPENDENCY_SOURCE:-https://api.nuget.org/v3/index.json}"
-cat >"$scratch/NuGet.Config" <<'XML'
-<configuration>
-  <packageSources>
-    <clear />
-    <add key="candidate" value="%BIFROST_ARCHIVE_FEED%" />
-    <add key="external" value="%BIFROST_ARCHIVE_DEPENDENCIES%" />
-  </packageSources>
-  <packageSourceMapping>
-    <packageSource key="candidate"><package pattern="LevelUp.*" /></packageSource>
-    <packageSource key="external"><package pattern="*" /></packageSource>
-  </packageSourceMapping>
-</configuration>
-XML
+cp "$root/tests/installed-schema/NuGet.Config.in" "$scratch/NuGet.Config"
 for project in "$quartz"/*.csproj "$durable"/*.csproj; do
     dotnet restore "$project" --configfile "$scratch/NuGet.Config" --packages "$scratch/packages" -p:CandidateVersion="$version"
     dotnet build "$project" -c Release --no-restore -p:CandidateVersion="$version"

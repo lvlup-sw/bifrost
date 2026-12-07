@@ -75,6 +75,34 @@ internal sealed record BranchCaseModel(
             StepNames: stepNames,
             IsTerminal: isTerminal);
     }
+
+    /// <inheritdoc />
+    public bool Equals(BranchCaseModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && string.Equals(CaseValueLiteral, other.CaseValueLiteral, StringComparison.Ordinal)
+            && string.Equals(BranchPathPrefix, other.BranchPathPrefix, StringComparison.Ordinal)
+            && IsTerminal == other.IsTerminal
+            && ModelSequenceEquality.ListEquals(StepNames, other.StepNames);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = StringComparer.Ordinal.GetHashCode(CaseValueLiteral);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(BranchPathPrefix);
+            hash = (hash * 31) + (IsTerminal ? 1 : 0);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(StepNames);
+            return hash;
+        }
+    }
 }
 
 /// <summary>
@@ -217,5 +245,47 @@ internal sealed record BranchModel(
             Cases: cases,
             RejoinStepName: rejoinStepName,
             LoopPrefix: loopPrefix);
+    }
+
+    /// <inheritdoc />
+    public bool Equals(BranchModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && string.Equals(BranchId, other.BranchId, StringComparison.Ordinal)
+            && string.Equals(PreviousStepName, other.PreviousStepName, StringComparison.Ordinal)
+            && string.Equals(DiscriminatorPropertyPath, other.DiscriminatorPropertyPath, StringComparison.Ordinal)
+            && string.Equals(DiscriminatorTypeName, other.DiscriminatorTypeName, StringComparison.Ordinal)
+            && IsEnumDiscriminator == other.IsEnumDiscriminator
+            && IsMethodDiscriminator == other.IsMethodDiscriminator
+            && HasUnresolvedCases == other.HasUnresolvedCases
+            && string.Equals(RejoinStepName, other.RejoinStepName, StringComparison.Ordinal)
+            && string.Equals(LoopPrefix, other.LoopPrefix, StringComparison.Ordinal)
+            && Equals(NextConsecutiveBranch, other.NextConsecutiveBranch)
+            && ModelSequenceEquality.ListEquals(Cases, other.Cases);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = StringComparer.Ordinal.GetHashCode(BranchId);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(PreviousStepName);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(DiscriminatorPropertyPath);
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(DiscriminatorTypeName);
+            hash = (hash * 31) + (IsEnumDiscriminator ? 1 : 0);
+            hash = (hash * 31) + (IsMethodDiscriminator ? 1 : 0);
+            hash = (hash * 31) + (HasUnresolvedCases ? 1 : 0);
+            hash = (hash * 31) + (RejoinStepName is null ? 0 : StringComparer.Ordinal.GetHashCode(RejoinStepName));
+            hash = (hash * 31) + (LoopPrefix is null ? 0 : StringComparer.Ordinal.GetHashCode(LoopPrefix));
+            hash = (hash * 31) + (NextConsecutiveBranch?.GetHashCode() ?? 0);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(Cases);
+            return hash;
+        }
     }
 }

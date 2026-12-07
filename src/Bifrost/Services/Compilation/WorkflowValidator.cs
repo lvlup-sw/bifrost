@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Immutable;
 #if STRATEGOS_ANALYZER
 using Strategos.Generators.ServiceModel;
 #else
@@ -24,131 +25,321 @@ internal static partial class GraphValidator
         Dictionary<VersionedKey, WorkflowDefinition> workflows,
         List<CompilerDiagnostic> errors)
     {
-        var path = $"workflows/{workflow.Key.Name}:{workflow.Key.Version}";
-        RequireId(workflow.StateSchema, $"{path}/stateSchema", errors);
-        var nodes = Index(workflow.Nodes, node => node.Key, $"{path}/nodes", errors);
+        var wfPrefix = $"workflows/{workflow.Key.Name}:{workflow.Key.Version}";
+        if (!IsPortableId(workflow.StateSchema))
+        {
+            Add(errors, "BF103", $"{wfPrefix}/stateSchema", "A stable portable identifier is required.");
+        }
+
+        var nodes = IndexByString(workflow.Nodes, static node => node.Key, wfPrefix, "nodes", string.Empty, errors);
         if (workflow.Entry is null || !nodes.ContainsKey(workflow.Entry))
         {
-            Add(errors, "BF104", $"{path}/entry", "An entry node in this workflow is required.");
+            Add(errors, "BF104", $"{wfPrefix}/entry", "An entry node in this workflow is required.");
+        }
+
+        var hasJoin = false;
+        var hasMergingJoin = false;
+        foreach (var node in nodes.Values)
+        {
+            if (node.Kind == NodeKind.Join)
+            {
+                hasJoin = true;
+                if (node.Function is not null)
+                {
+                    hasMergingJoin = true;
+                }
+            }
+        }
+
+        Dictionary<string, HashSet<string>>? joinPredecessors = null;
+        if (hasJoin)
+        {
+            joinPredecessors = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            foreach (var sourcePair in nodes)
+            {
+                var sourceKey = sourcePair.Key;
+                foreach (var edge in Items(sourcePair.Value.Edges))
+                {
+                    if (edge?.Target is { } target
+                        && nodes.TryGetValue(target, out var targetNode)
+                        && targetNode.Kind == NodeKind.Join)
+                    {
+                        if (!joinPredecessors.TryGetValue(target, out var preds))
+                        {
+                            preds = new HashSet<string>(StringComparer.Ordinal);
+                            joinPredecessors.Add(target, preds);
+                        }
+
+                        preds.Add(sourceKey);
+                    }
+                }
+            }
         }
 
         foreach (var item in nodes)
         {
             var key = item.Key;
             var node = item.Value;
-            var nodePath = $"{path}/nodes/{DisplayId(key)}";
-            RequireId(key, nodePath, errors);
-            if (!PortablePlatform.IsDefined(node.Kind) || node.Timeout is { Ticks: <= 0 } ||
-                node.Retry is { MaxAttempts: <= 0 } or { Delay.Ticks: < 0 })
+            if (!IsPortableId(key))
             {
-                Add(errors, "BF103", nodePath, "The node's kind, timeout or retry policy is invalid.");
+                Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}", "A stable portable identifier is required.");
             }
 
-            ValidateEdges(node, nodes, nodePath, errors);
-            ValidateNode(node, workflow.StateSchema, jobs, workflows, nodePath, errors);
+            if (!IsDefinedNodeKind(node.Kind) || node.Timeout is { Ticks: <= 0 } ||
+                node.Retry is { MaxAttempts: <= 0 } or { Delay.Ticks: < 0 })
+            {
+                Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}", "The node's kind, timeout or retry policy is invalid.");
+            }
+
+            ValidateEdges(node, nodes, joinPredecessors, wfPrefix, errors);
+            ValidateNode(node, workflow.StateSchema, jobs, workflows, wfPrefix, errors);
 
             if (node.Emit is { } emit)
             {
                 if (node.Kind != NodeKind.End || emit.MessageVersion <= 0)
                 {
-                    Add(errors, "BF103", nodePath, "A terminal message requires an End node and a positive message version.");
+                    Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}", "A terminal message requires an End node and a positive message version.");
                 }
 
-                Binding(emit.Projection, $"{nodePath}/emit/projection", emit.Projection?.OutputSchema ?? "", errors,
-                    workflow.StateSchema, TerminalEmission.ReceiptSchema);
+                var outputSchema = emit.Projection?.OutputSchema ?? string.Empty;
+                if (!IsValidBinding2(emit.Projection, outputSchema, workflow.StateSchema, TerminalEmission.ReceiptSchema))
+                {
+                    BindingSlow(emit.Projection, $"{wfPrefix}/nodes/{DisplayId(key)}/emit/projection", outputSchema, errors,
+                        workflow.StateSchema, TerminalEmission.ReceiptSchema);
+                }
             }
 
             if (node.Compensation is { } compensation)
             {
-                RequireId(compensation.Key, $"{nodePath}/compensation/key", errors);
-                Binding(compensation.Function, $"{nodePath}/compensation/function", workflow.StateSchema, errors,
-                    workflow.StateSchema, PlatformSchemas.Compensation);
+                if (!IsPortableId(compensation.Key))
+                {
+                    Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/key", "A stable portable identifier is required.");
+                }
+
+                if (!IsValidBinding2(compensation.Function, workflow.StateSchema, workflow.StateSchema, PlatformSchemas.Compensation))
+                {
+                    BindingSlow(compensation.Function, $"{wfPrefix}/nodes/{DisplayId(key)}/compensation/function", workflow.StateSchema, errors,
+                        workflow.StateSchema, PlatformSchemas.Compensation);
+                }
             }
 
-            if (node.Context is not null)
+            if (node.Context is not null && !IsPortableId(node.Context))
             {
-                RequireId(node.Context, $"{nodePath}/context", errors);
+                Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/context", "A stable portable identifier is required.");
             }
 
-            if (node.Diagnostic is not null)
+            if (node.Diagnostic is not null && !IsPortableId(node.Diagnostic))
             {
-                RequireId(node.Diagnostic, $"{nodePath}/diagnostic", errors);
+                Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(key)}/diagnostic", "A stable portable identifier is required.");
             }
         }
 
-        foreach (var join in nodes.Values.Where(node => node.Kind == NodeKind.Join && node.Function is not null))
+        if (hasMergingJoin)
         {
-            var matches = nodes.Values.Where(node => node.Kind == NodeKind.Fork)
-                .Select(fork => StructuredWorkflowFork.Resolve(nodes, fork)).Count(fork => fork?.Join == join.Key);
-            if (matches != 1)
+            var forkJoinCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var candidate in nodes.Values)
             {
-                Add(errors, "BF108", $"{path}/nodes/{DisplayId(join.Key)}",
-                    "An all-terminal join must close exactly one structured fork with distinct declared arms.");
+                if (candidate.Kind == NodeKind.Fork
+                    && StructuredWorkflowFork.Resolve(nodes, candidate) is { } plan)
+                {
+                    forkJoinCounts[plan.Join] = forkJoinCounts.TryGetValue(plan.Join, out var c) ? c + 1 : 1;
+                }
+            }
+
+            foreach (var candidate in nodes.Values)
+            {
+                if (candidate.Kind == NodeKind.Join && candidate.Function is not null)
+                {
+                    if (!forkJoinCounts.TryGetValue(candidate.Key, out var matches) || matches != 1)
+                    {
+                        Add(errors, "BF108", $"{wfPrefix}/nodes/{DisplayId(candidate.Key)}",
+                            "An all-terminal join must close exactly one structured fork with distinct declared arms.");
+                    }
+                }
             }
         }
 
         if (workflow.Entry is { } entry && nodes.ContainsKey(entry))
         {
-            var visited = Reachable(entry, key => Targets(nodes[key]).Where(nodes.ContainsKey));
-            foreach (var key in nodes.Keys.Except(visited, StringComparer.Ordinal))
+            var visited = ReachableNodes(entry, nodes);
+            if (visited.Count != nodes.Count)
             {
-                Add(errors, "BF106", $"{path}/nodes/{DisplayId(key)}", "The node is unreachable from the workflow entry.");
+                foreach (var key in nodes.Keys)
+                {
+                    if (!visited.Contains(key))
+                    {
+                        Add(errors, "BF106", $"{wfPrefix}/nodes/{DisplayId(key)}", "The node is unreachable from the workflow entry.");
+                    }
+                }
             }
         }
 
-        var immediate = new HashSet<string>(
-            nodes.Values.Where(node => node.Kind is not (NodeKind.Dispatch or NodeKind.Approval)).Select(node => node.Key),
-            StringComparer.Ordinal);
-        if (ContainsCycle(immediate, key => ImmediateTargets(nodes[key]).Where(immediate.Contains)))
+        if (ContainsImmediateNodeCycle(nodes))
         {
-            Add(errors, "BF107", path, "An immediate cycle requires a bounded loop or an explicit suspension.");
+            Add(errors, "BF107", wfPrefix, "An immediate cycle requires a bounded loop or an explicit suspension.");
         }
     }
 
     private static void ValidateWorkflowCallCycles(
         Dictionary<VersionedKey, WorkflowDefinition> workflows, List<CompilerDiagnostic> errors)
     {
-        if (ContainsCycle(workflows.Keys, key => workflows[key].Nodes.OfType<NodeDefinition>()
-            .Select(node => node.Subworkflow?.Workflow).OfType<VersionedKey>().Where(workflows.ContainsKey)))
+        if (workflows.Count == 0)
+        {
+            return;
+        }
+
+        var hasSubworkflow = false;
+        foreach (var wf in workflows.Values)
+        {
+            foreach (var node in Items(wf.Nodes))
+            {
+                if (node?.Subworkflow is not null)
+                {
+                    hasSubworkflow = true;
+                    break;
+                }
+            }
+
+            if (hasSubworkflow)
+            {
+                break;
+            }
+        }
+
+        if (!hasSubworkflow)
+        {
+            return;
+        }
+
+        if (ContainsWorkflowCycle(workflows))
         {
             Add(errors, "BF107", "workflows", "Subworkflow calls must not create an unbounded recursive cycle.");
         }
     }
 
     private static void ValidateEdges(
-        NodeDefinition node, Dictionary<string, NodeDefinition> nodes, string path, List<CompilerDiagnostic> errors)
+        NodeDefinition node,
+        Dictionary<string, NodeDefinition> nodes,
+        Dictionary<string, HashSet<string>>? joinPredecessors,
+        string wfPrefix,
+        List<CompilerDiagnostic> errors)
     {
-        var edges = Index(node.Edges, edge => edge.Label, $"{path}/edges", errors);
-        foreach (var edge in edges.Values)
+        var rawEdges = Items(node.Edges);
+        var hasDuplicateOrNull = false;
+        for (var i = 0; i < rawEdges.Length; i++)
         {
-            var edgePath = $"{path}/edges/{DisplayId(edge.Label)}";
-            RequireId(edge.Label, edgePath, errors);
-            if (!PortablePlatform.IsDefined(edge.Kind))
+            var edge = rawEdges[i];
+            if (edge is null || edge.Label is null)
             {
-                Add(errors, "BF103", edgePath, "The transition disposition is unsupported.");
+                hasDuplicateOrNull = true;
+                break;
             }
 
-            if (edge.Target is { } target)
+            for (var j = 0; j < i; j++)
             {
-                if (!nodes.TryGetValue(target, out var destination))
+                if (StringComparer.Ordinal.Equals(rawEdges[j]?.Label, edge.Label))
                 {
-                    Add(errors, "BF104", edgePath, "The transition targets a node that was not declared.");
+                    hasDuplicateOrNull = true;
+                    break;
                 }
-                else if (edge.Kind == EdgeKind.ReviewRequired && destination.Kind != NodeKind.Approval)
+            }
+
+            if (hasDuplicateOrNull)
+            {
+                break;
+            }
+        }
+
+        if (hasDuplicateOrNull)
+        {
+            var nodePath = $"{wfPrefix}/nodes/{DisplayId(node.Key)}";
+            var indexed = Index(node.Edges, static edge => edge.Label, $"{nodePath}/edges", errors);
+            foreach (var edge in indexed.Values)
+            {
+                ValidateSingleEdge(edge, nodes, nodePath, errors);
+            }
+        }
+        else
+        {
+            for (var i = 0; i < rawEdges.Length; i++)
+            {
+                var edge = rawEdges[i];
+                if (!IsPortableId(edge.Label) || !IsDefinedEdgeKind(edge.Kind))
                 {
-                    Add(errors, "BF103", edgePath, "A review-required transition must stay suspended or lead to a review approval.");
+                    ValidateSingleEdge(edge, nodes, $"{wfPrefix}/nodes/{DisplayId(node.Key)}", errors);
+                    continue;
+                }
+
+                if (edge.Target is { } target)
+                {
+                    if (!nodes.TryGetValue(target, out var destination))
+                    {
+                        Add(errors, "BF104", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/edges/{DisplayId(edge.Label)}", "The transition targets a node that was not declared.");
+                    }
+                    else if (edge.Kind == EdgeKind.ReviewRequired && destination.Kind != NodeKind.Approval)
+                    {
+                        Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/edges/{DisplayId(edge.Label)}", "A review-required transition must stay suspended or lead to a review approval.");
+                    }
                 }
             }
         }
 
         if (node.Kind == NodeKind.Join)
         {
-            var actual = nodes.Where(pair => Targets(pair.Value).Contains(node.Key, StringComparer.Ordinal))
-                .Select(pair => pair.Key);
-            if (node.JoinSources.Length < 2 || !node.JoinSources.OrderBy(static item => item, StringComparer.Ordinal).SequenceEqual(
-                actual.OrderBy(static item => item, StringComparer.Ordinal), StringComparer.Ordinal))
+            HashSet<string>? actual = null;
+            joinPredecessors?.TryGetValue(node.Key, out actual);
+            if (!MatchesJoinSources(node.JoinSources, actual))
             {
-                Add(errors, "BF108", path, "A join must name every inbound predecessor and at least two predecessors.");
+                Add(errors, "BF108", $"{wfPrefix}/nodes/{DisplayId(node.Key)}", "A join must name every inbound predecessor and at least two predecessors.");
+            }
+        }
+    }
+
+    private static bool MatchesJoinSources(ImmutableArray<string> declared, HashSet<string>? actual)
+    {
+        if (declared.Length < 2 || actual is null || declared.Length != actual.Count)
+        {
+            return false;
+        }
+
+        if (HasDuplicateStrings(declared))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < declared.Length; i++)
+        {
+            if (!actual.Contains(declared[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void ValidateSingleEdge(
+        EdgeDefinition edge,
+        Dictionary<string, NodeDefinition> nodes,
+        string nodePath,
+        List<CompilerDiagnostic> errors)
+    {
+        var edgePath = $"{nodePath}/edges/{DisplayId(edge.Label)}";
+        RequireId(edge.Label, edgePath, errors);
+        if (!IsDefinedEdgeKind(edge.Kind))
+        {
+            Add(errors, "BF103", edgePath, "The transition disposition is unsupported.");
+        }
+
+        if (edge.Target is { } target)
+        {
+            if (!nodes.TryGetValue(target, out var destination))
+            {
+                Add(errors, "BF104", edgePath, "The transition targets a node that was not declared.");
+            }
+            else if (edge.Kind == EdgeKind.ReviewRequired && destination.Kind != NodeKind.Approval)
+            {
+                Add(errors, "BF103", edgePath, "A review-required transition must stay suspended or lead to a review approval.");
             }
         }
     }
@@ -158,26 +349,38 @@ internal static partial class GraphValidator
         string state,
         Dictionary<VersionedKey, JobDefinition> jobs,
         Dictionary<VersionedKey, WorkflowDefinition> workflows,
-        string path,
+        string wfPrefix,
         List<CompilerDiagnostic> errors)
     {
-        var edges = node.Edges.OfType<EdgeDefinition>().ToArray();
+        var rawEdges = Items(node.Edges);
+        var hasNullEdge = false;
+        for (var i = 0; i < rawEdges.Length; i++)
+        {
+            if (rawEdges[i] is null)
+            {
+                hasNullEdge = true;
+                break;
+            }
+        }
+
+        var edges = hasNullEdge
+            ? WrapImmutable(rawEdges.OfType<EdgeDefinition>().ToArray())
+            : rawEdges;
+
         var shape = node.Kind switch
         {
-            NodeKind.Step or NodeKind.Join or NodeKind.Subworkflow => Exactly(edges, EdgeKind.Next),
-            NodeKind.Dispatch => Exactly(edges, EdgeKind.Success, EdgeKind.Failure, EdgeKind.Cancelled, EdgeKind.Superseded, EdgeKind.ReviewRequired),
-            NodeKind.Branch => edges.Length >= 2 && edges[edges.Length - 1].Kind == EdgeKind.Otherwise &&
-                edges.Take(edges.Length - 1).All(edge => edge.Kind == EdgeKind.Case) && edges.All(edge => edge.Target is not null),
-            NodeKind.Fork => edges.Length >= 2 && edges.All(edge => edge is { Kind: EdgeKind.Next, Target: not null }) &&
-                edges.Select(edge => edge.Target).Distinct(StringComparer.Ordinal).Count() == edges.Length,
-            NodeKind.Loop => Exactly(edges, EdgeKind.Iterate, EdgeKind.Exit) && node.MaxIterations > 0 && edges.All(edge => edge.Target is not null),
-            NodeKind.Approval => Exactly(edges, EdgeKind.Approved, EdgeKind.Rejected),
+            NodeKind.Step or NodeKind.Join or NodeKind.Subworkflow => edges.Length == 1 && edges[0].Kind == EdgeKind.Next,
+            NodeKind.Dispatch => HasDispatchEdges(edges),
+            NodeKind.Branch => HasValidBranchEdges(edges),
+            NodeKind.Fork => HasValidForkEdges(edges),
+            NodeKind.Loop => node.MaxIterations > 0 && HasTwoNonNullTargetEdges(edges, EdgeKind.Iterate, EdgeKind.Exit),
+            NodeKind.Approval => HasTwoEdges(edges, EdgeKind.Approved, EdgeKind.Rejected),
             NodeKind.End => edges.Length == 0,
             _ => false,
         };
         if (!shape)
         {
-            Add(errors, "BF108", path, "The transition edges or required node policies do not match its kind.");
+            Add(errors, "BF108", $"{wfPrefix}/nodes/{DisplayId(node.Key)}", "The transition edges or required node policies do not match its kind.");
         }
 
         if (node.Kind != NodeKind.Dispatch && node.Dispatch is not null ||
@@ -187,70 +390,195 @@ internal static partial class GraphValidator
             node.Kind != NodeKind.Loop && node.MaxIterations is not null ||
             node.Kind != NodeKind.Approval && node.ApprovalGrant is not null)
         {
-            Add(errors, "BF108", path, "The node contains properties that do not apply to its kind.");
+            Add(errors, "BF108", $"{wfPrefix}/nodes/{DisplayId(node.Key)}", "The node contains properties that do not apply to its kind.");
         }
 
         switch (node.Kind)
         {
             case NodeKind.Step:
-                Binding(node.Function, $"{path}/function", state, errors, state);
+                if (!IsValidBinding1(node.Function, state, state))
+                {
+                    BindingSlow(node.Function, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/function", state, errors, state);
+                }
+
                 break;
             case NodeKind.Join when node.Function is not null:
-                Binding(node.Function, $"{path}/function", state, errors, state, PlatformSchemas.JoinArms);
+                if (!IsValidBinding2(node.Function, state, state, PlatformSchemas.JoinArms))
+                {
+                    BindingSlow(node.Function, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/function", state, errors, state, PlatformSchemas.JoinArms);
+                }
+
                 break;
             case NodeKind.Dispatch:
-                ValidateDispatch(node, state, jobs, path, errors);
+                ValidateDispatch(node, edges, state, jobs, wfPrefix, errors);
                 break;
             case NodeKind.Branch:
             case NodeKind.Loop:
-                foreach (var edge in edges.Where(edge => edge.Kind is EdgeKind.Case or EdgeKind.Iterate))
+                for (var i = 0; i < edges.Length; i++)
                 {
-                    Binding(edge.Function, $"{path}/edges/{DisplayId(edge.Label)}", PlatformSchemas.Boolean, errors, state);
+                    var edge = edges[i];
+                    if (edge.Kind is EdgeKind.Case or EdgeKind.Iterate
+                        && !IsValidBinding1(edge.Function, PlatformSchemas.Boolean, state))
+                    {
+                        BindingSlow(edge.Function, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/edges/{DisplayId(edge.Label)}", PlatformSchemas.Boolean, errors, state);
+                    }
                 }
 
                 break;
             case NodeKind.Approval:
-                RequireId(node.ApprovalGrant, $"{path}/approvalGrant", errors);
+                if (!IsPortableId(node.ApprovalGrant))
+                {
+                    Add(errors, "BF103", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/approvalGrant", "A stable portable identifier is required.");
+                }
+
                 break;
             case NodeKind.Subworkflow:
                 if (node.Subworkflow is not { Workflow: { } key } link || !workflows.TryGetValue(key, out var child))
                 {
-                    Add(errors, "BF104", $"{path}/subworkflow", "The versioned child workflow was not declared.");
+                    Add(errors, "BF104", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow", "The versioned child workflow was not declared.");
                 }
                 else
                 {
-                    Binding(link.Input, $"{path}/subworkflow/input", child.StateSchema, errors, state);
-                    Binding(link.Completion, $"{path}/subworkflow/completion", state, errors, state, child.StateSchema);
+                    if (!IsValidBinding1(link.Input, child.StateSchema, state))
+                    {
+                        BindingSlow(link.Input, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/input", child.StateSchema, errors, state);
+                    }
+
+                    if (!IsValidBinding2(link.Completion, state, state, child.StateSchema))
+                    {
+                        BindingSlow(link.Completion, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/subworkflow/completion", state, errors, state, child.StateSchema);
+                    }
                 }
 
                 break;
         }
 
-        foreach (var edge in edges.Where(edge => edge.Function is not null && edge.Kind is
-            EdgeKind.Next or EdgeKind.Otherwise or EdgeKind.Exit or EdgeKind.Approved or EdgeKind.Rejected))
+        for (var i = 0; i < edges.Length; i++)
         {
-            Add(errors, "BF108", $"{path}/edges/{DisplayId(edge.Label)}", "This transition kind does not carry a function.");
+            var edge = edges[i];
+            if (edge.Function is not null && edge.Kind is
+                EdgeKind.Next or EdgeKind.Otherwise or EdgeKind.Exit or EdgeKind.Approved or EdgeKind.Rejected)
+            {
+                Add(errors, "BF108", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/edges/{DisplayId(edge.Label)}", "This transition kind does not carry a function.");
+            }
         }
     }
 
+    private static bool HasDispatchEdges(ImmutableArray<EdgeDefinition> edges)
+    {
+        if (edges.Length != 5)
+        {
+            return false;
+        }
+
+        var mask = 0;
+        for (var i = 0; i < 5; i++)
+        {
+            var bit = edges[i].Kind switch
+            {
+                EdgeKind.Success => 1,
+                EdgeKind.Failure => 2,
+                EdgeKind.Cancelled => 4,
+                EdgeKind.Superseded => 8,
+                EdgeKind.ReviewRequired => 16,
+                _ => 0,
+            };
+            if (bit == 0 || (mask & bit) != 0)
+            {
+                return false;
+            }
+
+            mask |= bit;
+        }
+
+        return mask == 31;
+    }
+
+    private static bool HasValidBranchEdges(ImmutableArray<EdgeDefinition> edges)
+    {
+        if (edges.Length < 2 || edges[edges.Length - 1].Kind != EdgeKind.Otherwise || edges[edges.Length - 1].Target is null)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < edges.Length - 1; i++)
+        {
+            if (edges[i].Kind != EdgeKind.Case || edges[i].Target is null)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool HasValidForkEdges(ImmutableArray<EdgeDefinition> edges)
+    {
+        if (edges.Length < 2)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < edges.Length; i++)
+        {
+            var edge = edges[i];
+            if (edge.Kind != EdgeKind.Next || edge.Target is null)
+            {
+                return false;
+            }
+
+            for (var j = 0; j < i; j++)
+            {
+                if (StringComparer.Ordinal.Equals(edges[j].Target, edge.Target))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static bool HasTwoEdges(ImmutableArray<EdgeDefinition> edges, EdgeKind first, EdgeKind second) =>
+        edges.Length == 2
+        && ((edges[0].Kind == first && edges[1].Kind == second)
+            || (edges[0].Kind == second && edges[1].Kind == first));
+
+    private static bool HasTwoNonNullTargetEdges(ImmutableArray<EdgeDefinition> edges, EdgeKind first, EdgeKind second) =>
+        HasTwoEdges(edges, first, second) && edges[0].Target is not null && edges[1].Target is not null;
+
     private static void ValidateDispatch(
-        NodeDefinition node, string state, Dictionary<VersionedKey, JobDefinition> jobs, string path, List<CompilerDiagnostic> errors)
+        NodeDefinition node,
+        ImmutableArray<EdgeDefinition> edges,
+        string state,
+        Dictionary<VersionedKey, JobDefinition> jobs,
+        string wfPrefix,
+        List<CompilerDiagnostic> errors)
     {
         if (node.Dispatch is not { Job: { } key } dispatch || !jobs.TryGetValue(key, out var job))
         {
-            Add(errors, "BF104", $"{path}/job", "The versioned dispatch job was not declared.");
+            Add(errors, "BF104", $"{wfPrefix}/nodes/{DisplayId(node.Key)}/job", "The versioned dispatch job was not declared.");
             return;
         }
 
-        Binding(dispatch.Request, $"{path}/request", job.InputSchema, errors, state);
-        if (dispatch.Operation is not null)
+        if (!IsValidBinding1(dispatch.Request, job.InputSchema, state))
         {
-            Binding(dispatch.Operation, $"{path}/operation", PlatformSchemas.OperationKey, errors, state);
+            BindingSlow(dispatch.Request, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/request", job.InputSchema, errors, state);
         }
 
-        Binding(dispatch.Deadline, $"{path}/deadline", PlatformSchemas.Instant, errors, state);
-        foreach (var edge in node.Edges.OfType<EdgeDefinition>())
+        if (dispatch.Operation is not null && !IsValidBinding1(dispatch.Operation, PlatformSchemas.OperationKey, state))
         {
+            BindingSlow(dispatch.Operation, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/operation", PlatformSchemas.OperationKey, errors, state);
+        }
+
+        if (!IsValidBinding1(dispatch.Deadline, PlatformSchemas.Instant, state))
+        {
+            BindingSlow(dispatch.Deadline, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/deadline", PlatformSchemas.Instant, errors, state);
+        }
+
+        for (var i = 0; i < edges.Length; i++)
+        {
+            var edge = edges[i];
             var schema = edge.Kind switch
             {
                 EdgeKind.Success => job.ResultSchema,
@@ -260,74 +588,167 @@ internal static partial class GraphValidator
                 EdgeKind.ReviewRequired => PlatformSchemas.ReviewRequired,
                 _ => null,
             };
-            if (schema is not null && (edge.Kind == EdgeKind.Success || edge.Function is not null))
+            if (schema is not null && (edge.Kind == EdgeKind.Success || edge.Function is not null)
+                && !IsValidBinding2(edge.Function, state, state, schema))
             {
-                Binding(edge.Function, $"{path}/edges/{DisplayId(edge.Label)}", state, errors, state, schema);
+                BindingSlow(edge.Function, $"{wfPrefix}/nodes/{DisplayId(node.Key)}/edges/{DisplayId(edge.Label)}", state, errors, state, schema);
             }
         }
     }
 
-    private static IEnumerable<string> ImmediateTargets(NodeDefinition node) =>
-        node.Edges.OfType<EdgeDefinition>()
-            .Where(edge => node.Kind != NodeKind.Loop || node.MaxIterations is null or <= 0 || edge.Kind != EdgeKind.Iterate)
-            .Select(edge => edge.Target)
-            .OfType<string>();
-
-    private static IEnumerable<string> Targets(NodeDefinition node) => node.Edges.OfType<EdgeDefinition>().Select(edge => edge.Target).OfType<string>();
-
-    private static bool Exactly(EdgeDefinition[] edges, params EdgeKind[] requirements) =>
-        edges.Length == requirements.Length && requirements.All(kind => edges.Count(edge => edge.Kind == kind) == 1);
-
-    private static HashSet<T> Reachable<T>(T entry, Func<T, IEnumerable<T>> successors)
-        where T : notnull
+    private static HashSet<string> ReachableNodes(string entry, Dictionary<string, NodeDefinition> nodes)
     {
-        var seen = new HashSet<T>();
-        var pending = new Stack<T>();
+        var seen = CreateStringHashSet(nodes.Count);
+        var pending = new Stack<string>(nodes.Count);
         pending.Push(entry);
         while (pending.Count > 0)
         {
             var current = pending.Pop();
-            if (!seen.Add(current))
+            if (!seen.Add(current) || !nodes.TryGetValue(current, out var node))
             {
                 continue;
             }
 
-            foreach (var next in successors(current))
+            var edges = Items(node.Edges);
+            for (var i = 0; i < edges.Length; i++)
             {
-                pending.Push(next);
+                if (edges[i]?.Target is { } target && nodes.ContainsKey(target))
+                {
+                    pending.Push(target);
+                }
             }
         }
 
         return seen;
     }
 
-    private static bool ContainsCycle<T>(IEnumerable<T> keys, Func<T, IEnumerable<T>> successors)
-        where T : notnull
+    private static bool ContainsImmediateNodeCycle(Dictionary<string, NodeDefinition> nodes)
     {
-        var dependencies = keys.ToDictionary(key => key, _ => 0);
-        foreach (var key in dependencies.Keys.ToArray())
+        var indegree = new Dictionary<string, int>(nodes.Count, StringComparer.Ordinal);
+        foreach (var node in nodes.Values)
         {
-            foreach (var target in successors(key))
+            if (node.Kind is not (NodeKind.Dispatch or NodeKind.Approval))
             {
-                dependencies[target]++;
+                indegree.Add(node.Key, 0);
             }
         }
 
-        var ready = new Queue<T>(dependencies.Where(entry => entry.Value == 0).Select(entry => entry.Key));
+        if (indegree.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var node in nodes.Values)
+        {
+            if (node.Kind is NodeKind.Dispatch or NodeKind.Approval)
+            {
+                continue;
+            }
+
+            var skipLoopIterate = node.Kind == NodeKind.Loop && node.MaxIterations > 0;
+            var edges = Items(node.Edges);
+            for (var i = 0; i < edges.Length; i++)
+            {
+                var edge = edges[i];
+                if (edge is null || (skipLoopIterate && edge.Kind == EdgeKind.Iterate))
+                {
+                    continue;
+                }
+
+                if (edge.Target is { } target && indegree.TryGetValue(target, out var deg))
+                {
+                    indegree[target] = deg + 1;
+                }
+            }
+        }
+
+        var ready = new Queue<string>(indegree.Count);
+        foreach (var entry in indegree)
+        {
+            if (entry.Value == 0)
+            {
+                ready.Enqueue(entry.Key);
+            }
+        }
+
         var removed = 0;
         while (ready.Count > 0)
         {
             var current = ready.Dequeue();
             removed++;
-            foreach (var target in successors(current))
+            var node = nodes[current];
+            var skipLoopIterate = node.Kind == NodeKind.Loop && node.MaxIterations > 0;
+            var edges = Items(node.Edges);
+            for (var i = 0; i < edges.Length; i++)
             {
-                if (--dependencies[target] == 0)
+                var edge = edges[i];
+                if (edge is null || (skipLoopIterate && edge.Kind == EdgeKind.Iterate))
                 {
-                    ready.Enqueue(target);
+                    continue;
+                }
+
+                if (edge.Target is { } target && indegree.TryGetValue(target, out var deg))
+                {
+                    deg--;
+                    indegree[target] = deg;
+                    if (deg == 0)
+                    {
+                        ready.Enqueue(target);
+                    }
                 }
             }
         }
 
-        return removed != dependencies.Count;
+        return removed != indegree.Count;
+    }
+
+    private static bool ContainsWorkflowCycle(Dictionary<VersionedKey, WorkflowDefinition> workflows)
+    {
+        var indegree = new Dictionary<VersionedKey, int>(workflows.Count);
+        foreach (var key in workflows.Keys)
+        {
+            indegree.Add(key, 0);
+        }
+
+        foreach (var wf in workflows.Values)
+        {
+            foreach (var node in Items(wf.Nodes))
+            {
+                if (node?.Subworkflow?.Workflow is { } target && indegree.TryGetValue(target, out var deg))
+                {
+                    indegree[target] = deg + 1;
+                }
+            }
+        }
+
+        var ready = new Queue<VersionedKey>(indegree.Count);
+        foreach (var entry in indegree)
+        {
+            if (entry.Value == 0)
+            {
+                ready.Enqueue(entry.Key);
+            }
+        }
+
+        var removed = 0;
+        while (ready.Count > 0)
+        {
+            var current = ready.Dequeue();
+            removed++;
+            foreach (var node in Items(workflows[current].Nodes))
+            {
+                if (node?.Subworkflow?.Workflow is { } target && indegree.TryGetValue(target, out var deg))
+                {
+                    deg--;
+                    indegree[target] = deg;
+                    if (deg == 0)
+                    {
+                        ready.Enqueue(target);
+                    }
+                }
+            }
+        }
+
+        return removed != indegree.Count;
     }
 }

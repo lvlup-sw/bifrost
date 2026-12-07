@@ -210,4 +210,49 @@ public class StateReducerDiagnosticTests
         await Assert.That(agsr002).IsNotNull();
         await Assert.That(agsr002!.GetMessage()).Contains("MyStringProperty");
     }
+
+    /// <summary>
+    /// Verifies that AGSR003 and AGSR004 diagnostics are informational nudges on mutable collection contracts.
+    /// </summary>
+    [Test]
+    public async Task Generator_MutableAppendAndMergeTypes_ProduceInformationalGuidanceOnly()
+    {
+        var source = """
+            using System.Collections.Generic;
+            using Strategos.Attributes;
+
+            namespace TestNamespace;
+
+            [WorkflowState]
+            public record MutableState
+            {
+                [Append]
+                public List<string> MutableItems { get; init; } = [];
+
+                [Append]
+                public int[] RawScores { get; init; } = [];
+
+                [Merge]
+                public Dictionary<string, int> MutableMap { get; init; } = [];
+
+                [Merge]
+                public IDictionary<string, string> InterfaceMap { get; init; } = new Dictionary<string, string>();
+            }
+            """;
+
+        var result = GeneratorTestHelper.RunStateReducerGenerator(source);
+
+        await Assert.That(StateReducerDiagnostics.AppendOnMutableCollection.DefaultSeverity)
+            .IsEqualTo(DiagnosticSeverity.Info);
+        await Assert.That(StateReducerDiagnostics.MergeOnMutableDictionary.DefaultSeverity)
+            .IsEqualTo(DiagnosticSeverity.Info);
+
+        var agsr003 = result.Diagnostics.Where(d => d.Id == "AGSR003").ToArray();
+        var agsr004 = result.Diagnostics.Where(d => d.Id == "AGSR004").ToArray();
+        var nonInfo = result.Diagnostics.Where(d => d.Severity != DiagnosticSeverity.Info).ToArray();
+
+        await Assert.That(agsr003.Length).IsEqualTo(2);
+        await Assert.That(agsr004.Length).IsEqualTo(2);
+        await Assert.That(nonInfo).IsEmpty();
+    }
 }

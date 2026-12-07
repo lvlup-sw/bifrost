@@ -384,6 +384,34 @@ internal sealed record DiagnosticForkModel(
 
         return duplicates;
     }
+
+    /// <inheritdoc />
+    public bool Equals(DiagnosticForkModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && MaxForks == other.MaxForks
+            && string.Equals(CompensationSeedMoniker, other.CompensationSeedMoniker, StringComparison.Ordinal)
+            && ModelSequenceEquality.ListEquals(AnchorStepMonikers, other.AnchorStepMonikers)
+            && ModelSequenceEquality.ListEquals(PermittedTriggers, other.PermittedTriggers);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = MaxForks;
+            hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(CompensationSeedMoniker);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(AnchorStepMonikers);
+            hash = (hash * 31) + ModelSequenceEquality.ListHashCode(PermittedTriggers);
+            return hash;
+        }
+    }
 }
 
 /// <summary>
@@ -511,5 +539,28 @@ internal sealed record PermittedForkTriggerModel(
         }
 
         return null;
+    }
+
+    /// <inheritdoc />
+    public bool Equals(PermittedForkTriggerModel? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        return other is not null
+            && string.Equals(TriggerName, other.TriggerName, StringComparison.Ordinal)
+            && ModelSequenceEquality.ListEquals(RequiredEvidenceFields, other.RequiredEvidenceFields);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            return (StringComparer.Ordinal.GetHashCode(TriggerName) * 31)
+                + ModelSequenceEquality.ListHashCode(RequiredEvidenceFields);
+        }
     }
 }

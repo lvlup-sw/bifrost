@@ -1,3 +1,5 @@
+using System.Net.Http.Headers;
+
 using Bifrost.Contracts;
 
 using Microsoft.Data.Sqlite;
@@ -98,20 +100,13 @@ public sealed partial class WorkflowCoordinatorTests
                 }
             }
 
-            using var duplicate = StartProducer("producer-fixture", "approve-invoice", dbFile, address, requestFile);
-            var duplicateOutput = DrainProducerOutputAsync(duplicate);
-            await duplicate.WaitForExitAsync(ct);
-            await duplicateOutput;
-            await Assert.That(duplicate.ExitCode).IsEqualTo(0);
-
-            await File.WriteAllBytesAsync(requestFile, WireJson.Serialize(request with { Input = Json(18) }), ct);
-            using var changed = StartProducer("producer-fixture", "approve-invoice", dbFile, address, requestFile);
-            var changedOutput = changed.StandardOutput.BaseStream.CopyToAsync(Stream.Null, ct);
-            var changedError = changed.StandardError.ReadToEndAsync(ct);
-            await changed.WaitForExitAsync(ct);
-            await changedOutput;
-            await Assert.That(changed.ExitCode).IsNotEqualTo(0);
-            await Assert.That(await changedError).Contains("different immutable request");
+            await WithApprovedInvoiceProducerAsync(sqlite, address, async services =>
+            {
+                await ApprovedInvoiceProducer.EnqueueAsync(services, request, ct);
+                var changed = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    ApprovedInvoiceProducer.EnqueueAsync(services, request with { Input = Json(18) }, ct));
+                await Assert.That(changed!.Message).Contains("different immutable request");
+            }, ct);
             await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM ApprovedInvoices", ct)).IsEqualTo(1L);
             await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM Documents", ct)).IsEqualTo(1L);
             await Assert.That(Volatile.Read(ref submits)).IsEqualTo(1);
@@ -120,6 +115,24 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await app.StopAsync(CancellationToken.None);
             scratch.Delete(recursive: true);
+        }
+    }
+
+    private static async Task WithApprovedInvoiceProducerAsync(
+        string sqlite, string serviceUrl, Func<IServiceProvider, Task> action, CancellationToken ct)
+    {
+        using var http = new HttpClient { BaseAddress = new Uri(serviceUrl) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
+        var host = await SqliteOutboxProducer.BuildAsync(sqlite, http, ct);
+        await using var owner = (IAsyncDisposable)host;
+        await host.StartAsync(ct);
+        try
+        {
+            await action(host.Services);
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
         }
     }
 

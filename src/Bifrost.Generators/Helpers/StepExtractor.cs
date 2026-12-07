@@ -261,6 +261,38 @@ internal static class StepExtractor
             .ToList();
     }
 
+    /// <summary>
+    /// Collapses a raw document-ordered step list to one entry per distinct phase name,
+    /// preserving <see cref="StepContext.Linear"/> when any occurrence is on the main flow.
+    /// </summary>
+    /// <param name="rawSteps">The un-deduplicated steps from <see cref="ExtractRawStepInfos"/>.</param>
+    /// <returns>One entry per distinct phase name, in first-occurrence order.</returns>
+    internal static IReadOnlyList<StepInfo> CollapseStepInfos(IReadOnlyList<StepInfo> rawSteps)
+    {
+        if (rawSteps.Count <= 1)
+        {
+            return rawSteps;
+        }
+
+        var indexByPhase = new Dictionary<string, int>(rawSteps.Count, StringComparer.Ordinal);
+        var collapsed = new List<StepInfo>(rawSteps.Count);
+        for (var i = 0; i < rawSteps.Count; i++)
+        {
+            var step = rawSteps[i];
+            if (!indexByPhase.TryGetValue(step.PhaseName, out var existingIndex))
+            {
+                indexByPhase.Add(step.PhaseName, collapsed.Count);
+                collapsed.Add(step);
+            }
+            else if (step.Context == StepContext.Linear && collapsed[existingIndex].Context != StepContext.Linear)
+            {
+                collapsed[existingIndex] = collapsed[existingIndex] with { Context = StepContext.Linear };
+            }
+        }
+
+        return collapsed;
+    }
+
     // Walk the invocation chain and collect step information with context
     //
     // Return WITHOUT deduplication - caller needs to see duplicates for validation

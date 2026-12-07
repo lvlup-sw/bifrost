@@ -270,4 +270,106 @@ public sealed class RankFusionDistributionBasedTests
         var actual = RankFusion.DistributionBased(lists, weights: null, topK: 0);
         await Assert.That(actual.Count).IsEqualTo(0);
     }
+
+    [Test]
+    public async Task DistributionBased_NaNWeight_ThrowsArgumentException()
+    {
+        var lists = new IReadOnlyList<ScoredCandidate>[]
+        {
+            new[] { new ScoredCandidate("A", 1.0), new ScoredCandidate("B", 0.5) },
+        };
+        await Assert.That(() => RankFusion.DistributionBased(lists, weights: new[] { double.NaN }, topK: 5))
+            .Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task DistributionBased_PositiveInfinityWeight_ThrowsArgumentException()
+    {
+        var lists = new IReadOnlyList<ScoredCandidate>[]
+        {
+            new[] { new ScoredCandidate("A", 1.0), new ScoredCandidate("B", 0.5) },
+        };
+        await Assert.That(() => RankFusion.DistributionBased(lists, weights: new[] { double.PositiveInfinity }, topK: 5))
+            .Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task DistributionBased_ExtremeFiniteScores_RescalesWithoutOverflowOrNaN()
+    {
+        var extremeSpanList = new[]
+        {
+            new ScoredCandidate("E-High", 1e200),
+            new ScoredCandidate("E-Low", -1e200),
+        };
+        var finiteList = new[]
+        {
+            new ScoredCandidate("F-1", 10.0),
+            new ScoredCandidate("F-2", 5.0),
+            new ScoredCandidate("F-3", 1.0),
+        };
+
+        var smallTopK = RankFusion.DistributionBased(
+            new IReadOnlyList<ScoredCandidate>[] { extremeSpanList, finiteList },
+            weights: null,
+            topK: 2);
+        var fullTopK = RankFusion.DistributionBased(
+            new IReadOnlyList<ScoredCandidate>[] { extremeSpanList, finiteList },
+            weights: null,
+            topK: 10);
+
+        await Assert.That(smallTopK.Count).IsEqualTo(2);
+        await Assert.That(fullTopK.Count).IsEqualTo(5);
+        await Assert.That(smallTopK[0].DocumentId).IsEqualTo(fullTopK[0].DocumentId);
+        await Assert.That(smallTopK[1].DocumentId).IsEqualTo(fullTopK[1].DocumentId);
+        foreach (var item in fullTopK)
+        {
+            await Assert.That(double.IsFinite(item.FusedScore)).IsTrue();
+        }
+
+        var nonSpanExtreme = new NonContiguousReadOnlyList<ScoredCandidate>(
+        [
+            new ScoredCandidate("Max-Pos", double.MaxValue),
+            new ScoredCandidate("Max-Neg", -double.MaxValue),
+        ]);
+        var nonSpanResult = RankFusion.DistributionBased(
+            new IReadOnlyList<ScoredCandidate>[] { nonSpanExtreme, finiteList },
+            weights: null,
+            topK: 3);
+
+        await Assert.That(nonSpanResult.Count).IsEqualTo(3);
+        foreach (var item in nonSpanResult)
+        {
+            await Assert.That(double.IsFinite(item.FusedScore)).IsTrue();
+        }
+    }
+
+    [Test]
+    public async Task DistributionBased_ExtremeEqualScores_ZeroVarianceNormalizesToHalf()
+    {
+        var lists = new IReadOnlyList<ScoredCandidate>[]
+        {
+            new[]
+            {
+                new ScoredCandidate("A", double.MaxValue),
+                new ScoredCandidate("B", double.MaxValue),
+            },
+        };
+
+        var actual = RankFusion.DistributionBased(lists, weights: null, topK: 5);
+
+        await Assert.That(actual.Count).IsEqualTo(2);
+        await Assert.That(Math.Abs(actual[0].FusedScore - 0.5)).IsLessThanOrEqualTo(EdgeTolerance);
+        await Assert.That(Math.Abs(actual[1].FusedScore - 0.5)).IsLessThanOrEqualTo(EdgeTolerance);
+    }
+
+    private sealed class NonContiguousReadOnlyList<T>(IReadOnlyList<T> inner) : IReadOnlyList<T>
+    {
+        public int Count => inner.Count;
+
+        public T this[int index] => inner[index];
+
+        public IEnumerator<T> GetEnumerator() => inner.GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => inner.GetEnumerator();
+    }
 }

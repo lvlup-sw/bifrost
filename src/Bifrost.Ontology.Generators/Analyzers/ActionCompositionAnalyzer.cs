@@ -24,9 +24,31 @@ internal static partial class ActionCompositionAnalyzer
     private const string DescriptorNamespace = "Strategos.Ontology.Descriptors";
     private const string NoSubjectBearingOperandReason = "no subject-bearing operand was found";
 
+    internal static readonly LogicDecision CachedSatisfiableEmpty = new(LogicDecisionKind.Satisfiable);
+    internal static readonly LogicDecision CachedUnsatisfiable = new(LogicDecisionKind.Unsatisfiable);
+
     internal static void AnalyzeInvocation(SyntaxNodeAnalysisContext context)
     {
         var invocation = (InvocationExpressionSyntax)context.Node;
+        var invokedName = GetInvokedIdentifierName(invocation.Expression);
+        if (invokedName is not ("Sequential" or "Requires" or "RequiresSoft" or "Ensures"))
+        {
+            return;
+        }
+
+        AnalyzeInvocationCore(
+            new NodeAnalysisContext(
+                context.Node,
+                context.SemanticModel,
+                context.ReportDiagnostic,
+                context.CancellationToken),
+            invocation);
+    }
+
+    private static void AnalyzeInvocationCore(
+        NodeAnalysisContext context,
+        InvocationExpressionSyntax invocation)
+    {
         var symbolInfo = context.SemanticModel.GetSymbolInfo(invocation, context.CancellationToken);
         var symbol = symbolInfo.Symbol as IMethodSymbol
             ?? symbolInfo.CandidateSymbols.OfType<IMethodSymbol>().FirstOrDefault();
@@ -51,8 +73,33 @@ internal static partial class ActionCompositionAnalyzer
         }
     }
 
+    internal readonly struct NodeAnalysisContext
+    {
+        private readonly Action<Diagnostic> reportDiagnostic;
+
+        internal NodeAnalysisContext(
+            SyntaxNode node,
+            SemanticModel semanticModel,
+            Action<Diagnostic> reportDiagnostic,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            Node = node;
+            SemanticModel = semanticModel;
+            this.reportDiagnostic = reportDiagnostic;
+            CancellationToken = cancellationToken;
+        }
+
+        internal SyntaxNode Node { get; }
+
+        internal SemanticModel SemanticModel { get; }
+
+        internal System.Threading.CancellationToken CancellationToken { get; }
+
+        internal void ReportDiagnostic(Diagnostic diagnostic) => reportDiagnostic(diagnostic);
+    }
+
     private static void AnalyzeSequence(
-        SyntaxNodeAnalysisContext context,
+        NodeAnalysisContext context,
         InvocationExpressionSyntax invocation)
     {
         if (!TryResolveSequence(
@@ -210,9 +257,10 @@ internal static partial class ActionCompositionAnalyzer
                 continue;
             }
 
-            var decision = FiniteDomainSolver.Implies(
+            var decision = FastImpliesValidated(
                 upstream.EffectiveGuarantee,
                 downstream.Requirement,
+                validateDomains: true,
                 context.CancellationToken);
             if (decision.Kind == LogicDecisionKind.Unsatisfiable)
             {
@@ -343,7 +391,7 @@ internal static partial class ActionCompositionAnalyzer
             return StaticActionProof.Opaque(action);
         }
 
-        var requirementDecision = FiniteDomainSolver.IsSatisfiable(action.Requirement.Formula, cancellationToken);
+        var requirementDecision = FastIsSatisfiableValidated(action.Requirement.Formula, cancellationToken);
         if (requirementDecision.Kind != LogicDecisionKind.Satisfiable)
         {
             return StaticActionProof.Invalid(
@@ -353,7 +401,7 @@ internal static partial class ActionCompositionAnalyzer
                     : requirementDecision.Reason ?? "hard requirements are invalid");
         }
 
-        var guaranteeDecision = FiniteDomainSolver.IsSatisfiable(action.Guarantee.Formula, cancellationToken);
+        var guaranteeDecision = FastIsSatisfiableValidated(action.Guarantee.Formula, cancellationToken);
         if (guaranteeDecision.Kind != LogicDecisionKind.Satisfiable)
         {
             return StaticActionProof.Invalid(
@@ -363,9 +411,10 @@ internal static partial class ActionCompositionAnalyzer
                     : guaranteeDecision.Reason ?? "guarantees are invalid");
         }
 
-        if (!FiniteDomainSolver.TryForget(
+        if (!FastTryForgetValidated(
                 action.Guarantee.Formula,
                 writtenProofResources,
+                knownSatisfiable: true,
                 out var realizableGuarantee,
                 out var reason,
                 cancellationToken))
@@ -373,9 +422,10 @@ internal static partial class ActionCompositionAnalyzer
             return StaticActionProof.Invalid(action, reason ?? "guarantee projection failed");
         }
 
-        var frameDecision = FiniteDomainSolver.Implies(
+        var frameDecision = FastImpliesValidated(
             action.Requirement.Formula,
             realizableGuarantee,
+            validateDomains: false,
             cancellationToken);
         if (frameDecision.Kind != LogicDecisionKind.Unsatisfiable)
         {
@@ -386,9 +436,10 @@ internal static partial class ActionCompositionAnalyzer
                     : frameDecision.Reason ?? "frame is unrealizable");
         }
 
-        if (!FiniteDomainSolver.TryForget(
+        if (!FastTryForgetValidated(
                 action.Requirement.Formula,
                 writtenProofResources,
+                knownSatisfiable: true,
                 out var preservedRequirement,
                 out reason,
                 cancellationToken))
@@ -397,7 +448,7 @@ internal static partial class ActionCompositionAnalyzer
         }
 
         var effectiveGuarantee = LogicFormula.All(action.Guarantee.Formula, preservedRequirement);
-        var negatedGuarantee = FiniteDomainSolver.IsSatisfiable(
+        var negatedGuarantee = FastIsSatisfiableValidated(
             LogicFormula.Not(effectiveGuarantee),
             cancellationToken);
         if (negatedGuarantee.Kind is not LogicDecisionKind.Satisfiable
@@ -2332,27 +2383,76 @@ internal static partial class ActionCompositionAnalyzer
         SemanticModel semanticModel,
         System.Threading.CancellationToken cancellationToken)
     {
-        var root = declaration.SyntaxTree.GetRoot(cancellationToken);
-        foreach (var identifier in root.DescendantNodes().OfType<IdentifierNameSyntax>())
-        {
-            if (!SymbolEqualityComparer.Default.Equals(
-                    semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol,
-                    local))
-            {
-                continue;
-            }
+        var scope = FindEnclosingLocalMutationScope(declaration, cancellationToken);
+        var targetName = local.Name;
+        return ContainsWriteToLocal(scope, targetName, local, semanticModel, cancellationToken);
+    }
 
-            if (identifier.Ancestors()
-                    .OfType<AssignmentExpressionSyntax>()
-                    .Any(assignment => assignment.Left.Span.Contains(identifier.Span))
-                || identifier.Parent is PrefixUnaryExpressionSyntax prefix
-                    && prefix.IsKind(SyntaxKind.PreIncrementExpression)
-                || identifier.Parent is PrefixUnaryExpressionSyntax decrement
-                    && decrement.IsKind(SyntaxKind.PreDecrementExpression)
-                || identifier.Parent is PostfixUnaryExpressionSyntax
-                || identifier.Parent is RefExpressionSyntax
-                || identifier.Parent is ArgumentSyntax argument
-                    && argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword)
+    private static SyntaxNode FindEnclosingLocalMutationScope(
+        VariableDeclaratorSyntax declaration,
+        System.Threading.CancellationToken cancellationToken)
+    {
+        for (var current = declaration.Parent; current is not null; current = current.Parent)
+        {
+            if (current is MemberDeclarationSyntax and not GlobalStatementSyntax)
+            {
+                return current;
+            }
+        }
+
+        return declaration.SyntaxTree.GetRoot(cancellationToken);
+    }
+
+    private static bool ContainsWriteToLocal(
+        SyntaxNode node,
+        string targetName,
+        ILocalSymbol local,
+        SemanticModel semanticModel,
+        System.Threading.CancellationToken cancellationToken)
+    {
+        if (node is IdentifierNameSyntax identifier
+            && string.Equals(identifier.Identifier.ValueText, targetName, StringComparison.Ordinal)
+            && IsSyntacticWriteOrByRefTarget(identifier)
+            && SymbolEqualityComparer.Default.Equals(
+                semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol,
+                local))
+        {
+            return true;
+        }
+
+        foreach (var child in node.ChildNodes())
+        {
+            if (ContainsWriteToLocal(child, targetName, local, semanticModel, cancellationToken))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSyntacticWriteOrByRefTarget(IdentifierNameSyntax identifier)
+    {
+        if (identifier.Parent is PrefixUnaryExpressionSyntax prefix
+            && (prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression)))
+        {
+            return true;
+        }
+
+        if (identifier.Parent is PostfixUnaryExpressionSyntax or RefExpressionSyntax)
+        {
+            return true;
+        }
+
+        if (identifier.Parent is ArgumentSyntax argument
+            && argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword)
+        {
+            return true;
+        }
+
+        for (var ancestor = identifier.Parent; ancestor is not null and not StatementSyntax and not MemberDeclarationSyntax; ancestor = ancestor.Parent)
+        {
+            if (ancestor is AssignmentExpressionSyntax assignment && assignment.Left.Span.Contains(identifier.Span))
             {
                 return true;
             }
@@ -2362,7 +2462,7 @@ internal static partial class ActionCompositionAnalyzer
     }
 
     private static void AnalyzeExpressionPredicate(
-        SyntaxNodeAnalysisContext context,
+        NodeAnalysisContext context,
         InvocationExpressionSyntax invocation)
     {
         foreach (var argument in invocation.ArgumentList.Arguments)
@@ -3155,12 +3255,16 @@ internal static partial class ActionCompositionAnalyzer
         SemanticModel semanticModel,
         System.Threading.CancellationToken cancellationToken)
     {
-        foreach (var ancestor in invocation.Ancestors().OfType<InvocationExpressionSyntax>())
+        for (var ancestor = invocation.Parent; ancestor is not null; ancestor = ancestor.Parent)
         {
-            var method = semanticModel.GetSymbolInfo(ancestor, cancellationToken).Symbol as IMethodSymbol;
-            if (method is not null && IsActionCalculusSequential(method))
+            if (ancestor is InvocationExpressionSyntax parentInvocation
+                && string.Equals(GetInvokedIdentifierName(parentInvocation.Expression), "Sequential", StringComparison.Ordinal))
             {
-                return true;
+                var method = semanticModel.GetSymbolInfo(parentInvocation, cancellationToken).Symbol as IMethodSymbol;
+                if (method is not null && IsActionCalculusSequential(method))
+                {
+                    return true;
+                }
             }
         }
 
@@ -3175,9 +3279,9 @@ internal static partial class ActionCompositionAnalyzer
     {
         if (method.Name is not ("Requires" or "RequiresSoft" or "Ensures")
             || method.Parameters.Length != 1
-            || method.ContainingNamespace.ToDisplayString() != "Strategos.Ontology.Builder"
             || method.ContainingType.Arity != 1
-            || method.ContainingType.Name is not ("ActionBuilder" or "IActionBuilder"))
+            || method.ContainingType.Name is not ("ActionBuilder" or "IActionBuilder")
+            || !HasNamespace(method.ContainingNamespace, "Strategos.Ontology.Builder"))
         {
             return false;
         }
@@ -3185,7 +3289,7 @@ internal static partial class ActionCompositionAnalyzer
         return method.Parameters[0].Type is INamedTypeSymbol expression
             && expression.Name == "Expression"
             && expression.Arity == 1
-            && expression.ContainingNamespace.ToDisplayString() == "System.Linq.Expressions";
+            && HasNamespace(expression.ContainingNamespace, "System.Linq.Expressions");
     }
 
     private static bool IsPotentiallyMutableCollection(ITypeSymbol type)
@@ -3195,26 +3299,90 @@ internal static partial class ActionCompositionAnalyzer
             return true;
         }
 
-        if (string.Equals(
-                type.ContainingNamespace?.ToDisplayString(),
-                "System.Collections.Immutable",
-                StringComparison.Ordinal)
+        if (HasNamespace(type.ContainingNamespace, "System.Collections.Immutable")
             && type.Name.StartsWith("Immutable", StringComparison.Ordinal))
         {
             return false;
         }
 
-        return type.AllInterfaces.Any(@interface =>
-            @interface.SpecialType == SpecialType.System_Collections_IEnumerable
-            || string.Equals(
-                @interface.OriginalDefinition.ToDisplayString(),
-                "System.Collections.Generic.IEnumerable<T>",
-                StringComparison.Ordinal));
+        foreach (var @interface in type.AllInterfaces)
+        {
+            if (@interface.SpecialType == SpecialType.System_Collections_IEnumerable)
+            {
+                return true;
+            }
+
+            var orig = @interface.OriginalDefinition;
+            if (orig.Name == "IEnumerable"
+                && orig.Arity == 1
+                && HasNamespace(orig.ContainingNamespace, "System.Collections.Generic"))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
-    private static bool IsType(ITypeSymbol? type, string metadataName) =>
-        type is not null
-        && string.Equals(type.ToDisplayString(), metadataName, StringComparison.Ordinal);
+    private static bool IsType(ITypeSymbol? type, string metadataName)
+    {
+        if (type is null)
+        {
+            return false;
+        }
+
+        if (type is INamedTypeSymbol { IsGenericType: false, ContainingType: null } named)
+        {
+            var lastDot = metadataName.LastIndexOf('.');
+            if (lastDot < 0)
+            {
+                return named.ContainingNamespace is { IsGlobalNamespace: true }
+                    && string.Equals(named.Name, metadataName, StringComparison.Ordinal);
+            }
+
+            if (named.Name.Length != metadataName.Length - lastDot - 1
+                || string.CompareOrdinal(named.Name, 0, metadataName, lastDot + 1, named.Name.Length) != 0)
+            {
+                return false;
+            }
+
+            return HasNamespacePrefix(named.ContainingNamespace, metadataName, lastDot);
+        }
+
+        return string.Equals(type.ToDisplayString(), metadataName, StringComparison.Ordinal);
+    }
+
+    private static bool HasNamespace(INamespaceSymbol? ns, string fullNamespace) =>
+        HasNamespacePrefix(ns, fullNamespace, fullNamespace.Length);
+
+    private static bool HasNamespacePrefix(INamespaceSymbol? ns, string text, int length)
+    {
+        var end = length;
+        while (ns is { IsGlobalNamespace: false })
+        {
+            var name = ns.Name;
+            var segStart = end - name.Length;
+            if (segStart < 0 || string.CompareOrdinal(name, 0, text, segStart, name.Length) != 0)
+            {
+                return false;
+            }
+
+            ns = ns.ContainingNamespace;
+            if (segStart == 0)
+            {
+                return ns is { IsGlobalNamespace: true };
+            }
+
+            if (text[segStart - 1] != '.')
+            {
+                return false;
+            }
+
+            end = segStart - 1;
+        }
+
+        return end == 0;
+    }
 
     private static ExpressionSyntax? FindInitializerValue(
         InitializerExpressionSyntax initializer,
@@ -3339,19 +3507,168 @@ internal static partial class ActionCompositionAnalyzer
             return status;
         }
 
-        foreach (LogicScalarKind candidate in Enum.GetValues(typeof(LogicScalarKind)))
+        switch (name)
         {
-            if (string.Equals(name, candidate.ToString(), StringComparison.Ordinal))
+            case "Boolean": scalarKind = LogicScalarKind.Boolean; break;
+            case "Integer": scalarKind = LogicScalarKind.Integer; break;
+            case "Decimal": scalarKind = LogicScalarKind.Decimal; break;
+            case "String": scalarKind = LogicScalarKind.String; break;
+            case "Enum": scalarKind = LogicScalarKind.Enum; break;
+            case "Symbol": scalarKind = LogicScalarKind.Symbol; break;
+            default:
+                scalarKind = default;
+                failureReason = "unknown predicate scalar kind";
+                return StaticParseKind.Invalid;
+        }
+
+        failureReason = null;
+        return StaticParseKind.Success;
+    }
+
+    internal static LogicDecision FastIsSatisfiableValidated(
+        LogicFormula formula,
+        System.Threading.CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (formula.Kind == LogicFormulaKind.True)
+        {
+            return CachedSatisfiableEmpty;
+        }
+
+        if (formula.Kind == LogicFormulaKind.False)
+        {
+            return CachedUnsatisfiable;
+        }
+
+        if (formula.Kind == LogicFormulaKind.BooleanAtom)
+        {
+            return CachedSatisfiableEmpty;
+        }
+
+        if (formula.Kind == LogicFormulaKind.Not && formula.Operands[0].Kind == LogicFormulaKind.BooleanAtom)
+        {
+            return CachedSatisfiableEmpty;
+        }
+
+        return FiniteDomainSolver.IsSatisfiable(formula, cancellationToken);
+    }
+
+    internal static LogicDecision FastImpliesValidated(
+        LogicFormula antecedent,
+        LogicFormula consequent,
+        bool validateDomains,
+        System.Threading.CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!antecedent.ContainsOpaque && !consequent.ContainsOpaque)
+        {
+            if (consequent.Kind == LogicFormulaKind.True
+                || antecedent.Kind == LogicFormulaKind.False
+                || antecedent.Equals(consequent))
             {
-                scalarKind = candidate;
-                failureReason = null;
-                return StaticParseKind.Success;
+                if (!validateDomains
+                    || FiniteDomainSolver.TryValidateResourceDomains(
+                        [antecedent, consequent],
+                        out var domainFailure,
+                        cancellationToken))
+                {
+                    return CachedUnsatisfiable;
+                }
+
+                return new LogicDecision(LogicDecisionKind.Invalid, reason: domainFailure);
             }
         }
 
-        scalarKind = default;
-        failureReason = "unknown predicate scalar kind";
-        return StaticParseKind.Invalid;
+        return FiniteDomainSolver.Implies(antecedent, consequent, cancellationToken);
+    }
+
+    internal static bool FastTryForgetValidated(
+        LogicFormula formula,
+        IReadOnlyCollection<string> writtenResourceKeys,
+        bool knownSatisfiable,
+        out LogicFormula projected,
+        out string? failureReason,
+        System.Threading.CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        failureReason = null;
+        if (!formula.ContainsOpaque)
+        {
+            if (formula.Kind is LogicFormulaKind.True or LogicFormulaKind.False || writtenResourceKeys.Count == 0)
+            {
+                projected = formula;
+                return true;
+            }
+
+            var writtenSet = writtenResourceKeys as HashSet<string>
+                ?? new HashSet<string>(writtenResourceKeys, StringComparer.Ordinal);
+            CollectFormulaResourceOverlap(formula, writtenSet, out var hasWritten, out var hasUnwritten);
+            if (!hasWritten)
+            {
+                projected = formula;
+                return true;
+            }
+
+            if (knownSatisfiable && !hasUnwritten)
+            {
+                projected = LogicFormula.True;
+                return true;
+            }
+        }
+
+        return FiniteDomainSolver.TryForget(
+            formula,
+            writtenResourceKeys,
+            out projected,
+            out failureReason,
+            cancellationToken);
+    }
+
+    private static void CollectFormulaResourceOverlap(
+        LogicFormula formula,
+        HashSet<string> writtenSet,
+        out bool hasWritten,
+        out bool hasUnwritten)
+    {
+        hasWritten = false;
+        hasUnwritten = false;
+        ScanFormulaResources(formula, writtenSet, ref hasWritten, ref hasUnwritten);
+    }
+
+    private static void ScanFormulaResources(
+        LogicFormula formula,
+        HashSet<string> writtenSet,
+        ref bool hasWritten,
+        ref bool hasUnwritten)
+    {
+        if (hasWritten && hasUnwritten)
+        {
+            return;
+        }
+
+        if (formula.Resource is not null)
+        {
+            if (writtenSet.Contains(formula.Resource.Key))
+            {
+                hasWritten = true;
+            }
+            else
+            {
+                hasUnwritten = true;
+            }
+
+            return;
+        }
+
+        var operands = formula.Operands;
+        for (var i = 0; i < operands.Length; i++)
+        {
+            ScanFormulaResources(operands[i], writtenSet, ref hasWritten, ref hasUnwritten);
+            if (hasWritten && hasUnwritten)
+            {
+                return;
+            }
+        }
     }
 
     private static bool TryInvariantInteger(object value, out string text)

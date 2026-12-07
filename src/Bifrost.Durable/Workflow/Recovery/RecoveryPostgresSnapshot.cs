@@ -43,12 +43,7 @@ internal static partial class RecoveryPostgresSnapshot
     {
         await using var connection = await source.OpenConnectionAsync(ct).ConfigureAwait(false);
         await using var snapshot = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct).ConfigureAwait(false);
-        await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL search_path = pg_catalog", connection, snapshot))
-        {
-            await readOnly.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
-
-        await CheckPositionAsync(snapshot, witness, ct).ConfigureAwait(false);
+        await InitializeReadOnlyAndCheckPositionAsync(connection, snapshot, witness, ct).ConfigureAwait(false);
         var definitions = await ReadComponentsAsync(snapshot, witness, ct).ConfigureAwait(false);
         var schema = QuoteIdentifier(witness.Enrollment.DocumentSchema);
         var visits = await ReadPinnedVisitsAsync(snapshot, schema, definitions, ct).ConfigureAwait(false);
@@ -172,12 +167,31 @@ internal static partial class RecoveryPostgresSnapshot
 
     private sealed record ResultReceipt(DispatchAddress Address, Guid WorkId, long Revision, string Digest);
 
+    private static async Task InitializeReadOnlyAndCheckPositionAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction tx,
+        RecoverySnapshotWitness witness,
+        CancellationToken ct)
+    {
+        await using var batch = new NpgsqlBatch(connection, tx);
+        batch.BatchCommands.Add(new NpgsqlBatchCommand("SET TRANSACTION READ ONLY"));
+        batch.BatchCommands.Add(new NpgsqlBatchCommand("SET LOCAL search_path = pg_catalog"));
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(PositionQuery));
+        await using var row = await batch.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        await ValidatePositionRowAsync(row, witness, ct).ConfigureAwait(false);
+    }
+
     // Archive segment switches and checkpoints can advance the fenced writer's WAL after the named point.
     // The external witness attests that workload writes settled at that point and stayed fenced during the scan.
     private static async Task CheckPositionAsync(NpgsqlTransaction tx, RecoverySnapshotWitness witness, CancellationToken ct)
     {
         await using var command = Command(tx, PositionQuery);
         await using var row = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        await ValidatePositionRowAsync(row, witness, ct).ConfigureAwait(false);
+    }
+
+    private static async Task ValidatePositionRowAsync(NpgsqlDataReader row, RecoverySnapshotWitness witness, CancellationToken ct)
+    {
         if (!await row.ReadAsync(ct).ConfigureAwait(false) || row.GetString(0) != witness.Target.Position.SystemIdentifier
             || row.GetString(1) != witness.Instance || !row.GetBoolean(2) || await row.IsDBNullAsync(5, ct).ConfigureAwait(false))
         {
