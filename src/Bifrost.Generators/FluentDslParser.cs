@@ -4,13 +4,13 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
 using Microsoft.CodeAnalysis;
 
-namespace Strategos.Generators;
+namespace Bifrost.Generators;
 
 /// <summary>
 /// Parses the fluent DSL workflow definition to extract step names.

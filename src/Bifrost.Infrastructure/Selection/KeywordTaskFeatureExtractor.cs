@@ -9,10 +9,10 @@ using System.Numerics;
 
 using Microsoft.Extensions.Logging;
 
-using Strategos.Abstractions;
-using Strategos.Selection;
+using Bifrost.Abstractions;
+using Bifrost.Selection;
 
-namespace Strategos.Infrastructure.Selection;
+namespace Bifrost.Infrastructure.Selection;
 
 /// <summary>
 /// Keyword-based implementation of <see cref="ITaskFeatureExtractor"/> for extracting

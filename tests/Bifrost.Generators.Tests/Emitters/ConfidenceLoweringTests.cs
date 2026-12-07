@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Shape/regression tests for lowering a step's
@@ -50,11 +50,11 @@ public class ConfidenceLoweringTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -115,11 +115,11 @@ public class ConfidenceLoweringTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -185,11 +185,11 @@ public class ConfidenceLoweringTests
     /// </summary>
     private const string WorkflowWithoutConfidence = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -382,11 +382,11 @@ public class ConfidenceLoweringTests
     /// </summary>
     private const string WorkflowWithTwoStepChain = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -454,11 +454,11 @@ public class ConfidenceLoweringTests
     /// </summary>
     private const string WorkflowWithRejoiningHandler = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

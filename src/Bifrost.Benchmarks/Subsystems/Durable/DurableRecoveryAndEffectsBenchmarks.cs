@@ -15,12 +15,12 @@ using System.Text.Json;
 
 using BenchmarkDotNet.Attributes;
 
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Benchmarks.Subsystems.Durable;
+namespace Bifrost.Benchmarks.Subsystems.Durable;
 
 /// <summary>
 /// Benchmarks crash recovery snapshot component extraction, visit/result JSON scanning,
@@ -52,7 +52,7 @@ public class DurableRecoveryAndEffectsBenchmarks
     private Func<string, string> snapshotDigest = null!;
 
     /// <summary>
-    /// Creates deterministic recovery fixtures and binds compiled delegates against <c>Strategos.Durable</c>.
+    /// Creates deterministic recovery fixtures and binds compiled delegates against <c>Bifrost.Durable</c>.
     /// </summary>
     [GlobalSetup]
     public void Setup()
@@ -181,8 +181,8 @@ public class DurableRecoveryAndEffectsBenchmarks
 
     private void BindIdentityAndDestinationDelegates(Assembly durableAssembly)
     {
-        var journalType = durableAssembly.GetType("Strategos.Durable.Workflow.Effects.WorkflowEffectJournal", throwOnError: true)!;
-        var keyType = durableAssembly.GetType("Strategos.Durable.Workflow.Effects.WorkflowEffectKey", throwOnError: true)!;
+        var journalType = durableAssembly.GetType("Bifrost.Durable.Workflow.Effects.WorkflowEffectJournal", throwOnError: true)!;
+        var keyType = durableAssembly.GetType("Bifrost.Durable.Workflow.Effects.WorkflowEffectKey", throwOnError: true)!;
         object effectKey = Activator.CreateInstance(
             keyType,
             Guid.Parse("80000000-0000-0000-0000-000000000008"),
@@ -193,13 +193,13 @@ public class DurableRecoveryAndEffectsBenchmarks
             Expression.Call(identityMethod, addrParam, Expression.Constant(effectKey, keyType)),
             addrParam).Compile();
 
-        var coordinatorType = durableAssembly.GetType("Strategos.Durable.Workflow.DurableCoordinator", throwOnError: true)!;
+        var coordinatorType = durableAssembly.GetType("Bifrost.Durable.Workflow.DurableCoordinator", throwOnError: true)!;
         var compMethod = coordinatorType.GetMethod("CompensationIdentity", BindingFlags.NonPublic | BindingFlags.Static)!;
         this.compensationIdentity = (Func<string, string, Guid, Guid>)Delegate.CreateDelegate(
             typeof(Func<string, string, Guid, Guid>),
             compMethod);
 
-        var destType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryEffectDestination", throwOnError: true)!;
+        var destType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryEffectDestination", throwOnError: true)!;
         var keyMethod = destType.GetMethod("Key", BindingFlags.Public | BindingFlags.Static)!;
         this.destinationKey = (Func<string, string, string, string>)Delegate.CreateDelegate(
             typeof(Func<string, string, string, string>),
@@ -208,14 +208,14 @@ public class DurableRecoveryAndEffectsBenchmarks
 
     private void BindRewindAssessmentDelegate(Assembly durableAssembly)
     {
-        var epochType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryEpoch", throwOnError: true)!;
-        var scopeType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryScope", throwOnError: true)!;
-        var dispType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryEvidenceDisposition", throwOnError: true)!;
-        var enumType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryEnumeration", throwOnError: true)!;
-        var mutEvType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryMutationEvidence", throwOnError: true)!;
-        var effEvType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryEffectEvidence", throwOnError: true)!;
-        var scopeEvType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryScopeEvidence", throwOnError: true)!;
-        var reconcileType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RuntimeRewindReconciliation", throwOnError: true)!;
+        var epochType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryEpoch", throwOnError: true)!;
+        var scopeType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryScope", throwOnError: true)!;
+        var dispType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryEvidenceDisposition", throwOnError: true)!;
+        var enumType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryEnumeration", throwOnError: true)!;
+        var mutEvType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryMutationEvidence", throwOnError: true)!;
+        var effEvType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryEffectEvidence", throwOnError: true)!;
+        var scopeEvType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryScopeEvidence", throwOnError: true)!;
+        var reconcileType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RuntimeRewindReconciliation", throwOnError: true)!;
 
         object applied = Enum.Parse(dispType, "Applied");
         object epoch = Activator.CreateInstance(epochType, "prod-cluster-1", 4L)!;
@@ -284,15 +284,15 @@ public class DurableRecoveryAndEffectsBenchmarks
 
     private void BindInventoryVerifierDelegate(Assembly durableAssembly)
     {
-        var posType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryPosition", throwOnError: true)!;
-        var kindType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryReferenceKind", throwOnError: true)!;
-        var refType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryReference", throwOnError: true)!;
-        var invType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryInventory", throwOnError: true)!;
-        var isoType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.IsolatedRecoveryInventory", throwOnError: true)!;
-        var readerInterface = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.IRecoveryArtifactReader", throwOnError: true)!;
-        var readType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryArtifactRead", throwOnError: true)!;
+        var posType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryPosition", throwOnError: true)!;
+        var kindType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryReferenceKind", throwOnError: true)!;
+        var refType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryReference", throwOnError: true)!;
+        var invType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryInventory", throwOnError: true)!;
+        var isoType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.IsolatedRecoveryInventory", throwOnError: true)!;
+        var readerInterface = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.IRecoveryArtifactReader", throwOnError: true)!;
+        var readType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryArtifactRead", throwOnError: true)!;
         var availableType = readType.GetNestedType("Available", BindingFlags.Public)!;
-        var verifierType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryInventoryVerifier", throwOnError: true)!;
+        var verifierType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryInventoryVerifier", throwOnError: true)!;
 
         byte[] payload = new byte[4096];
         for (int i = 0; i < payload.Length; i++)
@@ -404,8 +404,8 @@ public class DurableRecoveryAndEffectsBenchmarks
 
     private void BindSnapshotDelegates(Assembly durableAssembly)
     {
-        var snapshotType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryPostgresSnapshot", throwOnError: true)!;
-        var reqType = durableAssembly.GetType("Strategos.Durable.Workflow.Recovery.RecoveryComponentRequirement", throwOnError: true)!;
+        var snapshotType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot", throwOnError: true)!;
+        var reqType = durableAssembly.GetType("Bifrost.Durable.Workflow.Recovery.RecoveryComponentRequirement", throwOnError: true)!;
 
         this.snapshotParse = (Func<string, string, JsonDocument>)Delegate.CreateDelegate(
             typeof(Func<string, string, JsonDocument>),

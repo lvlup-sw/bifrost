@@ -1,6 +1,6 @@
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Internal;
+namespace Bifrost.Ontology.Internal;
 
 /// <summary>
 /// Shared AONT205 field scan. Mechanical ingestion

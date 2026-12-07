@@ -6,11 +6,11 @@
 
 using System.Runtime.InteropServices;
 
-using Strategos.Abstractions;
-using Strategos.Primitives;
-using Strategos.Selection;
+using Bifrost.Abstractions;
+using Bifrost.Primitives;
+using Bifrost.Selection;
 
-namespace Strategos.Infrastructure.Selection;
+namespace Bifrost.Infrastructure.Selection;
 
 /// <summary>
 /// Contextual Thompson Sampling implementation of <see cref="IAgentSelector"/> with
@@ -114,8 +114,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
         ArgumentNullException.ThrowIfNull(outcome, nameof(outcome));
 
         var beliefResult = await _beliefStore
-            .GetBeliefAsync(agentId, taskCategory, cancellationToken)
-            .ConfigureAwait(false);
+            .GetBeliefAsync(agentId, taskCategory, cancellationToken);
 
         var belief = beliefResult.IsSuccess
             ? beliefResult.Value
@@ -124,8 +123,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
         var updatedBelief = belief.WithOutcome(outcome);
 
         return await _beliefStore
-            .SaveBeliefAsync(updatedBelief, cancellationToken)
-            .ConfigureAwait(false);
+            .SaveBeliefAsync(updatedBelief, cancellationToken);
     }
 
     private Task<Result<AgentSelection>> SelectFromInMemoryStore(
@@ -287,8 +285,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
             }
 
             var beliefResult = await _beliefStore
-                .GetBeliefAsync(agentId, categoryName, cancellationToken)
-                .ConfigureAwait(false);
+                .GetBeliefAsync(agentId, categoryName, cancellationToken);
 
             SampleGenericCandidate(
                 agentId,

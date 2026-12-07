@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Selection;
+using Bifrost.Selection;
 
-namespace Strategos.Tests.Selection;
+namespace Bifrost.Tests.Selection;
 
 /// <summary>
 /// Verifies zero-allocation SIMD <see cref="TaskCategoryClassifier"/> behavior and multi-word keyword parity.

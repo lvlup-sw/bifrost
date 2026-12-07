@@ -1,8 +1,8 @@
 using Microsoft.CodeAnalysis;
 
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public sealed class AONT214AuthorityLatticeTests
 {
@@ -95,14 +95,14 @@ public sealed class AONT214AuthorityLatticeTests
         var diagnostics = await AnalyzeAsync("""
             builder.AuthorityAxis("access", "read");
             builder.Authority("reader").At("access", "read");
-            builder.ObjectTypeFromDescriptor(new Strategos.Ontology.Descriptors.ObjectTypeDescriptor
+            builder.ObjectTypeFromDescriptor(new Bifrost.Ontology.Descriptors.ObjectTypeDescriptor
             {
                 Name = "Model",
                 DomainName = "test",
                 ClrType = typeof(Model),
                 Actions =
                 [
-                    new Strategos.Ontology.Descriptors.ActionDescriptor("read", "read")
+                    new Bifrost.Ontology.Descriptors.ActionDescriptor("read", "read")
                     {
                         RequiredAuthority = "reader",
                     },
@@ -116,8 +116,8 @@ public sealed class AONT214AuthorityLatticeTests
     private static Task<System.Collections.Immutable.ImmutableArray<Diagnostic>> AnalyzeAsync(string body) =>
         AnalyzerTestHelper.GetDiagnosticsWithIdAsync(
             $$"""
-            using Strategos.Ontology;
-            using Strategos.Ontology.Builder;
+            using Bifrost.Ontology;
+            using Bifrost.Ontology.Builder;
 
             public sealed class Model { public string Id { get; set; } = ""; }
 

@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Infrastructure.Budget;
-using Strategos.Orchestration.Budget;
+using Bifrost.Infrastructure.Budget;
+using Bifrost.Orchestration.Budget;
 
-namespace Strategos.Infrastructure.Tests.Budget;
+namespace Bifrost.Infrastructure.Tests.Budget;
 
 /// <summary>
 /// Unit tests for <see cref="ScarcityMultipliers"/> verifying that scarcity levels

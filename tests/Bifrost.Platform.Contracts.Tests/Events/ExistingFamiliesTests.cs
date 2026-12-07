@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Events;
+namespace Bifrost.Contracts.Tests.Events;
 
 /// <summary>
 /// T7 — consolidation of the in-repo event families: the coding-attempt

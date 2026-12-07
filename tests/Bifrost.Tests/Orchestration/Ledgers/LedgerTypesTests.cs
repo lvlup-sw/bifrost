@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration;
-using Strategos.Orchestration.Ledgers;
+using Bifrost.Orchestration;
+using Bifrost.Orchestration.Ledgers;
 
-namespace Strategos.Tests.Orchestration.Ledgers;
+namespace Bifrost.Tests.Orchestration.Ledgers;
 
 /// <summary>
 /// Unit tests for core ledger types: ProgressEntry, TaskEntry, and ExecutorSignal.

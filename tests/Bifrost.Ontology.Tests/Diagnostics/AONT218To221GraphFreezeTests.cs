@@ -1,8 +1,8 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Diagnostics;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Diagnostics;
 
-namespace Strategos.Ontology.Tests.Diagnostics;
+namespace Bifrost.Ontology.Tests.Diagnostics;
 
 public sealed class AONT218To221GraphFreezeTests
 {

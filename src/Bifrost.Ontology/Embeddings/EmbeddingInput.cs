@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 
-namespace Strategos.Ontology.Embeddings;
+namespace Bifrost.Ontology.Embeddings;
 
 /// <summary>
 /// The limit on a single text handed to an <see cref="IEmbeddingProvider"/>.

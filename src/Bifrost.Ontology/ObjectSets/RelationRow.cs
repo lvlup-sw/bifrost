@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 /// <summary>
 /// An immutable materialized relation row: the target endpoint of a stored

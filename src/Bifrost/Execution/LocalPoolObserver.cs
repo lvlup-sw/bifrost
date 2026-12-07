@@ -1,8 +1,8 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Bounds process-local observation. Payloads stay out of events unless the host opts in.</summary>
 public sealed record LocalPoolObservationOptions(int SubscriberLimit, int BufferPerSubscriber,
@@ -146,7 +146,7 @@ public sealed class LocalPoolSubscription : IDisposable
 
         try
         {
-            await foreach (var entry in this.channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (var entry in this.channel.Reader.ReadAllAsync(cancellationToken))
             {
                 yield return entry;
             }

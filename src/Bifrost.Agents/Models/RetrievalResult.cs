@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Agents.Models;
+namespace Bifrost.Agents.Models;
 
 /// <summary>
 /// Represents a single result from a vector similarity search.

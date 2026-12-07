@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>The availability of an ontology action under the supplied facts.</summary>
 public enum ActionAvailability

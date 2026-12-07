@@ -1,7 +1,7 @@
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Sources;
+namespace Bifrost.Ontology.Tests.Sources;
 
 /// <summary>
 /// DR-4 (Task 8): construction + round-trip equality coverage for each

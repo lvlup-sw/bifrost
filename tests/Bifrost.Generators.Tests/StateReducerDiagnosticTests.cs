@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Tests for state reducer generator diagnostics.
@@ -82,7 +82,7 @@ public class StateReducerDiagnosticTests
     public async Task Generator_AppendOnNonCollection_ProducesDiagnostic()
     {
         var source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -114,7 +114,7 @@ public class StateReducerDiagnosticTests
     {
         var source = """
             using System.Collections.Generic;
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -160,7 +160,7 @@ public class StateReducerDiagnosticTests
     public async Task Generator_AppendOnNonCollection_DiagnosticIncludesPropertyName()
     {
         var source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -192,7 +192,7 @@ public class StateReducerDiagnosticTests
     public async Task Generator_MergeOnNonDictionary_DiagnosticIncludesPropertyName()
     {
         var source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -219,7 +219,7 @@ public class StateReducerDiagnosticTests
     {
         var source = """
             using System.Collections.Generic;
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 

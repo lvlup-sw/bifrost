@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// Task 019 (#100), DR-15 — the round-trip real-host proofs. For the config (retry) importable
@@ -26,7 +26,7 @@ namespace Strategos.Generators.Behavioral.Tests;
 /// The linear family is already proven behaviorally (twin-equivalence) by <c>JsonWorkflowImportHostTests</c>
 /// (task 017); this suite adds the config (retry) family twin-equivalence and the fork-join twin
 /// equivalence. Each test recycles the Wolverine host on the shared Postgres container so a prior
-/// family's leftover inbox/outbox work cannot starve the next saga (strategos#180).
+/// family's leftover inbox/outbox work cannot starve the next saga (bifrost#180).
 /// </remarks>
 [Property("Category", "Integration")]
 [NotInParallel]
@@ -60,7 +60,7 @@ public sealed class RoundTripBehavioralTests
 
     /// <summary>
     /// Recycles the Wolverine host before each test so config/onFailure leftovers cannot starve
-    /// the fork import (strategos#180). The Postgres container is reused.
+    /// the fork import (bifrost#180). The Postgres container is reused.
     /// </summary>
     /// <returns>A task that completes when the replacement host is running.</returns>
     [Before(Test)]
@@ -154,8 +154,8 @@ public sealed class RoundTripBehavioralTests
     /// counts. Counts alone are not sufficient: a saga that runs every step once but reaches its
     /// terminal before the join satisfies every count assertion here, so the ordering oracle is what
     /// makes this test able to fail on the property it exists to pin. Host recycle before the class's
-    /// tests (strategos#180) is what makes the import half deterministic in the four-test run;
-    /// strategos#155 — the C#-authoring terminal-detection defect this test was originally written
+    /// tests (bifrost#180) is what makes the import half deterministic in the four-test run;
+    /// bifrost#155 — the C#-authoring terminal-detection defect this test was originally written
     /// for — is already fixed.
     /// </remarks>
     /// <returns>A task representing the asynchronous test.</returns>

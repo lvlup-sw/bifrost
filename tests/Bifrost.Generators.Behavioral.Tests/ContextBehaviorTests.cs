@@ -4,11 +4,11 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Agents.Models;
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Agents.Models;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// End-to-end behavioral proof (DR-6 T016) that a step's <c>.WithContext(...)</c>
@@ -31,7 +31,7 @@ namespace Strategos.Generators.Behavioral.Tests;
 /// </para>
 /// <para>
 /// Ontology-wired, not RAG (INV-2): the assembler's only retrieval dependency is
-/// <c>IObjectSetProvider</c> (Strategos.Ontology.ObjectSets), backed here by the
+/// <c>IObjectSetProvider</c> (Bifrost.Ontology.ObjectSets), backed here by the
 /// recording <see cref="StubObjectSetProvider"/>.
 /// </para>
 /// <para>

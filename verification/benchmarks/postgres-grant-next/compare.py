@@ -15,7 +15,7 @@ PROTOTYPE = "465bf23f3599fa9af901556f65b185e1767b39ea"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 TEST_PROJECT = Path("tests/Bifrost.Durable.Tests")
-TEST_DLL = TEST_PROJECT / "bin/Release/net10.0/Strategos.Durable.Tests.dll"
+TEST_DLL = TEST_PROJECT / "bin/Release/net10.0/Bifrost.Durable.Tests.dll"
 WARP_PROJECT = Path("src/benchmarks/Warp.Comparison")
 WARP_DLL = WARP_PROJECT / "bin/Release/net10.0/Warp.Comparison.dll"
 
@@ -125,7 +125,7 @@ def main():
             with (out / "index-fairness.log").open("w") as log:
                 subprocess.run([dotnet, bifrost / TEST_DLL, "--maximum-parallel-tests", "1", "--treenode-filter",
                                 "/*/*/PostgresAllocatorTests/(" + filters + ")"], stdout=log, stderr=subprocess.STDOUT,
-                               check=True, env={**env, "STRATEGOS_ALLOCATION_TEST_CONN": create("index_tests"),
+                               check=True, env={**env, "BIFROST_ALLOCATION_TEST_CONN": create("index_tests"),
                                "BIFROST_TEST_INDEXED_TURNS": "1", "BENCH_SCHEMA": str(HERE / "indexed.sql"),
                                "BIFROST_PG_DISPATCH_CSV": str(out / "index-test")})
             require_passes(out / "index-fairness.log", 14 if args.refill else 8)
@@ -148,7 +148,7 @@ def main():
                                        env={**env, "WARP_WORKER_TIMES": "1"}, stdout=log, stderr=subprocess.STDOUT, check=True)
             for size in ((64, 2048, 20000) if args.hosted_depths else (64,)):
                 name = f"hosted{size}"
-                config = {**env, "STRATEGOS_ALLOCATION_TEST_CONN": create(name), "BENCH_JOBS": str(size),
+                config = {**env, "BIFROST_ALLOCATION_TEST_CONN": create(name), "BENCH_JOBS": str(size),
                           "BIFROST_PG_DISPATCH_CSV": str(out / (name + ".csv"))}
                 for stage in (("seed", "drain") if size > 64 else (None,)):
                     log_path = out / (name + (".seed.log" if stage == "seed" else ".log"))
@@ -171,7 +171,7 @@ def main():
                         conn = create(name)
                         create(name + "_warm")
                         output = out / (name + ".csv")
-                        config = {**env, "STRATEGOS_ALLOCATION_TEST_CONN": conn, "BENCH_INDEX": str(idx),
+                        config = {**env, "BIFROST_ALLOCATION_TEST_CONN": conn, "BENCH_INDEX": str(idx),
                                   "BENCH_GRANTS": str(grant), "BENCH_COMPLETIONS": str(finish), "BENCH_JOBS": str(size),
                                   "BIFROST_PG_DISPATCH_CSV": str(output), "BENCH_SCHEMA": str(HERE / "indexed.sql")}
                         with (out / (name + ".log")).open("w") as log:
@@ -196,7 +196,7 @@ def run_refill(dotnet, bifrost, out, env, create):
                 log_path = out / (name + ".log")
                 with log_path.open("w") as log:
                     subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/GrantDepthExperiment/Drain"],
-                                   env={**env, "STRATEGOS_ALLOCATION_TEST_CONN": conn, "BENCH_MODE": arm,
+                                   env={**env, "BIFROST_ALLOCATION_TEST_CONN": conn, "BENCH_MODE": arm,
                                         "BENCH_INDEX": "1", "BENCH_GRANTS": "1", "BENCH_COMPLETIONS": "1",
                                         "BENCH_JOBS": str(size), "BIFROST_PG_DISPATCH_CSV": str(output),
                                         "BENCH_SCHEMA": str(HERE / "indexed.sql")}, stdout=log, stderr=subprocess.STDOUT, check=True)

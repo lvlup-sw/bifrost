@@ -6,10 +6,10 @@
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Generators.Behavioral.Tests.Workflows;
-using Strategos.Models;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Models;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// FIX-5 (M10, DR-14 bucket a) — the CONTEXT-FREE approval importable family's bucket-(a) COMPILE
@@ -45,7 +45,7 @@ public sealed class RoundTripApprovalImportCompileTests
     // point (RtApprovalReviewer), not the GUID approvalPointId.
     //
     // Constructing the resume command exercises BOTH the derived command name AND that the generated
-    // saga's ApprovalDecision discriminant (Strategos.Models.ApprovalDecision) resolves and compiles.
+    // saga's ApprovalDecision discriminant (Bifrost.Models.ApprovalDecision) resolves and compiles.
 
     /// <summary>
     /// The generated context-free approval saga + its start/resume commands compiled, and the resume

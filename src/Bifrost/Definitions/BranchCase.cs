@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Definitions;
+namespace Bifrost.Definitions;
 
 /// <summary>
 /// Represents a branch case for discriminator-based routing.

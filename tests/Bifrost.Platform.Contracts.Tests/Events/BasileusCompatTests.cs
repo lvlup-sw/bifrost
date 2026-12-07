@@ -7,7 +7,7 @@
 using System.Reflection;
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Events;
+namespace Bifrost.Contracts.Tests.Events;
 
 /// <summary>
 /// T11 — Basileus wire compatibility. The generated <c>SdlcEventEnvelope</c>

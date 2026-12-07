@@ -6,10 +6,10 @@
 
 using System.Text;
 
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Tests.Emitters.Saga;
+namespace Bifrost.Generators.Tests.Emitters.Saga;
 
 /// <summary>
 /// Unit tests for the <see cref="StepStartHandlerEmitter"/> class.

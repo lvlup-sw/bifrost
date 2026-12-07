@@ -1,11 +1,11 @@
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 public class OntologyQueryToolTests
 {

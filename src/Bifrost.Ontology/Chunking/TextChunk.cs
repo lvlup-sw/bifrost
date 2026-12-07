@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Chunking;
+namespace Bifrost.Ontology.Chunking;
 
 /// <summary>
 /// Represents a chunk of text produced by an <see cref="ITextChunker"/>.

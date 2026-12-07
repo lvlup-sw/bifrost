@@ -5,16 +5,16 @@ using System.Runtime.CompilerServices;
 using Npgsql;
 using NpgsqlTypes;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 /// <summary>Multiplexes coalesced PostgreSQL <c>LISTEN</c>/<c>NOTIFY</c> pool wake signals across dispatchers sharing a data source.</summary>
 public sealed class PostgresWakeNotifier : IAsyncDisposable
 {
     /// <summary>PostgreSQL asynchronous notification channel used for pool wake signals.</summary>
-    public const string ChannelName = "strategos_pool_wake";
+    public const string ChannelName = "bifrost_pool_wake";
 
-    private const string ListenSql = "LISTEN strategos_pool_wake";
-    private const string NotifySql = "SELECT pg_notify('strategos_pool_wake', $1)";
+    private const string ListenSql = "LISTEN bifrost_pool_wake";
+    private const string NotifySql = "SELECT pg_notify('bifrost_pool_wake', $1)";
 
     private static readonly ConditionalWeakTable<NpgsqlDataSource, PostgresWakeNotifier> SharedInstances = new();
 
@@ -102,7 +102,7 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
 
         await using var command = new NpgsqlCommand(NotifySql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>Reads the current monotonic wake epoch for <paramref name="pool"/> before polling for eligible work.</summary>
@@ -265,17 +265,17 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
             }
         }
 
-        await this.disposeCts.CancelAsync().ConfigureAwait(false);
+        await this.disposeCts.CancelAsync();
         if (ctsToStop is not null)
         {
-            await ctsToStop.CancelAsync().ConfigureAwait(false);
+            await ctsToStop.CancelAsync();
         }
 
         if (taskToAwait is not null)
         {
             try
             {
-                await taskToAwait.ConfigureAwait(false);
+                await taskToAwait;
             }
             catch (OperationCanceledException)
             {
@@ -286,7 +286,7 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
         {
             try
             {
-                await Task.WhenAll(flushTasks).ConfigureAwait(false);
+                await Task.WhenAll(flushTasks);
             }
             catch (OperationCanceledException)
             {
@@ -326,7 +326,7 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
     {
         try
         {
-            return await signalTask.WaitAsync(fallbackDelay, cancellationToken).ConfigureAwait(false);
+            return await signalTask.WaitAsync(fallbackDelay, cancellationToken);
         }
         catch (TimeoutException)
         {
@@ -361,14 +361,14 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
 
         if (ctsToStop is not null)
         {
-            await ctsToStop.CancelAsync().ConfigureAwait(false);
+            await ctsToStop.CancelAsync();
         }
 
         if (taskToAwait is not null)
         {
             try
             {
-                await taskToAwait.ConfigureAwait(false);
+                await taskToAwait;
             }
             catch (OperationCanceledException)
             {
@@ -420,19 +420,19 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
             {
                 using var openTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(listenerCt);
                 openTimeoutCts.CancelAfter(TimeSpan.FromSeconds(2));
-                await using var connection = await this.dataSource.OpenConnectionAsync(openTimeoutCts.Token).ConfigureAwait(false);
+                await using var connection = await this.dataSource.OpenConnectionAsync(openTimeoutCts.Token);
                 connection.Notification += this.OnNotification;
                 try
                 {
                     await using (var listen = new NpgsqlCommand(ListenSql, connection))
                     {
-                        await listen.ExecuteNonQueryAsync(listenerCt).ConfigureAwait(false);
+                        await listen.ExecuteNonQueryAsync(listenerCt);
                     }
 
                     this.PulseAllPools();
                     while (!listenerCt.IsCancellationRequested)
                     {
-                        await connection.WaitAsync(listenerCt).ConfigureAwait(false);
+                        await connection.WaitAsync(listenerCt);
                     }
                 }
                 finally
@@ -449,7 +449,7 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
                 this.PulseAllPools();
                 try
                 {
-                    await Task.Delay(this.reconnectDelay, listenerCt).ConfigureAwait(false);
+                    await Task.Delay(this.reconnectDelay, listenerCt);
                 }
                 catch (OperationCanceledException)
                 {
@@ -519,10 +519,10 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
 
             try
             {
-                await using var connection = await this.dataSource.OpenConnectionAsync(this.disposeToken).ConfigureAwait(false);
+                await using var connection = await this.dataSource.OpenConnectionAsync(this.disposeToken);
                 await using var command = new NpgsqlCommand(NotifySql, connection);
                 command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-                await command.ExecuteNonQueryAsync(this.disposeToken).ConfigureAwait(false);
+                await command.ExecuteNonQueryAsync(this.disposeToken);
                 Interlocked.Increment(ref this.sentNotifyCommandCount);
                 currentBatch.TrySetResult(true);
             }

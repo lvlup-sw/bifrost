@@ -6,7 +6,7 @@
 
 using System.Collections.Immutable;
 
-namespace Strategos.Services.Routes;
+namespace Bifrost.Services.Routes;
 
 /// <summary>Sets compatibility, capabilities, and module pins for a service catalog.</summary>
 public sealed class ServiceOptions

@@ -5,14 +5,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
 
 var job = new JobKeyV1("probe", "compute", 1);
 var input = RemoteJobInput.Create(job, "probe.number", ProbeJson.Default.Int32, value => value > 0);
 var services = new ServiceCollection();
 services.AddSingleton<IRemoteJobAdmission, ProbeStore>();
-services.AddStrategosTypedJobAdmission(input);
+services.AddBifrostTypedJobAdmission(input);
 using var provider = services.BuildServiceProvider();
 using var scope = provider.CreateScope();
 var port = scope.ServiceProvider.GetRequiredKeyedService<IRemoteJobAdmission>(job);

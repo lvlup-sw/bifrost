@@ -5,7 +5,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static partial class QueueConfirmationSummary
 {

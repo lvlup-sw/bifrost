@@ -6,13 +6,13 @@
 
 using System.Diagnostics;
 
-using Strategos.Tests.FixtureExport;
+using Bifrost.Tests.FixtureExport;
 
-namespace Strategos.Tests.PublicApi;
+namespace Bifrost.Tests.PublicApi;
 
 /// <summary>
 /// #107 drift-issue label fail-open. On a fresh exarchos environment the
-/// <c>cross-product:strategos</c> label may not exist yet, which would make the
+/// <c>cross-product:bifrost</c> label may not exist yet, which would make the
 /// <c>gh issue create --label</c> call fail. <c>build-drift-issue.sh</c> must
 /// therefore create the label idempotently and fail-open (<c>|| true</c>)
 /// <em>before</em> creating the issue. This test mounts a <c>gh</c> shim that
@@ -35,11 +35,11 @@ public sealed class DriftLabelTests
     //
     // (3) the label call must come BEFORE the issue call.
     //
-    // (4) the label call targeted cross-product:strategos.
+    // (4) the label call targeted cross-product:bifrost.
     [Test]
     public async Task BuildDriftIssue_CreatesLabelIdempotently_BeforeIssueCreate()
     {
-        var tempDir = Directory.CreateTempSubdirectory("strategos-gh-label-");
+        var tempDir = Directory.CreateTempSubdirectory("bifrost-gh-label-");
         try
         {
             var shimPath = Path.Combine(tempDir.FullName, "gh");
@@ -81,7 +81,7 @@ public sealed class DriftLabelTests
             var labelLine = log
                 .Split('\n')
                 .First(l => l.Contains("label create", StringComparison.Ordinal));
-            await Assert.That(labelLine).Contains("cross-product:strategos");
+            await Assert.That(labelLine).Contains("cross-product:bifrost");
         }
         finally
         {

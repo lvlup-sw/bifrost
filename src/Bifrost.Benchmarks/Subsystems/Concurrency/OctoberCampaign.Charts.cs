@@ -8,7 +8,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using static System.FormattableString;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal sealed partial class OctoberCampaign
 {

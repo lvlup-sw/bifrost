@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Optional MCP tool icon (2026-07-28 <c>Tool.icons</c>). Mirrors the protocol

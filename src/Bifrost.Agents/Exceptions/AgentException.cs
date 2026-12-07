@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Agents.Exceptions;
+namespace Bifrost.Agents.Exceptions;
 
 /// <summary>
-/// Base type for all Strategos.Agents runtime exceptions. Every concrete subclass
+/// Base type for all Bifrost.Agents runtime exceptions. Every concrete subclass
 /// declares a stable <see cref="Diagnostic"/> identifier in the AGAG### family (INV-5).
 /// </summary>
 public abstract class AgentException : Exception

@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts.Codegen;
+namespace Bifrost.Contracts.Codegen;
 
 /// <summary>
 /// Extends the canonical JSON-Schema-to-artifact pass without coupling the

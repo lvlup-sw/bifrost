@@ -4,12 +4,12 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.EntityFrameworkCore;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.EntityFrameworkCore;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-const string connectionString = "Data Source=strategos-ef-index;Mode=Memory;Cache=Shared";
+const string connectionString = "Data Source=bifrost-ef-index;Mode=Memory;Cache=Shared";
 await using var keepAlive = new SqliteConnection(connectionString);
 await keepAlive.OpenAsync();
 
@@ -31,8 +31,8 @@ var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
             .HandleAsync(context.Tenant, work, cancellationToken);
     }).Build();
 
-builder.Services.AddStrategosHostProfile(HostProfile.Development);
-builder.Services.AddStrategosKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
+builder.Services.AddBifrostHostProfile(HostProfile.Development);
+builder.Services.AddBifrostKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
 {
     [IndexCatalog.Documents.Key] = new(32, 32, 2, TimeSpan.Zero) { FairnessKey = new(4, 1) },
 }, fairness: [LocalFairnessBinding.Create(IndexCatalog.Documents.Key, IndexCatalog.DocumentId, job.Input, IndexCatalog.DocumentKey)]);

@@ -7,7 +7,7 @@
 using System.Reflection;
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Diagnostics;
+namespace Bifrost.Contracts.Tests.Diagnostics;
 
 /// <summary>
 /// T4 — the generated <c>AgwfCode</c> C# enum. Asserts it has exactly 46
@@ -83,17 +83,17 @@ public sealed class AgwfCodeEnumTests
         var enumType = typeof(ContractsMarker).Assembly
             .GetTypes()
             .FirstOrDefault(t => t.IsEnum
-                && t.Namespace == "Strategos.Contracts.Generated"
+                && t.Namespace == "Bifrost.Contracts.Generated"
                 && t.Name == "AgwfCode");
 
         await Assert.That(enumType).IsNotNull()
-            .Because("the codegen must emit a Strategos.Contracts.Generated.AgwfCode enum.");
+            .Because("the codegen must emit a Bifrost.Contracts.Generated.AgwfCode enum.");
 
         var members = Enum.GetNames(enumType!);
         await Assert.That(members.Length).IsEqualTo(Expected.Length)
             .Because($"AgwfCode must have exactly {Expected.Length} members.");
 
-        var options = Strategos.Contracts.ContractsJson.Options;
+        var options = Bifrost.Contracts.ContractsJson.Options;
         foreach (var (name, wire) in Expected)
         {
             await Assert.That(members).Contains(name)

@@ -15,7 +15,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
-namespace @Strategos.@Tests.@Systematic;
+namespace @Bifrost.@Tests.@Systematic;
 
 /// <summary>Checks the reviewed obligation over supplied fixtures.</summary>
 public sealed class @WorkflowEdgesGeneratedTests
@@ -26,7 +26,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_1()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"exact\",\"steps\":[{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"}],\"requiredSteps\":2}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_1").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_1");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -35,7 +35,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_2()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_2").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_2");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -44,7 +44,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_3()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_3").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_3");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -53,7 +53,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_4()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_4").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_4");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -62,7 +62,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_5()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_5").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_5");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -71,7 +71,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_6()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_6").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_6");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -80,7 +80,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_7()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_7").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_7");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -89,7 +89,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_8()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_8").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_8");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -98,7 +98,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_9()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_9").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_9");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -107,7 +107,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_10()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_10").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_10");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -116,7 +116,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_11()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_11").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_11");
     }
 
     /// <summary>Checks the reviewed obligation for this fixture.</summary>
@@ -125,7 +125,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     public async Task Case_12()
     {
         using var scenario = JsonDocument.Parse("{\"mode\":\"enabled\",\"steps\":[{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"c\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"a\"},{\"operation\":\"replace\",\"args\":\"b\"},{\"operation\":\"replace\",\"args\":\"c\"}],\"requiredSteps\":8}");
-        await TestgenRuntime.RunCase(scenario.RootElement, "Case_12").ConfigureAwait(false);
+        await TestgenRuntime.RunCase(scenario.RootElement, "Case_12");
     }
 
 
@@ -243,8 +243,8 @@ public sealed class @WorkflowEdgesGeneratedTests
 
     private static async Task<Outcome> CheckHistory(Step[] steps, string mode, int requiredSteps)
     {
-        var model = await global::@Strategos.@Tests.@Systematic.@WorkflowEdgesBinding.CreateModel().ConfigureAwait(false);
-        var system = await global::@Strategos.@Tests.@Systematic.@WorkflowEdgesBinding.CreateSystem().ConfigureAwait(false);
+        var model = await global::@Bifrost.@Tests.@Systematic.@WorkflowEdgesBinding.CreateModel();
+        var system = await global::@Bifrost.@Tests.@Systematic.@WorkflowEdgesBinding.CreateSystem();
         var history = new List<Step>();
         var attempts = 0;
         var rejected = 0;
@@ -252,23 +252,23 @@ public sealed class @WorkflowEdgesGeneratedTests
             new(status, signature, history.ToArray(), attempts, rejected, exhausted);
         try
         {
-            if (!await global::@Strategos.@Tests.@Systematic.@WorkflowEdgesBinding.Equivalent(model, await global::@Strategos.@Tests.@Systematic.@WorkflowEdgesBinding.Observe(system).ConfigureAwait(false)).ConfigureAwait(false))
+            if (!await global::@Bifrost.@Tests.@Systematic.@WorkflowEdgesBinding.Equivalent(model, await global::@Bifrost.@Tests.@Systematic.@WorkflowEdgesBinding.Observe(system)))
                 return Result("fail", "stateful/initial-state");
             foreach (var step in steps)
             {
                 if (history.Count == requiredSteps) break;
                 attempts++;
                 if (!ValidArguments(step.Operation, step.Args)) return Result("rejected", "stateful/invalid-arguments");
-                if (!global::@Strategos.@Tests.@Systematic.@WorkflowEdgesBinding.IsEnabled(model, step.Operation, step.Args))
+                if (!global::@Bifrost.@Tests.@Systematic.@WorkflowEdgesBinding.IsEnabled(model, step.Operation, step.Args))
                 {
                     rejected++;
                     if (mode == "exact") return Result("rejected", "stateful/precondition");
                     continue;
                 }
-                model = await global::@Strategos.@Tests.@Systematic.@WorkflowEdgesBinding.Transition(model, step.Operation, step.Args).ConfigureAwait(false);
-                await global::@Strategos.@Tests.@Systematic.@WorkflowEdgesBinding.Execute(system, step.Operation, step.Args).ConfigureAwait(false);
+                model = await global::@Bifrost.@Tests.@Systematic.@WorkflowEdgesBinding.Transition(model, step.Operation, step.Args);
+                await global::@Bifrost.@Tests.@Systematic.@WorkflowEdgesBinding.Execute(system, step.Operation, step.Args);
                 history.Add(step);
-                if (!await global::@Strategos.@Tests.@Systematic.@WorkflowEdgesBinding.Equivalent(model, await global::@Strategos.@Tests.@Systematic.@WorkflowEdgesBinding.Observe(system).ConfigureAwait(false)).ConfigureAwait(false))
+                if (!await global::@Bifrost.@Tests.@Systematic.@WorkflowEdgesBinding.Equivalent(model, await global::@Bifrost.@Tests.@Systematic.@WorkflowEdgesBinding.Observe(system)))
                     return Result("fail", "stateful/" + step.Operation + "/state-mismatch");
             }
             if (history.Count != requiredSteps) return Result("rejected", "stateful/generation-exhausted", true);
@@ -276,7 +276,7 @@ public sealed class @WorkflowEdgesGeneratedTests
         }
         finally
         {
-            await global::@Strategos.@Tests.@Systematic.@WorkflowEdgesBinding.DisposeSystem(system).ConfigureAwait(false);
+            await global::@Bifrost.@Tests.@Systematic.@WorkflowEdgesBinding.DisposeSystem(system);
         }
     }
 
@@ -299,7 +299,7 @@ public sealed class @WorkflowEdgesGeneratedTests
     {
         var steps = scenario.GetProperty("steps").EnumerateArray()
             .Select(step => new Step(step.GetProperty("operation").GetString()!, step.GetProperty("args").Clone())).ToArray();
-        var original = await CheckHistory(steps, scenario.GetProperty("mode").GetString()!, scenario.GetProperty("requiredSteps").GetInt32()).ConfigureAwait(false);
+        var original = await CheckHistory(steps, scenario.GetProperty("mode").GetString()!, scenario.GetProperty("requiredSteps").GetInt32());
         Console.Error.WriteLine("TESTGEN_HISTORY " + JsonSerializer.Serialize(new
         {
             version = 2, propertyRef = "workflow-definition/transitions/immutable-replacement", caseId,
@@ -326,7 +326,7 @@ public sealed class @WorkflowEdgesGeneratedTests
                 if (!seen.Add(JsonSerializer.Serialize(candidate))) { duplicates++; continue; }
                 try
                 {
-                    var result = await CheckHistory(candidate, "exact", candidate.Length).ConfigureAwait(false);
+                    var result = await CheckHistory(candidate, "exact", candidate.Length);
                     if (result.Status == "rejected") rejected++;
                     if (result.Status == "fail" && result.Signature == original.Signature)
                     {

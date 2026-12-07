@@ -6,12 +6,12 @@
 
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Strategos.Rag;
+namespace Bifrost.Rag;
 
 /// <summary>
 /// Extension methods for registering RAG collection adapters with the DI container.
 /// </summary>
-[Obsolete("Use OntologyOptions.UseObjectSetProvider<T>() from Strategos.Ontology. See AddOntology().", false)]
+[Obsolete("Use OntologyOptions.UseObjectSetProvider<T>() from Bifrost.Ontology. See AddOntology().", false)]
 public static class RagServiceExtensions
 {
     /// <summary>

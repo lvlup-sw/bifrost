@@ -6,7 +6,7 @@
 
 using static System.FormattableString;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 /// <summary>Regenerates the three concurrency background figures from the original published measurements.</summary>
 internal static class BackgroundCharts

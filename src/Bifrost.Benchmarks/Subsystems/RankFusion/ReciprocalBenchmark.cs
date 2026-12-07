@@ -6,9 +6,9 @@
 
 using BenchmarkDotNet.Attributes;
 
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Benchmarks.Subsystems.RankFusion;
+namespace Bifrost.Benchmarks.Subsystems.RankFusion;
 
 /// <summary>
 /// PR-B Task 21: BenchmarkDotNet entries for <see cref="Ontology.Retrieval.RankFusion.Reciprocal"/>.

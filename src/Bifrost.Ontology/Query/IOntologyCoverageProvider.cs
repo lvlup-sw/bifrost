@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 /// <summary>
 /// Optional service that supplies a <see cref="CoverageReport"/> for a given

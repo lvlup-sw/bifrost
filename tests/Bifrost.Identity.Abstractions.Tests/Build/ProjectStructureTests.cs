@@ -6,10 +6,10 @@
 
 using System.IO;
 
-namespace Strategos.Identity.Abstractions.Tests.Build;
+namespace Bifrost.Identity.Abstractions.Tests.Build;
 
 /// <summary>
-/// Verifies the bootstrap shape of the Strategos.Identity.Abstractions project skeleton.
+/// Verifies the bootstrap shape of the Bifrost.Identity.Abstractions project skeleton.
 /// </summary>
 /// <remarks>
 /// These checks anchor T1 of the G1 agent-identity seam plan: the project must target
@@ -40,9 +40,9 @@ public class ProjectStructureTests
     /// and central-package-management opt-in.
     /// </summary>
     [Test]
-    public async Task Strategos_Identity_Abstractions_Csproj_Exists_AndTargetsNetStandard20()
+    public async Task Bifrost_Identity_Abstractions_Csproj_Exists_AndTargetsNetStandard20()
     {
-        var csprojPath = Path.Combine(RepoRoot, "src", "Bifrost.Identity.Abstractions", "Strategos.Identity.Abstractions.csproj");
+        var csprojPath = Path.Combine(RepoRoot, "src", "Bifrost.Identity.Abstractions", "Bifrost.Identity.Abstractions.csproj");
 
         await Assert.That(File.Exists(csprojPath)).IsTrue();
 
@@ -56,7 +56,7 @@ public class ProjectStructureTests
     /// for the new package from the first commit.
     /// </summary>
     [Test]
-    public async Task Strategos_Identity_Abstractions_PublicApiFiles_Exist()
+    public async Task Bifrost_Identity_Abstractions_PublicApiFiles_Exist()
     {
         var projectDir = Path.Combine(RepoRoot, "src", "Bifrost.Identity.Abstractions");
 

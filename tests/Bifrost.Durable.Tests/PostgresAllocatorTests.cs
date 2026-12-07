@@ -1,13 +1,13 @@
 using Npgsql;
-using Strategos.Durable.Allocation;
+using Bifrost.Durable.Allocation;
 using TUnit.Core;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
 public sealed partial class PostgresAllocatorTests
 {
-    private const string DatabaseVariable = "STRATEGOS_ALLOCATION_TEST_CONN";
+    private const string DatabaseVariable = "BIFROST_ALLOCATION_TEST_CONN";
     private static readonly AllocationLimits Limits = new(10, 2);
     private static readonly AllocationOutcome Success = new(AllocationOutcomeKind.Succeeded, "immutable/result");
 
@@ -148,7 +148,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(accepted.Status).IsEqualTo(AdmissionStatus.Accepted);
 
         await using var heldPool = await owner.BeginTransactionAsync();
-        await ExecuteAsync(owner, heldPool, "SELECT pool FROM strategos_allocation.pool WHERE pool = $1 FOR UPDATE", first.Pool);
+        await ExecuteAsync(owner, heldPool, "SELECT pool FROM bifrost_allocation.pool WHERE pool = $1 FOR UPDATE", first.Pool);
         await using var waiting = await worker.BeginTransactionAsync();
         var admission = this.allocator.AdmitAsync(waiting, second, Limits);
         await WaitUntilBlockedAsync(audit, worker.ProcessID);
@@ -178,7 +178,7 @@ public sealed partial class PostgresAllocatorTests
         var work = await this.AdmitAsync(connection, request);
         var expired = await InTransactionAsync(connection, tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
         await ExecuteAsync(connection, null,
-            "UPDATE strategos_allocation.intent SET lease_expires_at = clock_timestamp() WHERE tenant = $1 AND work_id = $2",
+            "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() WHERE tenant = $1 AND work_id = $2",
             request.Tenant, work);
         var tooLate = await InTransactionAsync(connection, tx => this.allocator.CompleteAsync(tx, request.Tenant, work, expired!.LeaseId, Success));
         await Assert.That(tooLate.Status).IsEqualTo(OutcomeStatus.Stale);
@@ -252,7 +252,7 @@ public sealed partial class PostgresAllocatorTests
         var work = await this.AdmitAsync(owner, request);
         var old = await InTransactionAsync(owner, tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
         await ExecuteAsync(owner, null,
-            "UPDATE strategos_allocation.intent SET lease_expires_at = clock_timestamp() WHERE tenant = $1 AND work_id = $2",
+            "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() WHERE tenant = $1 AND work_id = $2",
             request.Tenant, work);
 
         await using var cancellation = await owner.BeginTransactionAsync();

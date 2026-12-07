@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Selection;
+namespace Bifrost.Selection;
 
 /// <summary>
 /// Result of agent selection via Thompson Sampling.

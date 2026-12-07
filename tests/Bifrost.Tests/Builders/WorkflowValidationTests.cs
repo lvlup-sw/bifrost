@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Tests.Builders;
+namespace Bifrost.Tests.Builders;
 
 /// <summary>
 /// Unit tests for workflow validation in <see cref="IWorkflowBuilder{TState}"/>.

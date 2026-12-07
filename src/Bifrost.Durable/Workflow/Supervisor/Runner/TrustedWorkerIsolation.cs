@@ -1,6 +1,6 @@
-using Strategos.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Recovery;
 
-namespace Strategos.Durable.Workflow.Supervisor.Runner;
+namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
 /// <summary>The deployment's immutable image and restricted identity for one activated worker executable.</summary>
 public sealed record WorkerIsolationDeployment(string ExecutableDigest, string Image, string WorkerIdentity)

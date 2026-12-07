@@ -11,9 +11,9 @@ using System.Text.Json.Nodes;
 using NJsonSchema;
 using NJsonSchema.Validation;
 
-using Strategos.Contracts.SchemaDiff;
+using Bifrost.Contracts.SchemaDiff;
 
-namespace Strategos.Contracts.Tests.Gates;
+namespace Bifrost.Contracts.Tests.Gates;
 
 /// <summary>
 /// DR-2 (issue #150) — <c>GateDeclaration</c> and its optional, provenance-required
@@ -176,13 +176,13 @@ public sealed class GateDeclarationSchemaTests
     public async Task GateDeclarationAndReliability_AreSealedImmutableRecords()
     {
         var asm = typeof(ContractsMarker).Assembly;
-        var declType = asm.GetType("Strategos.Contracts.Generated.GateDeclaration");
-        var relType = asm.GetType("Strategos.Contracts.Generated.GateReliability");
+        var declType = asm.GetType("Bifrost.Contracts.Generated.GateDeclaration");
+        var relType = asm.GetType("Bifrost.Contracts.Generated.GateReliability");
 
         await Assert.That(declType).IsNotNull()
-            .Because("the codegen must emit Strategos.Contracts.Generated.GateDeclaration.");
+            .Because("the codegen must emit Bifrost.Contracts.Generated.GateDeclaration.");
         await Assert.That(relType).IsNotNull()
-            .Because("the codegen must emit Strategos.Contracts.Generated.GateReliability.");
+            .Because("the codegen must emit Bifrost.Contracts.Generated.GateReliability.");
 
         foreach (var type in new[] { declType!, relType! })
         {
@@ -210,7 +210,7 @@ public sealed class GateDeclarationSchemaTests
         var classProp = declType!.GetProperty("Class");
         await Assert.That(classProp).IsNotNull();
         await Assert.That(classProp!.PropertyType).IsEqualTo(
-            asm.GetType("Strategos.Contracts.Generated.GateClass"));
+            asm.GetType("Bifrost.Contracts.Generated.GateClass"));
 
         var relProp = declType.GetProperty("Reliability");
         await Assert.That(relProp).IsNotNull();

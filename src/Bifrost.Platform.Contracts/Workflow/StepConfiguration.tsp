@@ -4,7 +4,7 @@ import "./ActionReference.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Wire-IR retry configuration (mirrors the builder's `RetryConfiguration`).

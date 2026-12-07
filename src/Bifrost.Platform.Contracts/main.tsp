@@ -35,14 +35,14 @@ import "./Design/DesignUnitResult.tsp";
 using JsonSchema;
 
 /**
- * LevelUp.Strategos.Contracts — cross-product schema substrate.
+ * LevelUp.Bifrost.Contracts — cross-product schema substrate.
  *
  * TypeSpec is the single canonical source. The build emits:
  *   - JSON Schema (language-neutral, embedded as NuGet content)
  *   - C# records (compiled into the DLL; Basileus references it)
  *   - Zod schemas (Generated/zod/, read by Exarchos; #219)
  *
- * Strategos owns every projection of these types. Exarchos consumes and pins
+ * Bifrost owns every projection of these types. Exarchos consumes and pins
  * the emitted Zod; it does not derive one.
  *
  * Phase 0 carries only a trivial probe model that proves the pipeline
@@ -50,7 +50,7 @@ using JsonSchema;
  * families (events #36, workflow IR #50, invariants #98) land in later phases.
  */
 @jsonSchema
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Phase 0 pipeline probe — the minimal model that exercises the full toolchain:

@@ -4,14 +4,14 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Steps;
 
-namespace Strategos.Generators.Behavioral.Tests.Workflows;
+namespace Bifrost.Generators.Behavioral.Tests.Workflows;
 
 /// <summary>
 /// Immutable state for the OnFailure-chain behavioral fixture (#140 Task 3.1).
@@ -153,7 +153,7 @@ public sealed class FailureHandlerNeverReachedStep(WorkflowInvocationLog log) : 
 
 /// <summary>
 /// The OnFailure-chain proof fixture workflow definition (#140 Task 3.1). The
-/// <see cref="WorkflowAttribute"/> drives the Strategos source generator to emit,
+/// <see cref="WorkflowAttribute"/> drives the Bifrost source generator to emit,
 /// at build time, the Wolverine saga, the worker handlers for every step
 /// (including the <c>OnFailure</c> handler step <see cref="NotifyFailure"/>), the
 /// failure-handler trigger/start/worker commands, the failure-handler completed

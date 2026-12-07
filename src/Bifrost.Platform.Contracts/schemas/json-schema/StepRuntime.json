@@ -4,7 +4,7 @@
     "type": "string",
     "enum": [
         "remit",
-        "strategos",
+        "bifrost",
         "remote"
     ],
     "description": "Reserved runtime placement for a step (v3.3.0 federation forward-compat slot).\nOptional on every step kind; absence means the default `remit`. No behavior\nis attached in 0.2.0 — the slot exists so a future federation release is an\nadditive minor, not a breaking V2."

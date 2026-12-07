@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
 /// <summary>
 /// Builds historical definitions for the core and generator regression fixtures.

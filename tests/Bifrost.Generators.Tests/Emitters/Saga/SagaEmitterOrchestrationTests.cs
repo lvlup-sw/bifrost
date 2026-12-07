@@ -4,13 +4,13 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Models;
 
 using TUnit.Core;
 
-namespace Strategos.Generators.Tests.Emitters.Saga;
+namespace Bifrost.Generators.Tests.Emitters.Saga;
 
 /// <summary>
 /// Tests verifying the orchestration of saga component emitters.

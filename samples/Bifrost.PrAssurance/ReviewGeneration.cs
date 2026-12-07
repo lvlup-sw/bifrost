@@ -1,8 +1,8 @@
 using Bifrost.Contracts;
-using Strategos.Services;
-using Strategos.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 [Services.Routes.Workflow(AssuranceDefinition.Flow, 1, AssuranceDefinition.StateSchema)]
 internal sealed class ReviewGeneration : Services.Routes.WorkflowDefinition<ReviewState>

@@ -5,12 +5,12 @@
 // =============================================================================
 
 using Microsoft.Extensions.AI;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Diagnostics;
-using Strategos.Agents.Exceptions;
-using Strategos.Agents.Mcp;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Diagnostics;
+using Bifrost.Agents.Exceptions;
+using Bifrost.Agents.Mcp;
 
-namespace Strategos.Agents.Mcp.Tests;
+namespace Bifrost.Agents.Mcp.Tests;
 
 [Property("Category", "Integration")]
 public sealed class McpToolSourceTests

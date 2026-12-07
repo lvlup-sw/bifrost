@@ -14,9 +14,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 internal static class HttpIngress
 {

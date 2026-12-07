@@ -8,15 +8,15 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Workflow.Scheduling;
+namespace Bifrost.Durable.Workflow.Scheduling;
 
 /// <summary>A typed, named projection for a compiled occurrence.</summary>
 public sealed class ScheduleProjection
@@ -103,17 +103,16 @@ public sealed class PostgresScheduleBindings
         var occurrence = claim.Occurrence;
         if (this.Resolve(occurrence) is not { } binding)
         {
-            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, now, cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
+            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, now, cancellationToken: cancellationToken);
             return null;
         }
 
         if (journal.VisitIssuer is not null)
-            return await journal.AdmitBoundAsync(claim, binding.Route, default, null, now, retryDelay, cancellationToken, binding).ConfigureAwait(false);
+            return await journal.AdmitBoundAsync(claim, binding.Route, default, null, now, retryDelay, cancellationToken, binding);
         var input = binding.Projection.Project(occurrence.Projection);
         var key = binding.Route.Limits.FairnessKey is null ? null :
             this.routes.ProjectFairnessKey(occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
-        return await journal.AdmitBoundAsync(claim, binding.Route, input, key, now, retryDelay, cancellationToken).ConfigureAwait(false);
+        return await journal.AdmitBoundAsync(claim, binding.Route, input, key, now, retryDelay, cancellationToken);
     }
 
     internal Binding? Resolve(WorkflowOccurrence occurrence) =>
@@ -147,14 +146,14 @@ public sealed record PostgresScheduleDeliveryOptions(string Service)
 /// <summary>Registers durable schedule storage and the normal delivery host.</summary>
 public static partial class PostgresScheduleRegistration
 {
-    /// <summary>Uses the existing Strategos durable database as the schedule journal.</summary>
+    /// <summary>Uses the existing Bifrost durable database as the schedule journal.</summary>
     /// <remarks>Migrate workflow storage and initialize the journal before starting the host.</remarks>
-    public static IServiceCollection AddStrategosPostgresSchedules(this IServiceCollection services)
+    public static IServiceCollection AddBifrostPostgresSchedules(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
         if (services.Any(descriptor => descriptor.ServiceType == typeof(IWorkflowScheduleJournal)))
         {
-            throw new InvalidOperationException("Register exactly one Strategos schedule journal.");
+            throw new InvalidOperationException("Register exactly one Bifrost schedule journal.");
         }
 
         DurableSchemaPreflight.Register(services, "scheduler");
@@ -173,7 +172,7 @@ public static partial class PostgresScheduleRegistration
     }
 
     /// <summary>Polls and delivers occurrences through the shared atomic PostgreSQL allocator.</summary>
-    public static IServiceCollection AddStrategosPostgresScheduleDelivery(this IServiceCollection services,
+    public static IServiceCollection AddBifrostPostgresScheduleDelivery(this IServiceCollection services,
         PostgresScheduleDeliveryOptions options, IEnumerable<PostgresScheduleBindings> bindings)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -220,8 +219,7 @@ public static partial class PostgresScheduleRegistration
                     for (int index = 0; index < options.BatchSize; index++)
                     {
                         var claim = await journal.ClaimCompatibleAsync(options.Service, this.graphs, this.clock.GetUtcNow(), options.ClaimLease,
-                            stoppingToken)
-                            .ConfigureAwait(false);
+                            stoppingToken);
                         if (claim is null)
                         {
                             break;
@@ -230,13 +228,11 @@ public static partial class PostgresScheduleRegistration
                         var occurrence = claim.Occurrence;
                         if (bindings.TryGetValue(occurrence.GraphDigest, out var binding))
                         {
-                            await binding.DeliverAsync(journal, claim, this.clock.GetUtcNow(), options.RetryDelay, stoppingToken)
-                                .ConfigureAwait(false);
+                            await binding.DeliverAsync(journal, claim, this.clock.GetUtcNow(), options.RetryDelay, stoppingToken);
                         }
                         else
                         {
-                            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: stoppingToken)
-                                .ConfigureAwait(false);
+                            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: stoppingToken);
                         }
                     }
                 }
@@ -245,7 +241,7 @@ public static partial class PostgresScheduleRegistration
                     LogRetry(logger, error.GetType().Name);
                 }
             }
-            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
+            while (await timer.WaitForNextTickAsync(stoppingToken));
         }
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "The schedule delivery service will retry recoverable claims after {ErrorType}")]

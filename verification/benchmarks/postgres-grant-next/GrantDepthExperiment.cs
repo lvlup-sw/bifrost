@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using Npgsql;
-using Strategos.Durable.Allocation;
+using Bifrost.Durable.Allocation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class GrantDepthExperiment
 {
@@ -18,7 +18,7 @@ public sealed partial class GrantDepthExperiment
         int completions = int.Parse(Environment.GetEnvironmentVariable("BENCH_COMPLETIONS")!);
         bool indexed = Environment.GetEnvironmentVariable("BENCH_INDEX") == "1";
         PostgresAllocator.IndexedTurns = indexed;
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN"));
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"));
         string workload = settings.Database!;
         settings.Database = workload + "_warm";
         await RunAsync(settings, 200, indexed, grants, completions, path + ".warm", ct);
@@ -41,30 +41,30 @@ public sealed partial class GrantDepthExperiment
             var sample = new AllocationRequest("tenant", "scope", 1, Guid.NewGuid(), "pool", "0", "{}", DateTimeOffset.UtcNow.AddDays(1)) { FairnessKey = "0" };
             if (await allocator.RecordWorkflowIntentAsync(tx, sample, new(jobs, jobs), 0, limits, ct) != IntentStatus.Recorded) throw new InvalidOperationException("Seed rejected");
             await using var seed = new NpgsqlCommand("""
-                INSERT INTO strategos_allocation.intent (tenant,invocation_id,scope,generation,pool,operation_key,request_fingerprint,payload,deadline,fairness_key)
+                INSERT INTO bifrost_allocation.intent (tenant,invocation_id,scope,generation,pool,operation_key,request_fingerprint,payload,deadline,fairness_key)
                 SELECT tenant,gen_random_uuid(),scope,generation,pool,n::text,request_fingerprint,payload,deadline,(n%8)::text
-                FROM strategos_allocation.intent CROSS JOIN generate_series(1,$1-1) n WHERE operation_key='0';
+                FROM bifrost_allocation.intent CROSS JOIN generate_series(1,$1-1) n WHERE operation_key='0';
                 """, coordinator, tx);
             seed.Parameters.AddWithValue(jobs);
             await seed.ExecuteNonQueryAsync(ct);
             await new NpgsqlCommand("""
-                INSERT INTO strategos_allocation.workflow_pending(tenant,invocation_id,pool,priority)
-                SELECT tenant,invocation_id,pool,0 FROM strategos_allocation.intent WHERE operation_key!='0' ORDER BY operation_key::int;
-                ANALYZE strategos_allocation.intent; ANALYZE strategos_allocation.workflow_pending;
+                INSERT INTO bifrost_allocation.workflow_pending(tenant,invocation_id,pool,priority)
+                SELECT tenant,invocation_id,pool,0 FROM bifrost_allocation.intent WHERE operation_key!='0' ORDER BY operation_key::int;
+                ANALYZE bifrost_allocation.intent; ANALYZE bifrost_allocation.workflow_pending;
                 """, coordinator, tx).ExecuteNonQueryAsync(ct);
             await tx.CommitAsync(ct);
         }
 
         if (indexed)
         {
-            await using var reader = await new NpgsqlCommand("SELECT position,bench_stripe FROM strategos_allocation.workflow_pending", coordinator).ExecuteReaderAsync(ct);
+            await using var reader = await new NpgsqlCommand("SELECT position,bench_stripe FROM bifrost_allocation.workflow_pending", coordinator).ExecuteReaderAsync(ct);
             var topology = limits.RelaxedPriority!.Bind();
             while (await reader.ReadAsync(ct))
                 if (topology.GetStripe(reader.GetInt64(0)) != reader.GetInt32(1)) throw new InvalidOperationException("Stripe mismatch");
         }
 
         var keys = new Dictionary<Guid, int>();
-        await using (var readKeys = new NpgsqlCommand("SELECT invocation_id,fairness_key::int FROM strategos_allocation.intent", coordinator))
+        await using (var readKeys = new NpgsqlCommand("SELECT invocation_id,fairness_key::int FROM bifrost_allocation.intent", coordinator))
         await using (var rows = await readKeys.ExecuteReaderAsync(ct))
         {
             while (await rows.ReadAsync(ct)) keys.Add(rows.GetGuid(0), rows.GetInt32(1));
@@ -133,9 +133,9 @@ public sealed partial class GrantDepthExperiment
                     double window = Stopwatch.GetElapsedTime(first, times.Max()).TotalSeconds;
                     await using var verify = new NpgsqlCommand("""
                         SELECT count(*) FILTER (WHERE outcome_kind IS NOT NULL),count(DISTINCT work_id),
-                            (SELECT count(*) FROM strategos_allocation.workflow_pending),
-                            (SELECT extract(epoch FROM max(recorded_at)-min(recorded_at))::float8 FROM strategos_allocation.outcome)
-                        FROM strategos_allocation.intent
+                            (SELECT count(*) FROM bifrost_allocation.workflow_pending),
+                            (SELECT extract(epoch FROM max(recorded_at)-min(recorded_at))::float8 FROM bifrost_allocation.outcome)
+                        FROM bifrost_allocation.intent
                         """, coordinator);
                     await using var row = await verify.ExecuteReaderAsync(ct);
                     await row.ReadAsync(ct);

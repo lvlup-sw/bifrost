@@ -6,9 +6,9 @@
 
 using System.Text.Json;
 
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.Tests.Retrieval;
+namespace Bifrost.Ontology.Tests.Retrieval;
 
 /// <summary>
 /// PR-B Tasks 18 and 19: <see cref="RankFusion.DistributionBased"/> Qdrant parity

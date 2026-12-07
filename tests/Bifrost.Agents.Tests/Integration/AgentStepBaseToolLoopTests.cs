@@ -5,14 +5,14 @@
 // =============================================================================
 
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Configuration;
-using Strategos.Agents.Diagnostics;
-using Strategos.Agents.Exceptions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Configuration;
+using Bifrost.Agents.Diagnostics;
+using Bifrost.Agents.Exceptions;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Integration;
+namespace Bifrost.Agents.Tests.Integration;
 
 /// <summary>
 /// DR-8 acceptance test: tool-call iteration is mechanically bounded by composing

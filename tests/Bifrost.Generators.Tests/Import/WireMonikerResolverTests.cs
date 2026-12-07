@@ -7,9 +7,9 @@
 using System.IO;
 using System.Reflection;
 
-using Strategos.Generators.Import;
+using Bifrost.Generators.Import;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// DR-13 (#100) — coverage for <see cref="WireMonikerResolver"/>, the wire simple-name →
@@ -32,8 +32,8 @@ public sealed class WireMonikerResolverTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Steps;
 
         namespace Sample
         {
@@ -60,8 +60,8 @@ public sealed class WireMonikerResolverTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Steps;
 
         namespace Sample
         {
@@ -73,18 +73,18 @@ public sealed class WireMonikerResolverTests
 
         namespace Zeta
         {
-            public sealed class SharedStepFixture : Strategos.Abstractions.IWorkflowStep<Sample.OrderState>
+            public sealed class SharedStepFixture : Bifrost.Abstractions.IWorkflowStep<Sample.OrderState>
             {
-                public Task<Strategos.Steps.StepResult<Sample.OrderState>> ExecuteAsync(Sample.OrderState state, Strategos.Steps.StepContext context, CancellationToken cancellationToken)
+                public Task<Bifrost.Steps.StepResult<Sample.OrderState>> ExecuteAsync(Sample.OrderState state, Bifrost.Steps.StepContext context, CancellationToken cancellationToken)
                     => throw new NotImplementedException();
             }
         }
 
         namespace Alpha
         {
-            public sealed class SharedStepFixture : Strategos.Abstractions.IWorkflowStep<Sample.OrderState>
+            public sealed class SharedStepFixture : Bifrost.Abstractions.IWorkflowStep<Sample.OrderState>
             {
-                public Task<Strategos.Steps.StepResult<Sample.OrderState>> ExecuteAsync(Sample.OrderState state, Strategos.Steps.StepContext context, CancellationToken cancellationToken)
+                public Task<Bifrost.Steps.StepResult<Sample.OrderState>> ExecuteAsync(Sample.OrderState state, Bifrost.Steps.StepContext context, CancellationToken cancellationToken)
                     => throw new NotImplementedException();
             }
         }
@@ -95,8 +95,8 @@ public sealed class WireMonikerResolverTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Steps;
 
         namespace Sample
         {
@@ -343,7 +343,7 @@ public sealed class WireMonikerResolverTests
         var locations = AppDomain.CurrentDomain.GetAssemblies()
             .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
             .Select(a => a.Location)
-            .Append(typeof(Strategos.Abstractions.IWorkflowState).Assembly.Location)
+            .Append(typeof(Bifrost.Abstractions.IWorkflowState).Assembly.Location)
             .Distinct(StringComparer.OrdinalIgnoreCase);
 
         var references = locations

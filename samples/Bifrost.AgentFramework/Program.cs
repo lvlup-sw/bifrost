@@ -5,10 +5,10 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.AgentFramework;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.AgentFramework;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 var compiled = AgentTurnCatalog.CompiledService;
 var job = AgentTurnCatalog.Turn.ToTypedJob();
@@ -36,8 +36,8 @@ var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
         return await attempt.ServiceProvider.GetRequiredService<TurnHandler>().HandleAsync(turn, context.Tenant, cancellationToken);
     }).Build();
 
-builder.Services.AddStrategosHostProfile(HostProfile.Development);
-builder.Services.AddStrategosKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
+builder.Services.AddBifrostHostProfile(HostProfile.Development);
+builder.Services.AddBifrostKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
 {
     [AgentTurnCatalog.Sessions.Key] = new(64, 64, 4, TimeSpan.Zero) { FairnessKey = new(8, 1) },
 }, [LocalFairnessBinding.Create(AgentTurnCatalog.Sessions.Key, AgentTurnCatalog.SessionId, job.Input, AgentTurnCatalog.ConversationKey)]);

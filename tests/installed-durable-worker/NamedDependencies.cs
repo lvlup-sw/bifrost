@@ -7,14 +7,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using R = Strategos.Services.Routes;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using R = Bifrost.Services.Routes;
+using Bifrost.Services.Compilation;
 using Wolverine;
 
 [Service("dependency-proof")]
@@ -152,13 +152,13 @@ internal static class NamedDependencies
             DependencyQuota = job.Dependency is null ? null : job.Dependency == "meter" ? new(4, 2, 0.25m) : new(1, 32, 32),
             ReleaseDependencyWhileParked = job.Dependency == "lookup",
         }).ToArray();
-        var restricted = Environment.GetEnvironmentVariable("STRATEGOS_DEPENDENCY_TEST_DML_CONN");
+        var restricted = Environment.GetEnvironmentVariable("BIFROST_DEPENDENCY_TEST_DML_CONN");
         var tenant = new AsyncLocal<string?>();
         IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null, DurableExternalWorkBinding? external = null, DurableDependencyBinding? resource = null, IWorkerEffectPlan? effects = null, DurableSubmissionBinding? submission = null, ScheduledVisitProof.HostOptions? schedule = null)
         {
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
-                options.UseStrategosDurableWorkflow(connection ?? restricted ?? database, partition + "doc", partition + "msg", partition + "queue", role);
+                options.UseBifrostDurableWorkflow(connection ?? restricted ?? database, partition + "doc", partition + "msg", partition + "queue", role);
                 options.Services.AddScoped(_ => new RemoteJobPrincipal(tenant.Value ?? "tenant", "producer"));
                 options.Services.AddSingleton<IJobStartPolicy, Grant>();
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
@@ -168,8 +168,8 @@ internal static class NamedDependencies
                 if (schedule is not null)
                 {
                     options.Services.AddSingleton<ITransactionObserver>(schedule.Fault);
-                    options.Services.AddStrategosPostgresSchedules();
-                    options.Services.AddStrategosPostgresScheduleDelivery(new(compiled.Dispatcher.Header.ServiceKey)
+                    options.Services.AddBifrostPostgresSchedules();
+                    options.Services.AddBifrostPostgresScheduleDelivery(new(compiled.Dispatcher.Header.ServiceKey)
                         { PollInterval = schedule.Deliver ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromHours(1), RetryDelay = TimeSpan.FromMilliseconds(80) },
                         [schedule.Bindings]);
                 }
@@ -185,8 +185,8 @@ internal static class NamedDependencies
                     options.Services.AddDurableWorkerScaling(partition, 1, new WorkerScalingOptions(0, 8, 4, 8,
                         TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
                 }
-                if (scalingPoller == false) options.UseStrategosWorkflowSupervisor();
-                else options.UseStrategosWorkflowSupervisor(new(TimeSpan.FromMilliseconds(50), 8, 16));
+                if (scalingPoller == false) options.UseBifrostWorkflowSupervisor();
+                else options.UseBifrostWorkflowSupervisor(new(TimeSpan.FromMilliseconds(50), 8, 16));
             }).Build();
             provider.Verify = async (claim, launch, token) =>
             {
@@ -214,7 +214,7 @@ internal static class NamedDependencies
 
         using (var owner = Dispatcher(routes, database))
         {
-            await owner.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await owner.Services.MigrateBifrostWorkflowStorageAsync(ct);
             if (restricted is not null)
             {
                 await VerifyOwnerUpgradeAsync(owner, database, restricted, partition, () => Dispatcher(routes), ct);
@@ -290,8 +290,8 @@ internal static class NamedDependencies
 
         using (var administrator = Dispatcher(conflicting, database))
         {
-            await administrator.Services.ChangeStrategosDependencyQuotaAsync("meter", new(4, 2, 0.25m), new(4, 3, 0.25m), ct);
-            await administrator.Services.ChangeStrategosDependencyQuotaAsync("meter", new(4, 2, 0.25m), new(4, 3, 0.25m), ct);
+            await administrator.Services.ChangeBifrostDependencyQuotaAsync("meter", new(4, 2, 0.25m), new(4, 3, 0.25m), ct);
+            await administrator.Services.ChangeBifrostDependencyQuotaAsync("meter", new(4, 2, 0.25m), new(4, 3, 0.25m), ct);
         }
 
         using var replacement = Dispatcher(conflicting);
@@ -318,7 +318,7 @@ internal static class NamedDependencies
             await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('renderer', 76332))", inspection, locked);
             await gate.ExecuteNonQueryAsync(ct);
             await SubmitAsync(recovered, retained, 8);
-            await using var claimed = new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM strategos_allocation.intent WHERE work_id=$1 AND lease_id IS NOT NULL)", inspection, locked);
+            await using var claimed = new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM bifrost_allocation.intent WHERE work_id=$1 AND lease_id IS NOT NULL)", inspection, locked);
             claimed.Parameters.AddWithValue(submitted[^1].Work);
             while (await claimed.ExecuteScalarAsync(ct) is not true) await Task.Delay(30, ct);
             await SubmitAsync(recovered, claimOnly, 9);
@@ -356,7 +356,7 @@ internal static class NamedDependencies
         var scalingRoutes = routes.Select(route => route with { Pool = partition, DependencyQuota = route.DependencyQuota is null ? null : new(2, 2, 16) }).ToArray();
         using (var seed = Dispatcher(scalingRoutes, database, scalingPoller: false))
         {
-            await seed.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await seed.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await seed.StartAsync(ct);
             int index = 100;
             async Task SubmitForTenantAsync(string who, JobHandle<int, int> job)
@@ -400,7 +400,7 @@ internal static class NamedDependencies
         }).ToArray();
         using (var holder = Dispatcher(crossPoolRoutes, database))
         {
-            await holder.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await holder.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await holder.StartAsync(ct);
             await using var client = holder.Services.CreateAsyncScope();
             await SubmitAsync(client.ServiceProvider.GetRequiredService<IJobClient>(), shared, 1000);
@@ -433,7 +433,7 @@ internal static class NamedDependencies
         var backlogRoutes = routes.Select(route => route with { Pool = partition, Limits = new(2000, 1500) }).ToArray();
         using (var backlog = Dispatcher(backlogRoutes, database, scalingPoller: false))
         {
-            await backlog.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await backlog.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await backlog.StartAsync(ct);
             await DurableScalingBacklog.VerifyAsync(backlog.Services, database, partition, plain, who => tenant.Value = who, ct);
             await backlog.StopAsync(ct);
@@ -495,7 +495,7 @@ internal static class NamedDependencies
             throw new InvalidOperationException("Use the disposable schema test's restricted identity.");
         }
 
-        var schemas = new[] { partition + "doc", partition + "msg", partition + "queue", "strategos_allocation" };
+        var schemas = new[] { partition + "doc", partition + "msg", partition + "queue", "bifrost_allocation" };
         await using var admin = new NpgsqlConnection(database);
         await admin.OpenAsync(ct);
         async Task GrantAsync()
@@ -509,7 +509,7 @@ internal static class NamedDependencies
                     """, admin);
                 await grant.ExecuteNonQueryAsync(ct);
             }
-            await using var history = new NpgsqlCommand($"GRANT USAGE ON SCHEMA bifrost_allocator_history TO {role}; GRANT SELECT ON ALL TABLES IN SCHEMA bifrost_allocator_history TO {role}; REVOKE INSERT, UPDATE, DELETE ON strategos_allocation.migration FROM {role}", admin);
+            await using var history = new NpgsqlCommand($"GRANT USAGE ON SCHEMA bifrost_allocator_history TO {role}; GRANT SELECT ON ALL TABLES IN SCHEMA bifrost_allocator_history TO {role}; REVOKE INSERT, UPDATE, DELETE ON bifrost_allocation.migration FROM {role}", admin);
             await history.ExecuteNonQueryAsync(ct);
         }
 
@@ -531,7 +531,7 @@ internal static class NamedDependencies
                 {
                 }
             }
-            await owner.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await owner.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await GrantAsync();
             await using var runtime = new NpgsqlConnection(restricted);
             await runtime.OpenAsync(ct);

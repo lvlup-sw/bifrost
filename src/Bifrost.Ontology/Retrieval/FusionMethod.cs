@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 /// <summary>
 /// Selects the rank-fusion algorithm used by <c>OntologyQueryTool</c> when a hybrid

@@ -2,14 +2,14 @@ using global::Npgsql;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Tests.Knowledge;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Tests.Knowledge;
 
-namespace Strategos.Ontology.Npgsql.Tests.Integration;
+namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 
 public sealed class ScopedKnowledgeNpgsqlTests
 {

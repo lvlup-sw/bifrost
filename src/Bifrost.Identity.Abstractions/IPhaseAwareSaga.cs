@@ -4,16 +4,16 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Identity.Abstractions;
+namespace Bifrost.Identity.Abstractions;
 
 /// <summary>
-/// Marker interface emitted on every generated Strategos saga so middleware
+/// Marker interface emitted on every generated Bifrost saga so middleware
 /// can read its current phase as a stable string identifier without binding
 /// to the generated enum type.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The basileus <c>StrategosHeaderMiddleware</c> consumes this interface to
+/// The basileus <c>BifrostHeaderMiddleware</c> consumes this interface to
 /// derive per-step agent identities: it calls
 /// <c>provider.DeriveStepIdentity(workflowId, saga.CurrentPhaseName)</c>
 /// before stamping the agent-identity header on outgoing messages.

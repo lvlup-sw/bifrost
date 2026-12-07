@@ -10,9 +10,9 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
-using Strategos.Ontology.ActionLogic;
+using Bifrost.Ontology.ActionLogic;
 
-namespace Strategos.Ontology.Generators.Analyzers;
+namespace Bifrost.Ontology.Generators.Analyzers;
 
 /// <summary>
 /// Shared, source-link-safe projections of the action parser used by workflow
@@ -574,7 +574,7 @@ internal static partial class ActionCompositionAnalyzer
             || !string.Equals(containingType.Name, "IActionBuilder", StringComparison.Ordinal)
             || !string.Equals(
                 containingType.ContainingNamespace.ToDisplayString(),
-                "Strategos.Ontology.Builder",
+                "Bifrost.Ontology.Builder",
                 StringComparison.Ordinal))
         {
             return false;

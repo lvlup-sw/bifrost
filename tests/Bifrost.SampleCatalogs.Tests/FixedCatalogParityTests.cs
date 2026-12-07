@@ -3,12 +3,12 @@ using System.Text;
 using AgenticCoder;
 using ContentPipeline;
 using MultiModelRouter;
-using Strategos.AgentFramework;
-using Strategos.EntityFrameworkCore;
-using Strategos.ManagedWork;
-using Strategos.RelaxedDispatch;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.AgentFramework;
+using Bifrost.EntityFrameworkCore;
+using Bifrost.ManagedWork;
+using Bifrost.RelaxedDispatch;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 namespace Bifrost.SampleCatalogs.Tests;
 

@@ -18,10 +18,10 @@ public static class Program
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var metrics = new List<BenchmarkMetric>();
 
-        metrics.AddRange(await StreamingBenchmark.RunAsync(cts.Token).ConfigureAwait(false));
-        metrics.AddRange(await McpToolLoopBenchmark.RunAsync(cts.Token).ConfigureAwait(false));
-        metrics.AddRange(await HttpIngressBenchmark.RunAsync(cts.Token).ConfigureAwait(false));
-        metrics.AddRange(await SchedulingDueScanBenchmark.RunAsync(cts.Token).ConfigureAwait(false));
+        metrics.AddRange(await StreamingBenchmark.RunAsync(cts.Token));
+        metrics.AddRange(await McpToolLoopBenchmark.RunAsync(cts.Token));
+        metrics.AddRange(await HttpIngressBenchmark.RunAsync(cts.Token));
+        metrics.AddRange(await SchedulingDueScanBenchmark.RunAsync(cts.Token));
 
         var report = new
         {

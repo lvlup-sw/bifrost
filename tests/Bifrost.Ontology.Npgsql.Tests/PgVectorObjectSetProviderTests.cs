@@ -1,8 +1,8 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests;
+namespace Bifrost.Ontology.Npgsql.Tests;
 
 /// <summary>
 /// Unit tests for <see cref="PgVectorObjectSetProvider"/>'s read-path dispatch.

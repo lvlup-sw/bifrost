@@ -3,8 +3,8 @@ using Bifrost.Contracts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
-using Strategos.Services;
+using Bifrost.Execution;
+using Bifrost.Services;
 
 namespace Bifrost.AspNetCore;
 
@@ -33,7 +33,7 @@ public static partial class JobHttpEndpoints
         }
 
         var counts = await services.GetRequiredService<IRemoteTenantCounts>()
-            .ReadAsync(new(principal.TenantId, principal.ActorId), job, physicalPool, context.RequestAborted).ConfigureAwait(false);
+            .ReadAsync(new(principal.TenantId, principal.ActorId), job, physicalPool, context.RequestAborted);
         if (counts is null)
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -45,6 +45,6 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The admission census belongs to a different scope.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(counts), context.RequestAborted).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(counts), context.RequestAborted);
     }
 }

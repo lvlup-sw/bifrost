@@ -5,7 +5,7 @@ using Microsoft.Extensions.Hosting;
 
 using Npgsql;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 internal sealed class DurableSchemaPreflight(IServiceProvider services, IEnumerable<DurableSchemaPreflight.RequiredStore> stores)
     : IHostedLifecycleService
@@ -21,20 +21,20 @@ internal sealed class DurableSchemaPreflight(IServiceProvider services, IEnumera
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
         await using var connection = await DurableWorkflowRegistration.DataSource(services)
-            .OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            .OpenConnectionAsync(cancellationToken);
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, tx);
-        await readOnly.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await readOnly.ExecuteNonQueryAsync(cancellationToken);
         foreach (var store in stores.DistinctBy(s => s.Name).OrderBy(s => s.Name, StringComparer.Ordinal))
         {
-            var plan = await SchemaMigrator.PlanAsync(store.Name, tx, cancellationToken).ConfigureAwait(false);
+            var plan = await SchemaMigrator.PlanAsync(store.Name, tx, cancellationToken);
             if (plan.State != "current")
             {
                 throw new InvalidOperationException($"Store {store.Name} requires operator migration to {plan.Target}.");
             }
         }
 
-        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await tx.CommitAsync(cancellationToken);
     }
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;

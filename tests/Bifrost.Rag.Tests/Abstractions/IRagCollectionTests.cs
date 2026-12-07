@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Rag.Tests.Abstractions;
+namespace Bifrost.Rag.Tests.Abstractions;
 
 /// <summary>
 /// Unit tests for the <see cref="IRagCollection"/> marker interface.

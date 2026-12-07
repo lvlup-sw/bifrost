@@ -9,9 +9,9 @@ internal sealed class OccurrenceReason : Microsoft.EntityFrameworkCore.Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.AddColumn<string>(name: "reason", schema: "strategos_schedule", table: "occurrence",
+        migrationBuilder.AddColumn<string>(name: "reason", schema: "bifrost_schedule", table: "occurrence",
             type: "text", nullable: true);
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 10, schema: "strategos_schedule");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 10, schema: "bifrost_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

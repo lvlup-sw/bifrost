@@ -1,9 +1,9 @@
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.ObjectSets;
+namespace Bifrost.Ontology.Tests.ObjectSets;
 
 /// <summary>
 /// DR-10 (keystone, part 1 of 3): instance-anchored traversal must be able to

@@ -1,9 +1,9 @@
 using global::Npgsql;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests;
+namespace Bifrost.Ontology.Npgsql.Tests;
 
 /// <summary>
 /// DR-13 (R6, #130): the NPGSQL half of the <c>RelateBatchAsync</c> contract

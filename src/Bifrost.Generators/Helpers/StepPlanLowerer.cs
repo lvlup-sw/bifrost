@@ -1,10 +1,10 @@
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>Translates a closed step declaration to the operation expression used only for static saga analysis.</summary>
 internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarationSyntax owner, CancellationToken cancellation)
 {
-    private const string CoreAssembly = "Strategos";
-    private const string Declarations = "Strategos.Steps.Declarations";
+    private const string CoreAssembly = "Bifrost";
+    private const string Declarations = "Bifrost.Steps.Declarations";
     private readonly HashSet<ISymbol> reassigned = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ISymbol> expanding = new(SymbolEqualityComparer.Default);
 

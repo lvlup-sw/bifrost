@@ -1,8 +1,8 @@
-using Strategos.Builders;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Generators.Tests.Services;
+namespace Bifrost.Generators.Tests.Services;
 
 public sealed partial class ServiceDeclarationTests
 {
@@ -23,8 +23,8 @@ public sealed partial class ServiceDeclarationTests
                 };
                 """;
         var source = $$"""
-            using Strategos.Services;
-            using Strategos.Services.Routes;
+            using Bifrost.Services;
+            using Bifrost.Services.Routes;
             [Service("host")]
             internal static partial class Catalog
             {

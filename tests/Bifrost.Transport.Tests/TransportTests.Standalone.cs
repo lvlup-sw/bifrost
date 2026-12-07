@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Bifrost.Client;
 using Bifrost.Contracts;
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.Transport.Tests;
 

@@ -1,6 +1,6 @@
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.Tests.Query;
+namespace Bifrost.Ontology.Tests.Query;
 
 public class BlastRadiusTypesTests
 {

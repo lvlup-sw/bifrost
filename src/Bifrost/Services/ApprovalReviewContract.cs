@@ -1,12 +1,12 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel;
 #else
-using Strategos.Models;
+using Bifrost.Models;
 
-namespace Strategos.Services.Routes;
+namespace Bifrost.Services.Routes;
 #endif
 
 /// <summary>One displayed option and the decision it requests from the approval gate.</summary>

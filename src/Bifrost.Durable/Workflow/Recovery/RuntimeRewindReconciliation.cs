@@ -1,4 +1,4 @@
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>An exact outcome backed by an independent receipt or destination fence.</summary>
 public enum RecoveryEvidenceDisposition

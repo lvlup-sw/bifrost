@@ -5,11 +5,11 @@
 // =============================================================================
 
 using System.Text.Json;
-using Strategos.Services;
+using Bifrost.Services;
 
-using Strategos.Builders;
+using Bifrost.Builders;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 /// <summary>Checks the typed DSL and the resulting portable definition before compiler lowering.</summary>
 public sealed class AuthoringTests

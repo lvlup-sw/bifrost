@@ -1,4 +1,4 @@
-ALTER TABLE strategos_allocation.pool
+ALTER TABLE bifrost_allocation.pool
     ADD COLUMN relaxed_version integer NOT NULL DEFAULT 0,
     ADD COLUMN relaxed_sizing_input integer NOT NULL DEFAULT 0,
     ADD COLUMN relaxed_explicit boolean NOT NULL DEFAULT false,
@@ -13,4 +13,4 @@ ALTER TABLE strategos_allocation.pool
             AND (relaxed_stripes & (relaxed_stripes - 1)) = 0)
     );
 
-INSERT INTO strategos_allocation.migration(version) VALUES (7);
+INSERT INTO bifrost_allocation.migration(version) VALUES (7);

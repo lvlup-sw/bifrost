@@ -10,7 +10,7 @@ using Bifrost.Contracts;
 using Bifrost.Transport;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -42,7 +42,7 @@ public static partial class JobHttpEndpoints
         var ct = context.RequestAborted;
         JobStartV1? start;
         JobStartKeyV1 key;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, ct).ConfigureAwait(false);
+        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, ct);
         try
         {
             if (pooledBody.IsTooLarge)
@@ -58,7 +58,7 @@ public static partial class JobHttpEndpoints
             }
             catch (JsonException)
             {
-                await RejectStartAsync(context, JobStartFailure.InvalidRequest).ConfigureAwait(false);
+                await RejectStartAsync(context, JobStartFailure.InvalidRequest);
                 return;
             }
         }
@@ -69,8 +69,8 @@ public static partial class JobHttpEndpoints
 
         var store = context.RequestServices.GetRequiredService<IStandaloneJobStore>();
         var principal = new RemoteJobPrincipal(identity.TenantId, identity.ActorId);
-        var decision = start is null ? await store.RecoverAsync(principal, key, ct).ConfigureAwait(false)
-            : await store.StartAsync(principal, start, ct).ConfigureAwait(false);
+        var decision = start is null ? await store.RecoverAsync(principal, key, ct)
+            : await store.StartAsync(principal, start, ct);
         if (decision is JobStartResult.Rejected rejected)
         {
             if (rejected is { Reason: JobStartFailure.Full, RetryAfter: { } delay } && delay >= TimeSpan.Zero)
@@ -78,7 +78,7 @@ public static partial class JobHttpEndpoints
                 context.Response.Headers.RetryAfter = Math.Ceiling(delay.TotalSeconds).ToString(CultureInfo.InvariantCulture);
             }
 
-            await RejectStartAsync(context, rejected.Reason).ConfigureAwait(false);
+            await RejectStartAsync(context, rejected.Reason);
             return;
         }
 
@@ -95,7 +95,7 @@ public static partial class JobHttpEndpoints
             JobHttpProtocol.Prefix,
             JobHttpProtocol.StandaloneWorkPath(key.Job, workId),
             "/status");
-        await WriteJsonAsync(context.Response, accepted.Replayed ? 200 : 202, WireJson.Serialize(receipt), ct).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, accepted.Replayed ? 200 : 202, WireJson.Serialize(receipt), ct);
     }
 
     private static async Task ReadCapabilitiesAsync(HttpContext context, JobKeyV1 job)
@@ -103,38 +103,38 @@ public static partial class JobHttpEndpoints
         context.Response.Headers.CacheControl = NoStoreHeaderValue;
         if (ResolvePrincipal(context) is not { } identity)
         {
-            await RejectStartAsync(context, JobStartFailure.Forbidden).ConfigureAwait(false);
+            await RejectStartAsync(context, JobStartFailure.Forbidden);
             return;
         }
 
         var ct = context.RequestAborted;
         var store = context.RequestServices.GetRequiredService<IStandaloneJobCapabilities>();
-        var caps = await store.GetCapabilitiesAsync(new(identity.TenantId, identity.ActorId), job, ct).ConfigureAwait(false);
+        var caps = await store.GetCapabilitiesAsync(new(identity.TenantId, identity.ActorId), job, ct);
         if (caps is null)
         {
-            await RejectStartAsync(context, JobStartFailure.NotFound).ConfigureAwait(false);
+            await RejectStartAsync(context, JobStartFailure.NotFound);
             return;
         }
 
         var wire = new JobCapabilitiesV1(1, job, caps.Durable, caps.ReceiptRetention.ToString("c", CultureInfo.InvariantCulture),
             caps.DependencyLimits, caps.ExternalWait, caps.Scheduling, caps.Management);
-        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(wire), ct).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(wire), ct);
     }
 
     private static async Task ReadStandaloneStatusAsync(HttpContext context, JobKeyV1 job, Guid workId)
     {
         if (ResolvePrincipal(context) is not { } identity)
         {
-            await RejectStartAsync(context, JobStartFailure.Forbidden).ConfigureAwait(false);
+            await RejectStartAsync(context, JobStartFailure.Forbidden);
             return;
         }
 
         var ct = context.RequestAborted;
         var store = context.RequestServices.GetRequiredService<IStandaloneJobStore>();
-        var status = await store.GetStatusAsync(new(identity.TenantId, identity.ActorId), job, workId, ct).ConfigureAwait(false);
+        var status = await store.GetStatusAsync(new(identity.TenantId, identity.ActorId), job, workId, ct);
         if (status is null)
         {
-            await RejectStartAsync(context, JobStartFailure.NotFound).ConfigureAwait(false);
+            await RejectStartAsync(context, JobStartFailure.NotFound);
             return;
         }
 
@@ -143,23 +143,23 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The standalone store returned status outside the requested scope.");
         }
 
-        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(status), ct).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(status), ct);
     }
 
     private static async Task ReadStandaloneResultAsync(HttpContext context, JobKeyV1 job, Guid workId)
     {
         if (ResolvePrincipal(context) is not { } identity)
         {
-            await RejectStartAsync(context, JobStartFailure.Forbidden).ConfigureAwait(false);
+            await RejectStartAsync(context, JobStartFailure.Forbidden);
             return;
         }
 
         var ct = context.RequestAborted;
         var results = context.RequestServices.GetRequiredService<IStandaloneJobResults>();
-        var result = await results.GetResultAsync(new(identity.TenantId, identity.ActorId), job, workId, ct).ConfigureAwait(false);
+        var result = await results.GetResultAsync(new(identity.TenantId, identity.ActorId), job, workId, ct);
         if (result is null)
         {
-            await RejectStartAsync(context, JobStartFailure.NotFound).ConfigureAwait(false);
+            await RejectStartAsync(context, JobStartFailure.NotFound);
             return;
         }
 
@@ -168,7 +168,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The standalone result is outside the requested scope.");
         }
 
-        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(result), ct).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(result), ct);
     }
 
     private static Task RejectStartAsync(HttpContext context, JobStartFailure reason)

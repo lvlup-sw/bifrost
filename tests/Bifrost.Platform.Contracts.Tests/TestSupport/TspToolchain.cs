@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts.Tests;
+namespace Bifrost.Contracts.Tests;
 
 /// <summary>
 /// Drives the TypeSpec Node toolchain (npm restore + <c>tsp compile</c>) for the

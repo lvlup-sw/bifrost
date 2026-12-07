@@ -10,7 +10,7 @@ using BenchmarkDotNet.Attributes;
 
 using CommunityToolkit.HighPerformance.Buffers;
 
-namespace Strategos.Benchmarks.Comparative.Pooling;
+namespace Bifrost.Benchmarks.Comparative.Pooling;
 
 /// <summary>
 /// Compares array allocation strategies: new array, ArrayPool, SpanOwner, and StringPool.

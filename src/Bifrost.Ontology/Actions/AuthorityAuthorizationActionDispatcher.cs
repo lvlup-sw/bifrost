@@ -1,6 +1,6 @@
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>Enforces named authority requirements at the dispatch boundary.</summary>
 public sealed class AuthorityAuthorizationActionDispatcher : IActionDispatcher

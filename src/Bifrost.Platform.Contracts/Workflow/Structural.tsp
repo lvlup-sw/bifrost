@@ -6,7 +6,7 @@ import "./references.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Wire-IR transition — a directed edge between two steps (mirrors the builder's

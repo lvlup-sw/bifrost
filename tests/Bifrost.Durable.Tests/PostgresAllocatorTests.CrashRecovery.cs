@@ -1,7 +1,7 @@
 using Npgsql;
-using Strategos.Durable.Allocation;
+using Bifrost.Durable.Allocation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {

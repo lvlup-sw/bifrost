@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
+using Bifrost.Abstractions;
 using ContentPipeline.State;
 
 namespace ContentPipeline.Tests.State;

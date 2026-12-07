@@ -19,10 +19,10 @@ else
   mkdir -p "$baseline" "$probe/frozen-source"
   git -C "$repo" archive "$frozen" | tar -x -C "$probe/frozen-source"
   # These are pack-time bundle members, outside the owning projects' normal restore graph.
-  for member in Bifrost.Generators/Strategos.Generators Bifrost.Infrastructure/Strategos.Infrastructure Bifrost.Rag/Strategos.Rag; do
+  for member in Bifrost.Generators/Bifrost.Generators Bifrost.Infrastructure/Bifrost.Infrastructure Bifrost.Rag/Bifrost.Rag; do
     dotnet restore "$probe/frozen-source/src/$member.csproj" -m:1 --source "$external"
   done
-  for project in contracts/Bifrost.Contracts.csproj src/Bifrost/Strategos.csproj src/Bifrost.Agents/Strategos.Agents.csproj; do
+  for project in contracts/Bifrost.Contracts.csproj src/Bifrost/Bifrost.csproj src/Bifrost.Agents/Bifrost.Agents.csproj; do
     dotnet pack "$probe/frozen-source/$project" -m:1 -c Release -o "$baseline" \
       -p:MinVerVersionOverride=4.0.0-frozen.7446dc6 -p:RestoreSources="$external" \
       -p:RunAnalyzers=false -p:EnableSourceControlManagerQueries=false -p:EnableSourceLink=false
@@ -126,7 +126,7 @@ def artifacts(style):
     files = {p.name: p.read_bytes() for p in (probe/style/'obj/generated').rglob('*.cs')}
     if sys.argv[2] != sys.argv[3]:
         # Separate generator builds stamp their own informational version on each type.
-        stamp = re.compile(rb'(?m)^(\s*\[global::System\.CodeDom\.Compiler\.GeneratedCode\("LevelUp\.Strategos", ")[^"\r\n]+("\)\])$')
+        stamp = re.compile(rb'(?m)^(\s*\[global::System\.CodeDom\.Compiler\.GeneratedCode\("LevelUp\.Bifrost", ")[^"\r\n]+("\)\])$')
         return {name: stamp.sub(rb'\g<1>@version\2', data) for name, data in files.items()}
     return files
 

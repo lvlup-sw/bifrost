@@ -74,6 +74,12 @@ src/Bifrost.Platform.Contracts/.roundtrip-zod.tmp/
 docs/.astro/
 docs/dist/
 
+# Interactive benchmarks site (Astro + Cloudflare)
+benchmarks/.astro/
+benchmarks/dist/
+benchmarks/.cloudflare/
+benchmarks/.wrangler/
+
 # VitePress (legacy — kept for safety during transition)
 docs/.vitepress/cache/
 docs/.vitepress/dist/

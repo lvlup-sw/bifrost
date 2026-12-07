@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>The tenant and actor established by the host's authorization policy.</summary>
 public sealed record RemoteJobPrincipal(string TenantId, string ActorId);

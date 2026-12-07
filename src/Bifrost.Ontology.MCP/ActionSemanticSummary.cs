@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Projects one ontology action contract into the dynamic
@@ -16,7 +16,7 @@ public sealed record ActionSemanticSummary(
     string? RequiredAuthority,
     IReadOnlyList<string> AllowedClients,
     bool RequiresConfirmation,
-    IReadOnlyList<Strategos.Ontology.Descriptors.ActionResource> TouchedResources,
+    IReadOnlyList<Bifrost.Ontology.Descriptors.ActionResource> TouchedResources,
     string? CompensatingActionName)
 {
     /// <summary>Typed hard and soft requirements in the Contracts 0.10 wire shape.</summary>

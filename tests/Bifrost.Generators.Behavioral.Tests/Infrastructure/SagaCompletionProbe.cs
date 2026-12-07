@@ -14,7 +14,7 @@ using Microsoft.Extensions.Hosting;
 using Wolverine;
 using Wolverine.Tracking;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Publishes a generated start command on a running host and reports what the run

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${STRATEGOS_ALLOCATION_TEST_CONN:?Set a disposable PostgreSQL connection}"
+: "${BIFROST_ALLOCATION_TEST_CONN:?Set a disposable PostgreSQL connection}"
 feed=$(realpath -- "${1:?Pass the candidate local feed}")
 version=${2:?Pass the candidate package version}
 root=$(git rev-parse --show-toplevel)
@@ -11,7 +11,7 @@ cp "$root/tests/installed-durable-worker/Consumer.csproj.in" "$scratch/app/Consu
 cp "$root"/tests/installed-durable-worker/*.cs "$scratch/app/"
 cp "$root"/tests/bifrost-one-job-smoke/{Echo,EchoRequest}.cs "$scratch/app/"
 export BIFROST_WORKER_FEED="$feed"
-export BIFROST_WORKER_DEPENDENCIES="${STRATEGOS_ROLE_DEPENDENCY_SOURCE:-https://api.nuget.org/v3/index.json}"
+export BIFROST_WORKER_DEPENDENCIES="${BIFROST_ROLE_DEPENDENCY_SOURCE:-https://api.nuget.org/v3/index.json}"
 cat >"$scratch/NuGet.Config" <<'XML'
 <configuration>
   <packageSources>

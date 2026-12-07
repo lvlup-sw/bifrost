@@ -2,9 +2,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Strategos.Ontology.Embeddings;
+using Bifrost.Ontology.Embeddings;
 
-namespace Strategos.Ontology.Embeddings.Tests;
+namespace Bifrost.Ontology.Embeddings.Tests;
 
 public class EmbeddingServiceCollectionExtensionsTests
 {

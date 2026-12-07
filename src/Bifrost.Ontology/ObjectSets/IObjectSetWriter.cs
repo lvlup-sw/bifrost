@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 /// <summary>
 /// Provider abstraction for storing objects in an object set backend.

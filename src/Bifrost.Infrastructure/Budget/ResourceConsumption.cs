@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Infrastructure.Budget;
+namespace Bifrost.Infrastructure.Budget;
 
 /// <summary>
 /// Represents resources consumed by a workflow operation.

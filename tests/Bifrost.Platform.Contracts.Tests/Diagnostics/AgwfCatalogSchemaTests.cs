@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Diagnostics;
+namespace Bifrost.Contracts.Tests.Diagnostics;
 
 /// <summary>
 /// T2 — the AGWF catalog TypeSpec source emits, after <c>tsp compile</c>, one

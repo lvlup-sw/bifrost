@@ -1,8 +1,8 @@
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Builder;
+namespace Bifrost.Ontology.Tests.Builder;
 
 /// <summary>
 /// DR-5 (Task 10 + Task 11): exercises the <c>IOntologyBuilder.ApplyDelta</c>

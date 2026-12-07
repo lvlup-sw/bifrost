@@ -4,12 +4,12 @@ using global::Npgsql;
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.Npgsql;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.Npgsql;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 public sealed partial class ProviderBoundDispatchTests
 {

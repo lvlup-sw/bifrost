@@ -7,9 +7,9 @@
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Services.Compilation;
+namespace Bifrost.Services.Compilation;
 
 /// <summary>Minimum deployment guarantees selected separately from the execution backend.</summary>
 public sealed record HostProfile(bool RequiresDurableContinuation, bool RequiresWorkerDeployment)

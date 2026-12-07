@@ -6,7 +6,7 @@
 
 using System.Text.RegularExpressions;
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// Runs the mechanically expressible checks of
@@ -76,11 +76,13 @@ public class DeterministicChecksTests
     private static readonly Regex MutableSetter = new(@"\{\s*get;\s*set;\s*\}", RegexOptions.CultureInvariant);
     private static readonly Regex MutableCollection = new(@"\b(List|Dictionary|HashSet)<", RegexOptions.CultureInvariant);
     private static readonly Regex SymbolKeyAssignment = new(@"SymbolKey\s*=", RegexOptions.CultureInvariant);
+    private static readonly Regex ConfigureAwaitFalse = new(@"\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
+    private static readonly Regex WithCancellationConfigureAwaitFalse = new(@"\.WithCancellation\([^)]*\)\s*\.ConfigureAwait\(\s*false\s*\)", RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Every project under <c>src/</c> and <c>tests/</c> except the three that necessarily
-    /// contain the pattern: <c>src/Strategos.Generators</c> authors the emitted saga's base
-    /// list, <c>tests/Strategos.Generators*</c> assert on that list as string literals, and
+    /// contain the pattern: <c>src/Bifrost.Generators</c> authors the emitted saga's base
+    /// list, <c>tests/Bifrost.Generators*</c> assert on that list as string literals, and
     /// this project quotes every pattern it scans for. Written as a skip list rather than a
     /// scan list, so a project added later is covered by default — naming the projects to
     /// scan is what lets a gate like this go blind.
@@ -107,10 +109,10 @@ public class DeterministicChecksTests
     [Test]
     public async Task Check_1_2_CoreAuthoringProjectDoesNotReferenceWolverineOrMarten()
     {
-        var csproj = RepoTree.RequireFile("src/Bifrost/Strategos.csproj");
+        var csproj = RepoTree.RequireFile("src/Bifrost/Bifrost.csproj");
         var hits = RepoTree.Grep([csproj], RuntimePackageReference);
 
-        await AssertNoHits("1.2", "src/Bifrost/Strategos.csproj must not reference Wolverine or Marten; consumers get them from the emitted DI extensions", hits);
+        await AssertNoHits("1.2", "src/Bifrost/Bifrost.csproj must not reference Wolverine or Marten; consumers get them from the emitted DI extensions", hits);
     }
 
     /// <summary>U-1 / 1.3: no ad-hoc saga storage type in non-generator code.</summary>
@@ -123,7 +125,7 @@ public class DeterministicChecksTests
     }
 
     /// <summary>
-    /// U-2 / 2.1: no Wolverine or Marten coupling in any Strategos.Ontology* project.
+    /// U-2 / 2.1: no Wolverine or Marten coupling in any Bifrost.Ontology* project.
     /// The doc's grep also matches XML-doc prose ("no Marten/Wolverine") and test
     /// strings asserting their absence, so the port scans code only: C# with comments
     /// and string literals blanked, csproj with XML comments blanked.
@@ -161,12 +163,12 @@ public class DeterministicChecksTests
     [Test]
     public async Task Check_2_3_OntologyGeneratorsProjectRoleHasNotDrifted()
     {
-        var csproj = RepoTree.RequireFile("src/Bifrost.Ontology.Generators/Strategos.Ontology.Generators.csproj");
+        var csproj = RepoTree.RequireFile("src/Bifrost.Ontology.Generators/Bifrost.Ontology.Generators.csproj");
         var roslynComponent = RepoTree.Grep([csproj], RoslynComponent);
         var drift = RepoTree.Grep([csproj], GeneratorProjectMetadata);
 
         await Assert.That(roslynComponent).IsNotEmpty()
-            .Because("Check 2.3: src/Bifrost.Ontology.Generators/Strategos.Ontology.Generators.csproj must declare <IsRoslynComponent>true</IsRoslynComponent>");
+            .Because("Check 2.3: src/Bifrost.Ontology.Generators/Bifrost.Ontology.Generators.csproj must declare <IsRoslynComponent>true</IsRoslynComponent>");
         await AssertNoHits("2.3", "generator-style MSBuild metadata (<OutputItemType>, <ReferenceOutputAssembly>) in the analyzer project flags role drift", drift);
     }
 
@@ -327,6 +329,29 @@ public class DeterministicChecksTests
 
         await Assert.That(hits).IsNotEmpty()
             .Because("Check 8.3: no 'SymbolKey =' in tests/Bifrost.Ontology.Tests; the polyglot identity path is unexercised by tests");
+    }
+
+    /// <summary>
+    /// Lvlup.Build injects <c>ConfigureAwait(false)</c> at compile time for plain <c>Task</c>,
+    /// <c>ValueTask</c>, and <c>IAsyncEnumerable</c> awaits; reject redundant source calls except
+    /// after <c>.WithCancellation(...)</c>, which returns a pre-configured awaitable the IL rewriter
+    /// intentionally leaves alone.
+    /// </summary>
+    [Test]
+    public async Task NoRedundantConfigureAwaitFalseCalls()
+    {
+        var files = RepoTree.Files(["src", "contracts", "samples", "tests"], "*.cs");
+        var hits = RepoTree.Grep(files, ConfigureAwaitFalse)
+            .Where(hit =>
+                !hit.Path.StartsWith("tests/Bifrost.Architecture.Tests/", StringComparison.Ordinal)
+                && !IsCommentLine(hit.Text)
+                && !WithCancellationConfigureAwaitFalse.IsMatch(hit.Text))
+            .ToList();
+
+        await AssertNoHits(
+            "ConfigureAwait",
+            "Lvlup.Build applies ConfigureAwait(false) at compile time; remove redundant .ConfigureAwait(false) calls (only keep after .WithCancellation(...))",
+            hits);
     }
 
     private static bool IsCommentLine(string line)

@@ -1,8 +1,8 @@
 using Npgsql;
 
-using Strategos.Execution.Continuation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 internal sealed record OutcomeHistoryEntry(long Revision, AllocationOutcomeKind Kind, DateTimeOffset RecordedAt);
 
@@ -16,10 +16,10 @@ public sealed partial class PostgresAllocator
     {
         await using var command = Command(transaction, """
             SELECT i.invocation_id, i.work_id, i.admitted_at, o.revision, o.outcome_kind, o.recorded_at
-            FROM strategos_allocation.intent i
+            FROM bifrost_allocation.intent i
             LEFT JOIN LATERAL (
                 SELECT revision, outcome_kind, recorded_at
-                FROM strategos_allocation.outcome
+                FROM bifrost_allocation.outcome
                 WHERE tenant = i.tenant AND work_id = i.work_id AND revision > $8
                 ORDER BY revision
                 LIMIT ($9 + 1)
@@ -29,8 +29,8 @@ public sealed partial class PostgresAllocator
             ORDER BY o.revision
             """, intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId, pool, intent.OperationKey,
             workId, after, limit);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
@@ -39,7 +39,7 @@ public sealed partial class PostgresAllocator
         var entries = new List<OutcomeHistoryEntry>(limit);
         do
         {
-            if (await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false))
+            if (await reader.IsDBNullAsync(3, cancellationToken))
             {
                 break;
             }
@@ -51,7 +51,7 @@ public sealed partial class PostgresAllocator
 
             entries.Add(new(reader.GetInt64(3), (AllocationOutcomeKind)reader.GetInt16(4), AsUtc(reader.GetDateTime(5))));
         }
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
+        while (await reader.ReadAsync(cancellationToken));
 
         return new(receipt, entries, null);
     }

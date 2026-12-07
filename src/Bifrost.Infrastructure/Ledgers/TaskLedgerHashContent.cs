@@ -6,7 +6,7 @@
 
 using MemoryPack;
 
-namespace Strategos.Infrastructure.Ledgers;
+namespace Bifrost.Infrastructure.Ledgers;
 
 /// <summary>
 /// MemoryPackable content structure for TaskLedger serialization compatibility.

@@ -4,8 +4,8 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Steps;
 using MultiModelRouter.State;
 
 namespace MultiModelRouter.Steps;

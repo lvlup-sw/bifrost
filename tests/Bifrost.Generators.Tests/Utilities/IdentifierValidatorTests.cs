@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Utilities;
+using Bifrost.Generators.Utilities;
 
-namespace Strategos.Generators.Tests.Utilities;
+namespace Bifrost.Generators.Tests.Utilities;
 
 /// <summary>
 /// Unit tests for the <see cref="IdentifierValidator"/> class.

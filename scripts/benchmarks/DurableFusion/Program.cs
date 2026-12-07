@@ -25,17 +25,17 @@ using Npgsql;
 
 using NSubstitute;
 
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine;
 
-namespace Strategos.Durable.Benchmarks;
+namespace Bifrost.Durable.Benchmarks;
 
 /// <summary>Deterministic Release benchmark suite for Track 1 Durable Step Fusion, NpgsqlBatch, UTF-8 Spine, and LISTEN/NOTIFY Wake.</summary>
 public static class Program
@@ -48,8 +48,8 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-        using var harness = await FusionBenchmarkHarness.CreateAsync().ConfigureAwait(false);
-        await harness.RunAllAsync(Console.Out).ConfigureAwait(false);
+        using var harness = await FusionBenchmarkHarness.CreateAsync();
+        await harness.RunAllAsync(Console.Out);
         return 0;
     }
 
@@ -347,8 +347,8 @@ public static class Program
             };
             string connectionString = csb.ConnectionString + ";Server Compatibility Mode=NoTypeLoading";
             var dataSource = NpgsqlDataSource.Create(connectionString);
-            var sharedConnection = await dataSource.OpenConnectionAsync().ConfigureAwait(false);
-            await using (var warm = await dataSource.OpenConnectionAsync().ConfigureAwait(false))
+            var sharedConnection = await dataSource.OpenConnectionAsync();
+            await using (var warm = await dataSource.OpenConnectionAsync())
             {
             }
 
@@ -366,7 +366,7 @@ public static class Program
                     opts.Services.AddSingleton(routes);
                     opts.Services.AddSingleton<IDurableResultReader>(bindings);
                     opts.Services.AddSingleton(new DurableCompletionBatchOptions { MaxBatchSize = 1 });
-                    opts.UseStrategosDurableWorkflow(
+                    opts.UseBifrostDurableWorkflow(
                         connectionString,
                         "fusion_docs",
                         "fusion_messages",
@@ -393,7 +393,7 @@ public static class Program
                     opts.Services.AddSingleton<IDocumentStore>(inMemoryDocs.Store);
                 })
                 .Build();
-            await eagerHost.StartAsync().ConfigureAwait(false);
+            await eagerHost.StartAsync();
 
             using var initScope = eagerHost.Services.CreateScope();
             var standaloneCoordinator = initScope.ServiceProvider.GetRequiredService<DurableCoordinator>();
@@ -498,91 +498,91 @@ public static class Program
 
         public async Task RunAllAsync(TextWriter output)
         {
-            await output.WriteLineAsync("### 1. Activation Cache & UTF-8 Payload Spine Microbenchmarks (No I/O)").ConfigureAwait(false);
-            await output.WriteLineAsync().ConfigureAwait(false);
-            await output.WriteLineAsync("| Benchmark | Mean (ns) | P95 (ns) | Ops/sec | Allocated (B/op) |").ConfigureAwait(false);
-            await output.WriteLineAsync("|---|---:|---:|---:|---:|").ConfigureAwait(false);
+            await output.WriteLineAsync("### 1. Activation Cache & UTF-8 Payload Spine Microbenchmarks (No I/O)");
+            await output.WriteLineAsync();
+            await output.WriteLineAsync("| Benchmark | Mean (ns) | P95 (ns) | Ops/sec | Allocated (B/op) |");
+            await output.WriteLineAsync("|---|---:|---:|---:|---:|");
 
             await MeasureSyncAsync(output, "DurableCoordinator.RestoreExecution (warm, with FactsJson)", 10_000, () =>
-                this.restoreExecutionInvoker(this.standaloneCoordinator, this.sampleRunDoc, this.baseUtc)).ConfigureAwait(false);
+                this.restoreExecutionInvoker(this.standaloneCoordinator, this.sampleRunDoc, this.baseUtc));
 
             await MeasureSyncAsync(output, "InferenceCompletion.RequiresEvidence (manifest JSON)", 10_000, () =>
-                InferenceCompletion.RequiresEvidence(this.manifestJsonWithInference, this.jobKey)).ConfigureAwait(false);
+                InferenceCompletion.RequiresEvidence(this.manifestJsonWithInference, this.jobKey));
 
             await MeasureSyncAsync(output, "DurableDispatchRoutes.Request + Facts.Matches (103 B)", 10_000, () =>
             {
                 var req = DurableDispatchRoutes.Request(this.sampleVisit103B);
                 return this.sampleFacts103B.Matches(req);
-            }).ConfigureAwait(false);
+            });
 
             await MeasureSyncAsync(output, "DurableDispatchRoutes.Request + Facts.Matches (4 KiB)", 8_000, () =>
             {
                 var req = DurableDispatchRoutes.Request(this.sampleVisit4KiB);
                 return this.sampleFacts4KiB.Matches(req);
-            }).ConfigureAwait(false);
+            });
 
             await MeasureSyncAsync(output, "DurableOutcomeWriter.ValidateAndDigestResult (103 B)", 8_000, () =>
-                this.validateResultInvoker(this.standaloneWriter, this.sampleIntent103B, this.expectedOutcome103B, this.typedResult103B)).ConfigureAwait(false);
+                this.validateResultInvoker(this.standaloneWriter, this.sampleIntent103B, this.expectedOutcome103B, this.typedResult103B));
 
             await MeasureSyncAsync(output, "DurableOutcomeWriter.ValidateAndDigestResult (4 KiB)", 5_000, () =>
-                this.validateResultInvoker(this.standaloneWriter, this.sampleIntent4KiB, this.expectedOutcome4KiB, this.typedResult4KiB)).ConfigureAwait(false);
+                this.validateResultInvoker(this.standaloneWriter, this.sampleIntent4KiB, this.expectedOutcome4KiB, this.typedResult4KiB));
 
             await MeasureSyncAsync(output, "DurableCoordinator.ReadOutcomeAsync (103 B)", 8_000, () =>
             {
                 var ctx = new WorkflowTransactionContext(null!, this.resultSession103B, null!, ExecutionTransaction.Resume, this.sampleNotice.Address.InvocationId, null, null);
                 return this.readOutcomeInvoker(ctx, this.sampleIntent103B, this.sampleNotice, this.sampleReceipt103B, CancellationToken.None).GetAwaiter().GetResult();
-            }).ConfigureAwait(false);
+            });
 
             await MeasureSyncAsync(output, "DurableCoordinator.ReadOutcomeAsync (4 KiB)", 5_000, () =>
             {
                 var ctx = new WorkflowTransactionContext(null!, this.resultSession4KiB, null!, ExecutionTransaction.Resume, this.sampleNotice.Address.InvocationId, null, null);
                 return this.readOutcomeInvoker(ctx, this.sampleIntent4KiB, this.sampleNotice, this.sampleReceipt4KiB, CancellationToken.None).GetAwaiter().GetResult();
-            }).ConfigureAwait(false);
+            });
 
-            await output.WriteLineAsync().ConfigureAwait(false);
-            await output.WriteLineAsync("### 2. NpgsqlBatch Pipelining, Eager Step Fusion & LISTEN/NOTIFY Wakeup (0-ms Unix-Socket Wire Server)").ConfigureAwait(false);
-            await output.WriteLineAsync().ConfigureAwait(false);
-            await output.WriteLineAsync("| Benchmark | Mean (us) | P95 (us) | Ops/sec | Allocated (B/op) | SQL RTs/op |").ConfigureAwait(false);
-            await output.WriteLineAsync("|---|---:|---:|---:|---:|---:|").ConfigureAwait(false);
+            await output.WriteLineAsync();
+            await output.WriteLineAsync("### 2. NpgsqlBatch Pipelining, Eager Step Fusion & LISTEN/NOTIFY Wakeup (0-ms Unix-Socket Wire Server)");
+            await output.WriteLineAsync();
+            await output.WriteLineAsync("| Benchmark | Mean (us) | P95 (us) | Ops/sec | Allocated (B/op) | SQL RTs/op |");
+            await output.WriteLineAsync("|---|---:|---:|---:|---:|---:|");
 
             await this.MeasureDbAsync(output, "PostgresAllocator.ObserveVisitAsync", 2_000, txOverheadRts: 2, async () =>
             {
-                await using var tx = await this.sharedConnection.BeginTransactionAsync().ConfigureAwait(false);
-                var snap = await this.allocator.ObserveVisitAsync(tx, Tenant, this.sampleRunDoc.Run.Scope, this.sampleIntent103B.InvocationId).ConfigureAwait(false);
+                await using var tx = await this.sharedConnection.BeginTransactionAsync();
+                var snap = await this.allocator.ObserveVisitAsync(tx, Tenant, this.sampleRunDoc.Run.Scope, this.sampleIntent103B.InvocationId);
                 if (snap is null)
                 {
                     throw new InvalidOperationException("Expected visit snapshot.");
                 }
-            }).ConfigureAwait(false);
+            });
 
             await this.MeasureDbAsync(output, "PostgresAllocator.AdmitWorkflowAsync (Deferred Full)", 2_000, txOverheadRts: 2, async () =>
             {
-                await using var tx = await this.sharedConnection.BeginTransactionAsync().ConfigureAwait(false);
-                var res = await this.allocator.AdmitWorkflowAsync(tx, this.deferredRequest103B, this.poolLimits, CancellationToken.None, allowNewAllocation: false).ConfigureAwait(false);
+                await using var tx = await this.sharedConnection.BeginTransactionAsync();
+                var res = await this.allocator.AdmitWorkflowAsync(tx, this.deferredRequest103B, this.poolLimits, CancellationToken.None, allowNewAllocation: false);
                 if (res.Status != AdmissionStatus.Full)
                 {
                     throw new InvalidOperationException($"Expected Full, got {res.Status}.");
                 }
-            }).ConfigureAwait(false);
+            });
 
             await this.MeasureDbAsync(output, "DurableTenantCounts.ReadAsync (RepeatableRead)", 1_500, txOverheadRts: 2, async () =>
             {
-                var counts = await this.tenantCounts.ReadAsync(this.samplePrincipal, this.wireJobKey, Pool, CancellationToken.None).ConfigureAwait(false);
+                var counts = await this.tenantCounts.ReadAsync(this.samplePrincipal, this.wireJobKey, Pool, CancellationToken.None);
                 if (counts is null)
                 {
                     throw new InvalidOperationException("Expected tenant counts.");
                 }
-            }).ConfigureAwait(false);
+            });
 
             int stepCounter = 0;
             await this.MeasureDbAsync(output, "Co-Located 2-Step Advance (Start->Step1->Resume->Step2)", 400, txOverheadRts: 0, async () =>
             {
                 int seq = Interlocked.Increment(ref stepCounter);
-                await this.ExecuteTwoStepTransitionAsync(seq).ConfigureAwait(false);
-            }).ConfigureAwait(false);
+                await this.ExecuteTwoStepTransitionAsync(seq);
+            });
 
-            await this.MeasureWakeLatencyAsync(output, "PostgresWorkDispatcher Idle Wake Latency (PollDelay=50ms)", 40).ConfigureAwait(false);
-            await this.MeasureCoalescedNotifyAsync(output, "PostgresWakeNotifier.NotifyAsync (64 concurrent coalesced)", 120).ConfigureAwait(false);
+            await this.MeasureWakeLatencyAsync(output, "PostgresWorkDispatcher Idle Wake Latency (PollDelay=50ms)", 40);
+            await this.MeasureCoalescedNotifyAsync(output, "PostgresWakeNotifier.NotifyAsync (64 concurrent coalesced)", 120);
         }
 
         public void Dispose()
@@ -665,7 +665,7 @@ public static class Program
             double p95Ns = samples[(int)(iterations * 0.95)];
             double opsPerSec = 1_000_000_000.0 / meanNs;
             await output.WriteLineAsync(
-                FormattableString.Invariant($"| {name} | {meanNs:F1} | {p95Ns:F1} | {opsPerSec:F0} | {allocPerOp} |")).ConfigureAwait(false);
+                FormattableString.Invariant($"| {name} | {meanNs:F1} | {p95Ns:F1} | {opsPerSec:F0} | {allocPerOp} |"));
         }
 
         private async Task ExecuteTwoStepTransitionAsync(int sequence)
@@ -680,11 +680,11 @@ public static class Program
             var dispatcher = scope.ServiceProvider.GetRequiredService<DurableDispatcher>();
             var writer = scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
 
-            var intent1 = (await coordinator.StartAsync(run, this.initialStateDoc.RootElement, this.sampleInputs).ConfigureAwait(false))!;
+            var intent1 = (await coordinator.StartAsync(run, this.initialStateDoc.RootElement, this.sampleInputs))!;
             var visit1 = this.documentStore.Get<WorkflowVisitDocument>(intent1.InvocationId);
             if (visit1.Visit.WorkId is null)
             {
-                await dispatcher.AdmitAsync(new DurableAdmissionMessage(intent1.Address)).ConfigureAwait(false);
+                await dispatcher.AdmitAsync(new DurableAdmissionMessage(intent1.Address));
                 visit1 = this.documentStore.Get<WorkflowVisitDocument>(intent1.InvocationId);
             }
 
@@ -695,7 +695,7 @@ public static class Program
                 work1,
                 lease1,
                 new AllocationOutcome(AllocationOutcomeKind.Succeeded),
-                this.typedResult103B).ConfigureAwait(false);
+                this.typedResult103B);
             if (outcome1.Status != OutcomeStatus.Applied)
             {
                 throw new InvalidOperationException($"Expected Applied outcome, got {outcome1.Status}.");
@@ -705,7 +705,7 @@ public static class Program
             if (updatedRun.CurrentInvocation == intent1.InvocationId)
             {
                 var decision = await coordinator.ResumeAsync(
-                    new OutcomeNotification(intent1.Address, work1, outcome1.Receipt!.Revision)).ConfigureAwait(false);
+                    new OutcomeNotification(intent1.Address, work1, outcome1.Receipt!.Revision));
                 if (decision.Disposition != ContinuationDisposition.Selected)
                 {
                     throw new InvalidOperationException($"Expected Selected continuation, got {decision.Disposition}: {decision.Reason}");
@@ -719,7 +719,7 @@ public static class Program
             var visit2 = this.documentStore.Get<WorkflowVisitDocument>(step2Invocation);
             if (visit2.Visit.WorkId is null)
             {
-                var admit2 = await dispatcher.AdmitAsync(new DurableAdmissionMessage(visit2.Visit.Intent.Address)).ConfigureAwait(false);
+                var admit2 = await dispatcher.AdmitAsync(new DurableAdmissionMessage(visit2.Visit.Intent.Address));
                 if (admit2.Status != AdmissionStatus.Accepted)
                 {
                     throw new InvalidOperationException($"Expected step-2 Accepted, got {admit2.Status}.");
@@ -739,7 +739,7 @@ public static class Program
             int warmup = Math.Min(60, Math.Max(15, iterations / 5));
             for (int i = 0; i < warmup; i++)
             {
-                await action().ConfigureAwait(false);
+                await action();
             }
 
             GC.Collect();
@@ -747,7 +747,7 @@ public static class Program
             GC.Collect();
 
             this.server.ResetCounters();
-            await action().ConfigureAwait(false);
+            await action();
             long rtsSingle = Math.Max(0, this.server.QueryRoundTrips - txOverheadRts);
 
             var samples = new double[iterations];
@@ -755,7 +755,7 @@ public static class Program
             for (int i = 0; i < iterations; i++)
             {
                 long t0 = Stopwatch.GetTimestamp();
-                await action().ConfigureAwait(false);
+                await action();
                 samples[i] = Stopwatch.GetElapsedTime(t0).TotalMicroseconds;
             }
 
@@ -765,7 +765,7 @@ public static class Program
             double p95Us = samples[(int)(iterations * 0.95)];
             double opsPerSec = 1_000_000.0 / meanUs;
             await output.WriteLineAsync(
-                FormattableString.Invariant($"| {name} | {meanUs:F2} | {p95Us:F2} | {opsPerSec:F0} | {allocPerOp} | {rtsSingle} |")).ConfigureAwait(false);
+                FormattableString.Invariant($"| {name} | {meanUs:F2} | {p95Us:F2} | {opsPerSec:F0} | {allocPerOp} | {rtsSingle} |"));
         }
 
         private async Task MeasureWakeLatencyAsync(TextWriter output, string name, int iterations)
@@ -793,13 +793,13 @@ public static class Program
                     });
 
                 var runTask = dispatcher.RunUntilCompletedAsync(1);
-                await this.server.WaitUntilIdleGrantObservedAsync().ConfigureAwait(false);
-                await Task.Delay(2).ConfigureAwait(false);
+                await this.server.WaitUntilIdleGrantObservedAsync();
+                await Task.Delay(2);
 
                 long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
                 long wakeStart = Stopwatch.GetTimestamp();
                 this.server.EnqueueBatchGrantsAndNotify(1, Pool);
-                long completed = await runTask.ConfigureAwait(false);
+                long completed = await runTask;
                 double wakeUs = Stopwatch.GetElapsedTime(wakeStart).TotalMicroseconds;
                 long allocDelta = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;
                 if (completed != 1)
@@ -820,7 +820,7 @@ public static class Program
             double opsPerSec = 1_000_000.0 / meanUs;
             long allocPerOp = allocTotal / iterations;
             await output.WriteLineAsync(
-                FormattableString.Invariant($"| {name} | {meanUs:F2} | {p95Us:F2} | {opsPerSec:F0} | {allocPerOp} | 1 |")).ConfigureAwait(false);
+                FormattableString.Invariant($"| {name} | {meanUs:F2} | {p95Us:F2} | {opsPerSec:F0} | {allocPerOp} | 1 |"));
         }
 
         private async Task MeasureCoalescedNotifyAsync(TextWriter output, string name, int iterations)
@@ -835,7 +835,7 @@ public static class Program
                     tasks[c] = notifier.NotifyAsync(Pool).AsTask();
                 }
 
-                await Task.WhenAll(tasks).ConfigureAwait(false);
+                await Task.WhenAll(tasks);
             }
 
             GC.Collect();
@@ -853,7 +853,7 @@ public static class Program
                     tasks[c] = notifier.NotifyAsync(Pool).AsTask();
                 }
 
-                await Task.WhenAll(tasks).ConfigureAwait(false);
+                await Task.WhenAll(tasks);
                 samples[i] = Stopwatch.GetElapsedTime(t0).TotalMicroseconds;
             }
 
@@ -864,7 +864,7 @@ public static class Program
             double p95Us = samples[(int)(iterations * 0.95)];
             double batchesPerSec = 1_000_000.0 / meanUs;
             await output.WriteLineAsync(
-                FormattableString.Invariant($"| {name} | {meanUs:F2} | {p95Us:F2} | {batchesPerSec:F0} | {allocPerBatch} | {cmdsPerBatch} |")).ConfigureAwait(false);
+                FormattableString.Invariant($"| {name} | {meanUs:F2} | {p95Us:F2} | {batchesPerSec:F0} | {allocPerBatch} | {cmdsPerBatch} |"));
         }
 
         private static string ResolveSocketDirectory()
@@ -1151,7 +1151,7 @@ public static class Program
         public void EnqueueBatchGrantsAndNotify(int count, string pool)
         {
             Interlocked.Add(ref this.remainingBatchGrants, count);
-            this.BroadcastNotification("strategos_pool_wake", pool);
+            this.BroadcastNotification("bifrost_pool_wake", pool);
         }
 
         public void Dispose()
@@ -1189,11 +1189,11 @@ public static class Program
             {
                 _ = Task.Run(async () =>
                 {
-                    await writeGate.WaitAsync().ConfigureAwait(false);
+                    await writeGate.WaitAsync();
                     try
                     {
-                        await stream.WriteAsync(frame).ConfigureAwait(false);
-                        await stream.FlushAsync().ConfigureAwait(false);
+                        await stream.WriteAsync(frame);
+                        await stream.FlushAsync();
                     }
                     catch
                     {
@@ -1214,7 +1214,7 @@ public static class Program
                 Socket client;
                 try
                 {
-                    client = await this.listener.AcceptAsync(ct).ConfigureAwait(false);
+                    client = await this.listener.AcceptAsync(ct);
                 }
                 catch (OperationCanceledException)
                 {
@@ -1236,20 +1236,20 @@ public static class Program
             try
             {
                 byte[] header = new byte[8];
-                await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct).ConfigureAwait(false);
+                await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
                 int startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
                 int code = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4, 4));
                 if (code == 80877103)
                 {
-                    await stream.WriteAsync(new byte[] { (byte)'N' }, ct).ConfigureAwait(false);
-                    await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct).ConfigureAwait(false);
+                    await stream.WriteAsync(new byte[] { (byte)'N' }, ct);
+                    await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
                     startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
                 }
 
                 if (startupLen > 8)
                 {
                     byte[] rest = new byte[startupLen - 8];
-                    await stream.ReadExactlyAsync(rest, ct).ConfigureAwait(false);
+                    await stream.ReadExactlyAsync(rest, ct);
                 }
 
                 var init = new List<byte>(256);
@@ -1266,7 +1266,7 @@ public static class Program
                 AddInt32(init, 1);
                 AddInt32(init, 2);
                 WriteReady(init, (byte)'I');
-                await stream.WriteAsync(init.ToArray(), ct).ConfigureAwait(false);
+                await stream.WriteAsync(init.ToArray(), ct);
 
                 var statements = new Dictionary<string, (string Sql, int[] ParamOids)>(StringComparer.Ordinal);
                 var portals = new Dictionary<string, (string Sql, byte[]?[] Params)>(StringComparer.Ordinal);
@@ -1276,7 +1276,7 @@ public static class Program
 
                 while (!ct.IsCancellationRequested)
                 {
-                    int read = await ReadHeaderOrEofAsync(stream, msgHeader, ct).ConfigureAwait(false);
+                    int read = await ReadHeaderOrEofAsync(stream, msgHeader, ct);
                     if (read == 0)
                     {
                         break;
@@ -1287,7 +1287,7 @@ public static class Program
                     byte[] payload = len > 0 ? new byte[len] : [];
                     if (len > 0)
                     {
-                        await stream.ReadExactlyAsync(payload, ct).ConfigureAwait(false);
+                        await stream.ReadExactlyAsync(payload, ct);
                     }
 
                     if (msgType == (byte)'X')
@@ -1308,7 +1308,7 @@ public static class Program
                         WriteCommandComplete(outBuf, q.Contains("LISTEN", StringComparison.OrdinalIgnoreCase) ? "LISTEN" : "OK");
                         WriteReady(outBuf, txState);
                         Interlocked.Increment(ref this.queryRoundTrips);
-                        await SendSynchronizedAsync(stream, writeGate, outBuf, ct).ConfigureAwait(false);
+                        await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
                         outBuf.Clear();
                         continue;
                     }
@@ -1400,7 +1400,7 @@ public static class Program
                     {
                         WriteReady(outBuf, txState);
                         Interlocked.Increment(ref this.queryRoundTrips);
-                        await SendSynchronizedAsync(stream, writeGate, outBuf, ct).ConfigureAwait(false);
+                        await SendSynchronizedAsync(stream, writeGate, outBuf, ct);
                         outBuf.Clear();
                     }
                 }
@@ -1454,7 +1454,7 @@ public static class Program
                 string notifyPool = boundParams.Length > 0 && boundParams[0] is { } pBytes
                     ? Encoding.UTF8.GetString(pBytes)
                     : Pool;
-                this.BroadcastNotification("strategos_pool_wake", notifyPool);
+                this.BroadcastNotification("bifrost_pool_wake", notifyPool);
                 return new RowSpec(oids, [[Array.Empty<byte>()]], "SELECT 1");
             }
 
@@ -1554,17 +1554,17 @@ public static class Program
                 return new RowSpec(oids, rows, $"SELECT {total}");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.generation", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([], [], "INSERT 0 1");
             }
 
-            if (sql.Contains("SELECT generation FROM strategos_allocation.generation", StringComparison.Ordinal))
+            if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([OidInt8], [[EncodeInt8(1L)]], "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.intent", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
             {
                 if (executePhase && boundParams.Length >= 8 && boundParams[1] is { Length: 16 } invBytes)
                 {
@@ -1598,7 +1598,7 @@ public static class Program
                 return new RowSpec([OidBool], [[EncodeBool(true)]], "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.workflow_pending", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.workflow_pending", StringComparison.Ordinal))
             {
                 if (executePhase && boundParams.Length >= 2 && boundParams[1] is { Length: 16 } invBytes)
                 {
@@ -1637,7 +1637,7 @@ public static class Program
                     "SELECT 1");
             }
 
-            if (sql.Contains("FROM strategos_allocation.intent", StringComparison.Ordinal)
+            if (sql.Contains("FROM bifrost_allocation.intent", StringComparison.Ordinal)
                 && sql.Contains("request_fingerprint = $7", StringComparison.Ordinal))
             {
                 int[] oids = [OidUuid, OidUuid, OidTimestampTz, OidBool, OidBool];
@@ -1905,7 +1905,7 @@ public static class Program
                     "SELECT 1");
             }
 
-            if (sql.Contains("SELECT EXISTS (SELECT 1 FROM strategos_allocation.workflow_pending WHERE pool=$1)", StringComparison.Ordinal))
+            if (sql.Contains("SELECT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool=$1)", StringComparison.Ordinal))
             {
                 int[] oids = [OidBool];
                 if (!executePhase)
@@ -1917,7 +1917,7 @@ public static class Program
                 return new RowSpec(oids, [[EncodeBool(hasPending)]], "SELECT 1");
             }
 
-            if (sql.Contains("SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1 AND tenant = $2", StringComparison.Ordinal))
+            if (sql.Contains("SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1 AND tenant = $2", StringComparison.Ordinal))
             {
                 int[] oids = [OidInt8];
                 if (!executePhase)
@@ -1975,10 +1975,10 @@ public static class Program
         private static async Task SendSynchronizedAsync(NetworkStream stream, SemaphoreSlim gate, List<byte> bytes, CancellationToken ct)
         {
             byte[] arr = bytes.ToArray();
-            await gate.WaitAsync(ct).ConfigureAwait(false);
+            await gate.WaitAsync(ct);
             try
             {
-                await stream.WriteAsync(arr, ct).ConfigureAwait(false);
+                await stream.WriteAsync(arr, ct);
             }
             finally
             {
@@ -2015,7 +2015,7 @@ public static class Program
             int read = 0;
             while (read < 5)
             {
-                int n = await stream.ReadAsync(buf.AsMemory(read, 5 - read), ct).ConfigureAwait(false);
+                int n = await stream.ReadAsync(buf.AsMemory(read, 5 - read), ct);
                 if (n == 0)
                 {
                     return 0;

@@ -5,13 +5,13 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Execution.Scheduling;
+using Bifrost.Execution.Scheduling;
 
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Configures a host with explicit in-process dispatch and worker roles.</summary>
 public static partial class LocalExecutionRegistration
@@ -26,7 +26,7 @@ public static partial class LocalExecutionRegistration
     /// <param name="file">The source file of the registration.</param>
     /// <param name="line">The source line of the registration.</param>
     /// <returns>The same service collection.</returns>
-    public static IServiceCollection AddStrategosLocalExecution(this IServiceCollection services, CompiledService compiled,
+    public static IServiceCollection AddBifrostLocalExecution(this IServiceCollection services, CompiledService compiled,
         BoundWorker worker, IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities = null,
         LocalScheduleBindings? schedules = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0) =>
         AddLocalExecution(services, compiled, worker, limits, capabilities, schedules, [], file, line);
@@ -42,7 +42,7 @@ public static partial class LocalExecutionRegistration
     /// <param name="file">The source file of the registration.</param>
     /// <param name="line">The source line of the registration.</param>
     /// <returns>The same service collection.</returns>
-    public static IServiceCollection AddStrategosKeyedLocalExecution(this IServiceCollection services, CompiledService compiled,
+    public static IServiceCollection AddBifrostKeyedLocalExecution(this IServiceCollection services, CompiledService compiled,
         BoundWorker worker, IReadOnlyDictionary<string, LocalPoolLimits> limits, IEnumerable<LocalFairnessBinding> fairness,
         IReadOnlySet<string>? capabilities = null, LocalScheduleBindings? schedules = null,
         [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
@@ -69,7 +69,7 @@ public static partial class LocalExecutionRegistration
         ArgumentNullException.ThrowIfNull(limits);
         if (services.Any(service => service.ServiceType == typeof(LocalDispatcher)))
         {
-            throw new InvalidOperationException("A Strategos host can register only one local dispatcher.");
+            throw new InvalidOperationException("A Bifrost host can register only one local dispatcher.");
         }
 
         var source = HostConfigurationSource.CSharp(file, line);
@@ -77,7 +77,7 @@ public static partial class LocalExecutionRegistration
         var registeredCapabilities = new HashSet<string>(capabilities ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
         var workerRequirements = RoleArtifacts.Requirements(compiled.Worker);
         var workerRegistration = RoleArtifacts.Requirements(manifest);
-        services.AddStrategosHostPreflight(new(workerRequirements,
+        services.AddBifrostHostPreflight(new(workerRequirements,
             new(HostExecutionMode.Local, workerRegistration.Bindings, workerRegistration.SchemaIds, [.. registeredCapabilities], []),
             ServiceRole.Worker, compiled.Digest, source, RequiredMode: HostExecutionMode.Local));
 
@@ -94,7 +94,7 @@ public static partial class LocalExecutionRegistration
             .Distinct(StringComparer.Ordinal);
         var resources = configuredLimits.Keys.Select(pool => new LogicalResource(LogicalResourceKind.Pool, pool))
             .Concat(schedules?.Resources ?? []);
-        services.AddStrategosHostPreflight(new(dispatcherRequirements,
+        services.AddBifrostHostPreflight(new(dispatcherRequirements,
             new(HostExecutionMode.Local, [.. projections], [.. schemas], [.. registeredCapabilities], [.. resources]),
             ServiceRole.Dispatcher, compiled.Digest, source, RequiredMode: HostExecutionMode.Local));
 
@@ -154,7 +154,7 @@ public static partial class LocalExecutionRegistration
                     health.Transition(waiting);
                     try
                     {
-                        await delivery.RunDueForHostAsync(32, health, stoppingToken).ConfigureAwait(false);
+                        await delivery.RunDueForHostAsync(32, health, stoppingToken);
                     }
                     catch (Exception error) when (!stoppingToken.IsCancellationRequested)
                     {
@@ -186,7 +186,7 @@ public static partial class LocalExecutionRegistration
                             if (restart.Backoff > TimeSpan.Zero)
                             {
                                 health.Transition(waiting, restart.Backoff);
-                                await Task.Delay(restart.Backoff, clock, stoppingToken).ConfigureAwait(false);
+                                await Task.Delay(restart.Backoff, clock, stoppingToken);
                                 continue;
                             }
                         }
@@ -197,7 +197,7 @@ public static partial class LocalExecutionRegistration
                     }
 
                     health.Transition(waiting, LocalScheduleHealth.PollingInterval);
-                    if (!await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+                    if (!await timer.WaitForNextTickAsync(stoppingToken))
                     {
                         return;
                     }
@@ -245,11 +245,11 @@ public static partial class LocalExecutionRegistration
             if (this.drained is null) return;
             try
             {
-                await this.drained.WaitAsync(cancellationToken).ConfigureAwait(false);
+                await this.drained.WaitAsync(cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                await this.dispatcher!.AbortAsync(cancellationToken).ConfigureAwait(false);
+                await this.dispatcher!.AbortAsync(cancellationToken);
                 throw;
             }
         }

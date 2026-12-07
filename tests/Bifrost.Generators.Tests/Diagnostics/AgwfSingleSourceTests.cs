@@ -6,7 +6,7 @@
 
 using System.Text.RegularExpressions;
 
-namespace Strategos.Generators.Tests.Diagnostics;
+namespace Bifrost.Generators.Tests.Diagnostics;
 
 /// <summary>
 /// T6 — the AGWF single-source grep gate (DIM-5 / INV-5). The diagnostic codes

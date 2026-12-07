@@ -6,10 +6,10 @@ import "../Gates/GateDeclaration.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
- * Wire-IR root for a serialized Strategos workflow (issue #50).
+ * Wire-IR root for a serialized Bifrost workflow (issue #50).
  *
  * This is the **wire contract** — the flat, language-neutral document that
  * cross-product consumers (Exarchos Zod, Basileus, visualization, schema diff)
@@ -92,7 +92,7 @@ model WorkflowDefinitionV1 {
    * the hash, because the hash exists to say when the shape changed.
    *
    * OPTIONAL and additive. A producer that does not stamp one omits the slot,
-   * and no Strategos path requires it. #204 reads it for tamper and skew
+   * and no Bifrost path requires it. #204 reads it for tamper and skew
    * detection across an assembly boundary.
    */
   @pattern("^[0-9a-f]{64}$")
@@ -102,7 +102,7 @@ model WorkflowDefinitionV1 {
    * The #193 kernel's authority frame — invariants, goals, assumptions,
    * delegated decisions and escalation boundaries (#193, DR-kernel).
    *
-   * **Carried, not proved in 3.0.** Strategos serializes this block and checks
+   * **Carried, not proved in 3.0.** Bifrost serializes this block and checks
    * none of it. See `WorkflowAuthorityV1`.
    */
   authority?: WorkflowAuthorityV1;

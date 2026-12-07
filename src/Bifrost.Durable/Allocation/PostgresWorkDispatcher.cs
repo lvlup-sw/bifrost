@@ -7,9 +7,9 @@ using Bifrost.Concurrency;
 using Npgsql;
 using NpgsqlTypes;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 /// <summary>Execution and batching parameters for <see cref="PostgresWorkDispatcher"/>.</summary>
 public sealed record PostgresWorkDispatcherOptions
@@ -131,14 +131,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     {
         if (this.topology is not null)
         {
-            return await this.RunShardedRelaxedCoreAsync(stopWhenDrained, expectedCompletions, cancellationToken)
-                .ConfigureAwait(false);
+            return await this.RunShardedRelaxedCoreAsync(stopWhenDrained, expectedCompletions, cancellationToken);
         }
 
         await using var wakeScope = !stopWhenDrained && this.wakeNotifier is not null
             ? this.wakeNotifier.AcquireScope()
             : default;
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         await using var session = await PreparedBatchSession.CreateAsync(
             connection,
             this.pool,
@@ -146,7 +145,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             this.topology,
             this.options.LeaseDuration,
             this.options.CompletionBatchSize,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
 
         var workChannel = Channel.CreateUnbounded<AllocatedWorkGrant>(new UnboundedChannelOptions
         {
@@ -198,8 +197,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                 if (pendingCompletions.Count > 0 && this.ShouldCoalesceMore(pendingCompletions.Count, state))
                 {
-                    await this.CoalesceCompletionsAsync(completionChannel.Reader, pendingCompletions, state, cancellationToken)
-                        .ConfigureAwait(false);
+                    await this.CoalesceCompletionsAsync(completionChannel.Reader, pendingCompletions, state, cancellationToken);
                 }
 
                 if (pendingCompletions.Count > 0)
@@ -225,13 +223,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             desiredGrants,
                             replaceAcceptedOnly: false,
                             grantBuffer,
-                            acceptingNewWork ? cancellationToken : CancellationToken.None).ConfigureAwait(false);
+                            acceptingNewWork ? cancellationToken : CancellationToken.None);
                     }
                     else
                     {
                         appliedNow = await session.ExecuteCompleteAsync(
                             pendingCompletions,
-                            CancellationToken.None).ConfigureAwait(false);
+                            CancellationToken.None);
                     }
 
                     Interlocked.Add(ref state.OutstandingLeases, grantBuffer.Count - finishedNow);
@@ -267,7 +265,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         break;
                     }
 
-                    var item = await completionChannel.Reader.ReadAsync(CancellationToken.None).ConfigureAwait(false);
+                    var item = await completionChannel.Reader.ReadAsync(CancellationToken.None);
                     pendingCompletions.Add(item);
                     continue;
                 }
@@ -286,7 +284,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     if (wanted > 0)
                     {
                         grantBuffer.Clear();
-                        await session.ExecuteGrantAsync(wanted, grantBuffer, cancellationToken).ConfigureAwait(false);
+                        await session.ExecuteGrantAsync(wanted, grantBuffer, cancellationToken);
                         if (grantBuffer.Count > 0)
                         {
                             Interlocked.Add(ref state.OutstandingLeases, grantBuffer.Count);
@@ -308,19 +306,18 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                 if (Volatile.Read(ref state.OutstandingLeases) > 0)
                 {
-                    var nextCompletion = await completionChannel.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                    var nextCompletion = await completionChannel.Reader.ReadAsync(cancellationToken);
                     pendingCompletions.Add(nextCompletion);
                 }
                 else if (this.options.PollDelay > TimeSpan.Zero)
                 {
                     if (!stopWhenDrained && this.wakeNotifier is { } notifier)
                     {
-                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken)
-                            .ConfigureAwait(false);
+                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken);
                     }
                     else
                     {
-                        await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                        await Task.Delay(this.options.PollDelay, cancellationToken);
                     }
                 }
                 else
@@ -335,13 +332,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         finally
         {
             workChannel.Writer.TryComplete();
-            await Task.WhenAll(workers).ConfigureAwait(false);
+            await Task.WhenAll(workers);
             while (completionChannel.Reader.TryRead(out var leftover))
             {
                 pendingCompletions.Add(leftover);
                 if (pendingCompletions.Count == this.options.CompletionBatchSize)
                 {
-                    int flushed = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None).ConfigureAwait(false);
+                    int flushed = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None);
                     if (flushed > 0)
                     {
                         runApplied += flushed;
@@ -354,7 +351,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
             if (pendingCompletions.Count > 0)
             {
-                int flushed = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None).ConfigureAwait(false);
+                int flushed = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None);
                 if (flushed > 0)
                 {
                     runApplied += flushed;
@@ -422,7 +419,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 waitCts.CancelAfter(remaining);
                 try
                 {
-                    if (!await reader.WaitToReadAsync(waitCts.Token).ConfigureAwait(false))
+                    if (!await reader.WaitToReadAsync(waitCts.Token))
                     {
                         break;
                     }
@@ -449,7 +446,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         ChannelWriter<AllocationCompletionItem> completionWriter,
         PumpState state)
     {
-        while (await workReader.WaitToReadAsync().ConfigureAwait(false))
+        while (await workReader.WaitToReadAsync())
         {
             while (workReader.TryRead(out var grant))
             {
@@ -458,7 +455,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 AllocationOutcome outcome;
                 try
                 {
-                    outcome = await this.handler(grant, CancellationToken.None).ConfigureAwait(false);
+                    outcome = await this.handler(grant, CancellationToken.None);
                 }
                 catch
                 {
@@ -486,7 +483,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         await using var wakeScope = !stopWhenDrained && this.wakeNotifier is not null
             ? this.wakeNotifier.AcquireScope()
             : default;
-        var primaryConnection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var primaryConnection = await this.dataSource.OpenConnectionAsync(cancellationToken);
         int desiredShards = Math.Min(this.options.MaxShardSessions, this.targetWindow);
         int actualShards = 0;
         try
@@ -496,8 +493,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 long wakeEpoch = !stopWhenDrained && this.wakeNotifier is not null
                     ? this.wakeNotifier.ReadEpoch(this.pool)
                     : 0L;
-                actualShards = await this.EnsurePoolShardsAsync(primaryConnection, desiredShards, cancellationToken)
-                    .ConfigureAwait(false);
+                actualShards = await this.EnsurePoolShardsAsync(primaryConnection, desiredShards, cancellationToken);
                 if (actualShards > 0)
                 {
                     break;
@@ -505,7 +501,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                 if (stopWhenDrained)
                 {
-                    await primaryConnection.DisposeAsync().ConfigureAwait(false);
+                    await primaryConnection.DisposeAsync();
                     return 0L;
                 }
 
@@ -513,12 +509,11 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 {
                     if (this.wakeNotifier is { } notifier)
                     {
-                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken)
-                            .ConfigureAwait(false);
+                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken);
                     }
                     else
                     {
-                        await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                        await Task.Delay(this.options.PollDelay, cancellationToken);
                     }
                 }
                 else
@@ -529,12 +524,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         }
         catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
         {
-            await primaryConnection.DisposeAsync().ConfigureAwait(false);
+            await primaryConnection.DisposeAsync();
             return 0L;
         }
         catch
         {
-            await primaryConnection.DisposeAsync().ConfigureAwait(false);
+            await primaryConnection.DisposeAsync();
             throw;
         }
 
@@ -553,8 +548,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     {
                         if (shard > 0)
                         {
-                            connections[shard] = await this.dataSource.OpenConnectionAsync(cancellationToken)
-                                .ConfigureAwait(false);
+                            connections[shard] = await this.dataSource.OpenConnectionAsync(cancellationToken);
                         }
 
                         sessions[shard] = await PreparedShardSession.CreateAsync(
@@ -564,12 +558,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             this.limits,
                             this.options.LeaseDuration,
                             this.options.CompletionBatchSize,
-                            cancellationToken).ConfigureAwait(false);
+                            cancellationToken);
                     },
                     cancellationToken);
             }
 
-            await Task.WhenAll(initTasks).ConfigureAwait(false);
+            await Task.WhenAll(initTasks);
 
             int subQueues = Math.Max(4, Math.Min(16, this.topology!.StripeCount));
             var workQueue = ConcurrentPriorityQueue<ShardedWorkItem, long>.Create(
@@ -625,7 +619,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             {
                 try
                 {
-                    await this.RunShardPumpAsync(idx, sw, sf, sess, wq, cr, st, swd, ec, ct).ConfigureAwait(false);
+                    await this.RunShardPumpAsync(idx, sw, sf, sess, wq, cr, st, swd, ec, ct);
                 }
                 catch
                 {
@@ -638,13 +632,13 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
             try
             {
-                await Task.WhenAll(pumps).ConfigureAwait(false);
+                await Task.WhenAll(pumps);
             }
             finally
             {
                 Volatile.Write(ref state.WorkersStop, 1);
                 state.WorkerWake.Pulse();
-                await Task.WhenAll(workers).ConfigureAwait(false);
+                await Task.WhenAll(workers);
 
                 var leftoverBuffer = new List<AllocationCompletionItem>(this.options.CompletionBatchSize);
                 for (int s = 0; s < actualShards; s++)
@@ -655,8 +649,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         leftoverBuffer.Add(item);
                         if (leftoverBuffer.Count == this.options.CompletionBatchSize)
                         {
-                            int flushed = await sessions[s]!.ExecuteCompleteAsync(leftoverBuffer, CancellationToken.None)
-                                .ConfigureAwait(false);
+                            int flushed = await sessions[s]!.ExecuteCompleteAsync(leftoverBuffer, CancellationToken.None);
                             if (flushed > 0)
                             {
                                 Interlocked.Add(ref state.RunApplied, flushed);
@@ -669,8 +662,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
                     if (leftoverBuffer.Count > 0)
                     {
-                        int flushed = await sessions[s]!.ExecuteCompleteAsync(leftoverBuffer, CancellationToken.None)
-                            .ConfigureAwait(false);
+                        int flushed = await sessions[s]!.ExecuteCompleteAsync(leftoverBuffer, CancellationToken.None);
                         if (flushed > 0)
                         {
                             Interlocked.Add(ref state.RunApplied, flushed);
@@ -688,12 +680,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             {
                 if (sessions[s] is { } session)
                 {
-                    await session.DisposeAsync().ConfigureAwait(false);
+                    await session.DisposeAsync();
                 }
 
                 if (connections[s] is { } conn)
                 {
-                    await conn.DisposeAsync().ConfigureAwait(false);
+                    await conn.DisposeAsync();
                 }
             }
         }
@@ -718,7 +710,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         command.Parameters.Add(new NpgsqlParameter<int> { NpgsqlDbType = NpgsqlDbType.Integer, TypedValue = this.topology.StripeCount });
         try
         {
-            return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+            return (int)(await command.ExecuteScalarAsync(cancellationToken))!;
         }
         catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.RaiseException)
         {
@@ -776,7 +768,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                         shardIndex,
                         shardFlushThreshold,
                         state,
-                        acceptingNewWork ? cancellationToken : CancellationToken.None).ConfigureAwait(false);
+                        acceptingNewWork ? cancellationToken : CancellationToken.None);
                 }
                 catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
                 {
@@ -806,21 +798,19 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                             pendingCompletions,
                             reservedBudget,
                             grantBuffer,
-                            acceptingNewWork ? cancellationToken : CancellationToken.None).ConfigureAwait(false);
+                            acceptingNewWork ? cancellationToken : CancellationToken.None);
                     }
                     catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
                     {
                         Interlocked.Add(ref state.BudgetClaimed, -reservedBudget);
                         acceptingNewWork = false;
-                        appliedNow = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None)
-                            .ConfigureAwait(false);
+                        appliedNow = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None);
                         reservedBudget = 0;
                     }
                 }
                 else
                 {
-                    appliedNow = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    appliedNow = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None);
                 }
 
                 if (reservedBudget > grantBuffer.Count)
@@ -897,8 +887,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
 
                 var waitToken = acceptingNewWork ? cancellationToken : CancellationToken.None;
-                await Task.WhenAny(completionReader.WaitToReadAsync(waitToken).AsTask(), pumpWait)
-                    .ConfigureAwait(false);
+                await Task.WhenAny(completionReader.WaitToReadAsync(waitToken).AsTask(), pumpWait);
                 if (acceptingNewWork)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -923,7 +912,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     grantBuffer.Clear();
                     try
                     {
-                        await session.ExecuteGrantAsync(reserved, grantBuffer, cancellationToken).ConfigureAwait(false);
+                        await session.ExecuteGrantAsync(reserved, grantBuffer, cancellationToken);
                     }
                     catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
                     {
@@ -999,20 +988,18 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 if (Volatile.Read(ref state.TotalOutstandingLeases) > 0 ||
                     Volatile.Read(ref state.ActiveGrantCalls) > 0)
                 {
-                    await Task.WhenAny(completionReader.WaitToReadAsync(cancellationToken).AsTask(), pumpWait)
-                        .ConfigureAwait(false);
+                    await Task.WhenAny(completionReader.WaitToReadAsync(cancellationToken).AsTask(), pumpWait);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
                 else if (this.options.PollDelay > TimeSpan.Zero)
                 {
                     if (!stopWhenDrained && this.wakeNotifier is { } notifier)
                     {
-                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken)
-                            .ConfigureAwait(false);
+                        await notifier.WaitForWakeAsync(this.pool, wakeEpoch, this.options.PollDelay, cancellationToken);
                     }
                     else
                     {
-                        await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                        await Task.Delay(this.options.PollDelay, cancellationToken);
                     }
                 }
                 else
@@ -1114,7 +1101,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 waitCts.CancelAfter(remaining);
                 try
                 {
-                    if (!await reader.WaitToReadAsync(waitCts.Token).ConfigureAwait(false))
+                    if (!await reader.WaitToReadAsync(waitCts.Token))
                     {
                         break;
                     }
@@ -1155,7 +1142,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 AllocationOutcome outcome;
                 try
                 {
-                    outcome = await this.handler(item.Grant, CancellationToken.None).ConfigureAwait(false);
+                    outcome = await this.handler(item.Grant, CancellationToken.None);
                 }
                 catch
                 {
@@ -1179,7 +1166,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 AllocationOutcome outcome;
                 try
                 {
-                    outcome = await this.handler(racedItem.Grant, CancellationToken.None).ConfigureAwait(false);
+                    outcome = await this.handler(racedItem.Grant, CancellationToken.None);
                 }
                 catch
                 {
@@ -1201,7 +1188,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 break;
             }
 
-            await waitTask.ConfigureAwait(false);
+            await waitTask;
         }
     }
 
@@ -1434,9 +1421,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             handoff.Parameters.Add(new NpgsqlParameter<bool> { NpgsqlDbType = NpgsqlDbType.Boolean, TypedValue = false });
             AddShardPolicyParameters(handoff, keyCap, retention, limits.MaximumAdmissionWindow, leaseDuration);
 
-            await grant.PrepareAsync(cancellationToken).ConfigureAwait(false);
-            await complete.PrepareAsync(cancellationToken).ConfigureAwait(false);
-            await handoff.PrepareAsync(cancellationToken).ConfigureAwait(false);
+            await grant.PrepareAsync(cancellationToken);
+            await complete.PrepareAsync(cancellationToken);
+            await handoff.PrepareAsync(cancellationToken);
             return new PreparedShardSession(
                 grant,
                 grantWanted,
@@ -1456,8 +1443,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             this.grantWantedParam.TypedValue = wanted;
             try
             {
-                await using var reader = await ExecuteShardCommandAsync(this.grantCommand, cancellationToken).ConfigureAwait(false);
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                await using var reader = await ExecuteShardCommandAsync(this.grantCommand, cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
                     Guid workId = reader.GetGuid(2);
                     AllocationLease lease = new(
@@ -1487,8 +1474,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         {
             this.completionBuffers.Bind(completions, in this.completeParams);
             int applied = 0;
-            await using var reader = await ExecuteShardCommandAsync(this.completeCommand, cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await using var reader = await ExecuteShardCommandAsync(this.completeCommand, cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
                 applied++;
             }
@@ -1507,8 +1494,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             int applied = 0;
             try
             {
-                await using var reader = await ExecuteShardCommandAsync(this.handoffCommand, cancellationToken).ConfigureAwait(false);
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                await using var reader = await ExecuteShardCommandAsync(this.handoffCommand, cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
                     if (reader.GetBoolean(0))
                     {
@@ -1549,12 +1536,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             {
                 try
                 {
-                    return await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    return await command.ExecuteReaderAsync(cancellationToken);
                 }
                 catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.DeadlockDetected && attempt < 3)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(2, 12) * (attempt + 1)), cancellationToken)
-                        .ConfigureAwait(false);
+                        ;
                 }
             }
         }
@@ -1562,9 +1549,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         public async ValueTask DisposeAsync()
         {
             this.completionBuffers.ClearReferences();
-            await this.grantCommand.DisposeAsync().ConfigureAwait(false);
-            await this.completeCommand.DisposeAsync().ConfigureAwait(false);
-            await this.handoffCommand.DisposeAsync().ConfigureAwait(false);
+            await this.grantCommand.DisposeAsync();
+            await this.completeCommand.DisposeAsync();
+            await this.handoffCommand.DisposeAsync();
         }
 
         private static void AddShardPolicyParameters(
@@ -1658,9 +1645,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             handoff.Parameters.Add(handoffReplaceOnly);
             AddConstantPolicyParameters(handoff, limits, topology, leaseDuration);
 
-            await grant.PrepareAsync(cancellationToken).ConfigureAwait(false);
-            await complete.PrepareAsync(cancellationToken).ConfigureAwait(false);
-            await handoff.PrepareAsync(cancellationToken).ConfigureAwait(false);
+            await grant.PrepareAsync(cancellationToken);
+            await complete.PrepareAsync(cancellationToken);
+            await handoff.PrepareAsync(cancellationToken);
             return new PreparedBatchSession(
                 grant,
                 grantWanted,
@@ -1681,8 +1668,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             this.grantWantedParam.TypedValue = wanted;
             try
             {
-                await using var reader = await this.grantCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                await using var reader = await this.grantCommand.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
                     destination.Add(PostgresAllocator.ReadBatchGrantRow(reader, 0, hasLease: true));
                 }
@@ -1699,8 +1686,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         {
             this.completionBuffers.Bind(completions, in this.completeParams);
             int applied = 0;
-            await using var reader = await this.completeCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await using var reader = await this.completeCommand.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
                 applied++;
             }
@@ -1721,8 +1708,8 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
             int applied = 0;
             try
             {
-                await using var reader = await this.handoffCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                await using var reader = await this.handoffCommand.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
                 {
                     if (reader.GetBoolean(0))
                     {
@@ -1756,9 +1743,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         public async ValueTask DisposeAsync()
         {
             this.completionBuffers.ClearReferences();
-            await this.grantCommand.DisposeAsync().ConfigureAwait(false);
-            await this.completeCommand.DisposeAsync().ConfigureAwait(false);
-            await this.handoffCommand.DisposeAsync().ConfigureAwait(false);
+            await this.grantCommand.DisposeAsync();
+            await this.completeCommand.DisposeAsync();
+            await this.handoffCommand.DisposeAsync();
         }
 
         private static void AddConstantPolicyParameters(

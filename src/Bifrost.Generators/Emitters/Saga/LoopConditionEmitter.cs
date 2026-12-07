@@ -6,11 +6,11 @@
 
 using System.Text;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Emits virtual condition methods for loop constructs in a Wolverine saga.
@@ -57,7 +57,7 @@ internal sealed class LoopConditionEmitter
         XmlDocHelper.AppendReturns(sb, "True if the loop should exit, false to continue iterating.", "    ");
         sb.AppendLine($"    protected virtual bool {methodName}()");
         sb.AppendLine("    {");
-        sb.AppendLine($"        return Strategos.Services.WorkflowConditionRegistry.Evaluate<{stateTypeName}>(\"{loop.ConditionId}\", State);");
+        sb.AppendLine($"        return Bifrost.Services.WorkflowConditionRegistry.Evaluate<{stateTypeName}>(\"{loop.ConditionId}\", State);");
         sb.AppendLine("    }");
     }
 }

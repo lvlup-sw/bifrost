@@ -4,11 +4,11 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 using TUnit.Core;
 
-namespace Strategos.Testing.Tests;
+namespace Bifrost.Testing.Tests;
 
 /// <summary>Verifies the deterministic test harness controls.</summary>
 public class ExecutionHarnessTests

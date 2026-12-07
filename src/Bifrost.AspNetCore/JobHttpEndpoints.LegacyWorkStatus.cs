@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -39,7 +39,7 @@ public static partial class JobHttpEndpoints
 
     private static async Task ReadLegacyWorkStatusAsync(HttpContext context, string pool, Guid workId)
     {
-        if (await ResolveLegacyWorkTargetAsync(context, pool, workId).ConfigureAwait(false) is not { } access)
+        if (await ResolveLegacyWorkTargetAsync(context, pool, workId) is not { } access)
         {
             return;
         }
@@ -47,7 +47,7 @@ public static partial class JobHttpEndpoints
         var (principal, target) = access;
         var reader = context.RequestServices.GetRequiredService<IRemoteLegacyWorkStatus>();
         var status = await reader.FindLegacyWorkStatusAsync(new(principal.TenantId, principal.ActorId), target.Job, target.PhysicalPool,
-            workId, context.RequestAborted).ConfigureAwait(false);
+            workId, context.RequestAborted);
         if (status is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -59,7 +59,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("Legacy status belongs to a different work admission.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(status), context.RequestAborted).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(status), context.RequestAborted);
     }
 
     private static async ValueTask<(JobHttpPrincipal Principal, LegacyWorkStatusTarget Target)?> ResolveLegacyWorkTargetAsync(
@@ -81,7 +81,7 @@ public static partial class JobHttpEndpoints
 
         var services = context.RequestServices;
         var resolver = services.GetRequiredService<ILegacyWorkStatusAliasResolver>();
-        var target = await resolver.ResolveAsync(principal, pool, context.RequestAborted).ConfigureAwait(false);
+        var target = await resolver.ResolveAsync(principal, pool, context.RequestAborted);
         if (!CanReadRegisteredJob(context, principal, target?.Job) || target is null)
         {
             return null;

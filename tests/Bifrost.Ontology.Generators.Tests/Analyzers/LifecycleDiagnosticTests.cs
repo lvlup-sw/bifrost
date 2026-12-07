@@ -1,6 +1,6 @@
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public class LifecycleDiagnosticTests
 {
@@ -9,8 +9,8 @@ public class LifecycleDiagnosticTests
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -42,8 +42,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -76,8 +76,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -111,8 +111,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -146,8 +146,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -187,8 +187,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -222,8 +222,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -259,8 +259,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -295,8 +295,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -331,8 +331,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -368,8 +368,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -403,8 +403,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Orphan, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -441,8 +441,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -478,8 +478,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Stuck, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }
@@ -517,8 +517,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public enum Status { Draft, Active, Closed }
 public class TestModel { public Guid Id { get; set; } public Status Status { get; set; } }

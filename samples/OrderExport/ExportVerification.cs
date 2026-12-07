@@ -11,16 +11,16 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine;
 
-namespace Strategos.Samples.OrderExport;
+namespace Bifrost.Samples.OrderExport;
 
 internal static partial class ExportVerification
 {
@@ -30,7 +30,7 @@ internal static partial class ExportVerification
 
     internal static async Task RunAsync(CompiledService compiled, string connection, CancellationToken cancellationToken)
     {
-        var scratch = Directory.CreateTempSubdirectory("strategos-order-export-");
+        var scratch = Directory.CreateTempSubdirectory("bifrost-order-export-");
         try
         {
             await VerifyAsync(compiled, connection, scratch.FullName, 1, cancellationToken);
@@ -77,13 +77,13 @@ internal static partial class ExportVerification
             options.Services.AddSingleton<IWorkerEffectReconciler>(services => services.GetRequiredService<LocalExportWorker>());
             options.Services.AddSingleton(new SupervisorLimits(pool, slots, slots, spendLimit: 12, launchSpend: 2, waitSlots: 1,
                 TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(2)));
-            options.UseStrategosDurableWorkflow(connection, schema + "docs", schema + "messages", schema + "queues",
+            options.UseBifrostDurableWorkflow(connection, schema + "docs", schema + "messages", schema + "queues",
                 Check(requirements), Check(RoleArtifacts.Requirements(graph.Dispatcher)));
-            options.UseStrategosWorkflowSupervisor();
-            options.Services.AddStrategosWorkflowEffects([destination.Protection(Tenant)]);
+            options.UseBifrostWorkflowSupervisor();
+            options.Services.AddBifrostWorkflowEffects([destination.Protection(Tenant)]);
         }).Build();
-        await host.Services.MigrateStrategosWorkflowStorageAsync(ct);
-        await host.Services.MigrateStrategosWorkflowEffectsAsync(ct);
+        await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
+        await host.Services.MigrateBifrostWorkflowEffectsAsync(ct);
         await host.StartAsync(ct);
         try
         {

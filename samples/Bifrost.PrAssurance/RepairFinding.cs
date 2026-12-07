@@ -1,9 +1,9 @@
 using Bifrost.Contracts;
-using Strategos.Services;
-using Strategos.Services.Routes;
-using Routes = Strategos.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
+using Routes = Bifrost.Services.Routes;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 [Routes.Workflow("repair-finding", 1, StateSchema)]
 internal sealed class RepairFinding : Routes.WorkflowDefinition<RepairState>

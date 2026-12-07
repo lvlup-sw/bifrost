@@ -1,6 +1,6 @@
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 public sealed record LinkTraversalResult(
     ObjectTypeDescriptor ObjectType,

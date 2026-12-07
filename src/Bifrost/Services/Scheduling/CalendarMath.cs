@@ -6,10 +6,10 @@
 
 using Cronos;
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Scheduling;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Scheduling;
 #else
-namespace Strategos.Services.Scheduling;
+namespace Bifrost.Services.Scheduling;
 #endif
 
 internal static class CalendarMath

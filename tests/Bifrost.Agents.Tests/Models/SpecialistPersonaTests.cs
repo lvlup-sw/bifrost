@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Agents.Tests.Models;
+namespace Bifrost.Agents.Tests.Models;
 
 /// <summary>
 /// Unit tests for the <see cref="SpecialistPersona"/> record.

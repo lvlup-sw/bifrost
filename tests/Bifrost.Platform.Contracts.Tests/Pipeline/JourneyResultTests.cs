@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts.Tests.Pipeline;
+namespace Bifrost.Contracts.Tests.Pipeline;
 
 /// <summary>
 /// S1 (issue #63) — the <c>JourneyResult</c> response envelope. It composes the

@@ -6,11 +6,11 @@
 
 using System.Text;
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Integration tests verifying the complete approval workflow generation.

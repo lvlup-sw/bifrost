@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 using System.Reflection;
 using System.Text.Json;
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Generators.Tests.Services;
+namespace Bifrost.Generators.Tests.Services;
 
 /// <summary>Discovers the portable input contract and checks it against the property and JSON fixtures.</summary>
 public sealed class PortableInputCoverageTests

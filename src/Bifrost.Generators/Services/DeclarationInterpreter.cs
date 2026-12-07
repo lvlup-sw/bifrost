@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Generators.ServiceModel;
-using Strategos.Generators.ServiceModel.Compilation;
+using Bifrost.Generators.ServiceModel;
+using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace Strategos.Generators.Services;
+namespace Bifrost.Generators.Services;
 
 internal sealed partial class DeclarationInterpreter
 {
@@ -76,7 +76,7 @@ internal sealed partial class DeclarationInterpreter
 
     private object InvokeStatic(INamedTypeSymbol type, string name, Arguments args)
     {
-        if (this.IsType(type, "Strategos.Services.CadenceDefinition"))
+        if (this.IsType(type, "Bifrost.Services.CadenceDefinition"))
         {
             return name switch
             {
@@ -177,7 +177,7 @@ internal sealed partial class DeclarationInterpreter
     {
         if (!this.resolvedTypes.TryGetValue(metadataName, out var expected))
         {
-            expected = metadataName.StartsWith("Strategos.Services.", StringComparison.Ordinal)
+            expected = metadataName.StartsWith("Bifrost.Services.", StringComparison.Ordinal)
                 ? (this.authoringAssembly?.GetTypeByMetadataName(metadataName)
                     ?? AuthoringSymbols.GetAuthoringType(this.compilation, metadataName))
                 : this.coreAssembly.GetTypeByMetadataName(metadataName);

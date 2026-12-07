@@ -6,7 +6,7 @@
 
 using System.Text.Json.Serialization;
 
-namespace Strategos.Agents.Models;
+namespace Bifrost.Agents.Models;
 
 /// <summary>
 /// Defines the nested hierarchical state machine (HSM) states for specialist agents.

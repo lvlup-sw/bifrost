@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// One reified-association edge in an MCP result (DR-15): the association object

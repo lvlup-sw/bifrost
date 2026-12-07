@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.Tests.Retrieval;
+namespace Bifrost.Ontology.Tests.Retrieval;
 
 /// <summary>
 /// PR-C Task 23: <see cref="FusionMethod"/> enum surface.

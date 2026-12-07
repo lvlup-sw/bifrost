@@ -8,13 +8,13 @@ using Npgsql;
 using Quartz;
 using Quartz.Configuration;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 /// <summary>Configuration for the bounded, persistent Quartz wake job.</summary>
 /// <param name="service">The compiled schedule service key.</param>
@@ -49,14 +49,14 @@ public sealed class QuartzWakeOptions(string service, string connectionString)
     public bool UseRecoveryFence { get; init; }
 
     internal string SchedulerName =>
-        "strategos-schedule-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(this.Service)));
+        "bifrost-schedule-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(this.Service)));
 }
 
 /// <summary>Registers Quartz as a wake source for the shared schedule journal.</summary>
 public static class QuartzWakeRegistration
 {
     /// <summary>Registers one clustered polling job for a previously configured schedule journal.</summary>
-    public static IServiceCollection AddStrategosQuartzWake(this IServiceCollection services, QuartzWakeOptions options)
+    public static IServiceCollection AddBifrostQuartzWake(this IServiceCollection services, QuartzWakeOptions options)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(options);
@@ -148,7 +148,7 @@ public static class QuartzWakeRegistration
     private sealed class WorkflowQuartzWakeJob(WorkflowQuartzClock clock, QuartzWakeOptions options) : IJob
     {
         public async ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken) =>
-            _ = await clock.Runner.WakeDueAsync(options.Service, options.WakeLimit, cancellationToken).ConfigureAwait(false);
+            _ = await clock.Runner.WakeDueAsync(options.Service, options.WakeLimit, cancellationToken);
     }
 
     private sealed class WorkflowQuartzPollRegistration(
@@ -174,22 +174,22 @@ public static class QuartzWakeRegistration
 
             if (recovery is not null)
             {
-                await PostgresQuartzRecoveryFence.VerifyAsync(options, recovery, cancellationToken).ConfigureAwait(false);
+                await PostgresQuartzRecoveryFence.VerifyAsync(options, recovery, cancellationToken);
             }
         }
 
         public async Task StartAsync(CancellationToken cancellationToken)
         {
-            var scheduler = await factory.GetScheduler(cancellationToken).ConfigureAwait(false);
-            var jobKey = new JobKey("reconcile", "strategos-workflow-wake");
+            var scheduler = await factory.GetScheduler(cancellationToken);
+            var jobKey = new JobKey("reconcile", "bifrost-workflow-wake");
             var job = JobBuilder.Create<WorkflowQuartzWakeJob>().WithIdentity(jobKey).StoreDurably().Build();
             try
             {
-                await scheduler.AddJob(job, cancellationToken: cancellationToken).ConfigureAwait(false);
+                await scheduler.AddJob(job, cancellationToken: cancellationToken);
             }
             catch (ObjectAlreadyExistsException)
             {
-                var installed = await scheduler.GetJobDetail(jobKey, cancellationToken).ConfigureAwait(false);
+                var installed = await scheduler.GetJobDetail(jobKey, cancellationToken);
                 if (installed?.JobType != typeof(WorkflowQuartzWakeJob))
                 {
                     throw new InvalidOperationException("The installed Quartz job conflicts with this service's wake job.");
@@ -204,11 +204,11 @@ public static class QuartzWakeRegistration
                 .Build();
             try
             {
-                await scheduler.ScheduleJob(expected, cancellationToken: cancellationToken).ConfigureAwait(false);
+                await scheduler.ScheduleJob(expected, cancellationToken: cancellationToken);
             }
             catch (ObjectAlreadyExistsException)
             {
-                if (await scheduler.GetTrigger(triggerKey, cancellationToken).ConfigureAwait(false) is not ISimpleTrigger installed ||
+                if (await scheduler.GetTrigger(triggerKey, cancellationToken) is not ISimpleTrigger installed ||
                     !installed.JobKey.Equals(jobKey) || installed.RepeatInterval != options.WakeInterval ||
                     installed.RepeatCount != ((ISimpleTrigger)expected).RepeatCount ||
                     installed.MisfireInstruction != ((ISimpleTrigger)expected).MisfireInstruction)

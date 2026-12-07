@@ -4,7 +4,7 @@ using System.Text;
 
 using Npgsql;
 
-namespace Strategos.Samples.OrderExport;
+namespace Bifrost.Samples.OrderExport;
 
 internal sealed class ExportGenerationFence(NpgsqlDataSource source)
 {

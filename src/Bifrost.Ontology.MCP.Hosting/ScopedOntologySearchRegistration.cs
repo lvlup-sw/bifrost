@@ -5,10 +5,10 @@ using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Knowledge;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Knowledge;
 
-namespace Strategos.Ontology.MCP.Hosting;
+namespace Bifrost.Ontology.MCP.Hosting;
 
 /// <summary>Registers the retrieval profiles an authenticated MCP endpoint can execute.</summary>
 public static class ScopedOntologySearchRegistration

@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Models;
-using Strategos.Primitives;
+using Bifrost.Agents.Models;
+using Bifrost.Primitives;
 
-namespace Strategos.Agents.Abstractions;
+namespace Bifrost.Agents.Abstractions;
 
 /// <summary>
 /// Defines the contract for specialist agents in the workflow system.

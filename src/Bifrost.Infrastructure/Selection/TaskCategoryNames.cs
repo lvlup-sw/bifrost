@@ -6,9 +6,9 @@
 
 using System.Runtime.CompilerServices;
 
-using Strategos.Selection;
+using Bifrost.Selection;
 
-namespace Strategos.Infrastructure.Selection;
+namespace Bifrost.Infrastructure.Selection;
 
 /// <summary>
 /// Zero-allocation interned string lookup for <see cref="TaskCategory"/> enum values.

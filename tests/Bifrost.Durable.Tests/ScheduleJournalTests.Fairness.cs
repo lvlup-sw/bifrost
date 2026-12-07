@@ -3,17 +3,17 @@ using System.Text.Json.Serialization;
 
 using Npgsql;
 
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
@@ -23,7 +23,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedKeyedSchedulesShareCapacityAndRecoverTheOriginalReceipt()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var epoch = await gate.InitializeAsync($"keyed-schedule-{Guid.NewGuid():N}");
         var protectedSession = new RecoveryRuntimeSession(gate, epoch);
@@ -77,7 +77,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ExpiryAndGenerationReplacementReleaseOnlyTheOriginalKeyedScheduleReservations(bool protectedDelivery)
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var epoch = await gate.InitializeAsync($"keyed-schedule-expiry-{Guid.NewGuid():N}");
         var allocator = new PostgresAllocator();
@@ -94,7 +94,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That((await fixture.Bindings.DeliverAsync(journal, competing, now, Lease))?.Status).IsEqualTo(AdmissionStatus.Full);
         await Assert.That(await fixture.PendingAsync(source)).IsEqualTo(1L);
         await Assert.That(await ReadScalarAsync(source, """
-            SELECT fairness_key FROM strategos_allocation.intent WHERE operation_key = $1
+            SELECT fairness_key FROM bifrost_allocation.intent WHERE operation_key = $1
             """, competing.Occurrence.Id)).IsEqualTo("schedule/α");
 
         var next = (await journal.ClaimCompatibleAsync(fixture.ServiceKey, [fixture.Route.GraphDigest], now + Lease, Lease))!;
@@ -197,7 +197,7 @@ public sealed partial class ScheduleJournalTests
         }
 
         public async Task<long> PendingAsync(NpgsqlDataSource source) => (long)(await ReadScalarAsync(source,
-            "SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1", this.Route.Pool))!;
+            "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1", this.Route.Pool))!;
 
         private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
 

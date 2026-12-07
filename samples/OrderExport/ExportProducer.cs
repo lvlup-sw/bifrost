@@ -2,12 +2,12 @@ using System.Text;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Samples.OrderExport;
+namespace Bifrost.Samples.OrderExport;
 
 internal sealed class ExportProducer : IDurableWorkflowStartPolicy
 {

@@ -6,10 +6,10 @@
 
 using System.Collections.Immutable;
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel;
 #else
-namespace Strategos.Services;
+namespace Bifrost.Services;
 #endif
 
 /// <summary>Orders named guards and the fallback for a conditional branch.</summary>

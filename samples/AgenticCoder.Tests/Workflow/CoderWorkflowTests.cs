@@ -6,11 +6,11 @@ using AgenticCoder.Steps;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Strategos.Execution;
-using Strategos.Models;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Routes;
+using Bifrost.Execution;
+using Bifrost.Models;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Routes;
 
 namespace AgenticCoder.Tests.Workflow;
 
@@ -95,7 +95,7 @@ public sealed class CoderWorkflowTests
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.AddSingleton<TimeProvider>(clock);
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
         CoderJobs.Register(builder.Services, new MockTaskAnalyzer(), new MockPlanner(),
             new MockCodeGenerator { AttemptsBeforeSuccess = passOnAttempt }, new MockTestRunner());
 

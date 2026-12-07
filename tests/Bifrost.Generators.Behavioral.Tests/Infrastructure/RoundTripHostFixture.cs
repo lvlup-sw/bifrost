@@ -13,13 +13,13 @@ using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine;
 using Wolverine.Marten;
 using Wolverine.Tracking;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Real-host fixture for the DR-15 round-trip real-host proofs (task 019) on one Wolverine + Marten
@@ -38,7 +38,7 @@ namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
 /// <para>
 /// The four-test class shares this fixture (<c>SharedType.PerClass</c>) and one Postgres container.
 /// A prior family's leftover Wolverine inbox/outbox work and the shared invocation log are what made
-/// <c>ForkJoinCSharpTwin_RunsIdentically_ToJsonImport</c> time out in a full-class run (strategos#180)
+/// <c>ForkJoinCSharpTwin_RunsIdentically_ToJsonImport</c> time out in a full-class run (bifrost#180)
 /// even though the same import passes in isolation. <see cref="RecycleHostAsync"/> is the isolation:
 /// stop the host, replace the log, and start a fresh host against a new Marten/Wolverine schema on
 /// the SAME container — not a second Postgres.
@@ -55,7 +55,7 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
     /// <summary>Gets the step-invocation log the current host's workflows record into.</summary>
     /// <remarks>
     /// <see cref="RecycleHostAsync"/> replaces this instance so a prior test's still-running
-    /// writer cannot inflate the next test's counts (strategos#180).
+    /// writer cannot inflate the next test's counts (bifrost#180).
     /// </remarks>
     public WorkflowInvocationLog Invocations { get; private set; } = new();
 
@@ -98,7 +98,7 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
     /// <returns>A task that completes when the replacement host is running.</returns>
     /// <remarks>
     /// This is the smallest isolation that makes <c>RoundTripBehavioralTests</c> deterministic
-    /// (strategos#180). Stopping the host kills in-memory leftover work; a new log means a
+    /// (bifrost#180). Stopping the host kills in-memory leftover work; a new log means a
     /// still-running writer from the old host cannot Reset()-race the next test; a new schema
     /// means durable inbox/outbox envelopes from a prior family are not redelivered into the
     /// next run. The Postgres container is reused so this is not a second container.
@@ -192,7 +192,7 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
 
     /// <summary>
     /// Names the shared-host interference when a run does not complete, so a full-class timeout
-    /// reports what the PerClass log actually recorded instead of an opaque false (strategos#180).
+    /// reports what the PerClass log actually recorded instead of an opaque false (bifrost#180).
     /// </summary>
     /// <param name="outcome">The oracle's observed outcome.</param>
     /// <param name="invocationCountBefore">
@@ -219,7 +219,7 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
                 Diagnostic = outcome.Diagnostic
                     + " Shared-host interference: the PerClass invocation log is empty, so this run "
                     + "produced no work — a prior test's saga still occupying the Wolverine agent is "
-                    + "the usual cause (strategos#180).",
+                    + "the usual cause (bifrost#180).",
             };
         }
 
@@ -229,7 +229,7 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
             Diagnostic = outcome.Diagnostic
                 + " Shared-host interference: the PerClass invocation log recorded ["
                 + string.Join(", ", distinct)
-                + "] while this run was in flight (strategos#180).",
+                + "] while this run was in flight (bifrost#180).",
         };
     }
 
@@ -238,8 +238,8 @@ public sealed class RoundTripHostFixture : IAsyncInitializer, IAsyncDisposable
     // physical Postgres is reused; only the schema changes.
     //
     // The config family in both authoring forms (twin-equivalence), the fork family
-    // in both authoring forms (DR-15 twin equivalence; strategos#155 is fixed and
-    // strategos#180 is the host-isolation that lets the twin run in the class),
+    // in both authoring forms (DR-15 twin equivalence; bifrost#155 is fixed and
+    // bifrost#180 is the host-isolation that lets the twin run in the class),
     // and the onFailure import (bucket-(a) compile + runtime proof) — all lowered
     // through the SAME saga emitters (INV-1).
     //

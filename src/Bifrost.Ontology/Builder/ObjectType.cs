@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 /// <summary>A named, reusable object declaration for a domain's native ontology builder.</summary>
 public sealed class ObjectType<T>(Action<IObjectTypeBuilder<T>> configure)

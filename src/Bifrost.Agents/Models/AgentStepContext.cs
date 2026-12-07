@@ -4,11 +4,11 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Agents.Abstractions;
+using Bifrost.Agents.Abstractions;
 
 using Microsoft.Extensions.AI;
 
-namespace Strategos.Agents.Models;
+namespace Bifrost.Agents.Models;
 /// <summary>
 /// Provides context for agent step execution.
 /// </summary>

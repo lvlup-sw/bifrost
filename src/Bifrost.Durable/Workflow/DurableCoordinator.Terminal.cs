@@ -1,6 +1,6 @@
-using Strategos.Execution.Continuation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 internal sealed record WorkflowTerminalArrival(
     WorkflowRunDocument Run, string End, WorkflowApprovalDocument? Approval, string? Grant,

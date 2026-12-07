@@ -1,7 +1,7 @@
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Testing;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Testing;
 
-namespace Strategos.Ontology.Tests.Descriptors;
+namespace Bifrost.Ontology.Tests.Descriptors;
 
 public sealed class ActionCompositionProofVectorTests
 {

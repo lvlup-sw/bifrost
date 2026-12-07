@@ -4,17 +4,17 @@ using System.Text;
 
 using Npgsql;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Workflow.Scheduling;
+namespace Bifrost.Durable.Workflow.Scheduling;
 
 public sealed partial class PostgresWorkflowScheduleJournal
 {
     private const string ArchiveSelection = """
-        FROM strategos_schedule.occurrence
+        FROM bifrost_schedule.occurrence
         WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND id = ANY($4)
           AND disposition = 1 AND work_id IS NOT NULL AND NOT archived
           AND deadline <= LEAST($5, clock_timestamp())
@@ -34,16 +34,16 @@ public sealed partial class PostgresWorkflowScheduleJournal
             .AsSpan(0, 16));
 
         await using var permit = dryRun ? null : await this.EnterRecoveryAsync(recoveryScope, RecoveryMutation.WorkflowWrite, operation,
-            cancellationToken).ConfigureAwait(false);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken);
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         const string archive = "WITH candidates AS (SELECT id, body " + ArchiveSelection + """
             FOR UPDATE
         ), saved AS (
-            INSERT INTO strategos_schedule.archived_occurrence (id, body)
+            INSERT INTO bifrost_schedule.archived_occurrence (id, body)
             SELECT id, body FROM candidates RETURNING id
         )
-        UPDATE strategos_schedule.occurrence live SET archived = true, body = '{}'::jsonb
+        UPDATE bifrost_schedule.occurrence live SET archived = true, body = '{}'::jsonb
         FROM saved WHERE live.id = saved.id RETURNING live.id
         """;
         await using var command = new NpgsqlCommand(dryRun ? "SELECT id " + ArchiveSelection : archive, connection, transaction);
@@ -51,9 +51,9 @@ public sealed partial class PostgresWorkflowScheduleJournal
         command.Parameters.AddWithValue(ids);
         Timestamp(command, cutoff);
         var matches = new List<string>(ids.Length);
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            while (await reader.ReadAsync(cancellationToken))
             {
                 matches.Add(reader.GetString(0));
             }
@@ -61,13 +61,12 @@ public sealed partial class PostgresWorkflowScheduleJournal
 
         if (matches.Count == 0)
         {
-            await RecordNoMutationAsync(permit).ConfigureAwait(false);
+            await RecordNoMutationAsync(permit);
         }
         else if (!dryRun)
         {
-            await this.ObserveAsync(ExecutionTransaction.Resume, operation.ToString("N"), "schedule-occurrence-archive", cancellationToken)
-                .ConfigureAwait(false);
-            await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+            await this.ObserveAsync(ExecutionTransaction.Resume, operation.ToString("N"), "schedule-occurrence-archive", cancellationToken);
+            await CommitProtectedAsync(transaction, permit, cancellationToken);
             DurableExecutionTelemetry.RecordScheduleArchive(matches.Count);
         }
 

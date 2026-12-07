@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 
-using Strategos.Ontology;
+using Bifrost.Ontology;
 
-namespace Strategos.Ontology.Tests.TestInfrastructure;
+namespace Bifrost.Ontology.Tests.TestInfrastructure;
 
 /// <summary>
 /// In-memory <see cref="IOntologySource"/> fixture for unit/merge/diagnostic

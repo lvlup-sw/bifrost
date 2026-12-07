@@ -8,11 +8,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters;
+namespace Bifrost.Generators.Emitters;
 
 /// <summary>
 /// Names completed events and worker commands for fork-path step instances.

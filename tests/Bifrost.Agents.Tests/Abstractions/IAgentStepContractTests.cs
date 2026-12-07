@@ -5,10 +5,10 @@
 // =============================================================================
 
 using System.Reflection;
-using Strategos.Abstractions;
-using Strategos.Agents.Abstractions;
+using Bifrost.Abstractions;
+using Bifrost.Agents.Abstractions;
 
-namespace Strategos.Agents.Tests.Abstractions;
+namespace Bifrost.Agents.Tests.Abstractions;
 
 [Property("Category", "Unit")]
 public sealed class IAgentStepContractTests

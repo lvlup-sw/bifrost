@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Identity.Abstractions.Tests.Fakes;
+using Bifrost.Identity.Abstractions.Tests.Fakes;
 
-namespace Strategos.Identity.Abstractions.Tests;
+namespace Bifrost.Identity.Abstractions.Tests;
 
 /// <summary>
 /// Contract tests for <see cref="IAgentIdentityAccessor"/> exercised via
@@ -45,8 +45,8 @@ public class IAgentIdentityAccessorContractTests
     {
         var headers = new Dictionary<string, string>
         {
-            [StrategosHeaders.WorkflowIdentity] = "wf-001",
-            [StrategosHeaders.AgentIdentity] = "wf-001#Drafting",
+            [BifrostHeaders.WorkflowIdentity] = "wf-001",
+            [BifrostHeaders.AgentIdentity] = "wf-001#Drafting",
         };
         var sut = new FakeAgentIdentityAccessor(headers);
 
@@ -65,7 +65,7 @@ public class IAgentIdentityAccessorContractTests
     {
         var headers = new Dictionary<string, string>
         {
-            [StrategosHeaders.WorkflowIdentity] = "wf-001",
+            [BifrostHeaders.WorkflowIdentity] = "wf-001",
         };
         var sut = new FakeAgentIdentityAccessor(headers);
 
@@ -84,7 +84,7 @@ public class IAgentIdentityAccessorContractTests
     {
         var headers = new Dictionary<string, string>
         {
-            [StrategosHeaders.WorkflowIdentity] = "wf-é-001",
+            [BifrostHeaders.WorkflowIdentity] = "wf-é-001",
         };
         var sut = new FakeAgentIdentityAccessor(headers);
 
@@ -104,8 +104,8 @@ public class IAgentIdentityAccessorContractTests
     {
         var headers = new Dictionary<string, string>
         {
-            [StrategosHeaders.WorkflowIdentity] = "wf-001",
-            [StrategosHeaders.AgentIdentity] = "wf-001#bad\nphase",
+            [BifrostHeaders.WorkflowIdentity] = "wf-001",
+            [BifrostHeaders.AgentIdentity] = "wf-001#bad\nphase",
         };
         var sut = new FakeAgentIdentityAccessor(headers);
 

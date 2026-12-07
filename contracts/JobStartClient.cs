@@ -140,7 +140,7 @@ public sealed class JobClient(IJobStartTransport transport, JsonSerializerOption
             throw new NotSupportedException("The carrier does not expose standalone results.");
         }
 
-        var wire = await results.GetResultAsync(job.Key, workId, cancellationToken).ConfigureAwait(false);
+        var wire = await results.GetResultAsync(job.Key, workId, cancellationToken);
         if (wire is null)
         {
             return null;

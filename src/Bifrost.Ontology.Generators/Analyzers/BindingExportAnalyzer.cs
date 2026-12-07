@@ -13,9 +13,9 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Analyzers;
+namespace Bifrost.Ontology.Generators.Analyzers;
 
 /// <summary>
 /// Reports a workflow binding this assembly declares and does not export, so no
@@ -45,7 +45,7 @@ internal static class BindingExportAnalyzer
 {
     /// <summary>The metadata name of the catalog attribute the workflow generator emits.</summary>
     internal const string ProofCatalogAttributeMetadataName =
-        "Strategos.Generated.StrategosProofCatalogAttribute";
+        "Bifrost.Generated.BifrostProofCatalogAttribute";
 
     private const string BindingMethodName = "BoundToWorkflow";
 
@@ -63,8 +63,8 @@ internal static class BindingExportAnalyzer
             return;
         }
 
-        if (context.Compilation.GetTypeByMetadataName("Strategos.Ontology.Builder.IActionBuilder") is null
-            && context.Compilation.GetTypeByMetadataName("Strategos.Ontology.DomainOntology") is null)
+        if (context.Compilation.GetTypeByMetadataName("Bifrost.Ontology.Builder.IActionBuilder") is null
+            && context.Compilation.GetTypeByMetadataName("Bifrost.Ontology.DomainOntology") is null)
         {
             return;
         }

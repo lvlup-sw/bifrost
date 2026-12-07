@@ -6,12 +6,12 @@
 
 using System.Reflection;
 
-using Strategos.Builders;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Builders;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// Tests the occurrence-scoped workflow action identity from fluent syntax into
@@ -48,7 +48,7 @@ public sealed class StepExtractorActionReferenceTests
             .GetTypes()
             .Where(static type =>
                 type.IsInterface &&
-                string.Equals(type.Namespace, "Strategos.Builders", StringComparison.Ordinal))
+                string.Equals(type.Namespace, "Bifrost.Builders", StringComparison.Ordinal))
             .SelectMany(static type => type.GetMethods(
                 BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
             .Where(static method => method.GetParameters().Any(IsStepConfigurationCallback))
@@ -438,11 +438,11 @@ public sealed class StepExtractorActionReferenceTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

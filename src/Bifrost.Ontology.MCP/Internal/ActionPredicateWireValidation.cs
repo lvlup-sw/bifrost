@@ -7,7 +7,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 
-namespace Strategos.Ontology.MCP.Internal;
+namespace Bifrost.Ontology.MCP.Internal;
 
 /// <summary>
 /// Keeps the standalone MCP predicate DTOs as strict as their Contracts 0.10

@@ -7,7 +7,7 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
 
-namespace Strategos.Agents.Tests.Fixtures;
+namespace Bifrost.Agents.Tests.Fixtures;
 
 /// <summary>
 /// <see cref="IChatClient"/> test double whose streaming enumeration throws a

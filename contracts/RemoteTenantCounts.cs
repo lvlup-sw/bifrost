@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Reads aggregate backlog and retained work for a principal's exact tenant and authorized physical pool.</summary>
 public interface IRemoteTenantCounts

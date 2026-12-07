@@ -12,10 +12,10 @@ using MultiModelRouter;
 using MultiModelRouter.Services;
 using MultiModelRouter.State;
 
-using Strategos.Execution;
-using Strategos.Selection;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.Selection;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 // Create services with fixed seed for reproducibility
 //
@@ -54,8 +54,8 @@ var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
-builder.Services.AddStrategosHostProfile(HostProfile.Development);
-builder.Services.AddStrategosLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
+builder.Services.AddBifrostHostProfile(HostProfile.Development);
+builder.Services.AddBifrostLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
 {
     [RouterCatalog.Routing.Key] = new(16, 16, 1, TimeSpan.Zero),
 });

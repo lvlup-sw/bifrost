@@ -1,12 +1,12 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// PR-C Tasks 29–40: <see cref="OntologyQueryTool.QueryAsync"/> hybrid path wiring.

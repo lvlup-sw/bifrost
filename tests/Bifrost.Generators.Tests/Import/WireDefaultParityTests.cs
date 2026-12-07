@@ -7,13 +7,13 @@
 using System.Text.Json;
 using System.Threading;
 
-using Strategos.Definitions;
-using Strategos.Generators.Import;
-using Strategos.Generators.Models;
+using Bifrost.Definitions;
+using Bifrost.Generators.Import;
+using Bifrost.Generators.Models;
 
-using BuilderCompensation = Strategos.Definitions.CompensationConfiguration;
+using BuilderCompensation = Bifrost.Definitions.CompensationConfiguration;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 // =============================================================================
 // Guard G1 — the wire schema is the single source for the compensation defaults
@@ -88,7 +88,7 @@ public sealed class WireDefaultParityTests
             CompensationStepType = typeof(FidCompensateStep),
         };
         await Assert.That(initialized.RequiredOnFailure).IsEqualTo(expected)
-            .Because("Strategos.Definitions.CompensationConfiguration must apply the schema default.");
+            .Because("Bifrost.Definitions.CompensationConfiguration must apply the schema default.");
 
         var created = BuilderCompensation.Create(typeof(FidCompensateStep));
         await Assert.That(created.RequiredOnFailure).IsEqualTo(expected)

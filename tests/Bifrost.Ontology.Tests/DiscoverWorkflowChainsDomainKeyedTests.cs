@@ -1,7 +1,7 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Extensions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Extensions;
 
-namespace Strategos.Ontology.Tests;
+namespace Bifrost.Ontology.Tests;
 
 internal sealed class AlphaOrder
 {

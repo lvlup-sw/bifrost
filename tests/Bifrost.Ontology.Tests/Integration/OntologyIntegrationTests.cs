@@ -1,13 +1,13 @@
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.Tests.Integration;
+namespace Bifrost.Ontology.Tests.Integration;
 
 // --- Test domain model types ---
 

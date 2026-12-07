@@ -5,9 +5,9 @@
 // =============================================================================
 
 using Bifrost.Contracts;
-using Strategos.Services.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleDiscovery
 {

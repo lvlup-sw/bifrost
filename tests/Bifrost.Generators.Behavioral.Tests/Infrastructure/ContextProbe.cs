@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Agents.Models;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Agents.Models;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Process-shared observation sink for the DR-6 context-assembly behavioral proof

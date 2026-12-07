@@ -23,7 +23,7 @@ internal partial class CatalogContext : DbContext
         {
             entity.HasKey(e => e.Id).HasName("artifact_registration_pkey");
 
-            entity.ToTable("artifact_registration", "strategos_recovery", table =>
+            entity.ToTable("artifact_registration", "bifrost_recovery", table =>
             {
                 table.HasCheckConstraint("artifact_registration_id_check", "(length(id) = 64)");
                 table.HasCheckConstraint("artifact_registration_check", "(retain_until > registered_at)");
@@ -39,7 +39,7 @@ internal partial class CatalogContext : DbContext
         {
             entity.HasKey(e => new { e.SystemIdentifier, e.Timeline, e.Position }).HasName("point_pkey");
 
-            entity.ToTable("point", "strategos_recovery", table =>
+            entity.ToTable("point", "bifrost_recovery", table =>
             {
                 table.HasCheckConstraint("point_timeline_check", "(timeline > 0)");
                 table.HasCheckConstraint("point_sha256_check", "(length(sha256) = 64)");

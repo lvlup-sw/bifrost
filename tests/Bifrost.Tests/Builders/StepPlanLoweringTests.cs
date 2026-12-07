@@ -1,6 +1,6 @@
-using Strategos.Steps.Declarations;
+using Bifrost.Steps.Declarations;
 
-namespace Strategos.Tests.Builders;
+namespace Bifrost.Tests.Builders;
 
 /// <summary>Exercise the link identities spanning loop, parallel, branch, and approval scopes.</summary>
 public sealed class StepPlanLoweringTests

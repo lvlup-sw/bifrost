@@ -1,8 +1,8 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.ObjectSets;
+namespace Bifrost.Ontology.Tests.ObjectSets;
 
 public class InMemoryObjectSetProviderTests
 {

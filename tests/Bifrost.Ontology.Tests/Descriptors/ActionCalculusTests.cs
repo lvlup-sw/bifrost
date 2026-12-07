@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Descriptors;
+namespace Bifrost.Ontology.Tests.Descriptors;
 
 public sealed class ActionCalculusTests
 {

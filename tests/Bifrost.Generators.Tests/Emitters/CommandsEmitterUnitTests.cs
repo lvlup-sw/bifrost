@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Unit tests for the <see cref="CommandsEmitter"/> class.
@@ -430,7 +430,7 @@ public class CommandsEmitterUnitTests
 
         var source = CommandsEmitter.Emit(model);
 
-        await Assert.That(source).Contains("Strategos.Models.ApprovalDecision Decision");
+        await Assert.That(source).Contains("Bifrost.Models.ApprovalDecision Decision");
     }
 
     // Arrange

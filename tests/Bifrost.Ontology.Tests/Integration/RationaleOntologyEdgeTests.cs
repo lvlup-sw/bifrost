@@ -1,6 +1,6 @@
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.Integration;
+namespace Bifrost.Ontology.Tests.Integration;
 
 // ---------------------------------------------------------------------------
 // DR-9 / DR-10 (#114, #128): the comprehensive SymbolKey-only zero-reflection

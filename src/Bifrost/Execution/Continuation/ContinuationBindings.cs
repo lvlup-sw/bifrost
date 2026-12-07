@@ -7,9 +7,9 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Execution.Continuation;
+namespace Bifrost.Execution.Continuation;
 
 /// <summary>Invokes the typed, named coordinator bindings supplied by the host.</summary>
 public interface IContinuationBindings

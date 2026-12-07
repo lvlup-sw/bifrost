@@ -12,13 +12,13 @@ using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
-using Strategos.Configuration;
-using Strategos.Infrastructure.Ledgers;
-using Strategos.Infrastructure.LoopDetection;
-using Strategos.Orchestration.Ledgers;
-using Strategos.Orchestration.LoopDetection;
+using Bifrost.Configuration;
+using Bifrost.Infrastructure.Ledgers;
+using Bifrost.Infrastructure.LoopDetection;
+using Bifrost.Orchestration.Ledgers;
+using Bifrost.Orchestration.LoopDetection;
 
-namespace Strategos.Infrastructure.Tests.Ledgers;
+namespace Bifrost.Infrastructure.Tests.Ledgers;
 
 /// <summary>
 /// Concurrency, persistent branching, allocation-budget, and cryptographic hash-parity tests

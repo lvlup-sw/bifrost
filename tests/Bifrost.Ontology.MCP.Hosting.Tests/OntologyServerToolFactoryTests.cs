@@ -1,8 +1,8 @@
 using System.Text.Json;
 
-using Strategos.Ontology.MCP.Hosting;
+using Bifrost.Ontology.MCP.Hosting;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 public sealed class OntologyServerToolFactoryTests
 {
@@ -27,7 +27,7 @@ public sealed class OntologyServerToolFactoryTests
     public async Task CreateServerTools_PreservesOutputSchemaAndAnnotations()
     {
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
-        var descriptors = new Strategos.Ontology.MCP.OntologyToolDiscovery(graph)
+        var descriptors = new Bifrost.Ontology.MCP.OntologyToolDiscovery(graph)
             .Discover()
             .ToDictionary(d => d.Name);
 
@@ -89,13 +89,13 @@ public sealed class OntologyServerToolFactoryTests
     public async Task CreateServerTool_WithIcons_MapsOntoProtocolTool()
     {
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
-        var icon = new Strategos.Ontology.MCP.ToolIcon("https://example.test/ontology.png")
+        var icon = new Bifrost.Ontology.MCP.ToolIcon("https://example.test/ontology.png")
         {
             MimeType = "image/png",
             Sizes = ["48x48"],
             Theme = "dark",
         };
-        var descriptor = new Strategos.Ontology.MCP.OntologyToolDescriptor(
+        var descriptor = new Bifrost.Ontology.MCP.OntologyToolDescriptor(
             "ontology_explore",
             "explore")
         {
@@ -125,7 +125,7 @@ public sealed class OntologyServerToolFactoryTests
     public async Task CreateServerTools_PreservesConstraintSummaries()
     {
         var graph = TestOntologyGraphFactory.CreateConstrainedGraph();
-        var actionDescriptor = new Strategos.Ontology.MCP.OntologyToolDiscovery(graph)
+        var actionDescriptor = new Bifrost.Ontology.MCP.OntologyToolDiscovery(graph)
             .Discover()
             .Single(d => d.Name == "ontology_action");
 
@@ -138,7 +138,7 @@ public sealed class OntologyServerToolFactoryTests
         await Assert.That(meta).IsNotNull();
         await Assert.That(meta!.ContainsKey("constraintSummaries")).IsTrue();
 
-        var carried = JsonSerializer.Deserialize<List<Strategos.Ontology.MCP.ActionConstraintSummary>>(
+        var carried = JsonSerializer.Deserialize<List<Bifrost.Ontology.MCP.ActionConstraintSummary>>(
             meta["constraintSummaries"]!.ToJsonString());
         await Assert.That(carried).IsNotNull();
         await Assert.That(carried!.Count).IsEqualTo(actionDescriptor.ConstraintSummaries.Count);
@@ -155,7 +155,7 @@ public sealed class OntologyServerToolFactoryTests
     public async Task CreateServerTools_PreservesActionSemantics()
     {
         var graph = TestOntologyGraphFactory.CreateConstrainedGraph();
-        var actionDescriptor = new Strategos.Ontology.MCP.OntologyToolDiscovery(graph)
+        var actionDescriptor = new Bifrost.Ontology.MCP.OntologyToolDiscovery(graph)
             .Discover()
             .Single(d => d.Name == "ontology_action");
 
@@ -168,7 +168,7 @@ public sealed class OntologyServerToolFactoryTests
         await Assert.That(meta).IsNotNull();
         await Assert.That(meta!.ContainsKey("actionSemantics")).IsTrue();
 
-        var carried = JsonSerializer.Deserialize<List<Strategos.Ontology.MCP.ActionSemanticSummary>>(
+        var carried = JsonSerializer.Deserialize<List<Bifrost.Ontology.MCP.ActionSemanticSummary>>(
             meta["actionSemantics"]!.ToJsonString());
         await Assert.That(carried).IsNotNull();
         await Assert.That(carried!.Count).IsEqualTo(actionDescriptor.ActionSemantics.Count);

@@ -4,8 +4,8 @@
 // </copyright>
 // =============================================================================
 
-global using Strategos.Agents.Abstractions;
-global using Strategos.Rag;
+global using Bifrost.Agents.Abstractions;
+global using Bifrost.Rag;
 
 global using Microsoft.Extensions.DependencyInjection;
 

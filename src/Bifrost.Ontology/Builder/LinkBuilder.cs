@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 internal sealed class LinkBuilder(LinkDescriptor baseDescriptor) : ILinkBuilder
 {

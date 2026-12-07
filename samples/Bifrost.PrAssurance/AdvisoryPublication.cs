@@ -3,9 +3,9 @@ using System.Globalization;
 using Npgsql;
 using NpgsqlTypes;
 
-using Strategos.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Effects;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal enum PublicationDisposition
 {
@@ -63,14 +63,14 @@ internal sealed class AdvisoryPublisher(
             return PublicationDisposition.Paused;
         }
 
-        var state = await states.ReadPublicationAsync(review, cancellationToken).ConfigureAwait(false);
+        var state = await states.ReadPublicationAsync(review, cancellationToken);
         if (state is not { } saved || saved.State.Evidence is not { } artifact ||
-            await effects.ReadPublicationAnchorAsync(saved.Run, cancellationToken).ConfigureAwait(false) is not { } anchor)
+            await effects.ReadPublicationAnchorAsync(saved.Run, cancellationToken) is not { } anchor)
         {
             return PublicationDisposition.MissingEvidence;
         }
 
-        var report = await evidence.ReadAsync(artifact, cancellationToken).ConfigureAwait(false);
+        var report = await evidence.ReadAsync(artifact, cancellationToken);
         if (report.Snapshot != review)
         {
             return PublicationDisposition.Stale;
@@ -81,17 +81,17 @@ internal sealed class AdvisoryPublisher(
             review.Head, review.Base, review.Policy, artifact.Sha256);
         var intent = new WorkflowEffectIntent(new(anchor.Outcome.Address.InvocationId, slotKey),
             Destination(review.Installation, review.Repository), fingerprint, TimeSpan.Zero);
-        if (!await this.EligibleAsync(review, cancellationToken).ConfigureAwait(false))
+        if (!await this.EligibleAsync(review, cancellationToken))
         {
-            if (await effects.ReadPublicationCaseAsync(anchor, intent.Key, cancellationToken).ConfigureAwait(false) is { } previous)
+            if (await effects.ReadPublicationCaseAsync(anchor, intent.Key, cancellationToken) is { } previous)
             {
-                await this.ObservePriorAsync(review, previous, cancellationToken).ConfigureAwait(false);
+                await this.ObservePriorAsync(review, previous, cancellationToken);
             }
 
             return PublicationDisposition.Stale;
         }
 
-        var lease = await slots.ClaimAsync(slotKey, cancellationToken).ConfigureAwait(false);
+        var lease = await slots.ClaimAsync(slotKey, cancellationToken);
         if (lease is null)
         {
             return PublicationDisposition.Busy;
@@ -99,7 +99,7 @@ internal sealed class AdvisoryPublisher(
 
         try
         {
-            var existing = await github.FindAsync(review, slotKey, cancellationToken).ConfigureAwait(false);
+            var existing = await github.FindAsync(review, slotKey, cancellationToken);
             if (existing.Count > 1 || existing.Count == 0 && lease.CheckId is not null ||
                 existing.Count == 1 && lease.CheckId is { } known && known != existing[0].Id)
             {
@@ -107,20 +107,20 @@ internal sealed class AdvisoryPublisher(
             }
 
             var check = existing.SingleOrDefault();
-            if (await effects.ReadPublicationCaseAsync(anchor, intent.Key, cancellationToken).ConfigureAwait(false) is { } recorded)
+            if (await effects.ReadPublicationCaseAsync(anchor, intent.Key, cancellationToken) is { } recorded)
             {
-                if (check is null || !await this.ObserveCheckAsync(anchor, recorded, check, cancellationToken).ConfigureAwait(false) ||
-                    !await slots.ObserveAsync(lease, check.Id, cancellationToken).ConfigureAwait(false))
+                if (check is null || !await this.ObserveCheckAsync(anchor, recorded, check, cancellationToken) ||
+                    !await slots.ObserveAsync(lease, check.Id, cancellationToken))
                 {
                     return PublicationDisposition.Reconcile;
                 }
 
-                return await this.EligibleAsync(review, cancellationToken).ConfigureAwait(false)
+                return await this.EligibleAsync(review, cancellationToken)
                     ? PublicationDisposition.Published : PublicationDisposition.Stale;
             }
 
             if (lease.Pending is not null &&
-                !await this.SettlePredecessorSlotAsync(anchor, review, lease, check, cancellationToken).ConfigureAwait(false))
+                !await this.SettlePredecessorSlotAsync(anchor, review, lease, check, cancellationToken))
             {
                 return PublicationDisposition.Reconcile;
             }
@@ -135,40 +135,40 @@ internal sealed class AdvisoryPublisher(
                 return PublicationDisposition.Paused;
             }
 
-            if (!await this.EligibleAsync(review, cancellationToken).ConfigureAwait(false))
+            if (!await this.EligibleAsync(review, cancellationToken))
             {
                 return PublicationDisposition.Stale;
             }
 
-            var grant = await effects.AuthorizePublicationAsync(anchor, intent, cancellationToken).ConfigureAwait(false);
+            var grant = await effects.AuthorizePublicationAsync(anchor, intent, cancellationToken);
             if (grant is { Disposition: WorkflowEffectDisposition.BlockedByPriorPublication, Case: { } prior } &&
-                await this.ObservePriorAsync(review, prior, cancellationToken).ConfigureAwait(false) &&
-                await this.EligibleAsync(review, cancellationToken).ConfigureAwait(false))
+                await this.ObservePriorAsync(review, prior, cancellationToken) &&
+                await this.EligibleAsync(review, cancellationToken))
             {
-                grant = await effects.AuthorizePublicationAsync(anchor, intent, cancellationToken).ConfigureAwait(false);
+                grant = await effects.AuthorizePublicationAsync(anchor, intent, cancellationToken);
             }
 
             if (grant is not { Disposition: WorkflowEffectDisposition.SendAuthorized, Case: { } authorized } ||
-                !await slots.BeginWriteAsync(lease, review, fingerprint, check?.Id, cancellationToken).ConfigureAwait(false))
+                !await slots.BeginWriteAsync(lease, review, fingerprint, check?.Id, cancellationToken))
             {
                 return PublicationDisposition.Reconcile;
             }
 
-            var returnedId = await github.WriteAsync(review, slotKey, fingerprint, report, check?.Id, cancellationToken).ConfigureAwait(false);
-            if (!await slots.RecordWriteReceiptAsync(lease, returnedId, cancellationToken).ConfigureAwait(false))
+            var returnedId = await github.WriteAsync(review, slotKey, fingerprint, report, check?.Id, cancellationToken);
+            if (!await slots.RecordWriteReceiptAsync(lease, returnedId, cancellationToken))
             {
                 return PublicationDisposition.Reconcile;
             }
 
-            var published = await github.FindAsync(review, slotKey, cancellationToken).ConfigureAwait(false);
+            var published = await github.FindAsync(review, slotKey, cancellationToken);
             if (published.Count != 1 || published[0].Id != returnedId || published[0].Fingerprint != fingerprint ||
-                !await this.ObserveCheckAsync(anchor, authorized, published[0], cancellationToken).ConfigureAwait(false) ||
-                !await slots.ObserveAsync(lease, published[0].Id, cancellationToken).ConfigureAwait(false))
+                !await this.ObserveCheckAsync(anchor, authorized, published[0], cancellationToken) ||
+                !await slots.ObserveAsync(lease, published[0].Id, cancellationToken))
             {
                 return PublicationDisposition.Reconcile;
             }
 
-            return await this.EligibleAsync(review, cancellationToken).ConfigureAwait(false)
+            return await this.EligibleAsync(review, cancellationToken)
                 ? PublicationDisposition.Published : PublicationDisposition.Stale;
         }
         catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException ||
@@ -178,7 +178,7 @@ internal sealed class AdvisoryPublisher(
         }
         finally
         {
-            await slots.ReleaseAsync(lease).ConfigureAwait(false);
+            await slots.ReleaseAsync(lease);
         }
     }
 
@@ -191,30 +191,30 @@ internal sealed class AdvisoryPublisher(
             return false;
         }
 
-        var original = await states.ReadPredecessorAsync(current.Run, generation, review.Head, cancellationToken).ConfigureAwait(false);
-        if (original is null || await effects.ReadPublicationAnchorAsync(original, cancellationToken).ConfigureAwait(false) is not { } anchor)
+        var original = await states.ReadPredecessorAsync(current.Run, generation, review.Head, cancellationToken);
+        if (original is null || await effects.ReadPublicationAnchorAsync(original, cancellationToken) is not { } anchor)
         {
             return false;
         }
 
         var prior = await effects.ReadPublicationCaseAsync(anchor, new(anchor.Outcome.Address.InvocationId, lease.Key),
-            cancellationToken).ConfigureAwait(false);
-        return prior is not null && await this.ObserveCheckAsync(anchor, prior, check, cancellationToken).ConfigureAwait(false) &&
-            await slots.ObserveAsync(lease, check.Id, cancellationToken).ConfigureAwait(false);
+            cancellationToken);
+        return prior is not null && await this.ObserveCheckAsync(anchor, prior, check, cancellationToken) &&
+            await slots.ObserveAsync(lease, check.Id, cancellationToken);
     }
 
     private async Task<bool> ObservePriorAsync(ReviewSnapshot current, WorkflowEffectCase prior, CancellationToken cancellationToken)
     {
-        if (await effects.ReadPublicationAnchorAsync(prior.Address, prior.Id, cancellationToken).ConfigureAwait(false) is not { } anchor ||
-            await states.ReadPinnedSnapshotAsync(anchor.Run, cancellationToken).ConfigureAwait(false) is not { } original ||
+        if (await effects.ReadPublicationAnchorAsync(prior.Address, prior.Id, cancellationToken) is not { } anchor ||
+            await states.ReadPinnedSnapshotAsync(anchor.Run, cancellationToken) is not { } original ||
             original.Scope != current.Scope || original.Tenant != current.Tenant || original.Installation != current.Installation ||
             original.Repository != current.Repository || prior.Intent?.Key.ItemKey != Slot(original))
         {
             return false;
         }
 
-        var matches = await github.FindAsync(original, Slot(original), cancellationToken).ConfigureAwait(false);
-        return matches is [{ } check] && await this.ObserveCheckAsync(anchor, prior, check, cancellationToken).ConfigureAwait(false);
+        var matches = await github.FindAsync(original, Slot(original), cancellationToken);
+        return matches is [{ } check] && await this.ObserveCheckAsync(anchor, prior, check, cancellationToken);
     }
 
     private async Task<bool> ObserveCheckAsync(WorkflowPublicationAnchor anchor, WorkflowEffectCase record, ExistingCheck check,
@@ -232,7 +232,7 @@ internal sealed class AdvisoryPublisher(
         }
 
         var committed = await effects.ObservePublicationAsync(anchor, record.Id, record.Revision,
-            new WorkflowEffectObservation.Applied(receipt), cancellationToken).ConfigureAwait(false);
+            new WorkflowEffectObservation.Applied(receipt), cancellationToken);
         return committed.Case?.Observation is WorkflowEffectObservation.Applied saved && saved.Receipt == receipt;
     }
 
@@ -252,9 +252,9 @@ internal sealed class AdvisoryPublisher(
 
     private async Task<bool> EligibleAsync(ReviewSnapshot review, CancellationToken cancellationToken)
     {
-        var current = await github.ReadVersionAsync(review, cancellationToken).ConfigureAwait(false);
+        var current = await github.ReadVersionAsync(review, cancellationToken);
         return current.Head == review.Head && current.Base == review.Base &&
-            await states.IsCurrentAsync(review, cancellationToken).ConfigureAwait(false);
+            await states.IsCurrentAsync(review, cancellationToken);
     }
 }
 
@@ -278,7 +278,7 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
                 ADD COLUMN IF NOT EXISTS reviewed_head text,
                 ADD COLUMN IF NOT EXISTS reviewed_generation bigint;
             """);
-        await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await command.ExecuteNonQueryAsync();
     }
 
     internal async Task<SlotLease?> ClaimAsync(string slot, CancellationToken cancellationToken)
@@ -294,15 +294,15 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
             """);
         command.Parameters.AddWithValue(slot);
         command.Parameters.AddWithValue(owner);
-        await using var result = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await result.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var result = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await result.ReadAsync(cancellationToken))
         {
             return null;
         }
 
-        return new(slot, owner, await result.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : result.GetString(0),
-            await result.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : result.GetInt64(1),
-            await result.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : result.GetInt64(2));
+        return new(slot, owner, await result.IsDBNullAsync(0, cancellationToken) ? null : result.GetString(0),
+            await result.IsDBNullAsync(1, cancellationToken) ? null : result.GetInt64(1),
+            await result.IsDBNullAsync(2, cancellationToken) ? null : result.GetInt64(2));
     }
 
     internal async Task<bool> BeginWriteAsync(
@@ -319,7 +319,7 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
         command.Parameters.AddWithValue(NpgsqlDbType.Bigint, (object?)knownCheck ?? DBNull.Value);
         command.Parameters.AddWithValue(review.Head);
         command.Parameters.AddWithValue(review.Generation);
-        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
     internal async Task<bool> RecordWriteReceiptAsync(SlotLease lease, long checkId, CancellationToken cancellationToken)
@@ -332,7 +332,7 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
             """);
         Scope(command, lease);
         command.Parameters.AddWithValue(checkId);
-        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
     internal async Task<bool> ObserveAsync(SlotLease lease, long knownCheck, CancellationToken cancellationToken)
@@ -345,7 +345,7 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
             """);
         Scope(command, lease);
         command.Parameters.AddWithValue(knownCheck);
-        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
     internal async Task ReleaseAsync(SlotLease lease)
@@ -353,7 +353,7 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
         await using var command = database.CreateCommand(
             "UPDATE assurance_private.advisory_slot SET owner = NULL, until_at = NULL WHERE slot = $1 AND owner = $2");
         Scope(command, lease);
-        await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await command.ExecuteNonQueryAsync();
     }
 
     private static void Scope(NpgsqlCommand command, SlotLease lease)

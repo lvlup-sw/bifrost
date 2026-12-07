@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Steps.Declarations;
+namespace Bifrost.Steps.Declarations;
 
 internal interface IRunStep<TState> where TState : class, IWorkflowState
 {

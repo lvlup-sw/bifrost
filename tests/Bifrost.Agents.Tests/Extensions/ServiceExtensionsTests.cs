@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Extensions;
+using Bifrost.Agents.Extensions;
 
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Strategos.Agents.Tests.Extensions;
+namespace Bifrost.Agents.Tests.Extensions;
 
 /// <summary>
 /// Unit tests for <see cref="ServiceExtensions"/> covering DI registration methods.

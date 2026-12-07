@@ -1,7 +1,7 @@
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Strategos.Agents.Workers;
+namespace Bifrost.Agents.Workers;
 
 /// <summary>Registers each inference worker under its named job binding.</summary>
 public static class AgentRegistration

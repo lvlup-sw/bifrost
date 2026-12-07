@@ -21,7 +21,7 @@ internal partial class RunnerContext : DbContext
         {
             entity.HasKey(e => e.LaunchId).HasName("launch_pkey");
 
-            entity.ToTable("launch", "strategos_worker_runner", table =>
+            entity.ToTable("launch", "bifrost_worker_runner", table =>
             {
                 table.HasCheckConstraint("launch_check", "(stopping OR (deployment IS NOT NULL))");
                 table.HasCheckConstraint("launch_check1", "((tombstone IS NULL) OR stopping)");

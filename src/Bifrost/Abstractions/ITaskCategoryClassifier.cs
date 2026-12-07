@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Selection;
+using Bifrost.Selection;
 
-namespace Strategos.Abstractions;
+namespace Bifrost.Abstractions;
 
 /// <summary>
 /// Classifies task descriptions into categories for agent selection.

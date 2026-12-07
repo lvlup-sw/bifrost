@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.Budget;
+using Bifrost.Orchestration.Budget;
 
-namespace Strategos.Abstractions;
+namespace Bifrost.Abstractions;
 
 /// <summary>
 /// Contract for tracking a single resource within a workflow budget.

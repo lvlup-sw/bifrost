@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Services.Routes;
+namespace Bifrost.Services.Routes;
 
 /// <summary>A property-backed workflow node and its optional visit policies.</summary>
 public abstract class WorkflowNode

@@ -7,11 +7,11 @@
 using System.Text;
 using System.Threading;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// JSON import must apply the same AGWF003 identity gate as C# <c>[Workflow]</c>
@@ -24,9 +24,9 @@ public sealed class ImportIdentityGateTests
     private const string StepTypes = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
 
         namespace IdentityNs;
 

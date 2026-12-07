@@ -1,7 +1,7 @@
 using System.Net.Http.Headers;
 using Bifrost.Contracts;
 using Bifrost.Transport;
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.Client;
 
@@ -19,8 +19,8 @@ public sealed partial class BifrostClient
 
         using var request = new HttpRequestMessage(HttpMethod.Put, ReviewPath(tenant, target)) { Content = new ByteArrayContent(WireJson.Serialize(command)) };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var receipt = await ReadJobResponseAsync<EffectReviewReceiptV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var receipt = await ReadJobResponseAsync<EffectReviewReceiptV1>(response, MaxReceiptBytes, cancellationToken);
         return receipt is null || JobHttpProtocol.Matches(tenant, target, command, receipt) ? receipt
             : throw new HttpRequestException("The journal returned a different decision receipt.");
     }
@@ -29,9 +29,8 @@ public sealed partial class BifrostClient
     public async Task<EffectReviewAuditV1?> ReadEffectReviewAuditAsync(string tenant, EffectReviewTarget target,
         CancellationToken cancellationToken = default)
     {
-        using var response = await this.httpClient.GetAsync(ReviewPath(tenant, target), HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        var audit = await ReadJobResponseAsync<EffectReviewAuditV1>(response, MaxHistoryBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.GetAsync(ReviewPath(tenant, target), HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var audit = await ReadJobResponseAsync<EffectReviewAuditV1>(response, MaxHistoryBytes, cancellationToken);
         return audit is null || JobHttpProtocol.Matches(tenant, target, audit.Receipt) ? audit
             : throw new HttpRequestException("The journal returned a different decision audit.");
     }

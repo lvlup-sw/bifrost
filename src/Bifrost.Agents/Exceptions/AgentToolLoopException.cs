@@ -5,9 +5,9 @@
 // =============================================================================
 
 using Microsoft.Extensions.AI;
-using Strategos.Agents.Diagnostics;
+using Bifrost.Agents.Diagnostics;
 
-namespace Strategos.Agents.Exceptions;
+namespace Bifrost.Agents.Exceptions;
 
 /// <summary>
 /// Thrown when the chat-tool iteration count exceeds the configured maximum (DR-8).

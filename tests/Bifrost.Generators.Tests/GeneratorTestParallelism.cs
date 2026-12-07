@@ -6,9 +6,9 @@
 
 using TUnit.Core.Interfaces;
 
-[assembly: ParallelLimiter<Strategos.Generators.Tests.GeneratorTestParallelism>]
+[assembly: ParallelLimiter<Bifrost.Generators.Tests.GeneratorTestParallelism>]
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Limits simultaneous Roslyn compilations during instrumented test runs.

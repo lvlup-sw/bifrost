@@ -1,9 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Strategos.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Effects;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 /// <summary>Projects the complete effect manifest from a pinned executable and its immutable input.</summary>
 public interface IWorkerEffectPlan
@@ -45,7 +45,7 @@ public sealed class JournalWorkerEffectReconciler(WorkflowEffectJournal journal,
         }
 
         var actual = await journal.ReadForSupervisionAsync(context, new WorkflowEffectClaim(claim.Address, claim.WorkId, claim.LeaseId),
-            intents.Count, cancellationToken).ConfigureAwait(false);
+            intents.Count, cancellationToken);
         if (actual is null || actual.Count != intents.Count || actual.Any(effect =>
                 effect.WorkId != claim.WorkId || effect.Intent is not { } intent || !intents.Remove(intent.Key, out var expectedIntent) ||
                 intent != expectedIntent))
@@ -68,7 +68,7 @@ public sealed class JournalWorkerEffectReconciler(WorkflowEffectJournal journal,
 public static class JournalWorkerEffectRegistration
 {
     /// <summary>Uses the durable journal and an explicitly registered pinned application effect plan.</summary>
-    public static IServiceCollection AddStrategosJournalWorkerEffectReconciliation(this IServiceCollection services)
+    public static IServiceCollection AddBifrostJournalWorkerEffectReconciliation(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped<IWorkerEffectReconciler, JournalWorkerEffectReconciler>();

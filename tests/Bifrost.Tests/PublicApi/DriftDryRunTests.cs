@@ -6,16 +6,16 @@
 
 using System.Diagnostics;
 
-using Strategos.Tests.FixtureExport;
+using Bifrost.Tests.FixtureExport;
 
-namespace Strategos.Tests.PublicApi;
+namespace Bifrost.Tests.PublicApi;
 
 /// <summary>
 /// #51 builder API-stability gate (PR-B), task T14. Proves the cross-repo
 /// notify wiring end-to-end WITHOUT a live token: with a synthetic divergence,
 /// a fake non-empty <c>EXARCHOS_ISSUES_PAT</c>, and a mocked <c>gh</c> shim on
 /// <c>PATH</c>, <c>build-drift-issue.sh</c> must invoke
-/// <c>gh issue create --repo lvlup-sw/exarchos --label cross-product:strategos</c>
+/// <c>gh issue create --repo lvlup-sw/exarchos --label cross-product:bifrost</c>
 /// with a diff link in the body. The shim asserts those args and never touches
 /// the network — the same shim shape the <c>public-api-drift.yml</c>
 /// mocked-gh-dry-run job uses.
@@ -32,7 +32,7 @@ public sealed class DriftDryRunTests
     [Test]
     public async Task MockedGh_AssertsRepoLabelBody_NoLiveToken()
     {
-        var tempDir = Directory.CreateTempSubdirectory("strategos-gh-shim-");
+        var tempDir = Directory.CreateTempSubdirectory("bifrost-gh-shim-");
         try
         {
             var shimPath = Path.Combine(tempDir.FullName, "gh");
@@ -96,7 +96,7 @@ public sealed class DriftDryRunTests
           *) fail "expected 'issue create' or 'label create', got '$1 $2'";;
         esac
         [[ "$all" == *"--repo lvlup-sw/exarchos"* ]] || fail "missing --repo lvlup-sw/exarchos"
-        [[ "$all" == *"--label cross-product:strategos"* ]] || fail "missing --label cross-product:strategos"
+        [[ "$all" == *"--label cross-product:bifrost"* ]] || fail "missing --label cross-product:bifrost"
         [[ "$all" == *"--body"* ]] || fail "missing --body"
         [[ "$all" == *"compare/"* ]] || fail "body missing diff link"
         echo "MOCK gh OK: issue create asserted (--repo/--label/body/diff-link)"

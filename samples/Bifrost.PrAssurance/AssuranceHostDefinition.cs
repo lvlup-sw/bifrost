@@ -1,9 +1,9 @@
-using Strategos.Durable.Hosting;
-using Strategos.Durable.Workflow;
-using Strategos.Services.Routes;
+using Bifrost.Durable.Hosting;
+using Bifrost.Durable.Workflow;
+using Bifrost.Services.Routes;
 using Wolverine;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal static class AssuranceMessages
 {
@@ -59,7 +59,7 @@ internal static class AssuranceHostDefinition
 
     internal static void Apply(WolverineOptions options, string database, AssuranceRole role)
     {
-        options.UseStrategosWorkflowPostgresql(database, Documents.Schema, "assurance_messages", "assurance_queue", Documents.Apply);
+        options.UseBifrostWorkflowPostgresql(database, Documents.Schema, "assurance_messages", "assurance_queue", Documents.Apply);
         Shared.Apply(options);
         if (role.HasFlag(AssuranceRole.Coordinator))
         {

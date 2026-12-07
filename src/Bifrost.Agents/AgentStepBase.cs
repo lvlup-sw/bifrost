@@ -6,13 +6,13 @@
 
 using System.Buffers;
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Configuration;
-using Strategos.Agents.Exceptions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Configuration;
+using Bifrost.Agents.Exceptions;
+using Bifrost.Steps;
 
-namespace Strategos.Agents;
+namespace Bifrost.Agents;
 
 /// <summary>
 /// Sealed orchestrator for LLM-powered workflow steps with typed structured results (DR-1).
@@ -33,7 +33,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
 
     /// <summary>
     /// Test-only accessor for the underlying configuration. Internal-visible so
-    /// <c>Strategos.Agents.Tests</c> can inspect builder-applied configuration
+    /// <c>Bifrost.Agents.Tests</c> can inspect builder-applied configuration
     /// without reaching into private fields via reflection (white-box test smell).
     /// </summary>
     internal AgentStepConfiguration<TState, TResult> Configuration => _configuration;
@@ -77,8 +77,8 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                     messages,
                     _configuration.StreamingHandler,
                     context,
-                    cancellationToken).ConfigureAwait(false);
-            return await FinalizeAsync(streamedResponse, state, cancellationToken).ConfigureAwait(false);
+                    cancellationToken);
+            return await FinalizeAsync(streamedResponse, state, cancellationToken);
         }
 
         ChatResponse<TResult>? response;
@@ -87,7 +87,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             response = await _chatClient.GetResponseAsync<TResult>(
                     messages,
                     _configuration.ChatOptions,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    cancellationToken: cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -105,7 +105,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                 "Chat client returned a null response.");
         }
 
-        return await FinalizeAsync(response, state, cancellationToken).ConfigureAwait(false);
+        return await FinalizeAsync(response, state, cancellationToken);
     }
 
     // DR-8: detect the FunctionInvokingChatClient iteration cap. MEAI 10.5 does not
@@ -157,7 +157,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             throw new AgentStructuredOutputException(response.Text);
         }
 
-        return await _configuration.ApplyResult(state, typedResult!, cancellationToken).ConfigureAwait(false);
+        return await _configuration.ApplyResult(state, typedResult!, cancellationToken);
     }
 
     private static ChatMessage[] SnapshotMessages(IList<ChatMessage> messages)
@@ -228,7 +228,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         {
             try
             {
-                while (await enumerator.MoveNextAsync().ConfigureAwait(false))
+                while (await enumerator.MoveNextAsync())
                 {
                     var update = enumerator.Current;
                     var chunkText = ExtractUpdateText(update, out bool hasRichContent);
@@ -308,7 +308,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                             var tokenTask = handler.OnTokenReceivedAsync(chunkText, workflowId, stepName, cancellationToken);
                             if (!tokenTask.IsCompletedSuccessfully)
                             {
-                                await tokenTask.ConfigureAwait(false);
+                                await tokenTask;
                             }
                         }
                         catch (OperationCanceledException)
@@ -325,7 +325,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             }
             finally
             {
-                await enumerator.DisposeAsync().ConfigureAwait(false);
+                await enumerator.DisposeAsync();
             }
 
             ChatResponse aggregate;
@@ -366,7 +366,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                 var completionTask = handler.OnResponseCompletedAsync(fullText, workflowId, stepName, cancellationToken);
                 if (!completionTask.IsCompletedSuccessfully)
                 {
-                    await completionTask.ConfigureAwait(false);
+                    await completionTask;
                 }
             }
             catch (OperationCanceledException)

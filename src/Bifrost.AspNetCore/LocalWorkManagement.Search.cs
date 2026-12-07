@@ -1,8 +1,8 @@
 using Bifrost.Contracts;
 
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Services;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Services;
 
 namespace Bifrost.AspNetCore;
 

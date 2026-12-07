@@ -1,13 +1,13 @@
-CREATE SCHEMA IF NOT EXISTS strategos_recovery_control;
-CREATE TABLE IF NOT EXISTS strategos_recovery_control.installation (
+CREATE SCHEMA IF NOT EXISTS bifrost_recovery_control;
+CREATE TABLE IF NOT EXISTS bifrost_recovery_control.installation (
     installation text PRIMARY KEY,
     workload_system text NOT NULL,
     epoch bigint NOT NULL CHECK (epoch > 0),
     phase smallint NOT NULL CHECK (phase BETWEEN 0 AND 2)
 );
-LOCK TABLE strategos_recovery_control.installation IN EXCLUSIVE MODE;
-CREATE TABLE IF NOT EXISTS strategos_recovery_control.fence (
-    installation text NOT NULL REFERENCES strategos_recovery_control.installation,
+LOCK TABLE bifrost_recovery_control.installation IN EXCLUSIVE MODE;
+CREATE TABLE IF NOT EXISTS bifrost_recovery_control.fence (
+    installation text NOT NULL REFERENCES bifrost_recovery_control.installation,
     epoch bigint NOT NULL,
     evidence_id text NOT NULL,
     restore_point_id text NOT NULL,
@@ -16,8 +16,8 @@ CREATE TABLE IF NOT EXISTS strategos_recovery_control.fence (
     PRIMARY KEY (installation, epoch),
     UNIQUE (installation, evidence_id)
 );
-CREATE TABLE IF NOT EXISTS strategos_recovery_control.scope (
-    installation text NOT NULL REFERENCES strategos_recovery_control.installation,
+CREATE TABLE IF NOT EXISTS bifrost_recovery_control.scope (
+    installation text NOT NULL REFERENCES bifrost_recovery_control.installation,
     epoch bigint NOT NULL,
     tenant text NOT NULL,
     scope text NOT NULL,
@@ -27,8 +27,8 @@ CREATE TABLE IF NOT EXISTS strategos_recovery_control.scope (
     observed_through timestamptz NOT NULL,
     PRIMARY KEY (installation, epoch, tenant, scope)
 );
-CREATE TABLE IF NOT EXISTS strategos_recovery_control.scope_observation (
-    installation text NOT NULL REFERENCES strategos_recovery_control.installation,
+CREATE TABLE IF NOT EXISTS bifrost_recovery_control.scope_observation (
+    installation text NOT NULL REFERENCES bifrost_recovery_control.installation,
     epoch bigint NOT NULL,
     tenant text NOT NULL,
     scope text NOT NULL,
@@ -36,9 +36,9 @@ CREATE TABLE IF NOT EXISTS strategos_recovery_control.scope_observation (
     report jsonb NOT NULL,
     PRIMARY KEY (installation, epoch, tenant, scope, evidence_id)
 );
-CREATE TABLE IF NOT EXISTS strategos_recovery_control.permit (
+CREATE TABLE IF NOT EXISTS bifrost_recovery_control.permit (
     id uuid PRIMARY KEY,
-    installation text NOT NULL REFERENCES strategos_recovery_control.installation,
+    installation text NOT NULL REFERENCES bifrost_recovery_control.installation,
     epoch bigint NOT NULL,
     tenant text,
     scope text,
@@ -49,16 +49,16 @@ CREATE TABLE IF NOT EXISTS strategos_recovery_control.permit (
     resolved_at timestamptz,
     CHECK ((tenant IS NULL) = (scope IS NULL))
 );
-CREATE INDEX IF NOT EXISTS ix_strategos_recovery_unsettled
-    ON strategos_recovery_control.permit (installation, epoch, disposition)
+CREATE INDEX IF NOT EXISTS ix_bifrost_recovery_unsettled
+    ON bifrost_recovery_control.permit (installation, epoch, disposition)
     WHERE disposition IN (0,3);
-ALTER TABLE strategos_recovery_control.permit
+ALTER TABLE bifrost_recovery_control.permit
     ADD COLUMN IF NOT EXISTS workload_receipt boolean NOT NULL DEFAULT false;
-CREATE INDEX IF NOT EXISTS ix_strategos_recovery_rewind
-    ON strategos_recovery_control.permit (installation, tenant, scope, epoch)
+CREATE INDEX IF NOT EXISTS ix_bifrost_recovery_rewind
+    ON bifrost_recovery_control.permit (installation, tenant, scope, epoch)
     WHERE disposition IN (0,1,3);
-CREATE TABLE IF NOT EXISTS strategos_recovery_control.effect_send (
-    installation text NOT NULL REFERENCES strategos_recovery_control.installation,
+CREATE TABLE IF NOT EXISTS bifrost_recovery_control.effect_send (
+    installation text NOT NULL REFERENCES bifrost_recovery_control.installation,
     epoch bigint NOT NULL,
     tenant text NOT NULL,
     scope text NOT NULL,
@@ -73,5 +73,5 @@ CREATE TABLE IF NOT EXISTS strategos_recovery_control.effect_send (
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (installation, effect_id, send_revision)
 );
-CREATE INDEX IF NOT EXISTS ix_strategos_recovery_effect_send_scope
-    ON strategos_recovery_control.effect_send (installation, tenant, scope, epoch);
+CREATE INDEX IF NOT EXISTS ix_bifrost_recovery_effect_send_scope
+    ON bifrost_recovery_control.effect_send (installation, tenant, scope, epoch);

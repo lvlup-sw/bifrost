@@ -1,10 +1,10 @@
 using Npgsql;
 
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Quartz.Tests;
+namespace Bifrost.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
 {
@@ -77,9 +77,9 @@ public sealed partial class QuartzWakeTests
                 """, ct);
             await Assert.That(await installer.ApplyAsync(transfer with { EvidenceId = "other" }, ct)).IsEqualTo(ScheduleRegistrationOutcome.Conflict);
 
-            await RunFixtureSqlAsync(database, $"GRANT UPDATE (next_at) ON strategos_schedule.schedule TO {writerRole}", ct);
+            await RunFixtureSqlAsync(database, $"GRANT UPDATE (next_at) ON bifrost_schedule.schedule TO {writerRole}", ct);
             await Assert.That(await installer.ApplyAsync(transfer, ct)).IsEqualTo(ScheduleRegistrationOutcome.Conflict);
-            await RunFixtureSqlAsync(database, $"REVOKE UPDATE (next_at) ON strategos_schedule.schedule FROM {writerRole}", ct);
+            await RunFixtureSqlAsync(database, $"REVOKE UPDATE (next_at) ON bifrost_schedule.schedule FROM {writerRole}", ct);
 
             await RunFixtureSqlAsync(database, $"ALTER ROLE {group} BYPASSRLS", ct);
             await Assert.That(await installer.ApplyAsync(transfer, ct)).IsEqualTo(ScheduleRegistrationOutcome.Conflict);
@@ -119,7 +119,7 @@ public sealed partial class QuartzWakeTests
                     EXECUTE format('DROP POLICY %I ON bifrost_v3_handover_fixture.occurrence', name);
                 END $upgrade$;
                 CREATE POLICY existing_reader ON bifrost_v3_handover_fixture.occurrence FOR SELECT USING (true);
-                UPDATE strategos_schedule.portable_handover SET cleanup_fenced=false;
+                UPDATE bifrost_schedule.portable_handover SET cleanup_fenced=false;
                 """, ct);
             await Assert.That(await installer.ApplyAsync(transfer, ct)).IsEqualTo(ScheduleRegistrationOutcome.Duplicate);
             await VerifyMixedCleanupAsync(database, writerRole, group, historian, ct);

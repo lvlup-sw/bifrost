@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Identity.Abstractions.Tests.Fakes;
+namespace Bifrost.Identity.Abstractions.Tests.Fakes;
 
 /// <summary>
 /// In-memory <see cref="IAgentIdentityAccessor"/> for tests.
@@ -38,10 +38,10 @@ internal sealed class FakeAgentIdentityAccessor : IAgentIdentityAccessor
     }
 
     /// <inheritdoc/>
-    public WorkflowIdentity? CurrentWorkflow => this.TryGet(StrategosHeaders.WorkflowIdentity, v => new WorkflowIdentity(v));
+    public WorkflowIdentity? CurrentWorkflow => this.TryGet(BifrostHeaders.WorkflowIdentity, v => new WorkflowIdentity(v));
 
     /// <inheritdoc/>
-    public AgentIdentity? CurrentAgent => this.TryGet(StrategosHeaders.AgentIdentity, v => new AgentIdentity(v));
+    public AgentIdentity? CurrentAgent => this.TryGet(BifrostHeaders.AgentIdentity, v => new AgentIdentity(v));
 
     // DR-5: invalid header value must not crash the accessor — silently
     // degrade so projections, debuggers, and hosted-service inspection

@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts.SchemaDiff;
+namespace Bifrost.Contracts.SchemaDiff;
 
 /// <summary>
 /// Severity of a single structural change between two JSON Schema documents.
@@ -50,7 +50,7 @@ public sealed record SchemaDiffResult(IReadOnlyList<SchemaChange> Changes)
 }
 
 /// <summary>
-/// Recursively compares the emitted JSON Schema subset used by Strategos
+/// Recursively compares the emitted JSON Schema subset used by Bifrost
 /// Contracts. A change not proven compatible is classified as breaking.
 /// </summary>
 /// <remarks>

@@ -4,7 +4,7 @@
 # and an entry in the breaking-changes allowlist.
 source "$(dirname "$0")/lib.sh"
 
-PROJECT=src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj
+PROJECT=src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj
 SCHEMAS=src/Bifrost.Platform.Contracts/schemas
 ALLOWLIST=src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json
 PACKAGE=levelup.bifrost.contracts
@@ -56,6 +56,9 @@ if ! git cat-file -e "$base:$PROJECT" 2>/dev/null; then
   base_directory=src/Strategos.Contracts
 fi
 base_project="$base_directory/${PROJECT##*/}"
+if ! git cat-file -e "$base:$base_project" 2>/dev/null; then
+  base_project="$base_directory/Strategos.Contracts.csproj"
+fi
 git cat-file -e "$base:$base_project" 2>/dev/null || die "Contracts project is missing from base $base"
 baseline=$(git show "$base:$base_project" | contracts_version)
 base_schemas="$base_directory/schemas"

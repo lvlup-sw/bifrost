@@ -9,11 +9,11 @@ using System.Runtime.InteropServices;
 
 using Microsoft.Extensions.Logging;
 
-using Strategos.Abstractions;
-using Strategos.Primitives;
-using Strategos.Selection;
+using Bifrost.Abstractions;
+using Bifrost.Primitives;
+using Bifrost.Selection;
 
-namespace Strategos.Infrastructure.Selection;
+namespace Bifrost.Infrastructure.Selection;
 
 /// <summary>
 /// Thompson Sampling implementation of <see cref="IAgentSelector"/> for
@@ -112,8 +112,7 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
         ArgumentNullException.ThrowIfNull(outcome);
 
         return await _beliefStore
-            .UpdateBeliefAsync(agentId, taskCategory, outcome.Success, cancellationToken)
-            .ConfigureAwait(false);
+            .UpdateBeliefAsync(agentId, taskCategory, outcome.Success, cancellationToken);
     }
 
     private Task<Result<AgentSelection>> SelectFromInMemoryStore(
@@ -287,11 +286,11 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
                     bestTheta,
                     bestObservationCount,
                     candidateCount,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken);
             }
 
             candidateCount++;
-            var beliefResult = await beliefTask.ConfigureAwait(false);
+            var beliefResult = await beliefTask;
             SampleBeliefResult(
                 agentId,
                 beliefResult,
@@ -359,7 +358,7 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
 
             for (var p = 0; p < pendingCount; p++)
             {
-                var beliefResult = await rentedTasks[p].ConfigureAwait(false);
+                var beliefResult = await rentedTasks[p];
                 SampleBeliefResult(
                     rentedAgents[p],
                     beliefResult,

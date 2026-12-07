@@ -1,15 +1,15 @@
 using System.Linq;
 using System.Threading.Tasks;
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests.FailureModes;
+namespace Bifrost.Ontology.Npgsql.Tests.FailureModes;
 
 // ---------------------------------------------------------------------------
 // G-18 / DR-18 (#116) — the cross-provider FAILURE-MODE MATRIX. Extends the
-// DR-8 matrix (Strategos.Ontology[.Npgsql].Tests/Integration/EdgeFailureMode*)
+// DR-8 matrix (Bifrost.Ontology[.Npgsql].Tests/Integration/EdgeFailureMode*)
 // with the three v2.9.0-completion modes that exercise the NEW edge surface
 // (the validating CTE, the polymorphic fan-out, and the bitemporal projection):
 //

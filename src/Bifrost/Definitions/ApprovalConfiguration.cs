@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Models;
+using Bifrost.Models;
 
-namespace Strategos.Definitions;
+namespace Bifrost.Definitions;
 
 /// <summary>
 /// Immutable configuration for an approval checkpoint.

@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Agents.Abstractions;
+namespace Bifrost.Agents.Abstractions;
 
 /// <summary>
 /// Handles streaming tokens from LLM agent responses.

@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Events;
+namespace Bifrost.Contracts.Tests.Events;
 
 /// <summary>
 /// T6 — the <c>SdlcEventEnvelope</c> contract. Compiles the canonical

@@ -6,16 +6,16 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
-#if STRATEGOS_ANALYZER
-using Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+using Bifrost.Generators.ServiceModel;
 #else
-using Strategos.Services;
+using Bifrost.Services;
 #endif
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Compilation;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Compilation;
 #else
-namespace Strategos.Services.Compilation;
+namespace Bifrost.Services.Compilation;
 #endif
 
 internal static class JsonDeclarationLocations

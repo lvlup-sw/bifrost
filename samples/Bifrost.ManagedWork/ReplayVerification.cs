@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 using Microsoft.Data.Sqlite;
 
-namespace Strategos.ManagedWork;
+namespace Bifrost.ManagedWork;
 
 internal static class ReplayVerification
 {
@@ -35,7 +35,7 @@ internal static class ReplayVerification
             }
         }
 
-        var root = Directory.CreateTempSubdirectory("strategos-managed-replay-");
+        var root = Directory.CreateTempSubdirectory("bifrost-managed-replay-");
         Console.WriteLine($"Replay evidence: {root.FullName}");
         foreach (var carrier in runtime == "both" ? new[] { "agent", "wolverine" } : [runtime])
         {

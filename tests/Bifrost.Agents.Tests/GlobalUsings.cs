@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-global using Strategos.Agents.Abstractions;
-global using Strategos.Agents.Events;
-global using Strategos.Agents.Models;
+global using Bifrost.Agents.Abstractions;
+global using Bifrost.Agents.Events;
+global using Bifrost.Agents.Models;
 
 global using Microsoft.Extensions.AI;
 global using Microsoft.Extensions.Logging;

@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Describes an MCP tool exposed by the ontology layer. Aligned with the

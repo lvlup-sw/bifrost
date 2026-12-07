@@ -5,7 +5,7 @@ using System.Text.Json;
 
 using Npgsql;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>Identifies an external destination at the same granularity as the effect journal.</summary>
 public static class RecoveryEffectDestination
@@ -121,11 +121,11 @@ internal static class RestoredEffectCensus
     internal static async Task<(RecoveryScopeEvidence Evidence, IReadOnlyList<string> Reasons)> CompareAsync(
         NpgsqlTransaction control, NpgsqlTransaction snapshot, RecoveryScopeEvidence independent, CancellationToken cancellationToken)
     {
-        var witnessed = await ReadWitnessedSendsAsync(control, independent, cancellationToken).ConfigureAwait(false);
+        var witnessed = await ReadWitnessedSendsAsync(control, independent, cancellationToken);
         await using (var exists = new NpgsqlCommand(
-            "SELECT to_regclass('strategos_effects.review_case') IS NOT NULL", snapshot.Connection, snapshot))
+            "SELECT to_regclass('bifrost_effects.review_case') IS NOT NULL", snapshot.Connection, snapshot))
         {
-            if (await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
+            if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
             {
                 var missingJournal = independent.RequiredDestinations.Count != 0 || independent.Effects.Count != 0
                     || witnessed.Count != 0;
@@ -139,28 +139,28 @@ internal static class RestoredEffectCensus
         await using (var command = new NpgsqlCommand("""
             SELECT case_id, invocation_id, destination, account, adapter_version, payload_digest,
                    first_send_at, replay_until, observation, evidence, proof_revision, last_send_revision, work_id, kind
-              FROM strategos_effects.review_case
+              FROM bifrost_effects.review_case
              WHERE tenant = $1 AND scope = $2 AND kind IN (1, 2, 3)
              ORDER BY case_id
             """, snapshot.Connection, snapshot))
         {
             command.Parameters.AddWithValue(independent.Scope.Tenant);
             command.Parameters.AddWithValue(independent.Scope.Scope);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
                 var id = reader.GetGuid(0);
                 var destination = RecoveryEffectDestination.Key(reader.GetString(2), reader.GetString(3), reader.GetString(4));
-                RecoveryEvidenceDisposition disposition = await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false) ? RecoveryEvidenceDisposition.Uncertain : reader.GetInt16(8) switch
+                RecoveryEvidenceDisposition disposition = await reader.IsDBNullAsync(8, cancellationToken) ? RecoveryEvidenceDisposition.Uncertain : reader.GetInt16(8) switch
                 {
-                    2 when !await reader.IsDBNullAsync(10, cancellationToken).ConfigureAwait(false) && reader.GetInt64(10) == reader.GetInt64(11) => RecoveryEvidenceDisposition.Excluded,
+                    2 when !await reader.IsDBNullAsync(10, cancellationToken) && reader.GetInt64(10) == reader.GetInt64(11) => RecoveryEvidenceDisposition.Excluded,
                     3 => RecoveryEvidenceDisposition.Applied,
                     _ => RecoveryEvidenceDisposition.Uncertain,
                 };
                 effects.Add(id, new RestoredEffect(reader.GetGuid(1), destination, reader.GetString(5),
-                    await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken).ConfigureAwait(false),
-                    await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken).ConfigureAwait(false), disposition,
-                    await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(9),
+                    await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken),
+                    await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken), disposition,
+                    await reader.IsDBNullAsync(9, cancellationToken) ? null : reader.GetString(9),
                     reader.GetInt64(11), reader.GetGuid(12), reader.GetInt16(13) is 1 or 3));
             }
         }
@@ -200,7 +200,7 @@ internal static class RestoredEffectCensus
         await using var command = new NpgsqlCommand("""
             SELECT DISTINCT ON (effect_id) effect_id, operation_id, destination, payload_digest,
                    first_send_at, replay_until, send_revision, work_id
-              FROM strategos_recovery_control.effect_send
+              FROM bifrost_recovery_control.effect_send
              WHERE installation = $1 AND epoch < $2 AND tenant = $3 AND scope = $4
                AND (recorded_at >= $5 OR replay_until >= $5)
              ORDER BY effect_id, send_revision DESC
@@ -212,12 +212,12 @@ internal static class RestoredEffectCensus
         command.Parameters.AddWithValue(evidence.RestorePoint.ToUniversalTime());
 
         var sends = new Dictionary<Guid, WitnessedSend>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
             sends.Add(reader.GetGuid(0), new WitnessedSend(reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
-                await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken).ConfigureAwait(false),
-                await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken).ConfigureAwait(false), reader.GetInt64(6),
+                await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
+                await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken), reader.GetInt64(6),
                 reader.GetGuid(7)));
         }
 

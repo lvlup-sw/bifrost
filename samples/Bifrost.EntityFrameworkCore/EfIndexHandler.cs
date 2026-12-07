@@ -1,6 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 
-namespace Strategos.EntityFrameworkCore;
+namespace Bifrost.EntityFrameworkCore;
 
 internal sealed record IndexDocument(Guid OperationId, string TenantId, int DocumentId);
 

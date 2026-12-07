@@ -1,7 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 internal sealed partial class LocalPool
 {

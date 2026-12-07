@@ -6,9 +6,9 @@
 
 using Microsoft.CodeAnalysis;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Proof;
+namespace Bifrost.Generators.Tests.Proof;
 
 /// <summary>
 /// End-to-end generator tests for compilation-local workflow/action refinement proof.
@@ -78,7 +78,7 @@ public sealed class WorkflowBindingProofAnalyzerTests
                 ],
             };
             """;
-        var migrated = "using Strategos.Steps.Declarations;\n" + source.ReplaceNode(definition,
+        var migrated = "using Bifrost.Steps.Declarations;\n" + source.ReplaceNode(definition,
             SyntaxFactory.ParseMemberDeclaration(declaration)!).ToFullString();
         var before = BindingDiagnostics(fluent).Select(d => (d.Id, d.GetMessage())).ToArray();
         var after = BindingDiagnostics(migrated).Select(d => (d.Id, d.GetMessage())).ToArray();
@@ -348,7 +348,7 @@ public sealed class WorkflowBindingProofAnalyzerTests
     /// <remarks>
     /// A library cannot know whether a consumer will supply the workflow its action
     /// binds, so "absent here" is not "absent". The compilation that IS the end of the
-    /// chain says so with <c>StrategosProofRequireLocalBindings</c>; see
+    /// chain says so with <c>BifrostProofRequireLocalBindings</c>; see
     /// <see cref="MissingBoundWorkflow_UnderRequireLocalBindings_ReportsAgwf039"/>.
     /// </remarks>
     [Test]
@@ -1171,7 +1171,7 @@ public sealed class WorkflowBindingProofAnalyzerTests
                 source,
                 new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    ["StrategosProofRequireLocalBindings"] = "true",
+                    ["BifrostProofRequireLocalBindings"] = "true",
                 },
                 allowed)
             : GeneratorTestHelper.RunGeneratorWithValidInput(source, allowed);
@@ -1262,15 +1262,15 @@ public sealed class WorkflowBindingProofAnalyzerTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Agents.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Agents.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
+        using Bifrost.Steps;
 
         namespace BindingProof;
 
@@ -1351,14 +1351,14 @@ public sealed class WorkflowBindingProofAnalyzerTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
+        using Bifrost.Steps;
 
         namespace BindingProof;
 
@@ -1441,13 +1441,13 @@ public sealed class WorkflowBindingProofAnalyzerTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps;
 
         namespace BindingProof;
 
@@ -1516,14 +1516,14 @@ public sealed class WorkflowBindingProofAnalyzerTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
+        using Bifrost.Steps;
 
         namespace BindingProof;
 
@@ -1597,13 +1597,13 @@ public sealed class WorkflowBindingProofAnalyzerTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps;
 
         namespace BindingProof;
 
@@ -1703,13 +1703,13 @@ public sealed class WorkflowBindingProofAnalyzerTests
             using System;
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Ontology;
-            using Strategos.Ontology.Builder;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Ontology;
+            using Bifrost.Ontology.Builder;
+            using Bifrost.Steps;
 
             namespace BindingProof;
 
@@ -1768,13 +1768,13 @@ public sealed class WorkflowBindingProofAnalyzerTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps;
 
         namespace BindingProof;
 
@@ -1822,13 +1822,13 @@ public sealed class WorkflowBindingProofAnalyzerTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps;
 
         namespace BindingProof;
 

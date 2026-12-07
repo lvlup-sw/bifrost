@@ -1,9 +1,9 @@
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Outcome of an authorized retry of a refused pending reservation.</summary>
 public enum DurablePendingRecovery
@@ -52,16 +52,15 @@ public sealed partial class DurableCoordinator
         return transactions.ExecuteScopedAsync<DurablePendingRecovery>(ExecutionTransaction.Resume, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope), async (context, ct) =>
             {
-                var generation = await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, ct)
-                    .ConfigureAwait(false);
-                var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
+                var generation = await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, ct);
+                var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct);
                 if (generation != run.Generation || visit is null || visit.Visit.Intent.Address != address || visit.Visit.Intent.Run != run)
                 {
                     return DurablePendingRecovery.Unavailable;
                 }
 
                 var reconciliation = await context.Documents.LoadAsync<WorkflowReconciliationDocument>(
-                    WorkflowReconciliationDocument.Key(address.InvocationId, 0), ct).ConfigureAwait(false);
+                    WorkflowReconciliationDocument.Key(address.InvocationId, 0), ct);
                 if (reconciliation is null || reconciliation.Address != address || reconciliation.Reason != "pending-admission-overloaded")
                 {
                     return DurablePendingRecovery.Unavailable;
@@ -77,7 +76,7 @@ public sealed partial class DurableCoordinator
                     return DurablePendingRecovery.Unavailable;
                 }
 
-                var current = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct).ConfigureAwait(false);
+                var current = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
                 if (current is null || current.Run != run ||
                     (visit.ForkArm is { } arm
                         ? current.CursorId != arm.Fork
@@ -87,13 +86,13 @@ public sealed partial class DurableCoordinator
                 }
 
                 if (visit.ForkArm is { } forkArm &&
-                    await context.Documents.LoadAsync<WorkflowForkDocument>(forkArm.Fork, ct).ConfigureAwait(false) is
+                    await context.Documents.LoadAsync<WorkflowForkDocument>(forkArm.Fork, ct) is
                         { AdmissionParked: true } frame)
                 {
-                    return await this.RecoverForkAdmissionAsync(context, frame, current, actor, ct).ConfigureAwait(false);
+                    return await this.RecoverForkAdmissionAsync(context, frame, current, actor, ct);
                 }
 
-                return await this.RecoverParkedVisitsAsync(context, [(visit, reconciliation)], actor, ct).ConfigureAwait(false);
+                return await this.RecoverParkedVisitsAsync(context, [(visit, reconciliation)], actor, ct);
             }, cancellationToken);
     }
 
@@ -115,9 +114,9 @@ public sealed partial class DurableCoordinator
                 continue;
             }
 
-            var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken).ConfigureAwait(false);
+            var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken);
             var reconciliation = await context.Documents.LoadAsync<WorkflowReconciliationDocument>(
-                WorkflowReconciliationDocument.Key(invocation, 0), cancellationToken).ConfigureAwait(false);
+                WorkflowReconciliationDocument.Key(invocation, 0), cancellationToken);
             if (visit?.ForkArm != new WorkflowForkArmAddress(frame.Id, index) || visit.Visit.Intent.Run != frame.Run ||
                 visit.Visit.Intent.CursorId != arm.Cursor || visit.Visit.Intent.Node != arm.Node || !visit.PendingOverloaded ||
                 visit.Visit is not { Phase: DispatchPhase.AwaitingReview, WorkId: null } ||
@@ -135,7 +134,7 @@ public sealed partial class DurableCoordinator
             return DurablePendingRecovery.Unavailable;
         }
 
-        var result = await this.RecoverParkedVisitsAsync(context, entries, actor, cancellationToken).ConfigureAwait(false);
+        var result = await this.RecoverParkedVisitsAsync(context, entries, actor, cancellationToken);
         if (result == DurablePendingRecovery.Queued)
         {
             context.Documents.Store(frame with { AdmissionParked = false });
@@ -149,7 +148,7 @@ public sealed partial class DurableCoordinator
         IReadOnlyList<(WorkflowVisitDocument Visit, WorkflowReconciliationDocument Case)> entries,
         string actor, CancellationToken cancellationToken)
     {
-        var now = await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
+        var now = await DatabaseNowAsync(context, cancellationToken);
         var visits = new WorkflowVisitDocument[entries.Count];
         for (int i = 0; i < entries.Count; i++)
         {
@@ -163,7 +162,7 @@ public sealed partial class DurableCoordinator
         }
 
         var (reservation, checkedAt) = await this.ReservePendingBatchAsync(context, visits,
-            recovering: true, cancellationToken).ConfigureAwait(false);
+            recovering: true, cancellationToken);
         if (reservation != PendingBatchReservation.Reserved)
         {
             return reservation switch
@@ -174,7 +173,7 @@ public sealed partial class DurableCoordinator
             };
         }
 
-        now = checkedAt ?? await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
+        now = checkedAt ?? await DatabaseNowAsync(context, cancellationToken);
         foreach (var (visit, reconciliation) in entries)
         {
             var token = Guid.NewGuid();
@@ -186,10 +185,10 @@ public sealed partial class DurableCoordinator
                 PendingOverloaded = false,
             });
             context.Documents.Store(reconciliation with { RecoveredBy = actor, RecoveredAt = now });
-            await context.Outbox.SendAsync(new DurableAdmissionMessage(visit.Visit.Intent.Address, WakeToken: token)).ConfigureAwait(false);
+            await context.Outbox.SendAsync(new DurableAdmissionMessage(visit.Visit.Intent.Address, WakeToken: token));
         }
 
-        await context.ObserveWriteAsync("pending-admission-recovered", cancellationToken).ConfigureAwait(false);
+        await context.ObserveWriteAsync("pending-admission-recovered", cancellationToken);
         return DurablePendingRecovery.Queued;
     }
 
@@ -198,8 +197,8 @@ public sealed partial class DurableCoordinator
         WorkflowTransactionContext context, IReadOnlyList<WorkflowVisitDocument> visits, bool recovering,
         CancellationToken cancellationToken)
     {
-        const string reservation = "strategos_workflow_pending_batch";
-        await context.Transaction.SaveAsync(reservation, cancellationToken).ConfigureAwait(false);
+        const string reservation = "bifrost_workflow_pending_batch";
+        await context.Transaction.SaveAsync(reservation, cancellationToken);
         var result = PendingBatchReservation.Reserved;
         IReadOnlyList<WorkflowVisitDocument> ordered = OrderVisitsByPool(visits);
         for (int index = 0; index < ordered.Count; index++)
@@ -207,8 +206,7 @@ public sealed partial class DurableCoordinator
             var visit = ordered[index];
             var status = await allocator.RecordWorkflowIntentAsync(context.Transaction,
                 DurableDispatchRoutes.Request(visit), visit.Route.Pending, visit.Route.Priority, visit.Route.Limits,
-                cancellationToken)
-                .ConfigureAwait(false);
+                cancellationToken);
             if (status != IntentStatus.Recorded)
             {
                 result = status switch
@@ -224,7 +222,7 @@ public sealed partial class DurableCoordinator
         DateTimeOffset? checkedAt = null;
         if (recovering)
         {
-            var now = await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
+            var now = await DatabaseNowAsync(context, cancellationToken);
             checkedAt = now;
             for (int index = 0; index < visits.Count; index++)
             {
@@ -238,10 +236,10 @@ public sealed partial class DurableCoordinator
 
         if (result != PendingBatchReservation.Reserved)
         {
-            await context.Transaction.RollbackAsync(reservation, cancellationToken).ConfigureAwait(false);
+            await context.Transaction.RollbackAsync(reservation, cancellationToken);
         }
 
-        await context.Transaction.ReleaseAsync(reservation, cancellationToken).ConfigureAwait(false);
+        await context.Transaction.ReleaseAsync(reservation, cancellationToken);
         return (result, checkedAt);
     }
 

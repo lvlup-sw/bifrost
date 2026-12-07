@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Ontology;
+namespace Bifrost.Contracts.Tests.Ontology;
 
 /// <summary>
 /// #170: TypeSpec operation decorators are executable authoring primitives,
@@ -35,8 +35,8 @@ public sealed class ActionDecoratorTests
         await Assert.That(implementation).Contains("contract-action-subject");
         await Assert.That(implementation).Contains("contract-action-duplicate-identity");
         await Assert.That(implementation).Contains("contract-action-subject-kind");
-        await Assert.That(implementation).Contains("x-strategos-requires-v1");
-        await Assert.That(implementation).Contains("x-strategos-ensures-v1");
+        await Assert.That(implementation).Contains("x-bifrost-requires-v1");
+        await Assert.That(implementation).Contains("x-bifrost-ensures-v1");
         await Assert.That(implementation).Contains("return undefined");
     }
 
@@ -51,15 +51,15 @@ public sealed class ActionDecoratorTests
         using var parsed = JsonDocument.Parse(await File.ReadAllTextAsync(schemaPath));
         var schema = parsed.RootElement;
 
-        await Assert.That(schema.GetProperty("x-strategos-action-name").GetString())
+        await Assert.That(schema.GetProperty("x-bifrost-action-name").GetString())
             .IsEqualTo("inspectPosition");
-        await Assert.That(schema.GetProperty("x-strategos-domain").GetString())
+        await Assert.That(schema.GetProperty("x-bifrost-domain").GetString())
             .IsEqualTo("Trading");
-        await Assert.That(schema.GetProperty("x-strategos-object").GetString())
+        await Assert.That(schema.GetProperty("x-bifrost-object").GetString())
             .IsEqualTo("Position");
-        await Assert.That(schema.GetProperty("x-strategos-authority").GetString())
+        await Assert.That(schema.GetProperty("x-bifrost-authority").GetString())
             .IsEqualTo("position.reader");
-        var requirements = schema.GetProperty("x-strategos-requires-v1").EnumerateArray().ToArray();
+        var requirements = schema.GetProperty("x-bifrost-requires-v1").EnumerateArray().ToArray();
         await Assert.That(requirements.Length).IsEqualTo(2);
         await Assert.That(requirements[0].GetProperty("strength").GetString()).IsEqualTo("soft");
         await Assert.That(requirements[0].GetProperty("predicate").GetProperty("kind").GetString())
@@ -75,18 +75,18 @@ public sealed class ActionDecoratorTests
         await Assert.That(relation.GetProperty("linkPath").EnumerateArray()
                 .Select(value => value.GetString()!))
             .IsEquivalentTo(["Portfolio"]);
-        var guarantee = schema.GetProperty("x-strategos-ensures-v1")[0]
+        var guarantee = schema.GetProperty("x-bifrost-ensures-v1")[0]
             .GetProperty("predicate");
         await Assert.That(guarantee.GetProperty("kind").GetString()).IsEqualTo("relation-holds");
-        await Assert.That(schema.GetProperty("x-strategos-ensures-v1")[0]
+        await Assert.That(schema.GetProperty("x-bifrost-ensures-v1")[0]
             .GetProperty("expression").GetString()).IsEqualTo("principal -[owner]-> Portfolio");
-        await Assert.That(schema.TryGetProperty("x-strategos-relation", out _)).IsFalse();
-        await Assert.That(schema.TryGetProperty("x-strategos-link-path", out _)).IsFalse();
-        await Assert.That(schema.GetProperty("x-strategos-clients").EnumerateArray()
+        await Assert.That(schema.TryGetProperty("x-bifrost-relation", out _)).IsFalse();
+        await Assert.That(schema.TryGetProperty("x-bifrost-link-path", out _)).IsFalse();
+        await Assert.That(schema.GetProperty("x-bifrost-clients").EnumerateArray()
                 .Select(value => value.GetString()!))
             .IsEquivalentTo(["mcp", "web"]);
-        await Assert.That(schema.GetProperty("x-strategos-confirm").GetBoolean()).IsFalse();
-        await Assert.That(schema.GetProperty("x-strategos-read-only").GetBoolean()).IsTrue();
+        await Assert.That(schema.GetProperty("x-bifrost-confirm").GetBoolean()).IsFalse();
+        await Assert.That(schema.GetProperty("x-bifrost-read-only").GetBoolean()).IsTrue();
 
         var raw = schema.GetRawText();
         await Assert.That(raw.Contains("\"runtime\"", StringComparison.OrdinalIgnoreCase)).IsFalse();
@@ -131,7 +131,7 @@ public sealed class ActionDecoratorTests
             await File.WriteAllTextAsync(sourcePath, """
                 import "./main.tsp";
 
-                using LevelUp.Strategos.Ontology;
+                using LevelUp.Bifrost.Ontology;
 
                 model InvalidBlankRelationSugarResult {
                   value: string;
@@ -186,8 +186,8 @@ public sealed class ActionDecoratorTests
             await File.WriteAllTextAsync(sourcePath, """
                 import "./main.tsp";
 
-                using LevelUp.Strategos.Ontology;
-                using LevelUp.Strategos.Contracts;
+                using LevelUp.Bifrost.Ontology;
+                using LevelUp.Bifrost.Contracts;
 
                 model BlankDomainResult { value: string; }
                 @objectKind("   ", "Fixture", "entity")
@@ -258,7 +258,7 @@ public sealed class ActionDecoratorTests
             await File.WriteAllTextAsync(sourcePath, """
                 import "./main.tsp";
 
-                using LevelUp.Strategos.Ontology;
+                using LevelUp.Bifrost.Ontology;
 
                 model SharedRequest { value: string; }
 
@@ -305,7 +305,7 @@ public sealed class ActionDecoratorTests
             await File.WriteAllTextAsync(sourcePath, """
                 import "./main.tsp";
 
-                using LevelUp.Strategos.Ontology;
+                using LevelUp.Bifrost.Ontology;
 
                 namespace Alpha {
                   model RunRequest { value: string; }
@@ -355,7 +355,7 @@ public sealed class ActionDecoratorTests
             await File.WriteAllTextAsync(sourcePath, """
                 import "./main.tsp";
 
-                using LevelUp.Strategos.Ontology;
+                using LevelUp.Bifrost.Ontology;
 
                 namespace Alpha {
                   model StartRequest { value: string; }
@@ -405,7 +405,7 @@ public sealed class ActionDecoratorTests
             await File.WriteAllTextAsync(sourcePath, """
                 import "./main.tsp";
 
-                using LevelUp.Strategos.Ontology;
+                using LevelUp.Bifrost.Ontology;
 
                 model OrphanActionRequest { value: string; }
 
@@ -442,7 +442,7 @@ public sealed class ActionDecoratorTests
         var ontologyExtension = await File.ReadAllTextAsync(
             Path.Combine(codegenDirectory, "OntologyContractEmitter.cs"));
         var codegenProject = await File.ReadAllTextAsync(
-            Path.Combine(codegenDirectory, "Strategos.Contracts.Codegen.csproj"));
+            Path.Combine(codegenDirectory, "Bifrost.Contracts.Codegen.csproj"));
 
         await Assert.That(seam).Contains("interface ISchemaEmissionExtension");
         await Assert.That(ontologyExtension).Contains(": ISchemaEmissionExtension");
@@ -459,11 +459,11 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "UnknownPredicate.json",
               "type": "object",
-              "x-strategos-action-name": "invalidAction",
-              "x-strategos-domain": "Testing",
-              "x-strategos-object": "Fixture",
-              "x-strategos-object-kind": "entity",
-              "x-strategos-requires-v1": [
+              "x-bifrost-action-name": "invalidAction",
+              "x-bifrost-domain": "Testing",
+              "x-bifrost-object": "Fixture",
+              "x-bifrost-object-kind": "entity",
+              "x-bifrost-requires-v1": [
                 {
                   "strength": "hard",
                   "expression": "future()",
@@ -484,11 +484,11 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "MismatchedRequirementDisplay.json",
               "type": "object",
-              "x-strategos-action-name": "invalidAction",
-              "x-strategos-domain": "Testing",
-              "x-strategos-object": "Fixture",
-              "x-strategos-object-kind": "entity",
-              "x-strategos-requires-v1": [
+              "x-bifrost-action-name": "invalidAction",
+              "x-bifrost-domain": "Testing",
+              "x-bifrost-object": "Fixture",
+              "x-bifrost-object-kind": "entity",
+              "x-bifrost-requires-v1": [
                 {
                   "strength": "hard",
                   "expression": "(true && link(\"Owner\") exists)",
@@ -517,11 +517,11 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "MismatchedGuaranteeDisplay.json",
               "type": "object",
-              "x-strategos-action-name": "invalidAction",
-              "x-strategos-domain": "Testing",
-              "x-strategos-object": "Fixture",
-              "x-strategos-object-kind": "entity",
-              "x-strategos-ensures-v1": [
+              "x-bifrost-action-name": "invalidAction",
+              "x-bifrost-domain": "Testing",
+              "x-bifrost-object": "Fixture",
+              "x-bifrost-object-kind": "entity",
+              "x-bifrost-ensures-v1": [
                 {
                   "expression": "false",
                   "predicate": { "kind": "true" }
@@ -543,12 +543,12 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "LegacyRelation.json",
               "type": "object",
-              "x-strategos-action-name": "legacyAction",
-              "x-strategos-domain": "Testing",
-              "x-strategos-object": "Fixture",
-              "x-strategos-object-kind": "entity",
-              "x-strategos-relation": "owner",
-              "x-strategos-link-path": ["Portfolio"]
+              "x-bifrost-action-name": "legacyAction",
+              "x-bifrost-domain": "Testing",
+              "x-bifrost-object": "Fixture",
+              "x-bifrost-object-kind": "entity",
+              "x-bifrost-relation": "owner",
+              "x-bifrost-link-path": ["Portfolio"]
             }
             """;
 
@@ -556,11 +556,11 @@ public sealed class ActionDecoratorTests
     }
 
     [Test]
-    [Arguments("x-strategos-action-name")]
-    [Arguments("x-strategos-domain")]
-    [Arguments("x-strategos-object")]
-    [Arguments("x-strategos-object-kind")]
-    [Arguments("x-strategos-authority")]
+    [Arguments("x-bifrost-action-name")]
+    [Arguments("x-bifrost-domain")]
+    [Arguments("x-bifrost-object")]
+    [Arguments("x-bifrost-object-kind")]
+    [Arguments("x-bifrost-authority")]
     public async Task CSharpExtension_RejectsBlankSemanticMetadata(string propertyName)
     {
         var metadata = new Dictionary<string, object?>
@@ -568,11 +568,11 @@ public sealed class ActionDecoratorTests
             ["$schema"] = "https://json-schema.org/draft/2020-12/schema",
             ["$id"] = "BlankMetadata.json",
             ["type"] = "object",
-            ["x-strategos-action-name"] = "inspect",
-            ["x-strategos-domain"] = "Testing",
-            ["x-strategos-object"] = "Fixture",
-            ["x-strategos-object-kind"] = "entity",
-            ["x-strategos-authority"] = "fixture.reader",
+            ["x-bifrost-action-name"] = "inspect",
+            ["x-bifrost-domain"] = "Testing",
+            ["x-bifrost-object"] = "Fixture",
+            ["x-bifrost-object-kind"] = "entity",
+            ["x-bifrost-authority"] = "fixture.reader",
         };
         metadata[propertyName] = "   ";
 
@@ -589,7 +589,7 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "OrphanActionMetadata.json",
               "type": "object",
-              "x-strategos-requires-v1": [
+              "x-bifrost-requires-v1": [
                 {
                   "strength": "hard",
                   "expression": "true",
@@ -601,7 +601,7 @@ public sealed class ActionDecoratorTests
 
         await AssertCodegenRejects(
             schema,
-            "metadata 'x-strategos-requires-v1' requires complete @objectKind action identity");
+            "metadata 'x-bifrost-requires-v1' requires complete @objectKind action identity");
     }
 
     [Test]
@@ -612,10 +612,10 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "FirstRun.json",
               "type": "object",
-              "x-strategos-action-name": "run",
-              "x-strategos-domain": "Testing",
-              "x-strategos-object": "Fixture",
-              "x-strategos-object-kind": "entity"
+              "x-bifrost-action-name": "run",
+              "x-bifrost-domain": "Testing",
+              "x-bifrost-object": "Fixture",
+              "x-bifrost-object-kind": "entity"
             }
             """;
         const string second = """
@@ -623,10 +623,10 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "SecondRun.json",
               "type": "object",
-              "x-strategos-action-name": "run",
-              "x-strategos-domain": "Testing",
-              "x-strategos-object": "Fixture",
-              "x-strategos-object-kind": "entity"
+              "x-bifrost-action-name": "run",
+              "x-bifrost-domain": "Testing",
+              "x-bifrost-object": "Fixture",
+              "x-bifrost-object-kind": "entity"
             }
             """;
 
@@ -647,10 +647,10 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "Start.json",
               "type": "object",
-              "x-strategos-action-name": "start",
-              "x-strategos-domain": "Testing",
-              "x-strategos-object": "Fixture",
-              "x-strategos-object-kind": "entity"
+              "x-bifrost-action-name": "start",
+              "x-bifrost-domain": "Testing",
+              "x-bifrost-object": "Fixture",
+              "x-bifrost-object-kind": "entity"
             }
             """;
         const string second = """
@@ -658,10 +658,10 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "Complete.json",
               "type": "object",
-              "x-strategos-action-name": "complete",
-              "x-strategos-domain": "Testing",
-              "x-strategos-object": "Fixture",
-              "x-strategos-object-kind": "process"
+              "x-bifrost-action-name": "complete",
+              "x-bifrost-domain": "Testing",
+              "x-bifrost-object": "Fixture",
+              "x-bifrost-object-kind": "process"
             }
             """;
 
@@ -682,10 +682,10 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "Start.json",
               "type": "object",
-              "x-strategos-action-name": "start",
-              "x-strategos-domain": "Testing",
-              "x-strategos-object": "Fixture",
-              "x-strategos-object-kind": "entity"
+              "x-bifrost-action-name": "start",
+              "x-bifrost-domain": "Testing",
+              "x-bifrost-object": "Fixture",
+              "x-bifrost-object-kind": "entity"
             }
             """;
         const string second = """
@@ -693,10 +693,10 @@ public sealed class ActionDecoratorTests
               "$schema": "https://json-schema.org/draft/2020-12/schema",
               "$id": "Complete.json",
               "type": "object",
-              "x-strategos-action-name": "complete",
-              "x-strategos-domain": "Testing",
-              "x-strategos-object": "Fixture",
-              "x-strategos-object-kind": "Entity"
+              "x-bifrost-action-name": "complete",
+              "x-bifrost-domain": "Testing",
+              "x-bifrost-object": "Fixture",
+              "x-bifrost-object-kind": "Entity"
             }
             """;
         var input = Directory.CreateTempSubdirectory("contracts-equivalent-kind-").FullName;
@@ -720,7 +720,7 @@ public sealed class ActionDecoratorTests
                 RepoLayout.RepoRoot,
                 "src",
                 "Bifrost.Contracts.Codegen",
-                "Strategos.Contracts.Codegen.csproj");
+                "Bifrost.Contracts.Codegen.csproj");
             var result = await Cli.RunAsync(
                 "dotnet",
                 $"run --project \"{codegenProject}\" -- \"{input}\" \"{records}\" \"{ontology}\"");
@@ -775,7 +775,7 @@ public sealed class ActionDecoratorTests
                 RepoLayout.RepoRoot,
                 "src",
                 "Bifrost.Contracts.Codegen",
-                "Strategos.Contracts.Codegen.csproj");
+                "Bifrost.Contracts.Codegen.csproj");
             var result = await Cli.RunAsync(
                 "dotnet",
                 $"run --project \"{codegenProject}\" -- \"{input}\" \"{records}\" \"{ontology}\"");

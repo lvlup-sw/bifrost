@@ -6,7 +6,7 @@
 
 using System.Collections.Frozen;
 
-namespace Strategos.Agents.Mcp;
+namespace Bifrost.Agents.Mcp;
 
 /// <summary>The authenticated tenant, actor, and grants for a peer MCP connection.</summary>
 public sealed class McpPeerScope

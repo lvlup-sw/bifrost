@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static class QueueDiagnosticBuild
 {
@@ -47,11 +47,11 @@ internal static class QueueDiagnosticBuild
                         patchStart.ArgumentList.Add(arg);
                     }
 
-                    await RunAsync(patchStart, Stream.Null).ConfigureAwait(false);
+                    await RunAsync(patchStart, Stream.Null);
                 }
 
                 CheckHash(target, metadata);
-                await BuildProjectAsync(repo, "tools/queue-validation/Validation.csproj", output, Path.Combine(root, name)).ConfigureAwait(false);
+                await BuildProjectAsync(repo, "tools/queue-validation/Validation.csproj", output, Path.Combine(root, name));
                 progress.WriteLine("built " + name);
             }
 
@@ -61,13 +61,13 @@ internal static class QueueDiagnosticBuild
         foreach (var name in new[] { "current", "final" })
         {
             var source = name == "current" ? before : Path.Combine(repo, "src", "Bifrost.Concurrency");
-            await BuildProjectAsync(repo, "tools/queue-profile/Profile.csproj", source, Path.Combine(root, "profile-" + name)).ConfigureAwait(false);
-            await BuildProjectAsync(repo, Path.Combine(root, "stripe-harness", "Stripe.csproj"), source, Path.Combine(root, "stripe-" + name)).ConfigureAwait(false);
+            await BuildProjectAsync(repo, "tools/queue-profile/Profile.csproj", source, Path.Combine(root, "profile-" + name));
+            await BuildProjectAsync(repo, Path.Combine(root, "stripe-harness", "Stripe.csproj"), source, Path.Combine(root, "stripe-" + name));
             var start = Dotnet(repo, Path.Combine(root, name, "Validation.dll"), "batch-sparse");
             start.Environment["DOTNET_TieredCompilation"] = "0";
             start.Environment["DOTNET_JitDisasm"] = "*get_Current* *TryDequeue* *EnqueueCore* *TryLockedPop* *PopHeldRoot*";
             start.Environment["DOTNET_JitStdOutFile"] = Path.Combine(root, $"jit-confirm-{name}.txt");
-            await RunAsync(start, Stream.Null).ConfigureAwait(false);
+            await RunAsync(start, Stream.Null);
         }
     }
 
@@ -85,7 +85,7 @@ internal static class QueueDiagnosticBuild
     {
         using var log = File.Create(Path.Combine(Path.GetDirectoryName(output)!, "build-" + Path.GetFileName(output) + ".txt"));
         var start = Dotnet(repository, "build", project, "-c", "Release", "-p:QueueSources=" + source, "-o", output);
-        await RunAsync(start, log).ConfigureAwait(false);
+        await RunAsync(start, log);
     }
 
     private static ProcessStartInfo Dotnet(string directory, params string[] args)
@@ -103,8 +103,8 @@ internal static class QueueDiagnosticBuild
     {
         start.RedirectStandardOutput = true;
         using var process = Process.Start(start) ?? throw new IOException($"Cannot start {start.FileName}.");
-        await process.StandardOutput.BaseStream.CopyToAsync(log).ConfigureAwait(false);
-        await process.WaitForExitAsync().ConfigureAwait(false);
+        await process.StandardOutput.BaseStream.CopyToAsync(log);
+        await process.WaitForExitAsync();
         if (process.ExitCode != 0)
         {
             throw new InvalidDataException($"{start.FileName} exited {process.ExitCode}.");

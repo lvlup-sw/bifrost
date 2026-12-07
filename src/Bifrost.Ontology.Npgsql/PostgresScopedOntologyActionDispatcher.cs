@@ -2,10 +2,10 @@ using System.Collections.Immutable;
 
 using Npgsql;
 
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Knowledge;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Knowledge;
 
-namespace Strategos.Ontology.Npgsql;
+namespace Bifrost.Ontology.Npgsql;
 
 /// <summary>Binds the application's live authorization and action pipeline to the canonical PostgreSQL transaction.</summary>
 public interface IPostgresScopedOntologyActionBinder
@@ -44,10 +44,9 @@ public sealed class PostgresScopedOntologyActionDispatcher(
             return new(false, Error: "Action target unavailable.");
         }
 
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var binding = await binder.BindAsync(transaction, scope, grant, context with { Principal = scope.Actor }, cancellationToken)
-            .ConfigureAwait(false);
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var binding = await binder.BindAsync(transaction, scope, grant, context with { Principal = scope.Actor }, cancellationToken);
         if (binding is null || (binding.Principal.PrincipalType, binding.Principal.PrincipalId) != (scope.Actor.PrincipalType, scope.Actor.PrincipalId)
             || !binding.Principal.GrantedAuthorities.Contains(grant, StringComparer.Ordinal))
         {
@@ -59,11 +58,11 @@ public sealed class PostgresScopedOntologyActionDispatcher(
             GrantedAuthorities = binding.Principal.GrantedAuthorities.Intersect(scope.Actor.GrantedAuthorities, StringComparer.Ordinal)
                 .ToImmutableArray(),
         };
-        var result = await binding.Dispatcher.DispatchAsync(context with { Principal = current }, request, cancellationToken).ConfigureAwait(false);
+        var result = await binding.Dispatcher.DispatchAsync(context with { Principal = current }, request, cancellationToken);
         if (result.IsSuccess)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+            await transaction.CommitAsync(CancellationToken.None);
         }
 
         return result;

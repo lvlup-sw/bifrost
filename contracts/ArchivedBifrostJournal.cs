@@ -1,7 +1,7 @@
 using Bifrost.Contracts;
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>The originally addressed inbox or portable work.</summary>
 public sealed record RetainedBifrostWork(string SourceSchema, string Pool, Guid WorkId);

@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Logging;
 
-using Strategos.Ontology.MCP;
+using Bifrost.Ontology.MCP;
 
-namespace Strategos.Ontology.MCP.Hosting;
+namespace Bifrost.Ontology.MCP.Hosting;
 
 /// <summary>
 /// The concrete <see cref="IOntologyAuditSink"/> a host wires (DR-17, emission half): it

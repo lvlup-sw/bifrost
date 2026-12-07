@@ -1,11 +1,11 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Tests.TestInfrastructure;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Tests.TestInfrastructure;
 
-namespace Strategos.Ontology.Tests.Diagnostics;
+namespace Bifrost.Ontology.Tests.Diagnostics;
 
 /// <summary>
 /// DR-7 (Task 26): AONT204 is an info-severity graph-freeze diagnostic
@@ -101,7 +101,7 @@ public class AONT204Tests
         var aont204 = graph.NonFatalDiagnostics.FirstOrDefault(d => d.Id == "AONT204");
         await Assert.That(aont204).IsNotNull();
         await Assert.That(aont204!.Severity)
-            .IsEqualTo(Strategos.Ontology.Diagnostics.OntologyDiagnosticSeverity.Info);
+            .IsEqualTo(Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity.Info);
         await Assert.That(aont204.TypeName).IsEqualTo("Order");
         await Assert.That(aont204.DomainName).IsEqualTo("Trading");
     }

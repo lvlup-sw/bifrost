@@ -6,12 +6,12 @@
 
 using System.Reflection;
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Configuration;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Configuration;
 
-namespace Strategos.Agents.Tests.Unit;
+namespace Bifrost.Agents.Tests.Unit;
 
 [Property("Category", "Unit")]
 public sealed class AgentStepBaseTypeShapeTests
@@ -26,7 +26,7 @@ public sealed class AgentStepBaseTypeShapeTests
     [Test]
     public async Task AgentStepBase_TypeShape_IsSealedAndImplementsGenericInterface()
     {
-        var openGeneric = typeof(Strategos.Agents.AgentStepBase<,>);
+        var openGeneric = typeof(Bifrost.Agents.AgentStepBase<,>);
         await Assert.That(openGeneric.IsSealed).IsTrue();
         await Assert.That(openGeneric.GetGenericArguments().Length).IsEqualTo(2);
 

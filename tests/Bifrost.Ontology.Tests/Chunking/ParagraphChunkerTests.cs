@@ -1,6 +1,6 @@
-using Strategos.Ontology.Chunking;
+using Bifrost.Ontology.Chunking;
 
-namespace Strategos.Ontology.Tests.Chunking;
+namespace Bifrost.Ontology.Tests.Chunking;
 
 public class ParagraphChunkerTests
 {

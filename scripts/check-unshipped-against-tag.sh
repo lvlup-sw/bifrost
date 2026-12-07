@@ -49,7 +49,7 @@ fi
 
 tag_root=src/Bifrost
 if ! git cat-file -e "${tag}:${SHIPPED}" 2>/dev/null; then
-  tag_root=src/Strategos
+  tag_root=src/Bifrost
 fi
 tag_shipped="$(git show "${tag}:${tag_root}/PublicAPI/PublicAPI.Shipped.txt" 2>/dev/null || true)"
 if [ -z "${tag_shipped}" ]; then
@@ -67,7 +67,7 @@ done
 # re-enabled files are inspected, so unrelated types are skipped.
 type_in_scope() {
   case "$1" in
-    Strategos.Steps.StepContext|Strategos.Definitions.CompensationConfiguration|Strategos.Definitions.StepDefinition) return 0 ;;
+    Bifrost.Steps.StepContext|Bifrost.Definitions.CompensationConfiguration|Bifrost.Definitions.StepDefinition) return 0 ;;
     *) return 1 ;;
   esac
 }

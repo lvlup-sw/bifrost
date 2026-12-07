@@ -6,9 +6,9 @@
 
 using System.Collections.Immutable;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.MCP.Internal;
+namespace Bifrost.Ontology.MCP.Internal;
 
 /// <summary>
 /// Projects the runtime predicate model into the MCP-local wire twin of the

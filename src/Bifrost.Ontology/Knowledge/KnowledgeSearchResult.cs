@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Knowledge;
+namespace Bifrost.Ontology.Knowledge;
 
 /// <summary>Retrieval strategies offered by the query-only capability.</summary>
 public enum KnowledgeSearchMode

@@ -7,9 +7,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Npgsql;
-using Strategos.Execution.Continuation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 internal static partial class RecoveryPostgresSnapshot
 {
@@ -27,9 +27,9 @@ internal static partial class RecoveryPostgresSnapshot
         var schema = QuoteIdentifier(witness.Enrollment.DocumentSchema);
         IEnumerable<RecoveryComponentRequirement>? previousBatch = null;
         await using (var command = Command(snapshot, $"SELECT data::text FROM {schema}.mt_doc_workflowrundocument"))
-        await using (var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        await using (var rows = await command.ExecuteReaderAsync(ct))
         {
-            while (await rows.ReadAsync(ct).ConfigureAwait(false))
+            while (await rows.ReadAsync(ct))
             {
                 using var document = Parse(rows.GetString(0), ActivationInvalid);
                 var batch = ReadActivation(document.RootElement);
@@ -46,7 +46,7 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
-        var migrationState = await ReadMigrationStateAsync(snapshot, witness.Enrollment.InventorySchemas, ct).ConfigureAwait(false);
+        var migrationState = await ReadMigrationStateAsync(snapshot, witness.Enrollment.InventorySchemas, ct);
         output.Add(new($"database:{witness.Target.Position.SystemIdentifier}", RecoveryReferenceKind.MigrationManifest,
             "migration-state-v1", Digest(migrationState), migrationState));
         return [.. output.OrderBy(value => value.Scope, StringComparer.Ordinal).ThenBy(value => value.Kind)
@@ -60,7 +60,7 @@ internal static partial class RecoveryPostgresSnapshot
         var schema = Identifier().IsMatch(documentSchema) ? QuoteIdentifier(documentSchema) : throw new RecoveryAssemblyFailure(diagnostic);
         using var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL");
         exists.Parameters.AddWithValue($"{schema}.mt_doc_workflowemissionreceipt");
-        if (await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
+        if (await exists.ExecuteScalarAsync(ct) is not true)
         {
             if (definitions.Any(d => d.Kind == RecoveryReferenceKind.SchemaReader &&
                 d.Component.EndsWith(":coordinatorReaders:" + Services.TerminalEmission.ReceiptSchema, StringComparison.Ordinal)))
@@ -74,8 +74,8 @@ internal static partial class RecoveryPostgresSnapshot
         var readers = definitions.Where(d => d.Kind == RecoveryReferenceKind.SchemaReader)
             .Select(d => (d.Scope, d.Component, d.Sha256)).ToHashSet();
         using var command = Command(snapshot, $"SELECT id, data::text FROM {schema}.mt_doc_workflowemissionreceipt");
-        await using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        while (await rows.ReadAsync(ct).ConfigureAwait(false))
+        await using var rows = await command.ExecuteReaderAsync(ct);
+        while (await rows.ReadAsync(ct))
         {
             WorkflowEmissionReceipt? receipt;
             try
@@ -117,8 +117,8 @@ internal static partial class RecoveryPostgresSnapshot
         var known = definitions.Select(value => (value.Scope, value.Kind, value.Component, value.Sha256)).ToHashSet();
         var results = new Dictionary<(string Tenant, Guid WorkId), PinnedResult>();
         await using var command = Command(tx, $"SELECT data::text FROM {schema}.mt_doc_workflowvisitdocument");
-        await using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        while (await rows.ReadAsync(ct).ConfigureAwait(false))
+        await using var rows = await command.ExecuteReaderAsync(ct);
+        while (await rows.ReadAsync(ct))
         {
             using var document = Parse(rows.GetString(0), diagnostic);
             var visit = ReadMember(document.RootElement, "Visit", diagnostic, insensitive: true);

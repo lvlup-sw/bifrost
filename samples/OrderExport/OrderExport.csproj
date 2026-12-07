@@ -3,13 +3,13 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
-    <StrategosServiceRole>Coordinator</StrategosServiceRole>
+    <BifrostServiceRole>Coordinator</BifrostServiceRole>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" />
-    <ProjectReference Include="../../src/Bifrost.Durable/Strategos.Durable.csproj" />
-    <ProjectReference Include="../../src/Bifrost.Generators/Strategos.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-    <CompilerVisibleProperty Include="StrategosServiceRole" />
+    <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <CompilerVisibleProperty Include="BifrostServiceRole" />
     <None Update="order-export.service.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

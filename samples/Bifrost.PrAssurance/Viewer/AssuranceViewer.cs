@@ -9,13 +9,13 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Strategos.Durable.Workflow;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 using JasperFx;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal sealed class AssuranceViewer(string tenant, long installation, string repository, string password)
 {
@@ -167,6 +167,6 @@ internal sealed class AssuranceViewer(string tenant, long installation, string r
     private static IResult Asset(string name, string type)
     {
         var assembly = typeof(AssuranceViewer).Assembly;
-        return Results.Stream(assembly.GetManifestResourceStream("Strategos.PrAssurance.Viewer." + name)!, type + "; charset=utf-8");
+        return Results.Stream(assembly.GetManifestResourceStream("Bifrost.PrAssurance.Viewer." + name)!, type + "; charset=utf-8");
     }
 }

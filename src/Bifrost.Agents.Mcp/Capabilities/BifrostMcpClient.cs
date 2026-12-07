@@ -42,7 +42,7 @@ public sealed class BifrostMcpClient
         {
             var request = new McpCapabilityRequest(authority, tool.Name, tool.RequiredGrant,
                 McpDirection.Outbound, McpOperation.List, McpAuthorization.FreezeArguments(null), services);
-            if (await McpAuthorization.IsAuthorizedAsync(request, cancellationToken).ConfigureAwait(false))
+            if (await McpAuthorization.IsAuthorizedAsync(request, cancellationToken))
             {
                 allowed.Add(tool.Name);
             }
@@ -53,8 +53,8 @@ public sealed class BifrostMcpClient
             return [];
         }
 
-        await using var client = await ConnectAsync(authority, cancellationToken).ConfigureAwait(false);
-        var remote = await client.ListToolsAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        await using var client = await ConnectAsync(authority, cancellationToken);
+        var remote = await client.ListToolsAsync(cancellationToken: cancellationToken);
         return remote.Where(tool => allowed.Contains(tool.Name))
             .OrderBy(tool => tool.Name, StringComparer.Ordinal)
             .Select(tool => new McpImportedTool(tool.Name, tool.Description, tool.JsonSchema.Clone()))
@@ -80,25 +80,25 @@ public sealed class BifrostMcpClient
 
         var request = new McpCapabilityRequest(authority, tool.Name, tool.RequiredGrant,
             McpDirection.Outbound, McpOperation.Invoke, McpAuthorization.FreezeArguments(arguments), services);
-        if (!await McpAuthorization.IsAuthorizedAsync(request, cancellationToken).ConfigureAwait(false))
+        if (!await McpAuthorization.IsAuthorizedAsync(request, cancellationToken))
         {
             throw Unavailable();
         }
 
-        await using var client = await ConnectAsync(authority, cancellationToken).ConfigureAwait(false);
+        await using var client = await ConnectAsync(authority, cancellationToken);
         return await client.CallToolAsync(new CallToolRequestParams
         {
             Name = tool.Name,
             Arguments = new Dictionary<string, JsonElement>(request.Arguments, StringComparer.Ordinal),
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
     }
 
     private static UnauthorizedAccessException Unavailable() => new("Tool unavailable.");
 
     private async Task<McpClient> ConnectAsync(McpAuthority authority, CancellationToken cancellationToken)
     {
-        var transport = await transportFactory(services, authority, cancellationToken).ConfigureAwait(false);
-        return await McpClient.CreateAsync(transport, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var transport = await transportFactory(services, authority, cancellationToken);
+        return await McpClient.CreateAsync(transport, cancellationToken: cancellationToken);
     }
 }
 

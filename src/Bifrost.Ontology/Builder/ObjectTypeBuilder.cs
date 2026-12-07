@@ -1,9 +1,9 @@
 using System.Linq.Expressions;
 using System.Text.RegularExpressions;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 internal sealed class ObjectTypeBuilder<T> : IObjectTypeBuilder<T>
     where T : class
@@ -188,7 +188,7 @@ internal sealed class ObjectTypeBuilder<T> : IObjectTypeBuilder<T>
     /// self-loop <see cref="LifecycleTransitionDescriptor"/> on the current lifecycle.
     /// Each (action, state) pair becomes
     /// <c>{ FromState = state, ToState = state, TriggerActionName = action.Name }</c>,
-    /// which is what <see cref="Strategos.Ontology.Query.OntologyQueryService.GetActionsForState"/>
+    /// which is what <see cref="Bifrost.Ontology.Query.OntologyQueryService.GetActionsForState"/>
     /// reads — no read-side changes are required (Track A — 2.4.0).
     /// </summary>
     /// <remarks>

@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 /// <summary>
 /// One pure-link relate operation in a <see cref="IObjectSetWriter.RelateBatchAsync"/>

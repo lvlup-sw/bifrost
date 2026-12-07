@@ -1,14 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 using Wolverine;
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 // Private spike contracts. The transport ID identifies an attempt, EmissionId identifies the application fact.
 public sealed record ProbePatchAuthorized(Guid EmissionId, WorkflowRunIdentity Run, long Revision, string End,

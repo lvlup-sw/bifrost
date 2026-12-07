@@ -1,7 +1,0 @@
-<Project>
-  <ItemGroup>
-    <CompilerVisibleProperty Include="StrategosServiceRole" />
-    <CompilerVisibleProperty Include="StrategosServiceSchemaVersion" />
-    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="StrategosServiceModuleVersion" />
-  </ItemGroup>
-</Project>

@@ -6,10 +6,10 @@
 
 using System.Text;
 
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters;
+namespace Bifrost.Generators.Emitters;
 
 /// <summary>
 /// Emits a Wolverine handler class that bridges saga approval events to IHumanApprovalHandler.
@@ -68,8 +68,8 @@ internal sealed class ApprovalIntegrationHandlerEmitter
         sb.AppendLine();
         sb.AppendLine($"namespace {model.Namespace};");
         sb.AppendLine();
-        sb.AppendLine("using Strategos.Abstractions;");
-        sb.AppendLine("using Strategos.Models;");
+        sb.AppendLine("using Bifrost.Abstractions;");
+        sb.AppendLine("using Bifrost.Models;");
         sb.AppendLine("using Microsoft.Extensions.Logging;");
         sb.AppendLine("using Wolverine;");
         sb.AppendLine();

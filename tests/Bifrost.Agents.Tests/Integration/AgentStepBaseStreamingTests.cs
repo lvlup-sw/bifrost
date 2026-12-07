@@ -6,15 +6,15 @@
 
 using System.Text.Json;
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Configuration;
-using Strategos.Agents.Exceptions;
-using Strategos.Agents.Tests.Fixtures;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Configuration;
+using Bifrost.Agents.Exceptions;
+using Bifrost.Agents.Tests.Fixtures;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Integration;
+namespace Bifrost.Agents.Tests.Integration;
 
 /// <summary>
 /// T-014/T-015/T-016 acceptance tests for the streaming branch of

@@ -4,12 +4,12 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
-/// Verifies the additive G1-Strategos identity emit changes: the saga base list
+/// Verifies the additive G1-Bifrost identity emit changes: the saga base list
 /// includes <c>IPhaseAwareSaga</c>, a computed <c>CurrentPhaseName</c> property
 /// exists, and the abstractions namespace is in the usings list.
 /// </summary>
@@ -51,11 +51,11 @@ public class SagaIdentityEmitterTests
     /// source resolves the <c>IPhaseAwareSaga</c> base-list reference.
     /// </summary>
     [Test]
-    public async Task SagaEmitter_GeneratesUsingForStrategosIdentityAbstractions()
+    public async Task SagaEmitter_GeneratesUsingForBifrostIdentityAbstractions()
     {
         var result = GeneratorTestHelper.RunGenerator(SourceTexts.LinearWorkflow);
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "ProcessOrderSaga.g.cs");
 
-        await Assert.That(sagaSource).Contains("using Strategos.Identity.Abstractions;");
+        await Assert.That(sagaSource).Contains("using Bifrost.Identity.Abstractions;");
     }
 }

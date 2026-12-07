@@ -6,14 +6,14 @@
 # --build-only and --test-only split the two phases, so durable-validation.sh
 # can start its PostgreSQL checks while the tests run.
 #
-# The gate counts exact Cobertura line counters over the Strategos shipping
+# The gate counts exact Cobertura line counters over the Bifrost shipping
 # assemblies (test, JasperFx, Wolverine, Marten, Weasel and Npgsql assemblies
 # are filtered out) and fails below THRESHOLD percent. Every project must run
 # and pass at least one test.
 #
-# PostgreSQL: Strategos.Generators.Behavioral.Tests needs a database named
-# strategos_behavioral, passed as an Npgsql connection string in
-# STRATEGOS_BEHAVIORAL_TEST_CONN. When that variable is unset, this script
+# PostgreSQL: Bifrost.Generators.Behavioral.Tests needs a database named
+# bifrost_behavioral, passed as an Npgsql connection string in
+# BIFROST_BEHAVIORAL_TEST_CONN. When that variable is unset, this script
 # starts a throwaway PostgreSQL server on 127.0.0.1 for the duration of the run.
 # That needs either PostgreSQL server binaries in the image (initdb, pg_ctl,
 # createdb), or root with apt-get and package network access, in which case it
@@ -38,28 +38,28 @@ PG_PORT=55432
 # and Contracts.Tests runs in the contracts step.
 PROJECTS=(
   tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj
-  tests/Bifrost.Agents.Mcp.Tests/Strategos.Agents.Mcp.Tests.csproj
-  tests/Bifrost.Agents.Tests/Strategos.Agents.Tests.csproj
-  tests/Bifrost.Architecture.Tests/Strategos.Architecture.Tests.csproj
-  tests/Bifrost.Transport.Tests/Strategos.Bifrost.Transport.Tests.csproj
-  tests/Bifrost.Durable.Tests/Strategos.Durable.Tests.csproj
-  tests/Bifrost.EnumJson.SourceGeneration.Tests/Strategos.EnumJson.SourceGeneration.Tests.csproj
-  tests/Bifrost.Generators.Behavioral.Tests/Strategos.Generators.Behavioral.Tests.csproj
-  tests/Bifrost.Generators.Tests/Strategos.Generators.Tests.csproj
-  tests/Bifrost.Identity.Abstractions.Tests/Strategos.Identity.Abstractions.Tests.csproj
-  tests/Bifrost.Infrastructure.Tests/Strategos.Infrastructure.Tests.csproj
-  tests/Bifrost.Ontology.Embeddings.Tests/Strategos.Ontology.Embeddings.Tests.csproj
-  tests/Bifrost.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj
-  tests/Bifrost.Ontology.MCP.Hosting.Tests/Strategos.Ontology.MCP.Hosting.Tests.csproj
-  tests/Bifrost.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
-  tests/Bifrost.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj
-  tests/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj
-  tests/Bifrost.Quartz.Tests/Strategos.Quartz.Tests.csproj
-  tests/Bifrost.Rag.Tests/Strategos.Rag.Tests.csproj
+  tests/Bifrost.Agents.Mcp.Tests/Bifrost.Agents.Mcp.Tests.csproj
+  tests/Bifrost.Agents.Tests/Bifrost.Agents.Tests.csproj
+  tests/Bifrost.Architecture.Tests/Bifrost.Architecture.Tests.csproj
+  tests/Bifrost.Transport.Tests/Bifrost.Transport.Tests.csproj
+  tests/Bifrost.Durable.Tests/Bifrost.Durable.Tests.csproj
+  tests/Bifrost.EnumJson.SourceGeneration.Tests/Bifrost.EnumJson.SourceGeneration.Tests.csproj
+  tests/Bifrost.Generators.Behavioral.Tests/Bifrost.Generators.Behavioral.Tests.csproj
+  tests/Bifrost.Generators.Tests/Bifrost.Generators.Tests.csproj
+  tests/Bifrost.Identity.Abstractions.Tests/Bifrost.Identity.Abstractions.Tests.csproj
+  tests/Bifrost.Infrastructure.Tests/Bifrost.Infrastructure.Tests.csproj
+  tests/Bifrost.Ontology.Embeddings.Tests/Bifrost.Ontology.Embeddings.Tests.csproj
+  tests/Bifrost.Ontology.Generators.Tests/Bifrost.Ontology.Generators.Tests.csproj
+  tests/Bifrost.Ontology.MCP.Hosting.Tests/Bifrost.Ontology.MCP.Hosting.Tests.csproj
+  tests/Bifrost.Ontology.MCP.Tests/Bifrost.Ontology.MCP.Tests.csproj
+  tests/Bifrost.Ontology.Npgsql.Tests/Bifrost.Ontology.Npgsql.Tests.csproj
+  tests/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj
+  tests/Bifrost.Quartz.Tests/Bifrost.Quartz.Tests.csproj
+  tests/Bifrost.Rag.Tests/Bifrost.Rag.Tests.csproj
   tests/Bifrost.SampleCatalogs.Tests/Bifrost.SampleCatalogs.Tests.csproj
-  tests/Bifrost.Services.Tests/Strategos.Services.Tests.csproj
-  tests/Bifrost.Testing.Tests/Strategos.Testing.Tests.csproj
-  tests/Bifrost.Tests/Strategos.Tests.csproj
+  tests/Bifrost.Services.Tests/Bifrost.Services.Tests.csproj
+  tests/Bifrost.Testing.Tests/Bifrost.Testing.Tests.csproj
+  tests/Bifrost.Tests/Bifrost.Tests.csproj
 )
 
 check_roster() {
@@ -81,8 +81,8 @@ pg_bindir() {
 }
 
 start_postgres() {
-  if [[ -n "${STRATEGOS_BEHAVIORAL_TEST_CONN:-}" ]]; then
-    export STRATEGOS_ALLOCATION_TEST_CONN="${STRATEGOS_ALLOCATION_TEST_CONN:-$STRATEGOS_BEHAVIORAL_TEST_CONN}"
+  if [[ -n "${BIFROST_BEHAVIORAL_TEST_CONN:-}" ]]; then
+    export BIFROST_ALLOCATION_TEST_CONN="${BIFROST_ALLOCATION_TEST_CONN:-$BIFROST_BEHAVIORAL_TEST_CONN}"
     return
   fi
 
@@ -94,7 +94,7 @@ start_postgres() {
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends postgresql >/dev/null
     bin=$(pg_bindir || true)
   fi
-  [[ -n "$bin" ]] || die 'PostgreSQL server binaries are unavailable; set STRATEGOS_BEHAVIORAL_TEST_CONN or run as root with apt-get'
+  [[ -n "$bin" ]] || die 'PostgreSQL server binaries are unavailable; set BIFROST_BEHAVIORAL_TEST_CONN or run as root with apt-get'
 
   local as_pg=()
   if [[ "$(id -u)" == 0 ]]; then
@@ -117,7 +117,7 @@ start_postgres() {
 
   # A recovery witness must have a different PostgreSQL system identifier.
   # Use a private socket so the second server needs no additional TCP port.
-  if [[ -z "${STRATEGOS_RECOVERY_CONTROL_TEST_CONN:-}" ]]; then
+  if [[ -z "${BIFROST_RECOVERY_CONTROL_TEST_CONN:-}" ]]; then
     local witness="$PG_DIR/witness"
     "${as_pg[@]}" mkdir "$witness"
     "${as_pg[@]}" "$bin/initdb" -D "$witness/data" -U postgres --pwfile="$PG_DIR/password" \
@@ -126,13 +126,13 @@ start_postgres() {
       -o "-c listen_addresses='' -p $PG_PORT -k $witness" start >/dev/null
     RECOVERY_STOP=("${as_pg[@]}" "$bin/pg_ctl" -D "$witness/data" -m fast stop)
     trap '"${RECOVERY_STOP[@]}" >/dev/null || true; "${PG_STOP[@]}" >/dev/null || true' EXIT
-    export STRATEGOS_RECOVERY_CONTROL_TEST_CONN="Host=$witness;Port=$PG_PORT;Username=postgres;Password=$password;Database=postgres"
+    export BIFROST_RECOVERY_CONTROL_TEST_CONN="Host=$witness;Port=$PG_PORT;Username=postgres;Password=$password;Database=postgres"
   fi
-  PGPASSWORD="$password" "$bin/createdb" -h 127.0.0.1 -p "$PG_PORT" -U postgres strategos_behavioral
-  export STRATEGOS_BEHAVIORAL_TEST_CONN="Host=127.0.0.1;Port=$PG_PORT;Username=postgres;Password=$password;Maximum Pool Size=4;Database=strategos_behavioral"
-  if [[ -z "${STRATEGOS_ALLOCATION_TEST_CONN:-}" ]]; then
-    PGPASSWORD="$password" "$bin/createdb" -h 127.0.0.1 -p "$PG_PORT" -U postgres strategos_allocation
-    export STRATEGOS_ALLOCATION_TEST_CONN="Host=127.0.0.1;Port=$PG_PORT;Username=postgres;Password=$password;Maximum Pool Size=8;Database=strategos_allocation"
+  PGPASSWORD="$password" "$bin/createdb" -h 127.0.0.1 -p "$PG_PORT" -U postgres bifrost_behavioral
+  export BIFROST_BEHAVIORAL_TEST_CONN="Host=127.0.0.1;Port=$PG_PORT;Username=postgres;Password=$password;Maximum Pool Size=4;Database=bifrost_behavioral"
+  if [[ -z "${BIFROST_ALLOCATION_TEST_CONN:-}" ]]; then
+    PGPASSWORD="$password" "$bin/createdb" -h 127.0.0.1 -p "$PG_PORT" -U postgres bifrost_allocation
+    export BIFROST_ALLOCATION_TEST_CONN="Host=127.0.0.1;Port=$PG_PORT;Username=postgres;Password=$password;Maximum Pool Size=8;Database=bifrost_allocation"
   fi
 }
 
@@ -155,10 +155,10 @@ run_project() {
 
   local parallel=() allow_empty=()
   case "$project" in
-    */Strategos.Durable.Tests.csproj) parallel=(--maximum-parallel-tests 8) ;;
+    */Bifrost.Durable.Tests.csproj) parallel=(--maximum-parallel-tests 8) ;;
     */Bifrost.Concurrency.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
-    */Strategos.Generators.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
-    */Strategos.Architecture.Tests.csproj) allow_empty=(--allow-empty) ;;
+    */Bifrost.Generators.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
+    */Bifrost.Architecture.Tests.csproj) allow_empty=(--allow-empty) ;;
   esac
   dotnet "$assembly" \
     --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
@@ -201,14 +201,14 @@ project_index() {
 # - behavioral: the PostgreSQL generator suite, then the small suites.
 # - core: the remaining larger suites.
 # Every roster project must be in exactly one lane; run_tests checks that.
-SOLO=(Bifrost.Concurrency.Tests Strategos.Bifrost.Transport.Tests)
-LANE_DURABLE=(Strategos.Durable.Tests Strategos.Quartz.Tests)
-LANE_ROSLYN=(Strategos.Generators.Tests)
-LANE_BEHAVIORAL=(Strategos.Generators.Behavioral.Tests Strategos.Agents.Mcp.Tests Strategos.Agents.Tests
-  Strategos.Architecture.Tests Strategos.EnumJson.SourceGeneration.Tests Strategos.Identity.Abstractions.Tests
-  Strategos.Infrastructure.Tests Strategos.Ontology.Embeddings.Tests Strategos.Rag.Tests Strategos.Testing.Tests)
-LANE_CORE=(Strategos.Tests Strategos.Services.Tests Strategos.Ontology.Tests Strategos.Ontology.Generators.Tests
-  Strategos.Ontology.MCP.Hosting.Tests Strategos.Ontology.MCP.Tests Strategos.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests)
+SOLO=(Bifrost.Concurrency.Tests Bifrost.Transport.Tests)
+LANE_DURABLE=(Bifrost.Durable.Tests Bifrost.Quartz.Tests)
+LANE_ROSLYN=(Bifrost.Generators.Tests)
+LANE_BEHAVIORAL=(Bifrost.Generators.Behavioral.Tests Bifrost.Agents.Mcp.Tests Bifrost.Agents.Tests
+  Bifrost.Architecture.Tests Bifrost.EnumJson.SourceGeneration.Tests Bifrost.Identity.Abstractions.Tests
+  Bifrost.Infrastructure.Tests Bifrost.Ontology.Embeddings.Tests Bifrost.Rag.Tests Bifrost.Testing.Tests)
+LANE_CORE=(Bifrost.Tests Bifrost.Services.Tests Bifrost.Ontology.Tests Bifrost.Ontology.Generators.Tests
+  Bifrost.Ontology.MCP.Hosting.Tests Bifrost.Ontology.MCP.Tests Bifrost.Ontology.Npgsql.Tests Bifrost.SampleCatalogs.Tests)
 
 run_tests() {
   local results=$1 project
@@ -255,10 +255,10 @@ main() {
       --full-solution) full=true ;;
       --validation)
         projects+=(
-          samples/Bifrost.ManagedWork/Strategos.ManagedWork.csproj
-          samples/Bifrost.RuntimeParity/Strategos.RuntimeParity.csproj
+          samples/Bifrost.ManagedWork/Bifrost.ManagedWork.csproj
+          samples/Bifrost.RuntimeParity/Bifrost.RuntimeParity.csproj
           src/Bifrost.Schema.Tool/Bifrost.Schema.Tool.csproj
-          tests/Bifrost.Benchmarks.Tests/Strategos.Benchmarks.Tests.csproj
+          tests/Bifrost.Benchmarks.Tests/Bifrost.Benchmarks.Tests.csproj
         )
         ;;
       --build-only) phase='build' ;;

@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Infrastructure.ExecutionLedgers;
+namespace Bifrost.Infrastructure.ExecutionLedgers;
 
 /// <summary>
 /// Configuration options for <see cref="InMemoryStepExecutionLedger"/>.

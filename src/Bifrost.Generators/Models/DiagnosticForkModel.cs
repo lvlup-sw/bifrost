@@ -6,9 +6,9 @@
 
 using Microsoft.CodeAnalysis.CSharp;
 
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Generator IR for one diagnostic-fork edge (DR-9, #151): where a workflow may fork a
@@ -20,7 +20,7 @@ namespace Strategos.Generators.Models;
 /// <para>
 /// This is the GENERATOR half of the fork edge. It is re-parsed from the fluent
 /// <c>AllowDiagnosticFork(...)</c> chain by <c>DiagnosticForkExtractor</c> (Roslyn syntax),
-/// mirroring the runtime builder IR <c>Strategos.Definitions.DiagnosticForkDefinition</c>.
+/// mirroring the runtime builder IR <c>Bifrost.Definitions.DiagnosticForkDefinition</c>.
 /// The saga LOWERING that emits fork guards/events from this model is deferred to a later
 /// task (#151); this record only models the edge so it can be attached to
 /// <see cref="WorkflowModel.DiagnosticForks"/>.
@@ -422,7 +422,7 @@ internal sealed record DiagnosticForkModel(
 /// <remarks>
 /// <para>
 /// This mirrors the runtime builder IR
-/// <c>Strategos.Definitions.PermittedForkTriggerDefinition</c>. The trigger is carried as its
+/// <c>Bifrost.Definitions.PermittedForkTriggerDefinition</c>. The trigger is carried as its
 /// enum member NAME (e.g. <c>"RatificationFailure"</c>), extracted syntactically from the
 /// <c>ForkTrigger.X</c> member access in the DSL — the generator parses over syntax and has no
 /// reference to the closed <c>ForkTrigger</c> CLR enum, and the wire-vocabulary (snake_case)

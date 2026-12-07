@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 
-namespace Strategos.ManagedWork;
+namespace Bifrost.ManagedWork;
 
 internal static class OfflineAgent
 {

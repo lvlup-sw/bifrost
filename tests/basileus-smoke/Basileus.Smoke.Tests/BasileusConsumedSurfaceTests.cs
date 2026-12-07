@@ -11,7 +11,7 @@
 // bifrost.slnx. Two reasons:
 //
 //   1) Chicken-and-egg with CI: the smoke project's <PackageReference>
-//      to LevelUp.Strategos.Agents 2.7.0-smoke only resolves AFTER
+//      to LevelUp.Bifrost.Agents 2.7.0-smoke only resolves AFTER
 //      `dotnet pack` populates the sibling local-feed/. The main
 //      build-test job restores bifrost.slnx before any pack step,
 //      so including this csproj there would break that job.
@@ -45,8 +45,8 @@ using System.Threading.Tasks;
 
 using Microsoft.Extensions.AI;
 
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Models;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Models;
 
 namespace Basileus.Smoke.Tests;
 

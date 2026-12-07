@@ -1,31 +1,31 @@
 using System.Xml.Linq;
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>Checks transitive source dependencies of independently usable service roles.</summary>
 public sealed class ServiceRoleDependencyTests
 {
     private const string WireProject = "contracts/Bifrost.Contracts.csproj";
-    private static readonly string[] StorageDependencies = ["Npgsql", "Marten", "Wolverine", "Quartz", "Strategos.Durable"];
+    private static readonly string[] StorageDependencies = ["Npgsql", "Marten", "Wolverine", "Quartz", "Bifrost.Durable"];
 
     [Test]
     public async Task WireAndHttpClientHaveNoProductDependenciesExceptPortableContracts()
     {
         var wire = ReadClosure(WireProject);
-        var client = ReadClosure("src/Bifrost.Client/Strategos.Client.csproj");
-        await Assert.That(wire.Projects).IsEquivalentTo(["Strategos.Contracts"]);
+        var client = ReadClosure("src/Bifrost.Client/Bifrost.Client.csproj");
+        await Assert.That(wire.Projects).IsEquivalentTo(["Bifrost.Platform.Contracts"]);
         await Assert.That(wire.Libraries).IsEmpty();
-        await Assert.That(client.Projects).IsEquivalentTo(["Bifrost.Contracts", "Strategos.Contracts"]);
+        await Assert.That(client.Projects).IsEquivalentTo(["Bifrost.Contracts", "Bifrost.Platform.Contracts"]);
         await Assert.That(client.Libraries).IsEmpty();
     }
 
     [Test]
     public async Task PublicHttpAndAgentRolesDoNotSelectWorkerStorageOrToolBackends()
     {
-        var server = ReadClosure("src/Bifrost.AspNetCore/Strategos.AspNetCore.csproj");
-        var agents = ReadClosure("src/Bifrost.Agents/Strategos.Agents.csproj");
+        var server = ReadClosure("src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj");
+        var agents = ReadClosure("src/Bifrost.Agents/Bifrost.Agents.csproj");
         await Assert.That(FindDependencies(server, StorageDependencies)).IsEmpty();
-        await Assert.That(FindDependencies(agents, [.. StorageDependencies, "Strategos.Ontology", "ModelContextProtocol", "Strategos.Agents.Mcp"]))
+        await Assert.That(FindDependencies(agents, [.. StorageDependencies, "Bifrost.Ontology", "ModelContextProtocol", "Bifrost.Agents.Mcp"]))
             .IsEmpty();
         await Assert.That(server.Libraries).Contains("Microsoft.AspNetCore.App");
     }

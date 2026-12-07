@@ -9,7 +9,7 @@
 # action (single source of truth, DR-3); this workflow only owns the
 # workflow-level concerns the action cannot (runs-on/runner, the workflow_call
 # signature). Inputs, defaults, and the tests-passed output are unchanged, so
-# existing consumers (strategos, basileus, DataFerry) need no changes.
+# existing consumers (bifrost, basileus, DataFerry) need no changes.
 #
 # Usage:
 #   jobs:

@@ -8,9 +8,9 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-using Strategos.Generators.Helpers;
+using Bifrost.Generators.Helpers;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// Unit tests for <see cref="GeneratedCodeStamper"/> — the central enforcement point that
@@ -19,7 +19,7 @@ namespace Strategos.Generators.Tests.Helpers;
 [Property("Category", "Unit")]
 public sealed class GeneratedCodeStamperTests
 {
-    private const string GeneratedCodeMarker = "global::System.CodeDom.Compiler.GeneratedCode(\"LevelUp.Strategos\"";
+    private const string GeneratedCodeMarker = "global::System.CodeDom.Compiler.GeneratedCode(\"LevelUp.Bifrost\"";
     private const string ExcludeMarker = "global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage";
     private const string GeneratedCodeAttributeName = "GeneratedCode";
     private const string ExcludeAttributeName = "ExcludeFromCodeCoverage";
@@ -58,7 +58,7 @@ public sealed class GeneratedCodeStamperTests
     }
 
     [Test]
-    public async Task Stamp_UsesLevelUpStrategosToolName_GloballyQualified()
+    public async Task Stamp_UsesLevelUpBifrostToolName_GloballyQualified()
     {
         var stamped = GeneratedCodeStamper.Stamp(Wrap("public class Widget { }"));
 
@@ -68,7 +68,7 @@ public sealed class GeneratedCodeStamperTests
 
     // The corrected tool name is the package family, not the assembly name.
     [Test]
-    public async Task Stamp_DoesNotRetainOldStrategosGeneratorsToolName()
+    public async Task Stamp_DoesNotRetainOldBifrostGeneratorsToolName()
     {
         var stamped = GeneratedCodeStamper.Stamp(Wrap("public class Widget { }"));
 

@@ -12,10 +12,10 @@ using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
 
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// Establishes what a persisted saga actually stores for its phase, against the raw

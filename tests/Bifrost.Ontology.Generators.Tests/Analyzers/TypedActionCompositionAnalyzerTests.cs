@@ -1,7 +1,7 @@
 using Microsoft.CodeAnalysis;
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public sealed class TypedActionCompositionAnalyzerTests
 {
@@ -946,7 +946,7 @@ public sealed class TypedActionCompositionAnalyzerTests
     {
         var diagnostics = await AnalyzerTestHelper.GetDiagnosticsAsync(
             Source("""
-                var unrelated = new Strategos.Ontology.Extensions.UnrelatedBuilder();
+                var unrelated = new Bifrost.Ontology.Extensions.UnrelatedBuilder();
                 unrelated.Requires(model => model.Count + 1 > 2);
                 """));
 
@@ -1129,8 +1129,8 @@ public sealed class TypedActionCompositionAnalyzerTests
         using System;
         using System.Collections.Immutable;
         using System.Numerics;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
 
         public enum ModelState
         {
@@ -1208,7 +1208,7 @@ public sealed class TypedActionCompositionAnalyzerTests
             public int CountField;
         }
 
-        namespace Strategos.Ontology.Extensions
+        namespace Bifrost.Ontology.Extensions
         {
             public sealed class UnrelatedBuilder
             {

@@ -6,7 +6,7 @@
 
 using System.Text.Json.Serialization;
 
-namespace Strategos.Agents.Models;
+namespace Bifrost.Agents.Models;
 
 /// <summary>
 /// Defines the roles of participants in a conversation with an LLM.

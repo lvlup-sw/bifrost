@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Integration tests for the <see cref="StateReducerIncrementalGenerator"/>.
@@ -337,7 +337,7 @@ public class StateReducerGeneratorIntegrationTests
 
     /// <summary>
     /// Verifies that generated code carries the centrally-stamped coverage attributes
-    /// (<c>[GeneratedCode("LevelUp.Strategos", ...)]</c> and <c>[ExcludeFromCodeCoverage]</c>).
+    /// (<c>[GeneratedCode("LevelUp.Bifrost", ...)]</c> and <c>[ExcludeFromCodeCoverage]</c>).
     /// </summary>
     [Test]
     public async Task Generator_IncludesCoverageStampingAttributes()
@@ -345,7 +345,7 @@ public class StateReducerGeneratorIntegrationTests
         var result = GeneratorTestHelper.RunStateReducerGenerator(SourceTexts.StateWithStandardProperties);
         var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "OrderStateReducer.g.cs");
 
-        await Assert.That(generatedSource).Contains("GeneratedCode(\"LevelUp.Strategos\"");
+        await Assert.That(generatedSource).Contains("GeneratedCode(\"LevelUp.Bifrost\"");
         await Assert.That(generatedSource).Contains("ExcludeFromCodeCoverage");
     }
 

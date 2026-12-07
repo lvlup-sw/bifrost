@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Selection;
+namespace Bifrost.Selection;
 
 /// <summary>
 /// Categories of tasks for agent selection bandit learning.

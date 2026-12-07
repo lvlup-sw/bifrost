@@ -1,9 +1,9 @@
 // Copyright (c) Levelup Software. All rights reserved.
 
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Actions;
+namespace Bifrost.Ontology.Tests.Actions;
 
 public class ConstraintViolationReportTests
 {

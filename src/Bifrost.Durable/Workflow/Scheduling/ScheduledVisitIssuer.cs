@@ -3,12 +3,12 @@ using Bifrost.Contracts;
 using Marten;
 using Marten.Services;
 using Npgsql;
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Workflow.Scheduling;
+namespace Bifrost.Durable.Workflow.Scheduling;
 
 /// <summary>Joins a compiled occurrence's execution visit to its scheduler-owned PostgreSQL transaction.</summary>
 internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowActivationCatalog activations,
@@ -39,21 +39,21 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
         var job = new JobKeyV1(occurrence.Scope.Service, occurrence.Job.Name, occurrence.Job.Version);
         var requested = new JobStartKeyV1(1, job, occurrence.Id);
         var address = new DispatchAddress(scope.Tenant, scope.Scope, occurrence.Generation, id);
-        var prior = await session.LoadAsync<WorkflowVisitDocument>(id, ct).ConfigureAwait(false);
+        var prior = await session.LoadAsync<WorkflowVisitDocument>(id, ct);
         if (prior is not null)
         {
             return prior.Origin?.Key == requested && prior.Origin.Schedule == origin && prior.Visit.Intent.Address == address &&
                 prior.Visit.Intent.Run.GraphDigest == occurrence.GraphDigest ? prior : null;
         }
 
-        if (await PostgresAllocator.LockGenerationAsync(tx, scope.Tenant, scope.Scope, ct).ConfigureAwait(false) != occurrence.Generation) return null;
+        if (await PostgresAllocator.LockGenerationAsync(tx, scope.Tenant, scope.Scope, ct) != occurrence.Generation) return null;
         string? oldPayload = null;
         await using (var legacy = new NpgsqlCommand("""
             SELECT payload, scope=$3 AND generation=$4 AND operation_key=$5 AND pool=$6 AND deadline=$7
                 AND work_id IS NULL AND ever_leased IS FALSE AND first_grant_after IS NULL AND pruned_at IS NULL
                 AND lease_id IS NULL AND external_recheck_at IS NULL AND outcome_kind IS NULL
                 AND request_fingerprint=sha256(convert_to(payload,'UTF8'))
-            FROM strategos_allocation.intent WHERE tenant=$1 AND invocation_id=$2 FOR UPDATE
+            FROM bifrost_allocation.intent WHERE tenant=$1 AND invocation_id=$2 FOR UPDATE
             """, tx.Connection, tx))
         {
             legacy.Parameters.AddWithValue(scope.Tenant);
@@ -63,10 +63,10 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
             legacy.Parameters.AddWithValue(occurrence.Id);
             legacy.Parameters.AddWithValue(binding.Route.Pool);
             legacy.Parameters.AddWithValue(occurrence.AdmissionDeadline.ToUniversalTime());
-            await using var row = await legacy.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            if (await row.ReadAsync(ct).ConfigureAwait(false))
+            await using var row = await legacy.ExecuteReaderAsync(ct);
+            if (await row.ReadAsync(ct))
             {
-                if (await row.IsDBNullAsync(0, ct).ConfigureAwait(false) || await row.IsDBNullAsync(1, ct).ConfigureAwait(false) || !row.GetBoolean(1)) return null;
+                if (await row.IsDBNullAsync(0, ct) || await row.IsDBNullAsync(1, ct) || !row.GetBoolean(1)) return null;
                 oldPayload = row.GetString(0);
             }
         }

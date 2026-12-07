@@ -1,4 +1,4 @@
-using Strategos.ManagedWork;
+using Bifrost.ManagedWork;
 
 using DurableTask.Core.History;
 
@@ -15,9 +15,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine;
 using Wolverine.EntityFrameworkCore;
@@ -62,8 +62,8 @@ var host = Host.CreateDefaultBuilder()
         services.AddSingleton<ManagedWorkBridge>();
         services.AddSingleton(OfflineAgent.Create());
         services.AddScoped<StoreEffect>();
-        services.AddStrategosHostProfile(HostProfile.Development);
-        services.AddStrategosKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
+        services.AddBifrostHostProfile(HostProfile.Development);
+        services.AddBifrostKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
         {
             [ManagedWorkCatalog.Documents.Key] = new(16, 16, 2, TimeSpan.Zero) { FairnessKey = new(8, 1) },
         }, [LocalFairnessBinding.Create(ManagedWorkCatalog.Documents.Key, ManagedWorkCatalog.DocumentTenant, job.Input, ManagedWorkCatalog.TenantKey)]);

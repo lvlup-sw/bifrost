@@ -20,7 +20,7 @@ import path from "node:path";
 
 const ROOT = "WorkflowDefinitionV1";
 const STABLE_ID =
-  "https://schemas.levelup.software/strategos/workflow-definition-v1.schema.json";
+  "https://schemas.levelup.software/bifrost/workflow-definition-v1.schema.json";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const schemaDir = path.join(projectRoot, "schemas", "json-schema");

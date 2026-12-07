@@ -5,10 +5,10 @@
 // =============================================================================
 
 using System.Reflection;
-using Strategos.Agents.Diagnostics;
-using Strategos.Agents.Exceptions;
+using Bifrost.Agents.Diagnostics;
+using Bifrost.Agents.Exceptions;
 
-namespace Strategos.Agents.Tests.Unit.Exceptions;
+namespace Bifrost.Agents.Tests.Unit.Exceptions;
 
 [Property("Category", "Unit")]
 public sealed class AgentExceptionHierarchyTests

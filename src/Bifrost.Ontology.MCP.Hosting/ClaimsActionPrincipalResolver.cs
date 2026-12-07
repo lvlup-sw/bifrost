@@ -1,12 +1,12 @@
 using System.Security.Claims;
 using System.Collections.Immutable;
 
-using Strategos.Ontology.Actions;
+using Bifrost.Ontology.Actions;
 
-namespace Strategos.Ontology.MCP.Hosting;
+namespace Bifrost.Ontology.MCP.Hosting;
 
 /// <summary>
-/// Resolves MCP callers from standard subject identifiers plus the Strategos
+/// Resolves MCP callers from standard subject identifiers plus the Bifrost
 /// ontology principal-type claim.
 /// </summary>
 public sealed class ClaimsActionPrincipalResolver : IActionPrincipalResolver

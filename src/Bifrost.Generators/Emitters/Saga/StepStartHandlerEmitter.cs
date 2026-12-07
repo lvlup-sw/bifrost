@@ -7,12 +7,12 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Emits handler methods for step start commands in a Wolverine saga.
@@ -494,7 +494,7 @@ internal sealed class StepStartHandlerEmitter
     {
         if (forkPath is not null)
         {
-            sb.AppendLine($"        if ({forkPath}Status != Strategos.Definitions.ForkPathStatus.InProgress");
+            sb.AppendLine($"        if ({forkPath}Status != Bifrost.Definitions.ForkPathStatus.InProgress");
             sb.AppendLine($"            || ({forkPath}ExecutionId is Guid existing && existing != Guid.Empty))");
             sb.AppendLine("        {");
             sb.AppendLine($"            {exitStatement}");
@@ -551,13 +551,13 @@ internal sealed class StepStartHandlerEmitter
             sb.AppendLine($"                ResolveCompensationScopeInstance({scopeTemplate}),");
             sb.AppendLine("                StringComparison.Ordinal))");
             sb.AppendLine("        {");
-            sb.AppendLine($"            if (Fork_{sanitizedId}_Path{pathIndex}Status == Strategos.Definitions.ForkPathStatus.InProgress)");
+            sb.AppendLine($"            if (Fork_{sanitizedId}_Path{pathIndex}Status == Bifrost.Definitions.ForkPathStatus.InProgress)");
             sb.AppendLine("            {");
             sb.AppendLine($"                Fork_{sanitizedId}_Path{pathIndex}CompensationQuiesced = true;");
-            sb.AppendLine($"                Fork_{sanitizedId}_Path{pathIndex}Status = Strategos.Definitions.ForkPathStatus.Success;");
+            sb.AppendLine($"                Fork_{sanitizedId}_Path{pathIndex}Status = Bifrost.Definitions.ForkPathStatus.Success;");
             sb.AppendLine("            }");
-            sb.AppendLine($"            else if (Fork_{sanitizedId}_Path{pathIndex}Status is not Strategos.Definitions.ForkPathStatus.Success");
-            sb.AppendLine($"                and not Strategos.Definitions.ForkPathStatus.Failed)");
+            sb.AppendLine($"            else if (Fork_{sanitizedId}_Path{pathIndex}Status is not Bifrost.Definitions.ForkPathStatus.Success");
+            sb.AppendLine($"                and not Bifrost.Definitions.ForkPathStatus.Failed)");
             sb.AppendLine("            {");
             sb.AppendLine("                CompensationFailureMessage = \"Queued fork start contradicts the pending compensation path state; saga retained.\";");
             sb.AppendLine($"                Phase = {model.PhaseEnumName}.Failed;");

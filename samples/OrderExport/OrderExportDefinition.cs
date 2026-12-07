@@ -1,14 +1,14 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Routes;
 using Bifrost.Contracts;
 
-namespace Strategos.Samples.OrderExport;
+namespace Bifrost.Samples.OrderExport;
 
-[Strategos.Services.Service("order-export")]
+[Bifrost.Services.Service("order-export")]
 [IncludesWorkflow(typeof(PrepareExport))]
 [IncludesWorkflow(typeof(GroupOrders))]
 [IncludesWorkflow(typeof(ExportBatch))]
@@ -57,7 +57,7 @@ internal static partial class OrderExportDefinition
             throw new InvalidOperationException("The order-export C# and checked-in JSON definitions diverged.");
         }
 
-        var generated = global::Strategos.Generated.ServiceCatalog.For(Service);
+        var generated = global::Bifrost.Generated.ServiceCatalog.For(Service);
         if (generated.GraphDigest != portable.Digest || generated.Role != "Coordinator" ||
             generated.ManifestJson != RoleArtifacts.Write(portable.Coordinator) ||
             generated.RequirementsJson != RoleArtifacts.Write(RoleArtifacts.Requirements(portable.Coordinator)) ||

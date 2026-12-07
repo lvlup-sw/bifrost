@@ -1,8 +1,8 @@
 {
   "catalogs": [
     {
-      "file": "strategos.md",
-      "repository": "lvlup-sw/strategos",
+      "file": "bifrost.md",
+      "repository": "lvlup-sw/bifrost",
       "revision": "96532a11e3e8358f6f012a4058897a7810b90067",
       "ids": [
         "U-1",

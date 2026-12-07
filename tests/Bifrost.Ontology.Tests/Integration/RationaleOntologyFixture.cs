@@ -1,8 +1,8 @@
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.Integration;
+namespace Bifrost.Ontology.Tests.Integration;
 
 /// <summary>
 /// A reflection-free, polyglot instance carrier for the rationale ontology

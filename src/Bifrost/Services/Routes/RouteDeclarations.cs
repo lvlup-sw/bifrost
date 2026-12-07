@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Services.Routes;
+namespace Bifrost.Services.Routes;
 
 /// <summary>Includes a property-authored workflow in a service catalog.</summary>
 [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]

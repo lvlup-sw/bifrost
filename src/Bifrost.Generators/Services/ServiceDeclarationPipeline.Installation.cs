@@ -2,10 +2,10 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 
-using Strategos.Generators.ServiceModel;
-using Strategos.Generators.ServiceModel.Compilation;
+using Bifrost.Generators.ServiceModel;
+using Bifrost.Generators.ServiceModel.Compilation;
 
-namespace Strategos.Generators.Services;
+namespace Bifrost.Generators.Services;
 
 internal static partial class ServiceDeclarationPipeline
 {
@@ -27,14 +27,14 @@ internal static partial class ServiceDeclarationPipeline
             schedules[index] = schedule with { Cadence = schedule.Cadence with { At = null } };
             var position = index.ToString(CultureInfo.InvariantCulture);
             assignments.Append("        schedules[").Append(position).Append("] = schedules[").Append(position)
-                .Append("] with { Cadence = global::Strategos.Services.CadenceDefinition.Once(installationAnchor.ToUniversalTime().AddTicks(")
+                .Append("] with { Cadence = global::Bifrost.Services.CadenceDefinition.Once(installationAnchor.ToUniversalTime().AddTicks(")
                 .Append(offset.Ticks.ToString(CultureInfo.InvariantCulture)).Append("L)) };\n");
         }
 
         var json = JsonSerializer.Serialize(template with { Schedules = schedules.ToImmutable() }, CompilerJsonContext.Default.ServiceDefinition);
-        source.Append("    public static global::Strategos.Services.Compilation.CompiledService Compile(global::System.DateTimeOffset installationAnchor)\n    {\n")
-            .Append("        var template = global::Strategos.Services.Compilation.ServiceCompiler.ReadPortableJson(")
+        source.Append("    public static global::Bifrost.Services.Compilation.CompiledService Compile(global::System.DateTimeOffset installationAnchor)\n    {\n")
+            .Append("        var template = global::Bifrost.Services.Compilation.ServiceCompiler.ReadPortableJson(")
             .Append(Quoted(json)).Append(", out _)!;\n        var schedules = template.Schedules.ToBuilder();\n").Append(assignments)
-            .Append("        return global::Strategos.Services.Compilation.ServiceCompiler.Compile(template with { Schedules = schedules.ToImmutable() }");
+            .Append("        return global::Bifrost.Services.Compilation.ServiceCompiler.Compile(template with { Schedules = schedules.ToImmutable() }");
     }
 }

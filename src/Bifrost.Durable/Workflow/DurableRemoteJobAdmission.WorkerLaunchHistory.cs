@@ -5,11 +5,11 @@ using Bifrost.Contracts;
 using Marten;
 using Marten.Services;
 
-using Strategos.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow.Supervisor;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 internal sealed partial class DurableRemoteJobAdmission : IRemoteJobWorkerLaunchHistory
 {
@@ -21,20 +21,20 @@ internal sealed partial class DurableRemoteJobAdmission : IRemoteJobWorkerLaunch
             throw new ArgumentOutOfRangeException(nameof(limit), "Worker launch history requires a bounded page and launch number.");
         }
 
-        var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken).ConfigureAwait(false);
+        var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken);
         if (visit is null)
         {
             return null;
         }
 
         var intent = visit.Visit.Intent;
-        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
         int afterLaunch = (int)Math.Min(int.MaxValue, after);
         var launches = await session.Query<WorkflowSupervisorLaunch>().Where(launch => launch.WorkId == workId && launch.Number > afterLaunch)
-            .OrderBy(launch => launch.Number).Take(limit + 1).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var status = await allocator.FindStatusAsync(transaction, intent, visit.Route.Pool, cancellationToken).ConfigureAwait(false);
+            .OrderBy(launch => launch.Number).Take(limit + 1).ToListAsync(cancellationToken);
+        var status = await allocator.FindStatusAsync(transaction, intent, visit.Route.Pool, cancellationToken);
         if (status?.Receipt.WorkId != workId)
         {
             return null;

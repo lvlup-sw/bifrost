@@ -13,14 +13,14 @@ using Microsoft.Extensions.Hosting;
 
 using Npgsql;
 
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine;
 using Wolverine.Marten;
 using Wolverine.Tracking;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// Reproduces the rolling-deploy hazard across the derived-runtime boundary on a real

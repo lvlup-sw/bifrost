@@ -14,7 +14,7 @@
 //
 // Every trap the old three-part substring check accepted is represented here exactly once.
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// Order-fulfilment proofs, one per outcome the guard has to distinguish.

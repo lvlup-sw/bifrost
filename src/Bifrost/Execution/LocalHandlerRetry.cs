@@ -1,4 +1,4 @@
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>A handler or middleware invocation in the scope of one local attempt.</summary>
 public delegate ValueTask<TResult> LocalJobHandler<TRequest, TResult>(IServiceProvider scope, TRequest request,

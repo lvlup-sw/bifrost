@@ -9,10 +9,10 @@ using System.Text.Json;
 
 using BenchmarkDotNet.Attributes;
 
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Benchmarks.Subsystems.Compilation;
+namespace Bifrost.Benchmarks.Subsystems.Compilation;
 
 /// <summary>
 /// Measures production host activation preflight (both realistic unaligned registration-order

@@ -4,12 +4,12 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
 
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Strategos.Generators.Tests.Fixtures;
+namespace Bifrost.Generators.Tests.Fixtures;
 
 /// <summary>
 /// Provides test infrastructure for testing the FluentDslParser directly.
@@ -43,7 +43,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -86,7 +86,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -125,7 +125,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -182,7 +182,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -236,7 +236,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -277,7 +277,7 @@ internal static class ParserTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -344,7 +344,7 @@ internal static class ParserTestHelper
             }
         }
 
-        var workflowAssembly = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
+        var workflowAssembly = typeof(Bifrost.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(workflowAssembly.Location))
         {
             references.Add(MetadataReference.CreateFromFile(workflowAssembly.Location));

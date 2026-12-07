@@ -1,6 +1,6 @@
-using Strategos.Ontology.Knowledge;
+using Bifrost.Ontology.Knowledge;
 
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>Dispatches an action through the host's scoped mutation pipeline.</summary>
 public interface IScopedOntologyActionDispatcher

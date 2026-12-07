@@ -2,9 +2,9 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
-using Strategos.Ontology.Generators.Analyzers;
+using Bifrost.Ontology.Generators.Analyzers;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 internal static class AnalyzerTestHelper
 {
@@ -91,7 +91,7 @@ internal static class AnalyzerTestHelper
         }
     }
 
-    // Get references from the Strategos.Ontology assembly
+    // Get references from the Bifrost.Ontology assembly
     //
     // Add System.Runtime and other needed assemblies
     //
@@ -100,7 +100,7 @@ internal static class AnalyzerTestHelper
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
 
-        var ontologyAssembly = typeof(Strategos.Ontology.OntologyGraph).Assembly;
+        var ontologyAssembly = typeof(Bifrost.Ontology.OntologyGraph).Assembly;
         var references = new List<MetadataReference>
         {
             MetadataReference.CreateFromFile(typeof(object).Assembly.Location),

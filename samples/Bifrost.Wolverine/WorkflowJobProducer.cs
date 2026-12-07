@@ -3,7 +3,7 @@ using System.Net.Http.Headers;
 
 using Bifrost.Contracts;
 
-namespace Strategos.Wolverine;
+namespace Bifrost.Wolverine;
 
 /// <summary>Obtains a compiled first visit from the producer's application-owned workflow start route.</summary>
 public static class WorkflowJobProducer
@@ -25,7 +25,7 @@ public static class WorkflowJobProducer
 
         using var content = new ByteArrayContent(startBody);
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await client.PostAsync(start, content, cancellationToken).ConfigureAwait(false);
+        using var response = await client.PostAsync(start, content, cancellationToken);
         response.EnsureSuccessStatusCode();
         if (response.StatusCode == HttpStatusCode.NoContent)
         {
@@ -33,6 +33,6 @@ public static class WorkflowJobProducer
         }
 
         return WireJson.Deserialize<JobRequestV1>(
-            await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
+            await response.Content.ReadAsByteArrayAsync(cancellationToken));
     }
 }

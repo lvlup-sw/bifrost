@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Steps;
+using Bifrost.Steps;
 using MultiModelRouter.Services;
 using MultiModelRouter.State;
 using MultiModelRouter.Steps;

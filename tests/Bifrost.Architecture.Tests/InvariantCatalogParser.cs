@@ -7,7 +7,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// A deliberately small, line-based reader for the YAML frontmatter of

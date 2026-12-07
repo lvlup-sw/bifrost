@@ -8,15 +8,15 @@ using System.Reflection;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Configuration;
-using Strategos.Agents.Diagnostics;
-using Strategos.Agents.Tests.Fixtures;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Configuration;
+using Bifrost.Agents.Diagnostics;
+using Bifrost.Agents.Tests.Fixtures;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Integration;
+namespace Bifrost.Agents.Tests.Integration;
 
 /// <summary>
 /// Real-chain integration tests (DR-9). Acceptance tests for the full MEAI 10.5
@@ -59,7 +59,7 @@ public sealed class AgentStepBaseIntegrationTests
     //
     // Probe layer — inserted via ConfigureChatClient so it wraps everything the
     // builder appends after it. That places the probe ABOVE both
-    // StrategosFunctionsChatClient and FunctionInvokingChatClient. We use the
+    // BifrostFunctionsChatClient and FunctionInvokingChatClient. We use the
     // probe to (1) confirm the fake is the inner terminal and (2) record call
     // ordering between the outermost host layer and the fake.
     //
@@ -85,7 +85,7 @@ public sealed class AgentStepBaseIntegrationTests
     // The composed pipeline structure (outermost → innermost) is:
     //
     //   probe (host configurator)
-    //     → StrategosFunctionsChatClient (UseStrategosFunctions)
+    //     → BifrostFunctionsChatClient (UseBifrostFunctions)
     //       → FunctionInvokingChatClient (UseFunctionInvocation)
     //         → fakeClient (the inner terminal)
     //
@@ -96,7 +96,7 @@ public sealed class AgentStepBaseIntegrationTests
     //
     // Ordering proof: the probe (outermost host layer) is entered exactly once
     // per ExecuteAsync invocation; the FunctionInvokingChatClient internally
-    // re-prompts its INNER client (StrategosFunctionsChatClient → fake) without
+    // re-prompts its INNER client (BifrostFunctionsChatClient → fake) without
     // bubbling back up through the probe — so the fake is reached twice while
     // the probe is reached once. The probe MUST appear first in the recorded
     // sequence, mechanically proving:
@@ -200,10 +200,10 @@ public sealed class AgentStepBaseIntegrationTests
 
         var composed = GetComposedChatClient(step);
 
-        var strategosLayer = composed.GetService<StrategosFunctionsChatClient>();
-        await Assert.That(strategosLayer).IsNotNull();
-        await Assert.That(strategosLayer!.Tools.Count).IsEqualTo(1);
-        await Assert.That(strategosLayer.Tools[0]).IsSameReferenceAs(addTool);
+        var bifrostLayer = composed.GetService<BifrostFunctionsChatClient>();
+        await Assert.That(bifrostLayer).IsNotNull();
+        await Assert.That(bifrostLayer!.Tools.Count).IsEqualTo(1);
+        await Assert.That(bifrostLayer.Tools[0]).IsSameReferenceAs(addTool);
 
         var fnInvoker = composed.GetService<FunctionInvokingChatClient>();
         await Assert.That(fnInvoker).IsNotNull();
@@ -251,7 +251,7 @@ public sealed class AgentStepBaseIntegrationTests
     //
     // Host configurator: UseLogging wraps the entire downstream chain, so the
     // LoggingChatClient entry-side log fires before descending into
-    // StrategosFunctionsChatClient → FunctionInvokingChatClient → multiplyTool.
+    // BifrostFunctionsChatClient → FunctionInvokingChatClient → multiplyTool.
     //
     // ----- Act: first execution --------------------------------------------
     //
@@ -279,14 +279,14 @@ public sealed class AgentStepBaseIntegrationTests
     // execution. Every LoggingChatClient entry recorded at an index strictly
     // less than that boundary is a log that fired before the tool ran. The
     // host configurator's UseLogging must produce at least one such entry,
-    // proving it wraps StrategosFunctionsChatClient + FunctionInvokingChatClient.
+    // proving it wraps BifrostFunctionsChatClient + FunctionInvokingChatClient.
     //
     // Also verify the chain structure — the MCP-resolved tool must be visible
-    // on the StrategosFunctionsChatClient layer's per-request merge surface,
+    // on the BifrostFunctionsChatClient layer's per-request merge surface,
     // and the FunctionInvokingChatClient layer must be present so the
     // resolved tool actually gets invoked.
     //
-    // Strategos-registered tools list is empty — multiply came from MCP only.
+    // Bifrost-registered tools list is empty — multiply came from MCP only.
     //
     // ----- Act: second execution (cache assertion) -------------------------
     //
@@ -416,9 +416,9 @@ public sealed class AgentStepBaseIntegrationTests
         await Assert.That(loggingClientEntriesBeforeTool.Count).IsGreaterThan(0);
 
         var composed = GetComposedChatClient(step);
-        var strategosLayer = composed.GetService<StrategosFunctionsChatClient>();
-        await Assert.That(strategosLayer).IsNotNull();
-        await Assert.That(strategosLayer!.Tools.Count).IsEqualTo(0);
+        var bifrostLayer = composed.GetService<BifrostFunctionsChatClient>();
+        await Assert.That(bifrostLayer).IsNotNull();
+        await Assert.That(bifrostLayer!.Tools.Count).IsEqualTo(0);
         var fnInvoker = composed.GetService<FunctionInvokingChatClient>();
         await Assert.That(fnInvoker).IsNotNull();
 
@@ -447,7 +447,7 @@ public sealed class AgentStepBaseIntegrationTests
     //         the first-registered source wins a name collision).
     //
     // Nothing here is mocked except the bottom IChatClient — the builder,
-    // AgentStepConfiguration, AgentToolSource and StrategosFunctionsChatClient
+    // AgentStepConfiguration, AgentToolSource and BifrostFunctionsChatClient
     // are all constructed real.
     //
     // Shared ordering recorder. Each entry is a phase tag in arrival order so we
@@ -496,7 +496,7 @@ public sealed class AgentStepBaseIntegrationTests
     // (tagged "tool:pingA", returning "A") must be the one invoked; sourceB's
     // pingB must never fire.
     //
-    // Structural proof: the composed chain carries both Strategos + Fn-invocation
+    // Structural proof: the composed chain carries both Bifrost + Fn-invocation
     // layers and the fake streamed (never buffered).
     //
     // In the lambda passed to new StreamingSequenceChatClient:
@@ -622,7 +622,7 @@ public sealed class AgentStepBaseIntegrationTests
         await Assert.That(capturedDto.Ping).IsEqualTo("A");
 
         var composed = GetComposedChatClient(step);
-        await Assert.That(composed.GetService<StrategosFunctionsChatClient>()).IsNotNull();
+        await Assert.That(composed.GetService<BifrostFunctionsChatClient>()).IsNotNull();
         await Assert.That(composed.GetService<FunctionInvokingChatClient>()).IsNotNull();
         await Assert.That(fakeClient.StreamingInvoked).IsTrue();
         await Assert.That(fakeClient.BufferedInvoked).IsFalse();

@@ -2,11 +2,11 @@ using System.Globalization;
 using System.Numerics;
 using System.Text.Json;
 
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// MCP tool that validates a <see cref="DesignIntent"/> against the ontology
@@ -156,7 +156,7 @@ public sealed class OntologyValidateTool
     {
         var synthetic = new ActionPrecondition(
             ActionPredicate.Custom(
-                "strategos.action-registered",
+                "bifrost.action-registered",
                 [PredicateLiteral.String(action.ActionName)]),
             description:
                 $"Action '{action.ActionName}' must be registered on " +

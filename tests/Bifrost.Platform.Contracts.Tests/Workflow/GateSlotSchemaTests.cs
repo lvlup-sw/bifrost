@@ -9,9 +9,9 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-using Strategos.Contracts.SchemaDiff;
+using Bifrost.Contracts.SchemaDiff;
 
-namespace Strategos.Contracts.Tests.Workflow;
+namespace Bifrost.Contracts.Tests.Workflow;
 
 /// <summary>
 /// DR-3 (#150 → #100) — the additive gate wire slots. Asserts the workflow wire
@@ -180,14 +180,14 @@ public sealed class GateSlotSchemaTests
     public async Task EmittedRecords_CarryOptionalGateSlots_InitOnlyAndNullable()
     {
         var asm = typeof(ContractsMarker).Assembly;
-        var rootType = asm.GetType("Strategos.Contracts.Generated.WorkflowDefinitionV1");
-        var gateStepType = asm.GetType("Strategos.Contracts.Generated.GateStep");
-        var declType = asm.GetType("Strategos.Contracts.Generated.GateDeclaration");
+        var rootType = asm.GetType("Bifrost.Contracts.Generated.WorkflowDefinitionV1");
+        var gateStepType = asm.GetType("Bifrost.Contracts.Generated.GateStep");
+        var declType = asm.GetType("Bifrost.Contracts.Generated.GateDeclaration");
 
         await Assert.That(rootType).IsNotNull()
-            .Because("the codegen must emit Strategos.Contracts.Generated.WorkflowDefinitionV1.");
+            .Because("the codegen must emit Bifrost.Contracts.Generated.WorkflowDefinitionV1.");
         await Assert.That(gateStepType).IsNotNull()
-            .Because("the codegen must emit Strategos.Contracts.Generated.GateStep.");
+            .Because("the codegen must emit Bifrost.Contracts.Generated.GateStep.");
         await Assert.That(declType).IsNotNull()
             .Because("the DR-2 GateDeclaration must exist (the item type of the gates slot).");
 

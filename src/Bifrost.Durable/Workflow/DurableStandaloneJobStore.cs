@@ -7,13 +7,13 @@ using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Marten;
 using Npgsql;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>The trusted origin and activation settings retained with a standalone allocation.</summary>
 public sealed record StandaloneOrigin(JobStartKeyV1 Key, string Actor, string ActivationManifest)
@@ -170,7 +170,7 @@ public sealed class DurableStandaloneJobStore(
     private async ValueTask<JobStartResult> StartCoreAsync(RemoteJobPrincipal principal, JobStartV1 start,
         PostgresJobAdmissionEffect? effect, CancellationToken cancellationToken)
     {
-        if (await this.DenialAsync(principal, start.Job, JobStartOperation.Start, cancellationToken).ConfigureAwait(false) is { } denied)
+        if (await this.DenialAsync(principal, start.Job, JobStartOperation.Start, cancellationToken) is { } denied)
         {
             return denied;
         }
@@ -180,7 +180,7 @@ public sealed class DurableStandaloneJobStore(
             return new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
         }
 
-        var replayDenied = await this.DenialAsync(principal, start.Job, JobStartOperation.Read, cancellationToken).ConfigureAwait(false);
+        var replayDenied = await this.DenialAsync(principal, start.Job, JobStartOperation.Read, cancellationToken);
         var key = new JobStartKeyV1(1, start.Job, start.DeliveryKey);
         var id = DeliveryId(principal.TenantId, "job", start.Job, start.DeliveryKey);
         string scope = $"standalone-{id:N}";
@@ -189,8 +189,8 @@ public sealed class DurableStandaloneJobStore(
             return await transactions.ExecuteScopedAsync<JobStartResult>(ExecutionTransaction.Request, id, null,
                 new RecoveryScope(principal.TenantId, scope), async (context, ct) =>
                 {
-                    var generation = await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, 1, ct).ConfigureAwait(false);
-                    var prior = await context.Documents.LoadAsync<WorkflowVisitDocument>(id, ct).ConfigureAwait(false);
+                    var generation = await allocator.AdvanceGenerationAsync(context.Transaction, principal.TenantId, scope, 1, ct);
+                    var prior = await context.Documents.LoadAsync<WorkflowVisitDocument>(id, ct);
                     if (prior is not null)
                     {
                         if (replayDenied is not null)
@@ -207,7 +207,7 @@ public sealed class DurableStandaloneJobStore(
                             return new JobStartResult.Rejected(JobStartFailure.Conflict);
                         }
 
-                        return await this.ReplayAsync(context.Transaction, prior, ct).ConfigureAwait(false);
+                        return await this.ReplayAsync(context.Transaction, prior, ct);
                     }
 
                     var activation = activations.Current;
@@ -219,7 +219,7 @@ public sealed class DurableStandaloneJobStore(
                     }
 
                     await using var clock = new NpgsqlCommand("select clock_timestamp()", context.Transaction.Connection, context.Transaction);
-                    var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(ct).ConfigureAwait(false))!);
+                    var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(ct))!);
                     var deadline = now.Add(admissionWindow);
                     var request = new JobRequestV1(1, start.Job, principal.TenantId, id.ToString("N"), scope, 1, start.InputSchema, start.Input, deadline);
                     if (compiled.InputSchema != start.InputSchema || !input.Accepts(request))
@@ -269,14 +269,14 @@ public sealed class DurableStandaloneJobStore(
 
                     var allocation = DurableDispatchRoutes.Request(visit);
                     var recorded = await allocator.RecordWorkflowIntentAsync(context.Transaction, allocation, visit.Route.Pending,
-                        visit.Route.Priority, visit.Route.Limits, ct).ConfigureAwait(false);
+                        visit.Route.Priority, visit.Route.Limits, ct);
                     if (recorded != IntentStatus.Recorded)
                     {
                         throw new AdmissionRejected(recorded == IntentStatus.PendingOverloaded ? JobStartFailure.Full : JobStartFailure.Conflict);
                     }
 
                     var wake = new DurableAdmissionMessage(intent.Address);
-                    var admitted = await dispatcher.AdmitCoreAsync(context, wake, null, ct, visit with { PendingReserved = true }).ConfigureAwait(false);
+                    var admitted = await dispatcher.AdmitCoreAsync(context, wake, null, ct, visit with { PendingReserved = true });
                     if (admitted is not { Status: AdmissionStatus.Accepted, Receipt: { } receipt })
                     {
                         throw new AdmissionRejected(admitted.Status switch
@@ -289,15 +289,15 @@ public sealed class DurableStandaloneJobStore(
                     }
 
                     var producerReceipt = ProducerReceipt(visit, receipt);
-                    if (effect is not null && await effect(context.Transaction, producerReceipt, ct).ConfigureAwait(false) is { } rejected)
+                    if (effect is not null && await effect(context.Transaction, producerReceipt, ct) is { } rejected)
                     {
                         throw new AdmissionRejected(rejected);
                     }
 
-                    await context.Outbox.SendAsync(wake).ConfigureAwait(false);
-                    await context.ObserveWriteAsync("standalone-admission", ct).ConfigureAwait(false);
+                    await context.Outbox.SendAsync(wake);
+                    await context.ObserveWriteAsync("standalone-admission", ct);
                     return new JobStartResult.Accepted(producerReceipt, false);
-                }, cancellationToken).ConfigureAwait(false);
+                }, cancellationToken);
         }
         catch (UnregisteredDependencyException)
         {
@@ -312,50 +312,50 @@ public sealed class DurableStandaloneJobStore(
     /// <inheritdoc />
     public async ValueTask<JobStartResult> RecoverAsync(RemoteJobPrincipal principal, JobStartKeyV1 key, CancellationToken cancellationToken)
     {
-        if (await this.DenialAsync(principal, key.Job, JobStartOperation.Read, cancellationToken).ConfigureAwait(false) is { } denied)
+        if (await this.DenialAsync(principal, key.Job, JobStartOperation.Read, cancellationToken) is { } denied)
         {
             return denied;
         }
 
         var id = DeliveryId(principal.TenantId, "job", key.Job, key.DeliveryKey);
         await using var session = documents.QuerySession();
-        var visit = await session.LoadAsync<WorkflowVisitDocument>(id, cancellationToken).ConfigureAwait(false);
+        var visit = await session.LoadAsync<WorkflowVisitDocument>(id, cancellationToken);
         if (visit?.Origin?.Key != key || visit.Visit.Intent.Run.Tenant != principal.TenantId)
         {
             return new JobStartResult.Rejected(JobStartFailure.NotFound);
         }
 
-        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        return await this.ReplayAsync(tx, visit, cancellationToken).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        return await this.ReplayAsync(tx, visit, cancellationToken);
     }
 
     /// <inheritdoc />
     public async ValueTask<JobStatusV1?> GetStatusAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken)
     {
-        if (await this.DenialAsync(principal, job, JobStartOperation.Read, cancellationToken).ConfigureAwait(false) is not null)
+        if (await this.DenialAsync(principal, job, JobStartOperation.Read, cancellationToken) is not null)
         {
             return null;
         }
 
         await using var session = documents.QuerySession();
-        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var id = await PostgresAllocator.FindRetainedInvocationAsync(tx, principal.TenantId, workId, cancellationToken).ConfigureAwait(false);
-        var visit = id is { } invocation ? await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken).ConfigureAwait(false) : null;
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        var id = await PostgresAllocator.FindRetainedInvocationAsync(tx, principal.TenantId, workId, cancellationToken);
+        var visit = id is { } invocation ? await session.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken) : null;
         if (visit?.Origin?.Key.Job != job || visit.Visit.Intent.Run.Tenant != principal.TenantId || visit.Visit.WorkId != workId)
         {
             return null;
         }
 
-        var status = await allocator.FindStatusAsync(tx, visit.Visit.Intent, visit.Route.Pool, cancellationToken).ConfigureAwait(false);
+        var status = await allocator.FindStatusAsync(tx, visit.Visit.Intent, visit.Route.Pool, cancellationToken);
         return status is null ? null : DurableRemoteJobAdmission.Status(status, ProducerReceipt(visit, status.Receipt));
     }
 
     /// <inheritdoc />
     public async ValueTask<JobResultV1?> GetResultAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken)
     {
-        var status = await this.GetStatusAsync(principal, job, workId, cancellationToken).ConfigureAwait(false);
+        var status = await this.GetStatusAsync(principal, job, workId, cancellationToken);
         if (status is null || status.Revision < 1)
         {
             return null;
@@ -378,8 +378,8 @@ public sealed class DurableStandaloneJobStore(
         var receipt = status.Receipt;
         var id = WorkflowResultDocument.Key(workId, status.Revision);
         await using var session = documents.QuerySession();
-        var stored = await session.LoadAsync<WorkflowResultDocument>(id, cancellationToken).ConfigureAwait(false);
-        var evidence = await session.LoadAsync<WorkflowInferenceEvidenceDocument>(id, cancellationToken).ConfigureAwait(false);
+        var stored = await session.LoadAsync<WorkflowResultDocument>(id, cancellationToken);
+        var evidence = await session.LoadAsync<WorkflowInferenceEvidenceDocument>(id, cancellationToken);
         if (kind == OutcomeKindV1.Succeeded && stored is null && evidence?.Artifact is null)
         {
             return null;
@@ -431,7 +431,7 @@ public sealed class DurableStandaloneJobStore(
     private async Task<JobStartResult> ReplayAsync(NpgsqlTransaction tx, WorkflowVisitDocument visit, CancellationToken ct)
     {
         var intent = visit.Visit.Intent;
-        var receipt = await allocator.FindReceiptAsync(tx, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, ct).ConfigureAwait(false);
+        var receipt = await allocator.FindReceiptAsync(tx, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, ct);
         return receipt is null ? new JobStartResult.Rejected(JobStartFailure.Expired) :
             new JobStartResult.Accepted(ProducerReceipt(visit, receipt), true);
     }
@@ -443,7 +443,7 @@ public sealed class DurableStandaloneJobStore(
             return new(JobStartFailure.Unauthenticated);
         }
 
-        return await policy.AuthorizeAsync(principal, job, operation, ct).ConfigureAwait(false) switch
+        return await policy.AuthorizeAsync(principal, job, operation, ct) switch
         {
             JobStartAccess.Allowed => null,
             JobStartAccess.Forbidden => new(JobStartFailure.Forbidden),

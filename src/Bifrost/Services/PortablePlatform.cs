@@ -1,9 +1,9 @@
 using System.Security.Cryptography;
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel;
 #else
-namespace Strategos.Services;
+namespace Bifrost.Services;
 #endif
 
 // The service compiler runs both in the runtime and in a netstandard2.0 Roslyn host.
@@ -11,7 +11,7 @@ internal static class PortablePlatform
 {
     internal const long TicksPerMicrosecond = TimeSpan.TicksPerMillisecond / 1_000;
 
-#if STRATEGOS_ANALYZER
+#if BIFROST_ANALYZER
     // Roslyn can load the analyzer on modern .NET or on .NET Framework. Discover the
     // modern IANA lookup at runtime so the modern analyzer uses the same timezone rules.
     private static readonly IanaLookup? TryConvertIana = typeof(TimeZoneInfo)
@@ -27,7 +27,7 @@ internal static class PortablePlatform
 
     internal static string Sha256Hex(byte[] bytes)
     {
-#if STRATEGOS_ANALYZER
+#if BIFROST_ANALYZER
         using var hash = SHA256.Create();
         return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", string.Empty).ToLowerInvariant();
 #else
@@ -37,7 +37,7 @@ internal static class PortablePlatform
 
     internal static bool IsIanaTimeZone(string id)
     {
-#if STRATEGOS_ANALYZER
+#if BIFROST_ANALYZER
         return TryConvertIana is not null && TryConvertIana(id, out _);
 #else
         return TimeZoneInfo.TryConvertIanaIdToWindowsId(id, out _);
@@ -45,26 +45,26 @@ internal static class PortablePlatform
     }
 
     internal static void ThrowIfNull(
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         [System.Diagnostics.CodeAnalysis.NotNull]
 #endif
         object? argument, string paramName)
     {
-#if STRATEGOS_ANALYZER
-        Strategos.Generators.Polyfills.ThrowHelper.ThrowIfNull(argument, paramName);
+#if BIFROST_ANALYZER
+        Bifrost.Generators.Polyfills.ThrowHelper.ThrowIfNull(argument, paramName);
 #else
         ArgumentNullException.ThrowIfNull(argument, paramName);
 #endif
     }
 
     internal static void ThrowIfNullOrWhiteSpace(
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         [System.Diagnostics.CodeAnalysis.NotNull]
 #endif
         string? argument, string paramName)
     {
-#if STRATEGOS_ANALYZER
-        Strategos.Generators.Polyfills.ThrowHelper.ThrowIfNullOrWhiteSpace(argument, paramName);
+#if BIFROST_ANALYZER
+        Bifrost.Generators.Polyfills.ThrowHelper.ThrowIfNullOrWhiteSpace(argument, paramName);
 #else
         ArgumentException.ThrowIfNullOrWhiteSpace(argument, paramName);
 #endif
@@ -103,7 +103,7 @@ internal static class PortablePlatform
         }
     }
 
-#if STRATEGOS_ANALYZER
+#if BIFROST_ANALYZER
     private delegate bool IanaLookup(string id, out string? windowsId);
 #endif
 }

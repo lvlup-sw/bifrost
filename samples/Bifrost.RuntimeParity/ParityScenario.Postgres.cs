@@ -5,15 +5,15 @@ using Microsoft.Extensions.Hosting;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution;
+using Bifrost.Services.Scheduling;
 
-using static Strategos.Samples.RuntimeParity.RuntimeParityCatalog;
+using static Bifrost.Samples.RuntimeParity.RuntimeParityCatalog;
 
-namespace Strategos.Samples.RuntimeParity;
+namespace Bifrost.Samples.RuntimeParity;
 
 internal sealed partial class ParityScenario
 {
@@ -36,7 +36,7 @@ internal sealed partial class ParityScenario
         PrintTopology(routes.GetRelaxedTopology(route.Pool));
         var builder = CreateHost();
         builder.Services.AddSingleton(journal);
-        builder.Services.AddStrategosPostgresScheduleDelivery(new(ServiceId) { PollInterval = TimeSpan.FromMilliseconds(50) },
+        builder.Services.AddBifrostPostgresScheduleDelivery(new(ServiceId) { PollInterval = TimeSpan.FromMilliseconds(50) },
             [new(graph.Dispatcher, graph.Digest, [ScheduleProjection.Create(Projection, job.Input, ParityJson.Default.String, Project)], [route])]);
         using var host = builder.Build();
         await host.StartAsync(ct);

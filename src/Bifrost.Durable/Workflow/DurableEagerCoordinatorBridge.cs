@@ -1,11 +1,11 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 internal sealed partial class DurableEagerCoordinatorBridge(
     IEnumerable<HostActivationCheck> registrations,
@@ -67,7 +67,7 @@ internal sealed partial class DurableEagerCoordinatorBridge(
                 var notice = notices[i];
                 try
                 {
-                    await coordinator.ResumeAsync(notice, incoming: null, CancellationToken.None).ConfigureAwait(false);
+                    await coordinator.ResumeAsync(notice, incoming: null, CancellationToken.None);
                 }
                 catch (Exception exception)
                 {

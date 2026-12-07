@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts.Tests.Events;
+namespace Bifrost.Contracts.Tests.Events;
 
 /// <summary>
 /// T9 — the ADR §4.2 fabric-query audit (<c>FabricQueryData</c>,

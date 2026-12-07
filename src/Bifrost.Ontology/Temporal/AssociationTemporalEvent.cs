@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Temporal;
+namespace Bifrost.Ontology.Temporal;
 
 /// <summary>
 /// One event in the append-only bitemporal association stream (DR-16, T22, #126).

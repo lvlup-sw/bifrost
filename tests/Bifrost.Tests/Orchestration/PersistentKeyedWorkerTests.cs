@@ -1,8 +1,8 @@
 using System.Collections.Concurrent;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Tests.Orchestration;
+namespace Bifrost.Tests.Orchestration;
 
 public class PersistentKeyedWorkerTests
 {

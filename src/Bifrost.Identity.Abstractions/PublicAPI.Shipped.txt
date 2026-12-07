@@ -1,21 +1,21 @@
-const Strategos.Identity.Abstractions.StrategosHeaders.AgentIdentity = "x-strategos-agent-identity" -> string!
-const Strategos.Identity.Abstractions.StrategosHeaders.WorkflowIdentity = "x-strategos-workflow-identity" -> string!
-Strategos.Identity.Abstractions.AgentIdentity
-Strategos.Identity.Abstractions.AgentIdentity.AgentIdentity(string! Value) -> void
-Strategos.Identity.Abstractions.AgentIdentity.Deconstruct(out string! Value) -> void
-Strategos.Identity.Abstractions.AgentIdentity.Value.get -> string!
-Strategos.Identity.Abstractions.AgentIdentity.Value.init -> void
-Strategos.Identity.Abstractions.IAgentIdentityAccessor
-Strategos.Identity.Abstractions.IAgentIdentityAccessor.CurrentAgent.get -> Strategos.Identity.Abstractions.AgentIdentity?
-Strategos.Identity.Abstractions.IAgentIdentityAccessor.CurrentWorkflow.get -> Strategos.Identity.Abstractions.WorkflowIdentity?
-Strategos.Identity.Abstractions.IAgentIdentityProvider
-Strategos.Identity.Abstractions.IAgentIdentityProvider.DeriveStepIdentity(Strategos.Identity.Abstractions.WorkflowIdentity! workflow, string! phaseName) -> Strategos.Identity.Abstractions.AgentIdentity!
-Strategos.Identity.Abstractions.IAgentIdentityProvider.ParseWorkflowHeader(string! headerValue) -> Strategos.Identity.Abstractions.WorkflowIdentity!
-Strategos.Identity.Abstractions.IPhaseAwareSaga
-Strategos.Identity.Abstractions.IPhaseAwareSaga.CurrentPhaseName.get -> string!
-Strategos.Identity.Abstractions.StrategosHeaders
-Strategos.Identity.Abstractions.WorkflowIdentity
-Strategos.Identity.Abstractions.WorkflowIdentity.Deconstruct(out string! Value) -> void
-Strategos.Identity.Abstractions.WorkflowIdentity.WorkflowIdentity(string! Value) -> void
-Strategos.Identity.Abstractions.WorkflowIdentity.Value.get -> string!
-Strategos.Identity.Abstractions.WorkflowIdentity.Value.init -> void
+const Bifrost.Identity.Abstractions.BifrostHeaders.AgentIdentity = "x-bifrost-agent-identity" -> string!
+const Bifrost.Identity.Abstractions.BifrostHeaders.WorkflowIdentity = "x-bifrost-workflow-identity" -> string!
+Bifrost.Identity.Abstractions.AgentIdentity
+Bifrost.Identity.Abstractions.AgentIdentity.AgentIdentity(string! Value) -> void
+Bifrost.Identity.Abstractions.AgentIdentity.Deconstruct(out string! Value) -> void
+Bifrost.Identity.Abstractions.AgentIdentity.Value.get -> string!
+Bifrost.Identity.Abstractions.AgentIdentity.Value.init -> void
+Bifrost.Identity.Abstractions.IAgentIdentityAccessor
+Bifrost.Identity.Abstractions.IAgentIdentityAccessor.CurrentAgent.get -> Bifrost.Identity.Abstractions.AgentIdentity?
+Bifrost.Identity.Abstractions.IAgentIdentityAccessor.CurrentWorkflow.get -> Bifrost.Identity.Abstractions.WorkflowIdentity?
+Bifrost.Identity.Abstractions.IAgentIdentityProvider
+Bifrost.Identity.Abstractions.IAgentIdentityProvider.DeriveStepIdentity(Bifrost.Identity.Abstractions.WorkflowIdentity! workflow, string! phaseName) -> Bifrost.Identity.Abstractions.AgentIdentity!
+Bifrost.Identity.Abstractions.IAgentIdentityProvider.ParseWorkflowHeader(string! headerValue) -> Bifrost.Identity.Abstractions.WorkflowIdentity!
+Bifrost.Identity.Abstractions.IPhaseAwareSaga
+Bifrost.Identity.Abstractions.IPhaseAwareSaga.CurrentPhaseName.get -> string!
+Bifrost.Identity.Abstractions.BifrostHeaders
+Bifrost.Identity.Abstractions.WorkflowIdentity
+Bifrost.Identity.Abstractions.WorkflowIdentity.Deconstruct(out string! Value) -> void
+Bifrost.Identity.Abstractions.WorkflowIdentity.WorkflowIdentity(string! Value) -> void
+Bifrost.Identity.Abstractions.WorkflowIdentity.Value.get -> string!
+Bifrost.Identity.Abstractions.WorkflowIdentity.Value.init -> void

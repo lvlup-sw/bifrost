@@ -4,17 +4,17 @@ using System.Text.Json;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
-using Strategos.Testing;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
+using Bifrost.Testing;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
 public sealed partial class ScheduleJournalTests
@@ -31,7 +31,7 @@ public sealed partial class ScheduleJournalTests
     public async Task RecoveryQuarantinesAcknowledgedIngressMissingFromTheRestoredWorkload()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var original = await gate.InitializeAsync($"schedule-receipts-{Guid.NewGuid():N}");
         var journal = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, original));
@@ -47,7 +47,7 @@ public sealed partial class ScheduleJournalTests
         var lostScope = PostgresWorkflowScheduleJournal.GetRecoveryScope(lost.Scope);
 
         await using (var unknown = control.CreateCommand("""
-            UPDATE strategos_recovery_control.permit SET disposition = 3
+            UPDATE bifrost_recovery_control.permit SET disposition = 3
             WHERE installation = $1 AND scope = $2 AND mutation = 0 AND disposition = 1
             """))
         {
@@ -65,11 +65,11 @@ public sealed partial class ScheduleJournalTests
         await using var restored = await source.OpenConnectionAsync();
         await using (var rewind = await restored.BeginTransactionAsync())
         {
-            await using var schedule = new NpgsqlCommand("DELETE FROM strategos_schedule.schedule WHERE tenant = $1", restored, rewind);
+            await using var schedule = new NpgsqlCommand("DELETE FROM bifrost_schedule.schedule WHERE tenant = $1", restored, rewind);
             schedule.Parameters.AddWithValue(lostScope.Tenant);
             await Assert.That(await schedule.ExecuteNonQueryAsync()).IsEqualTo(1);
             await using var receipt = new NpgsqlCommand("""
-                DELETE FROM strategos_allocation.ingress_receipt WHERE installation = $1 AND scope = $2
+                DELETE FROM bifrost_allocation.ingress_receipt WHERE installation = $1 AND scope = $2
                 RETURNING permit_id, operation_id
                 """, restored, rewind);
             receipt.Parameters.AddWithValue(original.Installation);
@@ -393,12 +393,12 @@ public sealed partial class ScheduleJournalTests
         var barrier = harness.StopAt(new(ExecutionTransaction.Request, TransactionMoment.AfterWrite, id, "schedule-occurrences"));
         var interrupted = journal.ReconcileAsync(wake, now).AsTask();
         await InterruptAsync(barrier, interrupted);
-        await Assert.That(await ReadScalarAsync(source, "SELECT count(*) FROM strategos_schedule.occurrence WHERE id = $1", id))
+        await Assert.That(await ReadScalarAsync(source, "SELECT count(*) FROM bifrost_schedule.occurrence WHERE id = $1", id))
             .IsEqualTo(0L);
         var other = new PostgresWorkflowScheduleJournal(source);
         int[] emitted = await Task.WhenAll(journal.ReconcileAsync(wake, now).AsTask(), other.ReconcileAsync(wake, now).AsTask());
         await Assert.That(emitted.Sum()).IsEqualTo(1);
-        await Assert.That(await ReadScalarAsync(source, "SELECT count(*) FROM strategos_schedule.occurrence WHERE id = $1", id))
+        await Assert.That(await ReadScalarAsync(source, "SELECT count(*) FROM bifrost_schedule.occurrence WHERE id = $1", id))
             .IsEqualTo(1L);
 
         var old = (await journal.ClaimAsync(spec.Scope.Service, now, Lease))!;
@@ -509,7 +509,7 @@ public sealed partial class ScheduleJournalTests
             foreach (var candidate in eligible)
                 await allocator.PruneReceiptAsync(sweep, spec.Scope.Tenant, candidate);
             await sweep.CommitAsync();
-            await Assert.That(await ReadScalarAsync(source, "SELECT work_id FROM strategos_allocation.intent WHERE invocation_id = $1", invocation)).IsNull();
+            await Assert.That(await ReadScalarAsync(source, "SELECT work_id FROM bifrost_allocation.intent WHERE invocation_id = $1", invocation)).IsNull();
             var retained = await journal.ReadOccurrenceAsync(spec.Scope, id);
             await Assert.That(retained!.Status).IsEqualTo(WorkflowOccurrenceStatus.Pending);
             await Assert.That(retained.WorkId).IsNull();
@@ -520,20 +520,20 @@ public sealed partial class ScheduleJournalTests
         }
 
         await InterruptAsync(barrier, interrupted);
-        await Assert.That(await ReadScalarAsync(source, "SELECT work_id FROM strategos_allocation.intent WHERE invocation_id = $1", invocation))
+        await Assert.That(await ReadScalarAsync(source, "SELECT work_id FROM bifrost_allocation.intent WHERE invocation_id = $1", invocation))
             .IsNull();
         await Assert.That(await ReadScalarAsync(source,
-            "SELECT work_id FROM strategos_schedule.occurrence WHERE id = $1", id)).IsNull();
+            "SELECT work_id FROM bifrost_schedule.occurrence WHERE id = $1", id)).IsNull();
 
         await Assert.That(settlements.Sum(item => item.Count)).IsEqualTo(2L);
         await Assert.That(latencies).IsEmpty();
 
         var accepted = await replacement.AdmitAsync(retry, route, payload, now + Lease, Lease);
         await Assert.That(accepted?.Status).IsEqualTo(AdmissionStatus.Accepted);
-        await Assert.That(await ReadScalarAsync(source, "SELECT work_id FROM strategos_schedule.occurrence WHERE id = $1", id))
+        await Assert.That(await ReadScalarAsync(source, "SELECT work_id FROM bifrost_schedule.occurrence WHERE id = $1", id))
             .IsEqualTo(accepted!.Value.Receipt!.WorkId);
         await Assert.That(await ReadScalarAsync(source,
-            "SELECT operation_key FROM strategos_allocation.intent WHERE work_id = $1", accepted.Value.Receipt.WorkId)).IsEqualTo(id);
+            "SELECT operation_key FROM bifrost_allocation.intent WHERE work_id = $1", accepted.Value.Receipt.WorkId)).IsEqualTo(id);
         await Assert.That(await replacement.AdmitAsync(retry, route, payload, now + Lease, Lease)).IsNull();
         await Assert.That(await replacement.ClaimAsync(spec.Scope.Service, now + Lease, Lease)).IsNull();
 
@@ -609,7 +609,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedDeliveryFencesAnOldEpochAndKeepsTheExactScheduleScope()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var epoch = await gate.InitializeAsync($"schedule-{Guid.NewGuid():N}");
         var journal = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, epoch));
@@ -645,7 +645,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That((await restarted.AdmitAsync(claim, route, input, now, Lease))?.Status).IsEqualTo(AdmissionStatus.Accepted);
         await Assert.That(await restarted.ClaimAsync(spec.Scope.Service, now, Lease)).IsNull();
         await using var permit = control.CreateCommand("""
-            SELECT count(*) FROM strategos_recovery_control.permit WHERE installation = $1 AND epoch = $2
+            SELECT count(*) FROM bifrost_recovery_control.permit WHERE installation = $1 AND epoch = $2
                 AND tenant = $3 AND scope = $4 AND operation_id = $5 AND mutation = $6 AND disposition = 1
             """);
         permit.Parameters.AddWithValue(replacement.Installation);
@@ -662,7 +662,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedWakeBatchContinuesPastAnEntireQuarantinedPage()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var original = await gate.InitializeAsync($"scope-waker-{Guid.NewGuid():N}");
         var limits = new WorkflowScheduleLimits { SchedulesPerTenant = 68 };
@@ -709,7 +709,7 @@ public sealed partial class ScheduleJournalTests
         var untouched = await replacement.ReadDueAsync(seed.Scope.Service, now, 100);
         await Assert.That(untouched.Select(wake => wake.Scope)).IsEquivalentTo(blocked.Select(schedule => schedule.Scope));
         await Assert.That(await ReadScalarAsync(source, """
-            SELECT count(*) FROM strategos_schedule.occurrence
+            SELECT count(*) FROM bifrost_schedule.occurrence
             WHERE service = $1 AND schedule_key LIKE 'blocked-%'
             """, seed.Scope.Service)).IsEqualTo(0L);
 
@@ -725,7 +725,7 @@ public sealed partial class ScheduleJournalTests
     public async Task ProtectedPollerPagesPastQuarantinedClaimsAndExpirations()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var original = await gate.InitializeAsync($"scope-poller-{Guid.NewGuid():N}");
         var limits = new WorkflowScheduleLimits { PendingPerTenant = 162 };
@@ -772,14 +772,14 @@ public sealed partial class ScheduleJournalTests
         var claim = results.OfType<ScheduleDeliveryClaim>().Single();
         await Assert.That(claim.Occurrence.Scope).IsEqualTo(clearedClaim.Scope);
         var expiredId = ScheduleOccurrenceCalculator.OccurrenceId(clearedExpiry.Scope, 1, now);
-        await Assert.That(await ReadScalarAsync(source, "SELECT disposition FROM strategos_schedule.occurrence WHERE id = $1", expiredId))
+        await Assert.That(await ReadScalarAsync(source, "SELECT disposition FROM bifrost_schedule.occurrence WHERE id = $1", expiredId))
             .IsEqualTo((short)2);
         await Assert.That(await ReadScalarAsync(source, """
-            SELECT count(*) FROM strategos_schedule.occurrence
+            SELECT count(*) FROM bifrost_schedule.occurrence
             WHERE service = $1 AND schedule_key LIKE 'blocked-%' AND disposition = 0 AND lease_token IS NULL
             """, seed.Scope.Service)).IsEqualTo(160L);
         await using var permits = control.CreateCommand("""
-            SELECT scope, operation_id, mutation FROM strategos_recovery_control.permit
+            SELECT scope, operation_id, mutation FROM bifrost_recovery_control.permit
             WHERE installation = $1 AND epoch = $2 AND disposition = 1 ORDER BY mutation
             """);
         permits.Parameters.AddWithValue(current.Installation);
@@ -832,7 +832,7 @@ public sealed partial class ScheduleJournalTests
                 new("project", [PlatformSchemas.Occurrence], "job-input")),
             Digest, now.AddMinutes(-1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
 
-    private static string AllocationConnectionString => Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!;
+    private static string AllocationConnectionString => Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!;
 
     private static NpgsqlDataSource DataSource() => NpgsqlDataSource.Create(AllocationConnectionString);
 

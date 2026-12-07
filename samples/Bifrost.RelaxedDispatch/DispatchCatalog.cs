@@ -1,7 +1,7 @@
-using Strategos.Services;
-using Strategos.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
-namespace Strategos.RelaxedDispatch;
+namespace Bifrost.RelaxedDispatch;
 
 [Service("relaxed-dispatch")]
 internal static partial class DispatchCatalog

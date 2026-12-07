@@ -59,7 +59,7 @@ WHY IT WAS RE-CAPTURED (supersedes the 2026-09-08 capture)
   Nothing else in the emit moved.
 
 THE ONE NORMALIZATION
-  The emitted [GeneratedCode("LevelUp.Strategos", "<version>")] argument is
+  The emitted [GeneratedCode("LevelUp.Bifrost", "<version>")] argument is
   resolved from the generator assembly's MinVer-stamped informational version
   (Helpers/GeneratorMetadata.cs), so it changes with every commit's height even
   when no generator source changes at all. A literally byte-identical baseline

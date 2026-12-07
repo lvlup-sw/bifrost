@@ -13,7 +13,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
-namespace Strategos.Agents.Tests.Unit;
+namespace Bifrost.Agents.Tests.Unit;
 
 /// <summary>
 /// T-023 / DR-7 / DR-10 / DR-11 documentation + grep-gate enforcement.
@@ -241,13 +241,13 @@ public sealed class DocumentationAndProseGateTests
     }
 
     [Test]
-    public async Task Source_NoParameterlessCatch_ExistsInStrategosAgents()
+    public async Task Source_NoParameterlessCatch_ExistsInBifrostAgents()
     {
         await RunShellGateAsync("check-catch-discipline.sh");
     }
 
     [Test]
-    public async Task Prose_NoAIVocabularyClusters_InStrategosAgentsSourceAndDocs()
+    public async Task Prose_NoAIVocabularyClusters_InBifrostAgentsSourceAndDocs()
     {
         await RunShellGateAsync("check-prose.sh");
     }

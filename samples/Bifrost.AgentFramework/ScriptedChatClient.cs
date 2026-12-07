@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 
 using Microsoft.Extensions.AI;
 
-namespace Strategos.AgentFramework;
+namespace Bifrost.AgentFramework;
 
 internal sealed class ScriptedChatClient : IChatClient
 {

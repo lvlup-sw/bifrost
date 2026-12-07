@@ -1,13 +1,13 @@
 using System.Reflection;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests;
+namespace Bifrost.Ontology.Tests;
 
 /// <summary>
 /// Standing structural regression guards for the Ontology Edge Foundation
 /// load-bearing invariants. These execute by reflecting over the shipped
-/// <c>Strategos.Ontology</c> assembly, so they fail the build the moment a
+/// <c>Bifrost.Ontology</c> assembly, so they fail the build the moment a
 /// future change erodes an invariant rather than at some distant integration
 /// point.
 /// </summary>
@@ -18,7 +18,7 @@ public class InvariantGuardTests
     /// <summary>
     /// INV-2 (self-contained): the ontology core must not take a dependency
     /// on Wolverine or Marten. The whole point of the projector living in
-    /// <c>Strategos.Ontology</c> is that identity resolution carries no
+    /// <c>Bifrost.Ontology</c> is that identity resolution carries no
     /// messaging/persistence baggage.
     /// </summary>
     [Test]
@@ -36,7 +36,7 @@ public class InvariantGuardTests
 
     /// <summary>
     /// INV-6 (sealed): every public concrete type in the
-    /// <c>Strategos.Ontology.Identity</c> namespace must be sealed. Interfaces
+    /// <c>Bifrost.Ontology.Identity</c> namespace must be sealed. Interfaces
     /// are exempt — they are non-instantiable and sealing is inapplicable to
     /// them — but no open class/struct is permitted in the identity surface.
     /// </summary>
@@ -129,9 +129,9 @@ public class InvariantGuardTests
     {
         var names = new[]
         {
-            "Strategos.Ontology.Descriptors.AssociationEndpoint",
-            "Strategos.Ontology.AssociationEdge",
-            "Strategos.Ontology.Builder.AssociationBuilder`1",
+            "Bifrost.Ontology.Descriptors.AssociationEndpoint",
+            "Bifrost.Ontology.AssociationEdge",
+            "Bifrost.Ontology.Builder.AssociationBuilder`1",
         };
 
         var offenders = new List<string>();
@@ -197,9 +197,9 @@ public class InvariantGuardTests
     {
         var names = new[]
         {
-            "Strategos.Ontology.ObjectSets.RelationRow",
-            "Strategos.Ontology.ObjectSets.RelationEndpointNotFoundException",
-            "Strategos.Ontology.ObjectSets.SelfLoopNotAllowedException",
+            "Bifrost.Ontology.ObjectSets.RelationRow",
+            "Bifrost.Ontology.ObjectSets.RelationEndpointNotFoundException",
+            "Bifrost.Ontology.ObjectSets.SelfLoopNotAllowedException",
         };
 
         var offenders = new List<string>();
@@ -233,8 +233,8 @@ public class InvariantGuardTests
     {
         var names = new[]
         {
-            "Strategos.Ontology.Identity.MissingIdAccessorException",
-            "Strategos.Ontology.Identity.NullKeyValueException",
+            "Bifrost.Ontology.Identity.MissingIdAccessorException",
+            "Bifrost.Ontology.Identity.NullKeyValueException",
         };
 
         var offenders = new List<string>();
@@ -270,9 +270,9 @@ public class InvariantGuardTests
     {
         var names = new[]
         {
-            "Strategos.Ontology.Temporal.AssociationTemporalEvent",
-            "Strategos.Ontology.Temporal.TemporalRow",
-            "Strategos.Ontology.Temporal.TemporalAssociationProjection",
+            "Bifrost.Ontology.Temporal.AssociationTemporalEvent",
+            "Bifrost.Ontology.Temporal.TemporalRow",
+            "Bifrost.Ontology.Temporal.TemporalAssociationProjection",
         };
 
         var offenders = new List<string>();
@@ -305,12 +305,12 @@ public class InvariantGuardTests
     {
         var names = new[]
         {
-            "Strategos.Ontology.Provenance.ProvEntity",
-            "Strategos.Ontology.Provenance.ProvActivity",
-            "Strategos.Ontology.Provenance.ProvAgent",
-            "Strategos.Ontology.Provenance.ProvInfluence",
-            "Strategos.Ontology.Provenance.AssociationProvenance",
-            "Strategos.Ontology.Provenance.AssociationProvenanceRecorder",
+            "Bifrost.Ontology.Provenance.ProvEntity",
+            "Bifrost.Ontology.Provenance.ProvActivity",
+            "Bifrost.Ontology.Provenance.ProvAgent",
+            "Bifrost.Ontology.Provenance.ProvInfluence",
+            "Bifrost.Ontology.Provenance.AssociationProvenance",
+            "Bifrost.Ontology.Provenance.AssociationProvenanceRecorder",
         };
 
         var offenders = new List<string>();
@@ -334,5 +334,5 @@ public class InvariantGuardTests
 
     private static IEnumerable<Type> IdentityPublicTypes() =>
         OntologyAssembly.GetTypes()
-            .Where(t => t.IsPublic && t.Namespace == "Strategos.Ontology.Identity");
+            .Where(t => t.IsPublic && t.Namespace == "Bifrost.Ontology.Identity");
 }

@@ -1,9 +1,9 @@
 using Microsoft.Extensions.Logging;
 
-using Strategos.Ontology.MCP;
-using Strategos.Ontology.MCP.Hosting;
+using Bifrost.Ontology.MCP;
+using Bifrost.Ontology.MCP.Hosting;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 /// <summary>
 /// DR-17 (emission half, #152) across the hosting seam: the composer wired by

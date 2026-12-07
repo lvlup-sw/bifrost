@@ -1,9 +1,9 @@
 using Npgsql;
 
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Quartz.Tests;
+namespace Bifrost.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
 {
@@ -258,7 +258,7 @@ public sealed partial class QuartzWakeTests
     private static async Task SeedPortableScheduleFixtureAsync(NpgsqlDataSource fixture, CancellationToken ct, bool caseInsensitive = false)
     {
         var assembly = typeof(QuartzWakeTests).Assembly;
-        await using var ddl = assembly.GetManifestResourceStream("Strategos.Quartz.Tests.Fixtures.BifrostPortableSchedule.sql")
+        await using var ddl = assembly.GetManifestResourceStream("Bifrost.Quartz.Tests.Fixtures.BifrostPortableSchedule.sql")
             ?? throw new InvalidOperationException("The portable Bifrost schedule fixture is missing.");
         using var script = new StreamReader(ddl);
         string fixtureSql = await script.ReadToEndAsync(ct);

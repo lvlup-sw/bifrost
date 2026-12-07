@@ -2,12 +2,12 @@ using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading.Tasks;
 using global::Npgsql;
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.Tests.Integration;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Tests.Integration;
 
-namespace Strategos.Ontology.Npgsql.Tests.Integration;
+namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 
 /// <summary>
 /// DR-9 (t13) DB-GATED execution harness for the cross-provider rationale-ontology

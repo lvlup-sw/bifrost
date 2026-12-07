@@ -1,8 +1,8 @@
 using System.Numerics;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Descriptors;
+namespace Bifrost.Ontology.Tests.Descriptors;
 
 /// <summary>
 /// Regression and soundness tests for <see cref="ActionCalculusProofKernel"/> and <see cref="ActionFrame"/>.

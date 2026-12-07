@@ -1,8 +1,8 @@
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Parity;
+namespace Bifrost.Generators.Tests.Parity;
 
 /// <summary>
 /// Discover historical step continuation overloads from the referenced assembly and require migrated
@@ -37,12 +37,12 @@ public sealed class StepPlanContinuationCoverageTests
             .Select(call => (IMethodSymbol)bindings.GetSymbolInfo(call).Symbol!)
             .Where(method => method.ContainingNamespace.ToDisplayString() == "BifrostStepAnalysis")
             .Select(method => (method.ReducedFrom ?? method).OriginalDefinition.GetDocumentationCommentId()!
-                .Replace("BifrostStepAnalysis.BranchCase", "Strategos.Definitions.BranchCase", StringComparison.Ordinal)
-                .Replace("BifrostStepAnalysis.", "Strategos.Builders.", StringComparison.Ordinal)).ToHashSet();
-        var ns = compilation.GetTypeByMetadataName("Strategos.Builders.IWorkflowBuilder`1")!.ContainingNamespace;
+                .Replace("BifrostStepAnalysis.BranchCase", "Bifrost.Definitions.BranchCase", StringComparison.Ordinal)
+                .Replace("BifrostStepAnalysis.", "Bifrost.Builders.", StringComparison.Ordinal)).ToHashSet();
+        var ns = compilation.GetTypeByMetadataName("Bifrost.Builders.IWorkflowBuilder`1")!.ContainingNamespace;
         var expected = ns.GetTypeMembers()
             .Where(type => type.TypeKind == TypeKind.Interface || type.Name is "DiagnosticForkWorkflowBuilderExtensions" or "Workflow")
-            .Append(compilation.GetTypeByMetadataName("Strategos.Definitions.BranchCase`2")!)
+            .Append(compilation.GetTypeByMetadataName("Bifrost.Definitions.BranchCase`2")!)
             .SelectMany(type => type.GetMembers().OfType<IMethodSymbol>())
             .Where(method => method.MethodKind == MethodKind.Ordinary
                 && (method.ContainingType.Name != "BranchCase" || method.IsStatic))
@@ -61,7 +61,7 @@ public sealed class StepPlanContinuationCoverageTests
     public async Task PublicConsumerDefiningTopologyWithoutAStepPlanGetsAMigrationDiagnostic(string member)
     {
         var source = CSharpSyntaxTree.ParseText($$"""
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
             namespace Consumer;
             [Workflow("pay")]
             public static partial class Pay
@@ -88,20 +88,20 @@ public sealed class StepPlanContinuationCoverageTests
             compilation.GetSemanticModel(tree).GetDeclaredSymbol(tree.GetRoot().DescendantNodes()
                 .OfType<InterfaceDeclarationSyntax>().Single(type => type.Identifier.ValueText == "IWorkflowBuilder"))!;
 
-        await Assert.That(StepAnalysisGrammar.IsOperationType(Operation(authored), "Strategos.Builders")).IsFalse();
-        await Assert.That(StepAnalysisGrammar.IsOperationType(Operation(analysis), "Strategos.Builders")).IsTrue();
+        await Assert.That(StepAnalysisGrammar.IsOperationType(Operation(authored), "Bifrost.Builders")).IsFalse();
+        await Assert.That(StepAnalysisGrammar.IsOperationType(Operation(analysis), "Bifrost.Builders")).IsTrue();
     }
 
     private const string Declarations = """
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
+        using Bifrost.Abstractions;
         using static BifrostStepAnalysis.DiagnosticForkWorkflowBuilderExtensions;
-        using Strategos.Contracts.Generated;
-        using WorkflowDefinition = Strategos.Definitions.WorkflowDefinition<State>;
-        using Strategos.Steps;
-        using Strategos.Steps.Declarations;
+        using Bifrost.Contracts.Generated;
+        using WorkflowDefinition = Bifrost.Definitions.WorkflowDefinition<State>;
+        using Bifrost.Steps;
+        using Bifrost.Steps.Declarations;
 
         public record State(Guid WorkflowId, int Amount) : IWorkflowState;
         public class Work : IWorkflowStep<State>
@@ -157,7 +157,7 @@ public sealed class StepPlanContinuationCoverageTests
                     Plain,
                     new RunStep<State, Work> { Options = new()
                     {
-                        Action = new Strategos.Definitions.WorkflowActionReference("orders", "order", "release"),
+                        Action = new Bifrost.Definitions.WorkflowActionReference("orders", "order", "release"),
                         OnLowConfidence = [Plain],
                         Compensation = new StepCompensation<State, Work>(),
                         Validation = new() { Predicate = s => s.Amount > 0, ErrorMessage = "amount" },
@@ -172,9 +172,9 @@ public sealed class StepPlanContinuationCoverageTests
                     new RunStep<State, Work> { Options = new() { Retry = new() { MaxAttempts = 2, InitialDelay = TimeSpan.FromSeconds(1) },
                         Compensation = new StepCompensation<State, Work> { Timeout = TimeSpan.FromSeconds(2) } } },
                     new RunStep<State, Work> { Options = new() { Compensation = new StepCompensation<State, Work>
-                        { InverseAction = new Strategos.Definitions.WorkflowActionReference("a", "b", "c") } } },
+                        { InverseAction = new Bifrost.Definitions.WorkflowActionReference("a", "b", "c") } } },
                     new RunStep<State, Work> { Options = new() { Compensation = new StepCompensation<State, Work>
-                        { InverseAction = new Strategos.Definitions.WorkflowActionReference("a", "b", "c"), Timeout = TimeSpan.FromSeconds(2) } } },
+                        { InverseAction = new Bifrost.Definitions.WorkflowActionReference("a", "b", "c"), Timeout = TimeSpan.FromSeconds(2) } } },
                     Plain,
                 ],
             };

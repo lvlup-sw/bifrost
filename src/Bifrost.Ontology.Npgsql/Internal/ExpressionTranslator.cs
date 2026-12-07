@@ -1,9 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Text;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Internal;
+namespace Bifrost.Ontology.Npgsql.Internal;
 
 /// <summary>
 /// Translates ObjectSetExpression trees into SQL WHERE clauses with parameters.

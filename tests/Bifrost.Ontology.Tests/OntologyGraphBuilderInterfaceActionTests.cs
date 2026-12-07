@@ -1,7 +1,7 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Tests.Builder;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Tests.Builder;
 
-namespace Strategos.Ontology.Tests;
+namespace Bifrost.Ontology.Tests;
 
 public class InterfaceWithActionDomainOntology : DomainOntology
 {

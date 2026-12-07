@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Benchmarks.Fixtures;
+using Bifrost.Benchmarks.Fixtures;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.LargeScale;
+namespace Bifrost.Benchmarks.Subsystems.LargeScale;
 
 /// <summary>
 /// Large-scale benchmarks for document search operations at production scale.

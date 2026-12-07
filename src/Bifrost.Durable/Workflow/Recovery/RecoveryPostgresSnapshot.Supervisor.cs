@@ -3,10 +3,10 @@ using System.Text.Json;
 
 using Npgsql;
 
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 internal static partial class RecoveryPostgresSnapshot
 {
@@ -20,15 +20,15 @@ internal static partial class RecoveryPostgresSnapshot
         await using (var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL"))
         {
             exists.Parameters.AddWithValue(table);
-            if (await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
+            if (await exists.ExecuteScalarAsync(ct) is not true)
             {
                 return;
             }
         }
 
         await using var command = Command(snapshot, $"SELECT data::text FROM {table} ORDER BY id");
-        await using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        while (await rows.ReadAsync(ct).ConfigureAwait(false))
+        await using var rows = await command.ExecuteReaderAsync(ct);
+        while (await rows.ReadAsync(ct))
         {
             using var document = Parse(rows.GetString(0), diagnostic);
             var artifactJson = ReadMember(document.RootElement, "Artifact", diagnostic, insensitive: true);

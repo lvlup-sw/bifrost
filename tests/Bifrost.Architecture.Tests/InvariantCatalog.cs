@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>The parsed frontmatter of <c>.exarchos/invariants.md</c>.</summary>
 /// <param name="SchemaVersion">The <c>schema-version</c> scalar.</param>

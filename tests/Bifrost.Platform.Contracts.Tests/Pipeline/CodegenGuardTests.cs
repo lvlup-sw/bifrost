@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts.Tests.Pipeline;
+namespace Bifrost.Contracts.Tests.Pipeline;
 
 /// <summary>
 /// T5 — the codegen-guard. The emitted <c>Generated/*.g.cs</c> are emitter-owned;
@@ -115,7 +115,7 @@ public sealed class CodegenGuardTests
         {
             var codegenProj = Path.Combine(
                 RepoLayout.RepoRoot, "src", "Bifrost.Contracts.Codegen",
-                "Strategos.Contracts.Codegen.csproj");
+                "Bifrost.Contracts.Codegen.csproj");
             var schemasDir = Path.Combine(RepoLayout.ContractsProjectDir, "schemas", "json-schema");
 
             var run = await Cli.RunAsync(
@@ -206,7 +206,7 @@ public sealed class CodegenGuardTests
                 RepoLayout.RepoRoot,
                 "src",
                 "Bifrost.Contracts.Codegen",
-                "Strategos.Contracts.Codegen.csproj");
+                "Bifrost.Contracts.Codegen.csproj");
             var emit = await Cli.RunAsync(
                 "dotnet",
                 $"run --project \"{codegenProject}\" -- \"{schemas}\" \"{generated}\"");
@@ -247,7 +247,7 @@ public sealed class CodegenGuardTests
                 Path.Combine(consumer, "Program.cs"),
                 """
                 using System.Text.Json;
-                using Strategos.Contracts.Generated;
+                using Bifrost.Contracts.Generated;
 
                 ExpectReadRejected("{}");
                 ExpectReadRejected("{\"requiredExact\":\"\"}");

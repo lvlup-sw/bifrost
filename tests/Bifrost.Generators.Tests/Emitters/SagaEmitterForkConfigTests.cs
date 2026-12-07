@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// DR-17 (Task A) — end-to-end generator tests proving that step configuration
@@ -36,11 +36,11 @@ public class SagaEmitterForkConfigTests
 {
     private const string ForkWithValidatedBranchStep = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -144,8 +144,8 @@ public class SagaEmitterForkConfigTests
         await Assert.That(phase).Contains("Forking_");
 
         await Assert.That(saga).Contains("Phase = ForkConfigPhase.Forking_");
-        await Assert.That(saga).Contains("_Path0Status = Strategos.Definitions.ForkPathStatus.InProgress");
-        await Assert.That(saga).Contains("_Path1Status = Strategos.Definitions.ForkPathStatus.InProgress");
+        await Assert.That(saga).Contains("_Path0Status = Bifrost.Definitions.ForkPathStatus.InProgress");
+        await Assert.That(saga).Contains("_Path1Status = Bifrost.Definitions.ForkPathStatus.InProgress");
 
         await Assert.That(saga).Contains("StartProcessPaymentStepCommand");
         await Assert.That(saga).Contains("StartReserveInventoryStepCommand");

@@ -5,9 +5,9 @@
 // =============================================================================
 
 using System.Text.Json;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Ontology;
+namespace Bifrost.Contracts.Tests.Ontology;
 
 /// <summary>Wire-shape and generated-record coverage for action predicates v1.</summary>
 [Property("Category", "Ontology")]

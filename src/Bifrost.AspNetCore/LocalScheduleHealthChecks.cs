@@ -1,7 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
-using Strategos.Execution.Scheduling;
+using Bifrost.Execution.Scheduling;
 
 namespace Bifrost.AspNetCore;
 
@@ -9,8 +9,8 @@ namespace Bifrost.AspNetCore;
 public static class LocalScheduleHealthChecks
 {
     /// <summary>Adds the local scheduler liveness and recent dispatch health check.</summary>
-    public static IHealthChecksBuilder AddStrategosLocalScheduleHealth(this IHealthChecksBuilder checks,
-        string name = "strategos.local.scheduling")
+    public static IHealthChecksBuilder AddBifrostLocalScheduleHealth(this IHealthChecksBuilder checks,
+        string name = "bifrost.local.scheduling")
     {
         ArgumentNullException.ThrowIfNull(checks);
         return checks.Add(new HealthCheckRegistration(name,

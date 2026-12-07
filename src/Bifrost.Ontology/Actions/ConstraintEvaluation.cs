@@ -1,8 +1,8 @@
 // Copyright (c) Levelup Software. All rights reserved.
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>
 /// Evaluation outcome for a single action precondition produced by

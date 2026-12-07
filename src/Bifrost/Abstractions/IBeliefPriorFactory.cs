@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Selection;
+using Bifrost.Selection;
 
-namespace Strategos.Abstractions;
+namespace Bifrost.Abstractions;
 
 /// <summary>
 /// Contract for creating prior beliefs for agents based on task features.

@@ -6,10 +6,10 @@
 
 using System.Collections.Immutable;
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
 
-namespace Strategos.Generators.Behavioral.Tests.Workflows;
+namespace Bifrost.Generators.Behavioral.Tests.Workflows;
 
 /// <summary>
 /// Immutable workflow state used to verify generated <c>ReduceBatch</c>, <c>ReduceWithCheckpoints</c>,

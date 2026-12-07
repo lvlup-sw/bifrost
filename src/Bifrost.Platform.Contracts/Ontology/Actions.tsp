@@ -1,6 +1,6 @@
-using LevelUp.Strategos.Ontology;
+using LevelUp.Bifrost.Ontology;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /** Input carried by the contract-authored position inspection action. */
 model InspectPositionRequest {

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 
-namespace Strategos.Ontology.ActionLogic;
+namespace Bifrost.Ontology.ActionLogic;
 
 internal enum LogicFormulaKind
 {

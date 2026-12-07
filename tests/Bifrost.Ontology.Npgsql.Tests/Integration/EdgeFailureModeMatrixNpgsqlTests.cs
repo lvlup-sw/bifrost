@@ -5,14 +5,14 @@ using global::Npgsql;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Npgsql;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Npgsql;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests.Integration;
+namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 
 // ---------------------------------------------------------------------------
 // DR-8 (t14): cross-provider FAILURE-MODE MATRIX — the NPGSQL half.
@@ -25,7 +25,7 @@ namespace Strategos.Ontology.Npgsql.Tests.Integration;
 // on HOW (review M2 / undeclared-link hardening) — this file does not claim parity
 // for them.
 // Every mode here is DB-GATED via [SkipIfNoPostgres]: there is no local Postgres
-// in the default lane, so these SKIP unless STRATEGOS_PG_TEST_CONN names a
+// in the default lane, so these SKIP unless BIFROST_PG_TEST_CONN names a
 // reachable database (they run + assert in a provisioned DB lane / Docker).
 //
 //   1. Relate_NonExistentEndpoint_ThrowsTypedError — the provider's eager

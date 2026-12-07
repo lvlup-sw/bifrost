@@ -2,15 +2,15 @@ using System.Linq.Expressions;
 using global::Npgsql;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.Npgsql.Schema;
-using Strategos.Ontology.Npgsql.Tests.Integration;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Npgsql.Schema;
+using Bifrost.Ontology.Npgsql.Tests.Integration;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests.Schema;
+namespace Bifrost.Ontology.Npgsql.Tests.Schema;
 
 /// <summary>
 /// G-7 / CL-7 (#132): the BATCH/SAFE schema-bootstrap API that removes the
@@ -28,7 +28,7 @@ namespace Strategos.Ontology.Npgsql.Tests.Schema;
 /// <remarks>
 /// These are DB-GATED via <see cref="SkipIfNoPostgresAttribute"/>: there is no
 /// Postgres in the default dev/CI lane, so they SKIP (not fail) unless
-/// STRATEGOS_PG_TEST_CONN names a reachable database. INV-2: raw Npgsql/pgvector
+/// BIFROST_PG_TEST_CONN names a reachable database. INV-2: raw Npgsql/pgvector
 /// only (no Marten/Wolverine). INV-8: descriptors are resolved by name, never
 /// <c>typeof</c>.
 /// </remarks>

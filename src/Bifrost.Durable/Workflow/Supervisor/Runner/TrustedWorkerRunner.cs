@@ -2,10 +2,10 @@ using Marten;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
 
-namespace Strategos.Durable.Workflow.Supervisor.Runner;
+namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
 /// <summary>Accepts exact fenced worker assignments and retains stable provider launch and stop identities.</summary>
 public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
@@ -58,8 +58,8 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         const string systemIdentifier = "SELECT system_identifier::text FROM pg_catalog.pg_control_system()";
         await using var workload = this.workload.CreateCommand(systemIdentifier);
         await using var runner = this.runnerDatabase.CreateCommand(systemIdentifier);
-        var workloadSystem = await workload.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
-        var runnerSystem = await runner.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+        var workloadSystem = await workload.ExecuteScalarAsync(cancellationToken) as string;
+        var runnerSystem = await runner.ExecuteScalarAsync(cancellationToken) as string;
         if (string.IsNullOrEmpty(workloadSystem) || string.IsNullOrEmpty(runnerSystem) || workloadSystem == runnerSystem)
         {
             throw new RecoveryGateException("The protected runner ledger must use a different PostgreSQL cluster from the workload.");
@@ -88,7 +88,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return entry.Tombstone ?? Unknown();
             }
 
-            return await this.backend.LookupAsync(launchId, ct).ConfigureAwait(false);
+            return await this.backend.LookupAsync(launchId, ct);
         }, cancellationToken);
     }
 
@@ -99,11 +99,11 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(authority);
         ArgumentOutOfRangeException.ThrowIfEqual(request.LaunchId, Guid.Empty);
-        await this.VerifyStorageAsync(cancellationToken).ConfigureAwait(false);
-        var canonical = await this.authority.ReadAsync(request.LaunchId, cancellationToken).ConfigureAwait(false);
+        await this.VerifyStorageAsync(cancellationToken);
+        var canonical = await this.authority.ReadAsync(request.LaunchId, cancellationToken);
         if (canonical is null || request.RecoveryEpoch != this.recovery?.Epoch ||
             !WorkerRunnerAuthority.EqualRequests(canonical.Request, request) ||
-            !await this.authority.ValidateAsync(canonical, authority, start: true, null, cancellationToken).ConfigureAwait(false))
+            !await this.authority.ValidateAsync(canonical, authority, start: true, null, cancellationToken))
         {
             return Unknown();
         }
@@ -121,9 +121,9 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return false;
             }
 
-            await WorkerRunnerLedger.WriteAsync(tx, new WorkerRunnerEntry(canonical.Request, deployment), ct).ConfigureAwait(false);
+            await WorkerRunnerLedger.WriteAsync(tx, new WorkerRunnerEntry(canonical.Request, deployment), ct);
             return true;
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
         if (!reserved)
         {
             return Unknown();
@@ -137,7 +137,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return Unknown();
             }
 
-            var observed = await this.backend.LookupAsync(request.LaunchId, ct).ConfigureAwait(false);
+            var observed = await this.backend.LookupAsync(request.LaunchId, ct);
             if (observed.State != IsolatedWorkerState.Missing)
             {
                 return observed;
@@ -153,8 +153,8 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             return await this.InvokeAsync(canonical, authority, start: true, null,
                 (acceptance, token) => this.backend.StartAsync(new WorkerIsolationLaunch(entry.Request, deployment),
                     acceptToken => DeploymentStillApproved() ? acceptance(acceptToken) : ValueTask.FromResult(false), token),
-                ct).ConfigureAwait(false);
-        }, cancellationToken).ConfigureAwait(false);
+                ct);
+        }, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -191,11 +191,11 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         Guid launchId, SupervisedClaim? claim, RecoveryScope? retirement, RecoveryEpoch? epoch, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
-        await this.VerifyStorageAsync(cancellationToken).ConfigureAwait(false);
-        var canonical = await this.authority.ReadAsync(launchId, cancellationToken).ConfigureAwait(false);
+        await this.VerifyStorageAsync(cancellationToken);
+        var canonical = await this.authority.ReadAsync(launchId, cancellationToken);
         if (canonical is null || epoch != this.recovery?.Epoch ||
             (canonical.Request.RecoveryEpoch is not null && this.recovery is null) ||
-            !await this.authority.ValidateAsync(canonical, claim, start: false, retirement, cancellationToken).ConfigureAwait(false))
+            !await this.authority.ValidateAsync(canonical, claim, start: false, retirement, cancellationToken))
         {
             return Unknown();
         }
@@ -210,11 +210,11 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             var pinned = entry ?? new WorkerRunnerEntry(canonical.Request, null);
             if (!pinned.Stopping)
             {
-                await WorkerRunnerLedger.WriteAsync(tx, pinned with { Stopping = true }, ct).ConfigureAwait(false);
+                await WorkerRunnerLedger.WriteAsync(tx, pinned with { Stopping = true }, ct);
             }
 
             return true;
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
         if (!stopping)
         {
             return Unknown();
@@ -233,16 +233,16 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             }
 
             var stopped = await this.InvokeAsync(canonical, claim, start: false, retirement,
-                (acceptance, token) => this.backend.StopAsync(launchId, epoch, acceptance, token), ct).ConfigureAwait(false);
+                (acceptance, token) => this.backend.StopAsync(launchId, epoch, acceptance, token), ct);
             if (stopped is not { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } ||
                 spend < 0 || spend > canonical.Request.SpendLimit)
             {
                 return Unknown();
             }
 
-            await WorkerRunnerLedger.WriteAsync(tx, entry with { Tombstone = stopped }, ct).ConfigureAwait(false);
+            await WorkerRunnerLedger.WriteAsync(tx, entry with { Tombstone = stopped }, ct);
             return stopped;
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
     }
 
     private async ValueTask<IsolatedWorkerObservation> InvokeAsync(WorkflowSupervisorLaunch launch, SupervisedClaim? claim,
@@ -250,7 +250,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         Func<Func<CancellationToken, ValueTask<bool>>, CancellationToken, ValueTask<IsolatedWorkerObservation>> invoke,
         CancellationToken cancellationToken)
     {
-        if (!await this.authority.ValidateAsync(launch, claim, start, retirement, cancellationToken).ConfigureAwait(false))
+        if (!await this.authority.ValidateAsync(launch, claim, start, retirement, cancellationToken))
         {
             return Unknown();
         }
@@ -263,7 +263,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             var observed = await invoke(async ct =>
             {
                 if (Interlocked.Exchange(ref requested, 1) != 0 ||
-                    !await this.authority.ValidateAsync(launch, claim, start, retirement, ct).ConfigureAwait(false))
+                    !await this.authority.ValidateAsync(launch, claim, start, retirement, ct))
                 {
                     return false;
                 }
@@ -271,12 +271,12 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 if (this.recovery is { } session)
                 {
                     permit = await session.EnterAsync(SupervisorStore.Scope(launch.Request.Address), RecoveryMutation.WorkerLaunch,
-                        launch.Id, ct).ConfigureAwait(false);
+                        launch.Id, ct);
                 }
 
                 accepted = true;
                 return true;
-            }, cancellationToken).ConfigureAwait(false);
+            }, cancellationToken);
             if (!accepted || observed.RecoveryEpoch != this.recovery?.Epoch ||
                 (start ? observed.State is IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown : observed.State != IsolatedWorkerState.Stopped))
             {
@@ -285,7 +285,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
 
             if (permit is not null)
             {
-                await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+                await permit.RecordCommittedAsync(CancellationToken.None);
             }
 
             return observed;
@@ -294,7 +294,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
         {
             if (permit is not null)
             {
-                await permit.DisposeAsync().ConfigureAwait(false);
+                await permit.DisposeAsync();
             }
         }
     }

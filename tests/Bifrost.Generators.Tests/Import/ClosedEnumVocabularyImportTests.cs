@@ -8,11 +8,11 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// #221 — the import front-end reads every closed-enum wire slot as an opaque string
@@ -39,9 +39,9 @@ public sealed class ClosedEnumVocabularyImportTests
     private const string StepTypes = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
 
         namespace ClosedEnumNs;
 
@@ -172,7 +172,7 @@ public sealed class ClosedEnumVocabularyImportTests
           "schemaVersion": "1.0",
           "name": "vocab-all-slots-ok",
           "steps": [
-            { "kind": "skill", "stepId": "s1", "stepName": "VocabStepA", "isTerminal": false, "stepType": "VocabStepA", "runtime": "strategos" },
+            { "kind": "skill", "stepId": "s1", "stepName": "VocabStepA", "isTerminal": false, "stepType": "VocabStepA", "runtime": "bifrost" },
             { "kind": "gate", "stepId": "s2", "stepName": "VocabStepB", "isTerminal": true, "stepType": "VocabStepB", "gateId": "g1", "runtime": "remit" }
           ],
           "transitions": [], "branchPoints": [], "loops": [], "forkPoints": [],

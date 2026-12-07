@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>
 /// Marks a hand-authored ontology type as opted-in to DR-7 strict mode.

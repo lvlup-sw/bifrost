@@ -7,7 +7,7 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 
-namespace Strategos.Tests.Abstractions;
+namespace Bifrost.Tests.Abstractions;
 
 /// <summary>
 /// Contract tests for <see cref="IArtifactStore"/> interface.
@@ -365,7 +365,7 @@ public sealed class IArtifactStoreContractTests
     {
         var interfaceType = typeof(IArtifactStore);
 
-        await Assert.That(interfaceType.Namespace).IsEqualTo("Strategos.Abstractions");
+        await Assert.That(interfaceType.Namespace).IsEqualTo("Bifrost.Abstractions");
     }
 
     // Arrange

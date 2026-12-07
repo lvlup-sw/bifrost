@@ -3,11 +3,11 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.MCP.Internal;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.MCP.Internal;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// MCP tool for instance-anchored traversal across reified associations (DR-15).

@@ -4,16 +4,16 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Models;
-using Strategos.Steps;
-using Strategos.Steps.Declarations;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Models;
+using Bifrost.Steps;
+using Bifrost.Steps.Declarations;
 
-namespace Strategos.Generators.Behavioral.Tests.Workflows;
+namespace Bifrost.Generators.Behavioral.Tests.Workflows;
 
 // =============================================================================
 // OnTimeout on a real host, without sleeping the wall-clock. The saga parks

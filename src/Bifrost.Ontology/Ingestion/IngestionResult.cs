@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Ingestion;
+namespace Bifrost.Ontology.Ingestion;
 
 /// <summary>
 /// The result of executing an ingestion pipeline.

@@ -1,4 +1,4 @@
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>Binds property operations in the temporary syntax tree used for saga analysis.
 /// File-local operation types cannot merge with application types or escape into generated code.</summary>
@@ -14,9 +14,9 @@ internal static partial class StepAnalysisGrammar
     }
 
     internal static bool IsOperationType(INamedTypeSymbol type, string fluentNamespace) =>
-        (type.ContainingAssembly.Name == "Strategos" && type.ContainingNamespace.ToDisplayString() == fluentNamespace)
+        (type.ContainingAssembly.Name == "Bifrost" && type.ContainingNamespace.ToDisplayString() == fluentNamespace)
         || (type.IsFileLocal
-            && fluentNamespace == (type.Name == "BranchCase" ? "Strategos.Definitions" : "Strategos.Builders")
+            && fluentNamespace == (type.Name == "BranchCase" ? "Bifrost.Definitions" : "Bifrost.Builders")
             && type.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax().HasAnnotation(Marker)));
 
     private static NamespaceDeclarationSyntax CreateGrammar()

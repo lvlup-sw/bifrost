@@ -1,9 +1,9 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests.Internal;
+namespace Bifrost.Ontology.Npgsql.Tests.Internal;
 
 public class ExpressionTranslatorTests
 {

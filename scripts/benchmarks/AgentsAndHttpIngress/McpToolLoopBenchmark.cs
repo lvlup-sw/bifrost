@@ -11,15 +11,15 @@ using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Mcp;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Mcp;
+using Bifrost.Steps;
 
 namespace AgentsAndHttpIngress.Benchmarks;
 
 /// <summary>
-/// Benchmarks 8-turn <c>StrategosFunctionsChatClient</c> + <c>McpToolSource</c> + <c>AgentToolSource</c> tool loops.
+/// Benchmarks 8-turn <c>BifrostFunctionsChatClient</c> + <c>McpToolSource</c> + <c>AgentToolSource</c> tool loops.
 /// </summary>
 internal static class McpToolLoopBenchmark
 {
@@ -138,9 +138,9 @@ internal static class McpToolLoopBenchmark
 
         for (int warmup = 0; warmup < 5; warmup++)
         {
-            _ = await mcpStep.ExecuteAsync(state, context, cancellationToken).ConfigureAwait(false);
-            _ = await inProcStep.ExecuteAsync(state, context, cancellationToken).ConfigureAwait(false);
-            _ = await inProcSource.GetToolsAsync(cancellationToken).ConfigureAwait(false);
+            _ = await mcpStep.ExecuteAsync(state, context, cancellationToken);
+            _ = await inProcStep.ExecuteAsync(state, context, cancellationToken);
+            _ = await inProcSource.GetToolsAsync(cancellationToken);
         }
 
         var mcpMicros = new double[Samples];
@@ -155,7 +155,7 @@ internal static class McpToolLoopBenchmark
             long start = Stopwatch.GetTimestamp();
             for (int i = 0; i < LoopRunsPerSample; i++)
             {
-                _ = await mcpStep.ExecuteAsync(state, context, cancellationToken).ConfigureAwait(false);
+                _ = await mcpStep.ExecuteAsync(state, context, cancellationToken);
             }
 
             double elapsedMicros = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
@@ -172,8 +172,8 @@ internal static class McpToolLoopBenchmark
             long start = Stopwatch.GetTimestamp();
             for (int i = 0; i < InProcLoopRunsPerSample; i++)
             {
-                _ = await inProcStep.ExecuteAsync(state, context, cancellationToken).ConfigureAwait(false);
-                _ = await inProcSource.GetToolsAsync(cancellationToken).ConfigureAwait(false);
+                _ = await inProcStep.ExecuteAsync(state, context, cancellationToken);
+                _ = await inProcSource.GetToolsAsync(cancellationToken);
             }
 
             double elapsedMicros = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
@@ -185,7 +185,7 @@ internal static class McpToolLoopBenchmark
         serverCts.Cancel();
         try
         {
-            await serverTask.ConfigureAwait(false);
+            await serverTask;
         }
         catch (OperationCanceledException)
         {
@@ -211,10 +211,10 @@ internal static class McpToolLoopBenchmark
 
     private sealed class LocalSkillProvider
     {
-        [Strategos.Agents.Abstractions.AgentTool(Name = "local_format_tag")]
+        [Bifrost.Agents.Abstractions.AgentTool(Name = "local_format_tag")]
         public string FormatTag(string env) => string.Concat("tag:", env);
 
-        [Strategos.Agents.Abstractions.AgentTool(Name = "local_budget_ok")]
+        [Bifrost.Agents.Abstractions.AgentTool(Name = "local_budget_ok")]
         public bool IsBudgetAvailable() => true;
     }
 

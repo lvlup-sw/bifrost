@@ -1,9 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Npgsql;
-using Strategos.Durable.Allocation;
+using Bifrost.Durable.Allocation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class GrantDepthExperiment
 {
@@ -134,11 +134,11 @@ public sealed partial class GrantDepthExperiment
 
         await using var verify = new NpgsqlCommand("""
             SELECT count(*),count(DISTINCT i.work_id),count(*) FILTER (WHERE i.outcome_kind=1 AND i.ever_leased),
-              (SELECT count(*) FROM strategos_allocation.workflow_pending),
-              (SELECT count(*) FROM strategos_allocation.attempt_event WHERE kind=1),
-              (SELECT count(*) FROM strategos_allocation.attempt_event WHERE kind=3),
+              (SELECT count(*) FROM bifrost_allocation.workflow_pending),
+              (SELECT count(*) FROM bifrost_allocation.attempt_event WHERE kind=1),
+              (SELECT count(*) FROM bifrost_allocation.attempt_event WHERE kind=3),
               extract(epoch FROM max(o.recorded_at)-min(o.recorded_at))::float8
-            FROM strategos_allocation.intent i JOIN strategos_allocation.outcome o USING(tenant,work_id)
+            FROM bifrost_allocation.intent i JOIN bifrost_allocation.outcome o USING(tenant,work_id)
             """, coordinator);
         await using var reader = await verify.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
@@ -188,8 +188,8 @@ public sealed partial class GrantDepthExperiment
         await command.ExecuteNonQueryAsync(ct);
         await using var positions = new NpgsqlCommand("""
             SELECT s.position,d.a,d.b,d.origin FROM (
-                SELECT position FROM strategos_allocation.workflow_pending UNION SELECT last_workflow_position FROM strategos_allocation.pool
-                UNION VALUES (0),(1),(161803398)) s LEFT JOIN LATERAL strategos_allocation.bench_draw(s.position) d ON true
+                SELECT position FROM bifrost_allocation.workflow_pending UNION SELECT last_workflow_position FROM bifrost_allocation.pool
+                UNION VALUES (0),(1),(161803398)) s LEFT JOIN LATERAL bifrost_allocation.bench_draw(s.position) d ON true
             """, connection);
         await using var rows = await positions.ExecuteReaderAsync(ct);
         while (await rows.ReadAsync(ct))
@@ -204,7 +204,7 @@ public sealed partial class GrantDepthExperiment
     internal static async Task<List<Slot>> GrantBatchAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, int count, CancellationToken ct,
         string pool = "pool", int poolCap = 4, int tenantCap = 4, bool indexedFront = false)
     {
-        await using var command = new NpgsqlCommand("SELECT * FROM strategos_allocation.bench_grant($1,$2,$3,$4,$5)", connection, tx);
+        await using var command = new NpgsqlCommand("SELECT * FROM bifrost_allocation.bench_grant($1,$2,$3,$4,$5)", connection, tx);
         command.Parameters.AddWithValue(pool);
         command.Parameters.AddWithValue(count);
         command.Parameters.AddWithValue(poolCap);
@@ -219,7 +219,7 @@ public sealed partial class GrantDepthExperiment
     internal static async Task<(HashSet<Guid> Released, List<Slot> Successors)> HandoffAsync(NpgsqlConnection connection,
         NpgsqlTransaction? tx, List<Slot> batch, string tenant, string pool, CancellationToken ct, bool indexedFront = false)
     {
-        await using var command = new NpgsqlCommand("SELECT * FROM strategos_allocation.bench_handoff($1,$2,$3,$4,4,4,$5)", connection, tx);
+        await using var command = new NpgsqlCommand("SELECT * FROM bifrost_allocation.bench_handoff($1,$2,$3,$4,4,4,$5)", connection, tx);
         command.Parameters.AddWithValue(tenant);
         command.Parameters.AddWithValue(pool);
         command.Parameters.AddWithValue(batch.Select(x => x.Work).ToArray());
@@ -239,7 +239,7 @@ public sealed partial class GrantDepthExperiment
 
     internal static async Task<int> CompleteBatchAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, List<Slot> batch, CancellationToken ct, string tenant = "tenant")
     {
-        await using var command = new NpgsqlCommand("SELECT count(*) FROM strategos_allocation.bench_complete($1,$2,$3)", connection, tx);
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM bifrost_allocation.bench_complete($1,$2,$3)", connection, tx);
         command.Parameters.AddWithValue(tenant);
         command.Parameters.AddWithValue(batch.Select(x => x.Work).ToArray());
         command.Parameters.AddWithValue(batch.Select(x => x.Lease).ToArray());

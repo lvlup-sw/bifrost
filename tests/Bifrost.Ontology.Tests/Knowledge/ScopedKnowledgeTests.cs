@@ -1,15 +1,15 @@
 using System.Linq.Expressions;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Chunking;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Ingestion;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Chunking;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Ingestion;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.Knowledge;
+namespace Bifrost.Ontology.Tests.Knowledge;
 
 public sealed class ScopedKnowledgeTests
 {

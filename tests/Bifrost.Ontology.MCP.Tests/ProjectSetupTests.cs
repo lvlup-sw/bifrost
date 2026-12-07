@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 public class ProjectSetupTests
 {
@@ -6,15 +6,15 @@ public class ProjectSetupTests
     //
     // Act
     //
-    // Assert - Strategos.Ontology.MCP assembly is loadable
+    // Assert - Bifrost.Ontology.MCP assembly is loadable
     [Test]
-    public async Task Build_StrategosOntologyMcpProject_Compiles()
+    public async Task Build_BifrostOntologyMcpProject_Compiles()
     {
-        var markerType = typeof(Strategos.Ontology.MCP.AssemblyMarker);
+        var markerType = typeof(Bifrost.Ontology.MCP.AssemblyMarker);
         var assembly = markerType.Assembly;
 
         var assemblyName = assembly.GetName().Name;
 
-        await Assert.That(assemblyName).IsEqualTo("Strategos.Ontology.MCP");
+        await Assert.That(assemblyName).IsEqualTo("Bifrost.Ontology.MCP");
     }
 }

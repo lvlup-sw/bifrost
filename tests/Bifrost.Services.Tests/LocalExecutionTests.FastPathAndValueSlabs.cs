@@ -3,12 +3,12 @@ using System.Diagnostics.Metrics;
 
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.Builders;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 public sealed partial class LocalExecutionTests
 {
@@ -1229,7 +1229,7 @@ public sealed partial class LocalExecutionTests
                         var adm = dispatcher.TryDispatchValue(job, new(tenant, Guid.NewGuid(), new($"v-{t}-{i}"), deadline, payload));
                         if (adm.Outcome == LocalAdmissionOutcome.Accepted)
                         {
-                            int res = await adm.Ticket.Completion.ConfigureAwait(false);
+                            int res = await adm.Ticket.Completion;
                             if (res != payload + 1)
                             {
                                 throw new InvalidOperationException("Unexpected value result.");
@@ -1243,7 +1243,7 @@ public sealed partial class LocalExecutionTests
                         var adm = dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(), new($"t-{t}-{i}"), deadline, payload));
                         if (adm.Outcome == LocalAdmissionOutcome.Accepted)
                         {
-                            int res = await adm.Ticket!.Completion.WaitAsync(ct).ConfigureAwait(false);
+                            int res = await adm.Ticket!.Completion.WaitAsync(ct);
                             if (res != payload + 1)
                             {
                                 throw new InvalidOperationException("Unexpected task result.");
@@ -1662,7 +1662,7 @@ public sealed partial class LocalExecutionTests
                                     spinner.SpinOnce(sleep1Threshold: -1);
                                 }
 
-                                int actual = vt.IsCompleted ? vt.GetAwaiter().GetResult() : await vt.ConfigureAwait(false);
+                                int actual = vt.IsCompleted ? vt.GetAwaiter().GetResult() : await vt;
                                 if (actual != expected)
                                 {
                                     throw new InvalidOperationException($"Expected {expected}, got {actual}.");
@@ -1670,7 +1670,7 @@ public sealed partial class LocalExecutionTests
                             }
                             else
                             {
-                                int actual = await vt.ConfigureAwait(false);
+                                int actual = await vt;
                                 if (actual != expected)
                                 {
                                     throw new InvalidOperationException($"Expected {expected}, got {actual}.");
@@ -1768,7 +1768,7 @@ public sealed partial class LocalExecutionTests
                             itemSpin.SpinOnce(sleep1Threshold: -1);
                         }
 
-                        int actual = vt.IsCompleted ? vt.GetAwaiter().GetResult() : await vt.ConfigureAwait(false);
+                        int actual = vt.IsCompleted ? vt.GetAwaiter().GetResult() : await vt;
                         if (actual != entry.Expected)
                         {
                             throw new InvalidOperationException($"Cross-thread slab mismatch: expected {entry.Expected}, got {actual}.");

@@ -8,11 +8,11 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" />
-    <CompilerVisibleProperty Include="StrategosServiceRole" />
+    <CompilerVisibleProperty Include="BifrostServiceRole" />
     <InternalsVisibleTo Include="Bifrost.SampleCatalogs.Tests" />
     <InternalsVisibleTo Include="AgenticCoder.Tests" />
-    <ProjectReference Include="../../src/Bifrost.Generators/Strategos.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="..\..\src\Bifrost\Strategos.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\Bifrost\Bifrost.csproj" />
   </ItemGroup>
 
 </Project>

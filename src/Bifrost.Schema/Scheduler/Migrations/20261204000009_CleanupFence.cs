@@ -10,10 +10,10 @@ internal sealed class CleanupFence : Microsoft.EntityFrameworkCore.Migrations.Mi
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.AddColumn<bool>(
-            name: "cleanup_fenced", schema: "strategos_schedule", table: "portable_handover",
+            name: "cleanup_fenced", schema: "bifrost_schedule", table: "portable_handover",
             type: "boolean", nullable: false, defaultValueSql: "false");
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 9, schema: "strategos_schedule");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 9, schema: "bifrost_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

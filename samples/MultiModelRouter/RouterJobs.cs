@@ -8,9 +8,9 @@ using MultiModelRouter.Services;
 using MultiModelRouter.State;
 using MultiModelRouter.Steps;
 
-using Strategos.Abstractions;
-using Strategos.Execution;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Execution;
+using Bifrost.Steps;
 
 namespace MultiModelRouter;
 

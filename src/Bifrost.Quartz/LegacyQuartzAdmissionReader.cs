@@ -4,7 +4,7 @@ using System.Globalization;
 using Npgsql;
 using NpgsqlTypes;
 
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 /// <summary>Identifies one authorized legacy inbox and scheduler generation.</summary>
 /// <remarks>The caller verifies the original scheduler-to-inbox mapping. The legacy inbox has no scheduler-name field.</remarks>
@@ -102,7 +102,7 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
 
         var receipts = await ReadKnownAsync(this.inbox, SupportedInbox,
             (transaction, token) => ReadReceiptsAsync(transaction, scope, prefix, key + ";", after?.RequestId, limit + 1, token),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
         if (receipts is null)
         {
             return new(scope, false, false, [], null);
@@ -117,7 +117,7 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
 
         var markers = await ReadKnownAsync(this.outbox, LegacyQuartzBridgeSchema.Supported, (transaction, token) =>
             ReadMarkersAsync(transaction, scope, [.. receipts.Select(receipt => receipt.ScheduledAt).OfType<DateTimeOffset>().Distinct()],
-                token), cancellationToken).ConfigureAwait(false);
+                token), cancellationToken);
         var admissions = receipts.Select(receipt => WithLink(receipt, markers)).ToArray();
         return new(scope, true, markers is not null, Array.AsReadOnly(admissions), next);
     }
@@ -125,20 +125,20 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
     private static async Task<TResult?> ReadKnownAsync<TResult>(NpgsqlDataSource source, string schema,
         Func<NpgsqlTransaction, CancellationToken, Task<TResult?>> read, CancellationToken cancellationToken) where TResult : class
     {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction);
-        await readOnly.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await readOnly.ExecuteNonQueryAsync(cancellationToken);
         try
         {
             await using var check = new NpgsqlCommand(schema, connection, transaction);
-            if (await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
+            if (await check.ExecuteScalarAsync(cancellationToken) is not true)
             {
                 return null;
             }
 
-            var result = await read(transaction, cancellationToken).ConfigureAwait(false);
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            var result = await read(transaction, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             return result;
         }
         catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.UndefinedColumn)
@@ -166,17 +166,17 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
         command.Parameters.AddWithValue(upper);
         command.Parameters.AddWithValue(after ?? string.Empty);
         command.Parameters.AddWithValue(limit);
-        await using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        await using var rows = await command.ExecuteReaderAsync(ct);
         var result = new List<LegacyQuartzAdmissionEvidence>(limit);
-        while (await rows.ReadAsync(ct).ConfigureAwait(false))
+        while (await rows.ReadAsync(ct))
         {
             string request = rows.GetString(0);
             var workId = rows.GetGuid(1);
-            var workState = await rows.IsDBNullAsync(2, ct).ConfigureAwait(false)
+            var workState = await rows.IsDBNullAsync(2, ct)
                 ? LegacyQuartzInboxWorkState.Unknown : (LegacyQuartzInboxWorkState)rows.GetInt32(2);
             var instant = request.StartsWith(prefix, StringComparison.Ordinal)
                 ? ReadScheduledAt(request.AsSpan(prefix.Length)) : null;
-            var deadline = await ReadTimestampAsync(rows, 3, ct).ConfigureAwait(false);
+            var deadline = await ReadTimestampAsync(rows, 3, ct);
             if (instant is null || workId == Guid.Empty || !Enum.IsDefined(workState))
             {
                 workState = LegacyQuartzInboxWorkState.Unknown;
@@ -205,7 +205,7 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
     {
         await using var identity = new NpgsqlCommand(SupportedOutboxIdentity, transaction.Connection, transaction);
         identity.Parameters.AddWithValue(scope.SchedulerName);
-        if (await identity.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
+        if (await identity.ExecuteScalarAsync(ct) is not true)
         {
             return null;
         }
@@ -222,14 +222,14 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
         command.Parameters.AddWithValue(scope.ScheduleId);
         command.Parameters.AddWithValue(scope.Generation);
         command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.TimestampTz, times);
-        await using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        await using var rows = await command.ExecuteReaderAsync(ct);
         var result = new Dictionary<DateTimeOffset, OutboxMarker>(times.Length);
-        while (await rows.ReadAsync(ct).ConfigureAwait(false))
+        while (await rows.ReadAsync(ct))
         {
-            var time = await rows.GetFieldValueAsync<DateTimeOffset>(0, ct).ConfigureAwait(false);
+            var time = await rows.GetFieldValueAsync<DateTimeOffset>(0, ct);
             var marker = new OutboxMarker(rows.GetInt64(1), (LegacyQuartzOccurrenceState)rows.GetInt32(2),
-                await rows.IsDBNullAsync(3, ct).ConfigureAwait(false) ? null : rows.GetGuid(3),
-                await ReadTimestampAsync(rows, 4, ct).ConfigureAwait(false), rows.GetBoolean(5));
+                await rows.IsDBNullAsync(3, ct) ? null : rows.GetGuid(3),
+                await ReadTimestampAsync(rows, 4, ct), rows.GetBoolean(5));
             if (!result.TryAdd(time, marker))
             {
                 return null;
@@ -240,8 +240,8 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
     }
 
     private static async Task<DateTimeOffset?> ReadTimestampAsync(NpgsqlDataReader rows, int column, CancellationToken ct) =>
-        await rows.IsDBNullAsync(column, ct).ConfigureAwait(false) ? null
-            : await rows.GetFieldValueAsync<DateTimeOffset>(column, ct).ConfigureAwait(false);
+        await rows.IsDBNullAsync(column, ct) ? null
+            : await rows.GetFieldValueAsync<DateTimeOffset>(column, ct);
 
     private static LegacyQuartzAdmissionEvidence WithLink(LegacyQuartzAdmissionEvidence receipt,
         Dictionary<DateTimeOffset, OutboxMarker>? markers)

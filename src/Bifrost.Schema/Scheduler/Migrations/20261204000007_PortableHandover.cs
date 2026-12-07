@@ -10,7 +10,7 @@ internal sealed class PortableHandover : Microsoft.EntityFrameworkCore.Migration
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.CreateTable(
-            name: "portable_handover", schema: "strategos_schedule",
+            name: "portable_handover", schema: "bifrost_schedule",
             columns: table => new
             {
                 source_key = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -28,7 +28,7 @@ internal sealed class PortableHandover : Microsoft.EntityFrameworkCore.Migration
             });
 
         migrationBuilder.CreateTable(
-            name: "portable_manual_receipt", schema: "strategos_schedule",
+            name: "portable_manual_receipt", schema: "bifrost_schedule",
             columns: table => new
             {
                 service = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -43,11 +43,11 @@ internal sealed class PortableHandover : Microsoft.EntityFrameworkCore.Migration
                 table.ForeignKey(
                     name: "portable_manual_receipt_service_tenant_schedule_key_fkey",
                     columns: x => new { x.service, x.tenant, x.schedule_key },
-                    principalSchema: "strategos_schedule", principalTable: "portable_handover",
+                    principalSchema: "bifrost_schedule", principalTable: "portable_handover",
                     principalColumns: ["service", "tenant", "schedule_key"]);
             });
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 7, schema: "strategos_schedule");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 7, schema: "bifrost_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

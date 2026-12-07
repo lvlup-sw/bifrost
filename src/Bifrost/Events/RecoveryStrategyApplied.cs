@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.LoopDetection;
+using Bifrost.Orchestration.LoopDetection;
 
-namespace Strategos.Events;
+namespace Bifrost.Events;
 
 /// <summary>
 /// Event raised when a recovery strategy is applied to escape a detected loop.

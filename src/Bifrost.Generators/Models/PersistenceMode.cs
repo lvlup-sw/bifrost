@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
-/// Internal mirror of <c>Strategos.Attributes.PersistenceMode</c> for use within the source generator.
+/// Internal mirror of <c>Bifrost.Attributes.PersistenceMode</c> for use within the source generator.
 /// </summary>
 /// <remarks>
 /// Must be kept in sync with the public enum values. The generator reads the

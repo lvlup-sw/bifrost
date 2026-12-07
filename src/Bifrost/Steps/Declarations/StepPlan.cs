@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Steps.Declarations;
+namespace Bifrost.Steps.Declarations;
 
 /// <summary>Ordered, typed declaration of a Wolverine step workflow. The first and last elements are typed steps.</summary>
 public sealed class StepPlan<TState> where TState : class, IWorkflowState

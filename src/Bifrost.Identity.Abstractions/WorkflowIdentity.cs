@@ -4,16 +4,16 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Identity.Abstractions;
+namespace Bifrost.Identity.Abstractions;
 
 /// <summary>
-/// An opaque, header-safe identifier for a Strategos workflow instance.
+/// An opaque, header-safe identifier for a Bifrost workflow instance.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Stored as a string so it can ride on a Wolverine envelope header
-/// (<c>x-strategos-workflow-identity</c>) across the outbox and every
-/// supported transport without additional encoding. Strategos does not inspect
+/// (<c>x-bifrost-workflow-identity</c>) across the outbox and every
+/// supported transport without additional encoding. Bifrost does not inspect
 /// the value; the basileus SPIFFE adapter shapes it as
 /// <c>spiffe://td/workflow/&lt;id&gt;</c>.
 /// </para>

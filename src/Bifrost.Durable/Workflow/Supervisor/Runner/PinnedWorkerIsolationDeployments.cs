@@ -3,16 +3,16 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow.Supervisor.Runner;
+namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
 /// <summary>Resolves worker images and identities from an exact operator-approved deployment manifest.</summary>
 public sealed class PinnedWorkerIsolationDeployments : IWorkerIsolationDeployments
 {
-    private const string Contract = "strategos-worker-deployments/v1";
+    private const string Contract = "bifrost-worker-deployments/v1";
     private const int MaximumManifestBytes = 4 * 1024 * 1024;
     private readonly FrozenDictionary<(string Tenant, string ActivationId, VersionedKey Job), WorkerDeploymentBinding> bindings;
 
@@ -60,7 +60,7 @@ public sealed class PinnedWorkerIsolationDeployments : IWorkerIsolationDeploymen
         using var output = new MemoryStream();
         var buffer = new byte[8192];
         int length;
-        while ((length = await input.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) != 0)
+        while ((length = await input.ReadAsync(buffer.AsMemory(), cancellationToken)) != 0)
         {
             if (output.Length + length > MaximumManifestBytes)
             {

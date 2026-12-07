@@ -11,10 +11,10 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -140,7 +140,7 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddDataProtection().PersistKeysToFileSystem(keys).SetApplicationName("archive-fixture");
         builder.Services.AddBifrostJobHttp();
         AddNativeInvoice(builder.Services);
-        builder.Services.AddStrategosRetainedBifrostJournal<ArchiveFixtureAccess>(readOnly, schema);
+        builder.Services.AddBifrostRetainedBifrostJournal<ArchiveFixtureAccess>(readOnly, schema);
         builder.Services.AddSingleton(access);
         var app = builder.Build();
         app.UseAuthentication();

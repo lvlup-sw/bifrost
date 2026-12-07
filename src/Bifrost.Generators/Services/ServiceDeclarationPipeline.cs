@@ -7,17 +7,17 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.ServiceModel;
-using Strategos.Generators.ServiceModel.Compilation;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.ServiceModel;
+using Bifrost.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Services;
+namespace Bifrost.Generators.Services;
 
 /// <summary>Compiles marked service declarations during build and emits only the requested role contract.</summary>
 internal static partial class ServiceDeclarationPipeline
@@ -28,15 +28,15 @@ internal static partial class ServiceDeclarationPipeline
     internal static void Register(IncrementalGeneratorInitializationContext context)
     {
         var declarations = context.SyntaxProvider.ForAttributeWithMetadataName(
-            "Strategos.Services.ServiceAttribute",
+            "Bifrost.Services.ServiceAttribute",
             static (node, _) => node is ClassDeclarationSyntax,
             static (candidate, _) => new ServiceCatalogCandidate(
                 EquatableLocation.FromLocation(candidate.TargetNode.GetLocation())));
 
         var globalOptions = context.AnalyzerConfigOptionsProvider.Select(static (provider, _) =>
         {
-            provider.GlobalOptions.TryGetValue("build_property.StrategosServiceRole", out var roleName);
-            provider.GlobalOptions.TryGetValue("build_property.StrategosServiceSchemaVersion", out var schema);
+            provider.GlobalOptions.TryGetValue("build_property.BifrostServiceRole", out var roleName);
+            provider.GlobalOptions.TryGetValue("build_property.BifrostServiceSchemaVersion", out var schema);
             return new ServiceGlobalOptions(roleName, schema);
         });
 
@@ -83,7 +83,7 @@ internal static partial class ServiceDeclarationPipeline
         AnalyzerConfigOptionsProvider optionsProvider,
         CancellationToken ct)
     {
-        optionsProvider.GetOptions(file).TryGetValue("build_metadata.AdditionalFiles.StrategosServiceModuleVersion", out var moduleVersion);
+        optionsProvider.GetOptions(file).TryGetValue("build_metadata.AdditionalFiles.BifrostServiceModuleVersion", out var moduleVersion);
         var hasModuleVersion = !string.IsNullOrWhiteSpace(moduleVersion);
         var isRootService = IsRootService(file.Path);
         if (!hasModuleVersion && !isRootService)
@@ -108,7 +108,7 @@ internal static partial class ServiceDeclarationPipeline
             return new ServicePipelineOutput(
                 EquatableArray<(string HintName, string Source)>.Empty,
                 EquatableDiagnostic.FromDiagnostics(
-                    [CreateDiagnostic(Location.None, new("BF102", "role", "Use Coordinator, Dispatcher, or Worker as StrategosServiceRole."))]));
+                    [CreateDiagnostic(Location.None, new("BF102", "role", "Use Coordinator, Dispatcher, or Worker as BifrostServiceRole."))]));
         }
 
         var schema = options.SchemaOption;
@@ -117,7 +117,7 @@ internal static partial class ServiceDeclarationPipeline
             return new ServicePipelineOutput(
                 EquatableArray<(string HintName, string Source)>.Empty,
                 EquatableDiagnostic.FromDiagnostics(
-                    [CreateDiagnostic(Location.None, new("BF102", "role", "Unsupported StrategosServiceSchemaVersion."))]));
+                    [CreateDiagnostic(Location.None, new("BF102", "role", "Unsupported BifrostServiceSchemaVersion."))]));
         }
 
         if (declarations.IsEmpty && additionalFiles.IsEmpty)
@@ -148,7 +148,7 @@ internal static partial class ServiceDeclarationPipeline
 
         if (!declarations.IsEmpty)
         {
-            var includesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Strategos.Services.Routes.IncludesWorkflowAttribute");
+            var includesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.Routes.IncludesWorkflowAttribute");
             var hasJobHandleType = compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null;
             Dictionary<SyntaxTree, SemanticModel>? semanticModels = null;
             foreach (var candidate in declarations)
@@ -219,7 +219,7 @@ internal static partial class ServiceDeclarationPipeline
 
         if (emitted.Count > 0)
         {
-            sources.Add(("StrategosServiceCatalog.g.cs", EmitCatalog(emitted, role)));
+            sources.Add(("BifrostServiceCatalog.g.cs", EmitCatalog(emitted, role)));
         }
 
         var output = sources.Count == 0 && diagnostics.Count == 0
@@ -343,7 +343,7 @@ internal static partial class ServiceDeclarationPipeline
         int required = role == ServiceRole.Coordinator ? service.Coordinator.Header.RoleSchemaVersion : 1;
         if (role.HasValue && !string.IsNullOrWhiteSpace(schema) && schema != required.ToString(CultureInfo.InvariantCulture))
         {
-            Report(diagnostics, location, new("BF102", "role", $"This role requires StrategosServiceSchemaVersion {required}."));
+            Report(diagnostics, location, new("BF102", "role", $"This role requires BifrostServiceSchemaVersion {required}."));
             return false;
         }
 
@@ -361,7 +361,7 @@ internal static partial class ServiceDeclarationPipeline
 
         var identifier = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(serviceKey));
         emitted.Add(serviceKey, identifier);
-        sources.Add(($"StrategosService_{identifier}.g.cs", Emit(identifier, service, role)));
+        sources.Add(($"BifrostService_{identifier}.g.cs", Emit(identifier, service, role)));
         return true;
     }
 
@@ -437,7 +437,7 @@ internal static partial class ServiceDeclarationPipeline
             ServiceRole.Worker => (RoleArtifacts.Write(service.Worker), RoleArtifacts.Requirements(service.Worker)),
             _ => (string.Empty, null),
         };
-        var source = new StringBuilder("// <auto-generated/>\nnamespace Strategos.Generated;\n");
+        var source = new StringBuilder("// <auto-generated/>\nnamespace Bifrost.Generated;\n");
         source.Append("internal static class Service_").Append(className).Append("\n{\n");
         Constant(source, "ServiceKey", service.Graph.ServiceKey);
         Constant(source, "GraphDigest", service.Digest);
@@ -460,7 +460,7 @@ internal static partial class ServiceDeclarationPipeline
             """
             // <auto-generated/>
             #nullable enable
-            namespace Strategos.Generated;
+            namespace Bifrost.Generated;
 
             internal readonly record struct ServiceArtifact(string GraphDigest, string? Role, string? ManifestJson, string? RequirementsJson, string? JobCatalogJson);
 
@@ -487,7 +487,7 @@ internal static partial class ServiceDeclarationPipeline
             source.AppendLine("),");
         }
 
-        source.AppendLine("        _ => throw new global::System.ArgumentException(\"Unknown Strategos service.\", nameof(serviceKey)),");
+        source.AppendLine("        _ => throw new global::System.ArgumentException(\"Unknown Bifrost service.\", nameof(serviceKey)),");
         return source.AppendLine("    };").AppendLine("}").ToString();
     }
 
@@ -498,7 +498,7 @@ internal static partial class ServiceDeclarationPipeline
 
     private static Diagnostic CreateDiagnostic(Location location, CompilerDiagnostic diagnostic)
     {
-        var descriptor = new DiagnosticDescriptor(diagnostic.Code, "Strategos service declaration", "{0} ({1})", "Strategos", DiagnosticSeverity.Error, true);
+        var descriptor = new DiagnosticDescriptor(diagnostic.Code, "Bifrost service declaration", "{0} ({1})", "Bifrost", DiagnosticSeverity.Error, true);
         return Diagnostic.Create(descriptor, location, diagnostic.Message, diagnostic.Path);
     }
 

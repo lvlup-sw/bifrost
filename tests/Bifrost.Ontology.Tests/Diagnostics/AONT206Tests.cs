@@ -1,12 +1,12 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Tests.TestInfrastructure;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Tests.TestInfrastructure;
 
-namespace Strategos.Ontology.Tests.Diagnostics;
+namespace Bifrost.Ontology.Tests.Diagnostics;
 
 /// <summary>
 /// DR-7 (Task 28): AONT206 is an opt-in info-severity hygiene hint
@@ -83,7 +83,7 @@ public class AONT206Tests
         var aont206 = graph.NonFatalDiagnostics.FirstOrDefault(d => d.Id == "AONT206");
         await Assert.That(aont206).IsNotNull();
         await Assert.That(aont206!.Severity)
-            .IsEqualTo(Strategos.Ontology.Diagnostics.OntologyDiagnosticSeverity.Info);
+            .IsEqualTo(Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity.Info);
         await Assert.That(aont206.PropertyName).IsEqualTo("Symbol");
     }
 

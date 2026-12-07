@@ -8,7 +8,7 @@ using System;
 using System.IO;
 using System.Linq;
 
-namespace Strategos.Agents.Tests.Unit;
+namespace Bifrost.Agents.Tests.Unit;
 
 /// <summary>
 /// T-015 INV-1 guard: the streaming path is a non-durable side-channel. The orchestrator

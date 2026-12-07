@@ -5,8 +5,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Strategos.Execution.Scheduling;
-using Strategos.Services.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services.Scheduling;
 
 namespace Bifrost.AspNetCore;
 
@@ -65,7 +65,7 @@ public static partial class JobHttpEndpoints
         }
 
         ScheduleOperatorRequestV1 command;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, 16 * 1024, ct).ConfigureAwait(false);
+        var pooledBody = await ReadPooledRequestAsync(context.Request, 16 * 1024, ct);
         try
         {
             if (pooledBody.IsTooLarge)
@@ -95,7 +95,7 @@ public static partial class JobHttpEndpoints
 
         var scope = new ScheduleScope(command.Service, actor.TenantId, command.Schedule);
         var access = context.RequestServices.GetRequiredService<IScheduleOperatorAccess>();
-        if (actor.TenantId != command.Tenant || !await access.AllowsAsync(actor, scope, command, ct).ConfigureAwait(false))
+        if (actor.TenantId != command.Tenant || !await access.AllowsAsync(actor, scope, command, ct))
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
@@ -109,14 +109,14 @@ public static partial class JobHttpEndpoints
         {
             case ScheduleOperatorActionV1.Register:
             case ScheduleOperatorActionV1.Replace:
-                var definition = await access.FindDefinitionAsync(scope, command.TargetGeneration!.Value, ct).ConfigureAwait(false);
+                var definition = await access.FindDefinitionAsync(scope, command.TargetGeneration!.Value, ct);
                 if (definition is not null)
                 {
                     if (definition.Scope != scope || definition.Definition.Key != scope.Key || definition.Definition.Generation != command.TargetGeneration)
                         throw new InvalidOperationException("The host returned a definition outside the approved schedule address.");
                     var registration = command.Action == ScheduleOperatorActionV1.Register
-                        ? await store.CreateAsync(definition, ct).ConfigureAwait(false)
-                        : await store.ReplaceAsync(expected, definition, ct).ConfigureAwait(false);
+                        ? await store.CreateAsync(definition, ct)
+                        : await store.ReplaceAsync(expected, definition, ct);
                     receipt = receipt with { Outcome = registration.ToString(), Generation = definition.Definition.Generation };
                 }
 
@@ -130,20 +130,20 @@ public static partial class JobHttpEndpoints
                     ScheduleOperatorActionV1.Resume => ScheduleControl.Resume,
                     _ => ScheduleControl.Remove,
                 };
-                var changed = await store.ChangeLifecycleAsync(scope, expected, control, ct).ConfigureAwait(false);
+                var changed = await store.ChangeLifecycleAsync(scope, expected, control, ct);
                 receipt = WithState(receipt with { Outcome = changed.Outcome.ToString() }, changed.State);
                 break;
             case ScheduleOperatorActionV1.Trigger:
                 var clock = context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
-                var triggered = await store.TriggerAsync(scope, expected, command.RequestId!, clock.GetUtcNow(), ct).ConfigureAwait(false);
+                var triggered = await store.TriggerAsync(scope, expected, command.RequestId!, clock.GetUtcNow(), ct);
                 receipt = receipt with { Outcome = triggered.Outcome.ToString(), OccurrenceId = triggered.OccurrenceId };
                 break;
             case ScheduleOperatorActionV1.State:
-                if (await store.ReadScheduleAsync(scope, ct).ConfigureAwait(false) is { } state)
+                if (await store.ReadScheduleAsync(scope, ct) is { } state)
                     receipt = WithState(receipt with { Outcome = "Found" }, state);
                 break;
             case ScheduleOperatorActionV1.Occurrence:
-                if (await store.ReadOccurrenceAsync(scope, command.OccurrenceId!, ct).ConfigureAwait(false) is { } occurrence)
+                if (await store.ReadOccurrenceAsync(scope, command.OccurrenceId!, ct) is { } occurrence)
                 {
                     receipt = receipt with { Outcome = "Found", Generation = occurrence.Occurrence.Generation, OccurrenceId = occurrence.Occurrence.Id,
                         WorkId = occurrence.WorkId?.ToString("D"), Disposition = occurrence.Status.ToString() };
@@ -152,12 +152,12 @@ public static partial class JobHttpEndpoints
                 break;
             case ScheduleOperatorActionV1.History:
                 var page = await store.ReadChangesAsync(scope, command.After ?? 0, checked((int)(command.Limit ?? 50)),
-                    command.HistoryId is null ? null : Guid.Parse(command.HistoryId), ct).ConfigureAwait(false);
+                    command.HistoryId is null ? null : Guid.Parse(command.HistoryId), ct);
                 receipt = receipt with { Outcome = "Found", Through = page.Through, PartialHistory = page.Partial, Changes = page.Changes, HistoryId = page.HistoryId?.ToString("D") };
                 break;
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(receipt), ct).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(receipt), ct);
     }
 
     private static ScheduleOperatorReceiptV1 WithState(ScheduleOperatorReceiptV1 receipt, WorkflowScheduleState? state) =>

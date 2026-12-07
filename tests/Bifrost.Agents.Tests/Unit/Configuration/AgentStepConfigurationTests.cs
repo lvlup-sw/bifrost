@@ -6,13 +6,13 @@
 
 using System.Reflection;
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Configuration;
-using Strategos.Agents.Tests.Fixtures;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Configuration;
+using Bifrost.Agents.Tests.Fixtures;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Unit.Configuration;
+namespace Bifrost.Agents.Tests.Unit.Configuration;
 
 [Property("Category", "Unit")]
 public sealed class AgentStepConfigurationTests

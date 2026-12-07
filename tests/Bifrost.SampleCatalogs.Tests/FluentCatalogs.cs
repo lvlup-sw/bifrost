@@ -4,11 +4,11 @@ using AgenticCoder.State;
 using ContentPipeline.State;
 using MultiModelRouter;
 using MultiModelRouter.State;
-using Strategos.AgentFramework;
-using Strategos.Builders;
-using Strategos.EntityFrameworkCore;
-using Strategos.ManagedWork;
-using Strategos.Services;
+using Bifrost.AgentFramework;
+using Bifrost.Builders;
+using Bifrost.EntityFrameworkCore;
+using Bifrost.ManagedWork;
+using Bifrost.Services;
 
 namespace Bifrost.SampleCatalogs.Tests;
 

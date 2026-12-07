@@ -3,12 +3,12 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 using Wolverine;
 
 internal static class SharedEcho
@@ -39,7 +39,7 @@ internal static class SharedEcho
         string partition = "e" + Guid.NewGuid().ToString("N");
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
         {
-            options.UseStrategosDurableWorkflow(database, partition + "doc", partition + "msg", partition + "queue", role);
+            options.UseBifrostDurableWorkflow(database, partition + "doc", partition + "msg", partition + "queue", role);
             options.Services.AddScoped(_ => new RemoteJobPrincipal("tenant-a", "producer"));
             options.Services.AddSingleton<IJobStartPolicy, SamplePolicy>();
             options.Services.AddBifrost(compiled, SampleJson.Default.Options)
@@ -52,14 +52,14 @@ internal static class SharedEcho
             options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
             options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
             options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
-            options.UseStrategosWorkflowSupervisor(new(TimeSpan.FromMilliseconds(60), 2, 8));
+            options.UseBifrostWorkflowSupervisor(new(TimeSpan.FromMilliseconds(60), 2, 8));
         }).Build();
         provider.Verify = async (claim, launch, token) =>
         {
             await using var scope = host.Services.CreateAsyncScope();
             return await scope.ServiceProvider.GetRequiredService<AttemptSupervisor>().VerifyLaunchAuthorityAsync(claim, launch, token);
         };
-        await host.Services.MigrateStrategosWorkflowStorageAsync(ct);
+        await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
         await host.StartAsync(ct);
         await using var producer = host.Services.CreateAsyncScope();
         var client = producer.ServiceProvider.GetRequiredService<IJobClient>();

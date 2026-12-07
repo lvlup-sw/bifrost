@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>An explicit post-state fact promised by a successfully completed action.</summary>
 public sealed record ActionGuarantee

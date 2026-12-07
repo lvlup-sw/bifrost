@@ -1,8 +1,8 @@
 using System.Text.Json;
 
-using Strategos.Services.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 /// <summary>Names one original portable Bifrost schedule revision in its authorized PostgreSQL runtime.</summary>
 public sealed record PortableScheduleSource(

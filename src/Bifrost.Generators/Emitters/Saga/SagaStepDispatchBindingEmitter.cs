@@ -7,10 +7,10 @@
 using System.Collections.Generic;
 using System.Text;
 
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Emits the saga members that <see cref="StepDispatchBinding"/> guards read and write:

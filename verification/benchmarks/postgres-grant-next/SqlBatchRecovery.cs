@@ -1,8 +1,8 @@
 using Npgsql;
-using Strategos.Durable.Allocation;
-using static Strategos.Durable.Tests.GrantDepthExperiment;
+using Bifrost.Durable.Allocation;
+using static Bifrost.Durable.Tests.GrantDepthExperiment;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
@@ -61,7 +61,7 @@ public sealed partial class PostgresAllocatorTests
             {
                 var blocked = byId[expected[0]];
                 await using var hold = await competing.BeginTransactionAsync();
-                await ExecuteAsync(competing, hold, "SELECT generation FROM strategos_allocation.generation WHERE tenant=$1 AND scope=$2 FOR UPDATE",
+                await ExecuteAsync(competing, hold, "SELECT generation FROM bifrost_allocation.generation WHERE tenant=$1 AND scope=$2 FOR UPDATE",
                     blocked.Tenant, blocked.Scope);
                 await Assert.That((await GrantBatchAsync(scheduling, null, 4, ct, template.Pool, 4, 2, indexedFront)).Count).IsEqualTo(0);
                 await hold.RollbackAsync();
@@ -138,7 +138,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(winners.Select(r => (r.Tenant, r.FairnessKey)).Distinct().Count()).IsEqualTo(4);
         var expired = granted[0];
         var tenant = winners[0].Tenant;
-        await ExecuteAsync(setup, null, "UPDATE strategos_allocation.intent SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE work_id=$1", expired.Work);
+        await ExecuteAsync(setup, null, "UPDATE bifrost_allocation.intent SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE work_id=$1", expired.Work);
         await Assert.That(await CompleteBatchAsync(setup, null, [expired], ct, tenant)).IsEqualTo(0);
         var fresh = (await InTransactionAsync(setup, tx => this.allocator.ClaimAsync(tx, tenant, expired.Work, TimeSpan.FromMinutes(5), ct)))!;
         await Assert.That(await CompleteBatchAsync(setup, null, [expired, expired with { Lease = fresh.LeaseId }], ct, tenant)).IsEqualTo(1);
@@ -194,7 +194,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(await CompleteBatchAsync(setup, null, replacements, ct, template.Tenant)).IsEqualTo(4);
         var last = await GrantBatchAsync(setup, null, 4, ct, template.Pool, indexedFront: indexedFront);
         await Assert.That(await CompleteBatchAsync(setup, null, last, ct, template.Tenant)).IsEqualTo(4);
-        await Assert.That(await ExecuteAsync(setup, null, "SELECT count(*) FROM strategos_allocation.outcome")).IsEqualTo(12L);
+        await Assert.That(await ExecuteAsync(setup, null, "SELECT count(*) FROM bifrost_allocation.outcome")).IsEqualTo(12L);
     }
 
     [Test]
@@ -249,9 +249,9 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(recovered.Select(s => s.Work).Intersect(staged.Select(s => s.Work)).Any()).IsFalse();
         await Assert.That(await CompleteBatchAsync(after, null, staged, ct, template.Tenant)).IsEqualTo(0);
         await Assert.That(await CompleteBatchAsync(after, null, recovered, ct, template.Tenant)).IsEqualTo(4);
-        await Assert.That(await ExecuteAsync(after, null, "SELECT count(*) FROM strategos_allocation.outcome")).IsEqualTo(12L);
-        await Assert.That(await ExecuteAsync(after, null, "SELECT count(*) FROM strategos_allocation.attempt_event")).IsEqualTo(24L);
-        await Assert.That(await ExecuteAsync(after, null, "SELECT count(*) FROM strategos_allocation.workflow_pending")).IsEqualTo(0L);
-        await Assert.That(await ExecuteAsync(after, null, "SELECT count(*) FROM strategos_allocation.bench_turn")).IsEqualTo(0L);
+        await Assert.That(await ExecuteAsync(after, null, "SELECT count(*) FROM bifrost_allocation.outcome")).IsEqualTo(12L);
+        await Assert.That(await ExecuteAsync(after, null, "SELECT count(*) FROM bifrost_allocation.attempt_event")).IsEqualTo(24L);
+        await Assert.That(await ExecuteAsync(after, null, "SELECT count(*) FROM bifrost_allocation.workflow_pending")).IsEqualTo(0L);
+        await Assert.That(await ExecuteAsync(after, null, "SELECT count(*) FROM bifrost_allocation.bench_turn")).IsEqualTo(0L);
     }
 }

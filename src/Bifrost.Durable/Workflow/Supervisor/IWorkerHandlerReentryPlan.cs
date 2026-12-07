@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 /// <summary>The next observation requested by a completed handler step.</summary>
 public sealed record DurableHandlerYield(DateTimeOffset RecheckAt, string Reason);

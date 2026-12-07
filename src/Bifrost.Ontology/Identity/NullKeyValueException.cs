@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Identity;
+namespace Bifrost.Ontology.Identity;
 
 /// <summary>
 /// Thrown by <see cref="IObjectIdentityProjector.ProjectId"/> when the

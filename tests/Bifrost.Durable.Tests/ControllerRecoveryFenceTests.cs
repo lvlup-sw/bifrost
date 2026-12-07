@@ -1,9 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-using Strategos.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Recovery;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 [ControllerRecoveryFenceTests.ShellRequired]
 public sealed class ControllerRecoveryFenceTests
@@ -82,7 +82,7 @@ public sealed class ControllerRecoveryFenceTests
 
 internal sealed class ControllerFenceFixture : IDisposable
 {
-    private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("strategos-controller-fence-");
+    private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("bifrost-controller-fence-");
 
     public string RequestPath => Path.Combine(this.directory.FullName, "request.json");
 
@@ -104,7 +104,7 @@ internal sealed class ControllerFenceFixture : IDisposable
 
     public static JsonObject Observation(RecoveryFenceEvidence evidence) => new()
     {
-        ["contract"] = "strategos-runtime-fence/v1",
+        ["contract"] = "bifrost-runtime-fence/v1",
         ["installation"] = evidence.Epoch.Installation,
         ["previous_epoch"] = evidence.Epoch.Value,
         ["fenced_epoch"] = evidence.Epoch.Value + 1,

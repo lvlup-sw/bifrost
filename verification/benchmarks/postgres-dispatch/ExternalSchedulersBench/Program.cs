@@ -40,7 +40,7 @@ internal static class Program
                 args[2],
                 args[3],
                 int.Parse(args[4], CultureInfo.InvariantCulture),
-                args[5] == "seed").ConfigureAwait(false);
+                args[5] == "seed");
             return;
         }
 
@@ -50,7 +50,18 @@ internal static class Program
                 args[1],
                 args[2],
                 int.Parse(args[3], CultureInfo.InvariantCulture),
-                int.Parse(args[4], CultureInfo.InvariantCulture)).ConfigureAwait(false);
+                int.Parse(args[4], CultureInfo.InvariantCulture));
+            return;
+        }
+
+        if (args.Length > 0 && args[0] == "--restate")
+        {
+            await RunRestateSuiteAsync(
+                args[1],
+                args[2],
+                args[3],
+                args[4],
+                args.Length > 5 ? args[5] : null);
             return;
         }
 
@@ -65,7 +76,7 @@ internal static class Program
         string? outputPath = args.Length > 3 ? args[3] : null;
 
         string monitorConn = $"{pgHost};Database=postgres;Application Name={HarnessTag}";
-        await DropStaleBenchDatabasesAsync(monitorConn).ConfigureAwait(false);
+        await DropStaleBenchDatabasesAsync(monitorConn);
 
         string[] allModes =
         [
@@ -84,8 +95,7 @@ internal static class Program
         await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
         await EmitLineAsync(
             fileWriter,
-            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job")
-            .ConfigureAwait(false);
+            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job");
 
         string selfExe = Environment.ProcessPath ?? throw new InvalidOperationException("ProcessPath unavailable.");
         string selfDll = Path.Combine(AppContext.BaseDirectory, "ExternalSchedulersBench.dll");
@@ -95,9 +105,9 @@ internal static class Program
             foreach (int jobs in depths)
             {
                 string row = mode.StartsWith("hangfire-", StringComparison.Ordinal)
-                    ? await OrchestrateHangfireAsync(selfExe, selfDll, pgHost, monitorConn, mode, jobs).ConfigureAwait(false)
-                    : await OrchestrateTickerQAsync(selfExe, selfDll, pgHost, monitorConn, mode, jobs).ConfigureAwait(false);
-                await EmitLineAsync(fileWriter, row).ConfigureAwait(false);
+                    ? await OrchestrateHangfireAsync(selfExe, selfDll, pgHost, monitorConn, mode, jobs)
+                    : await OrchestrateTickerQAsync(selfExe, selfDll, pgHost, monitorConn, mode, jobs);
+                await EmitLineAsync(fileWriter, row);
             }
         }
     }
@@ -107,8 +117,40 @@ internal static class Program
         Console.WriteLine(line);
         if (writer is not null)
         {
-            await writer.WriteLineAsync(line).ConfigureAwait(false);
-            await writer.FlushAsync().ConfigureAwait(false);
+            await writer.WriteLineAsync(line);
+            await writer.FlushAsync();
+        }
+    }
+
+    private static async Task RunRestateSuiteAsync(
+        string containerEngine,
+        string restateImage,
+        string modeFilter,
+        string depthsCsv,
+        string? outputPath)
+    {
+        int[] depths = depthsCsv
+            .Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(x => int.Parse(x, CultureInfo.InvariantCulture))
+            .ToArray();
+        string[] modes = RestateBenchRunner.AllModes
+            .Where(m => string.Equals(modeFilter, "all", StringComparison.OrdinalIgnoreCase)
+                || modeFilter.Split(',').Any(f => string.Equals(m, f, StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
+
+        await using StreamWriter? fileWriter = outputPath is not null ? new StreamWriter(outputPath) : null;
+        await EmitLineAsync(
+            fileWriter,
+            "mode,engine,jobs,drain_s,drain_per_s,handler_s,handler_per_s,event_s,event_per_s,commits_per_job,stmts_per_job,wal_b_per_job,db_ms_per_job");
+
+        foreach (string mode in modes)
+        {
+            foreach (int jobs in depths)
+            {
+                string row = await RestateBenchRunner
+                    .RunCellInFreshContainerAsync(containerEngine, restateImage, mode, jobs);
+                await EmitLineAsync(fileWriter, row);
+            }
         }
     }
 
@@ -122,7 +164,7 @@ internal static class Program
     {
         int seq = Interlocked.Increment(ref databaseSequence);
         string dbName = string.Create(CultureInfo.InvariantCulture, $"tqb_{mode.Replace('-', '_')}_{jobs}_{seq}").ToLowerInvariant();
-        await RecreateDatabaseAsync(monitorConn, dbName).ConfigureAwait(false);
+        await RecreateDatabaseAsync(monitorConn, dbName);
         try
         {
             string workerConn = $"{pgHost};Database={dbName};Application Name=tickerq-worker;Maximum Pool Size=128";
@@ -132,32 +174,32 @@ internal static class Program
                 selfExe,
                 selfDll,
                 ["--child-tickerq", workerConn, harnessConn, mode, "200", "seed"],
-                TimeSpan.FromMinutes(2)).ConfigureAwait(false);
+                TimeSpan.FromMinutes(2));
             string tableSql = ParseTaggedLine(warmOut, "TABLE:");
 
-            await ClearJobsAsync(harnessConn, tableSql).ConfigureAwait(false);
+            await ClearJobsAsync(harnessConn, tableSql);
             bool unpaced = mode.Contains("unpaced", StringComparison.Ordinal);
             if (!unpaced)
             {
-                await SeedTickerQJobsDirectAsync(harnessConn, jobs).ConfigureAwait(false);
+                await SeedTickerQJobsDirectAsync(harnessConn, jobs);
             }
 
-            await VacuumAnalyzeAsync(harnessConn).ConfigureAwait(false);
-            await ResetCountersAsync(monitorConn).ConfigureAwait(false);
-            var before = await ReadCountersAsync(monitorConn, dbName).ConfigureAwait(false);
+            await VacuumAnalyzeAsync(harnessConn);
+            await ResetCountersAsync(monitorConn);
+            var before = await ReadCountersAsync(monitorConn, dbName);
 
             string runOut = await RunSubprocessAsync(
                 selfExe,
                 selfDll,
                 ["--child-tickerq", workerConn, harnessConn, mode, jobs.ToString(CultureInfo.InvariantCulture), unpaced ? "live" : "preloaded"],
-                TimeSpan.FromMinutes(6)).ConfigureAwait(false);
+                TimeSpan.FromMinutes(6));
 
             string[] timing = ParseTaggedLine(runOut, "TIMING:").Split(',');
             double drainSeconds = double.Parse(timing[0], CultureInfo.InvariantCulture);
             double handlerSeconds = double.Parse(timing[1], CultureInfo.InvariantCulture);
 
-            var after = await ReadCountersAsync(monitorConn, dbName).ConfigureAwait(false);
-            double eventSeconds = await ReadTickerQEventSpanAsync(harnessConn, tableSql, jobs).ConfigureAwait(false);
+            var after = await ReadCountersAsync(monitorConn, dbName);
+            double eventSeconds = await ReadTickerQEventSpanAsync(harnessConn, tableSql, jobs);
 
             long commits = Math.Max(0, after.Commits - before.Commits);
             long statements = Math.Max(0, after.Statements - before.Statements);
@@ -174,7 +216,7 @@ internal static class Program
         }
         finally
         {
-            await DropDatabaseAsync(monitorConn, dbName).ConfigureAwait(false);
+            await DropDatabaseAsync(monitorConn, dbName);
         }
     }
 
@@ -183,7 +225,7 @@ internal static class Program
         string tableSql;
         await using (var schemaCtx = CreateStandaloneTickerQContext(harnessConn))
         {
-            await schemaCtx.Database.EnsureCreatedAsync().ConfigureAwait(false);
+            await schemaCtx.Database.EnsureCreatedAsync();
             var et = schemaCtx.Model.FindEntityType(typeof(TimeTickerEntity))
                 ?? throw new InvalidOperationException("TimeTickerEntity metadata not found.");
             string? schema = et.GetSchema();
@@ -195,7 +237,7 @@ internal static class Program
 
         if (seedFirst)
         {
-            await SeedTickerQJobsDirectAsync(harnessConn, jobs).ConfigureAwait(false);
+            await SeedTickerQJobsDirectAsync(harnessConn, jobs);
         }
 
         bool liveEnqueue = !seedFirst && mode.Contains("unpaced", StringComparison.Ordinal);
@@ -204,21 +246,21 @@ internal static class Program
         BenchJobs.Reset(jobs);
         long startTick = Stopwatch.GetTimestamp();
         workerHost.UseTickerQ();
-        await workerHost.StartAsync().ConfigureAwait(false);
+        await workerHost.StartAsync();
 
         if (liveEnqueue)
         {
             BenchJobs.Reset(jobs);
             startTick = Stopwatch.GetTimestamp();
-            await EnqueueLiveInHostAsync(workerHost.Services, jobs).ConfigureAwait(false);
+            await EnqueueLiveInHostAsync(workerHost.Services, jobs);
         }
 
-        await WaitTickerQDurableDoneAsync(harnessConn, tableSql, jobs, TimeSpan.FromMinutes(5)).ConfigureAwait(false);
+        await WaitTickerQDurableDoneAsync(harnessConn, tableSql, jobs, TimeSpan.FromMinutes(5));
         double drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
         double handlerSeconds = BenchJobs.ElapsedSecondsFrom(startTick, drainSeconds);
 
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"TIMING:{drainSeconds:F6},{handlerSeconds:F6}"));
-        await workerHost.StopAsync().ConfigureAwait(false);
+        await workerHost.StopAsync();
     }
 
     private static async Task<string> OrchestrateHangfireAsync(
@@ -232,7 +274,7 @@ internal static class Program
         int workers = mode == "hangfire-strict4" ? 4 : 32;
         int seq = Interlocked.Increment(ref databaseSequence);
         string dbName = string.Create(CultureInfo.InvariantCulture, $"hfb_{workers}_{jobs}_{seq}").ToLowerInvariant();
-        await RecreateDatabaseAsync(monitorConn, dbName).ConfigureAwait(false);
+        await RecreateDatabaseAsync(monitorConn, dbName);
         try
         {
             string workerConn = $"{pgHost};Database={dbName};Application Name=hangfire-worker;Maximum Pool Size=128";
@@ -242,7 +284,7 @@ internal static class Program
                 selfExe,
                 selfDll,
                 ["--child-hangfire", workerConn, harnessConn, workers.ToString(CultureInfo.InvariantCulture), jobs.ToString(CultureInfo.InvariantCulture)],
-                TimeSpan.FromMinutes(10)).ConfigureAwait(false);
+                TimeSpan.FromMinutes(10));
 
             string[] timing = ParseTaggedLine(runOut, "TIMING:").Split(',');
             double drainSeconds = double.Parse(timing[0], CultureInfo.InvariantCulture);
@@ -263,7 +305,7 @@ internal static class Program
         }
         finally
         {
-            await DropDatabaseAsync(monitorConn, dbName).ConfigureAwait(false);
+            await DropDatabaseAsync(monitorConn, dbName);
         }
     }
 
@@ -297,22 +339,22 @@ internal static class Program
         {
         }
 
-        await PreloadHangfireAsync(storage, 200).ConfigureAwait(false);
+        await PreloadHangfireAsync(storage, 200);
         BenchJobs.Reset(200);
         using (var warmServer = new BackgroundJobServer(
             new BackgroundJobServerOptions { WorkerCount = workers, ServerName = "warm-hf" },
             storage))
         {
-            await WaitHangfireSucceededAsync(harnessConn, 200, TimeSpan.FromMinutes(2)).ConfigureAwait(false);
+            await WaitHangfireSucceededAsync(harnessConn, 200, TimeSpan.FromMinutes(2));
             warmServer.SendStop();
         }
 
-        await ClearHangfireTablesAsync(harnessConn).ConfigureAwait(false);
-        await PreloadHangfireAsync(storage, jobs).ConfigureAwait(false);
-        await VacuumAnalyzeAsync(harnessConn).ConfigureAwait(false);
+        await ClearHangfireTablesAsync(harnessConn);
+        await PreloadHangfireAsync(storage, jobs);
+        await VacuumAnalyzeAsync(harnessConn);
 
-        await ResetCountersAsync(monitorConn).ConfigureAwait(false);
-        var before = await ReadCountersAsync(monitorConn, dbName).ConfigureAwait(false);
+        await ResetCountersAsync(monitorConn);
+        var before = await ReadCountersAsync(monitorConn, dbName);
 
         BenchJobs.Reset(jobs);
         long startTick = Stopwatch.GetTimestamp();
@@ -323,14 +365,14 @@ internal static class Program
             new BackgroundJobServerOptions { WorkerCount = workers, ServerName = $"bench-hf-{workers}" },
             storage))
         {
-            await WaitHangfireSucceededAsync(harnessConn, jobs, TimeSpan.FromMinutes(8)).ConfigureAwait(false);
+            await WaitHangfireSucceededAsync(harnessConn, jobs, TimeSpan.FromMinutes(8));
             drainSeconds = Stopwatch.GetElapsedTime(startTick).TotalSeconds;
             handlerSeconds = BenchJobs.ElapsedSecondsFrom(startTick, drainSeconds);
             server.SendStop();
         }
 
-        var after = await ReadCountersAsync(monitorConn, dbName).ConfigureAwait(false);
-        double eventSeconds = await ReadHangfireEventSpanAsync(harnessConn, jobs).ConfigureAwait(false);
+        var after = await ReadCountersAsync(monitorConn, dbName);
+        double eventSeconds = await ReadHangfireEventSpanAsync(harnessConn, jobs);
 
         long commits = Math.Max(0, after.Commits - before.Commits);
         long statements = Math.Max(0, after.Statements - before.Statements);
@@ -353,7 +395,7 @@ internal static class Program
     private static async Task SeedTickerQJobsDirectAsync(string harnessConn, int jobs)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         string sql = CommentPrefix + """
             INSERT INTO ticker."TimeTickers"
                 ("Id", "Function", "Status", "ExecutionTime", "CreatedAt", "UpdatedAt", "ElapsedTime", "Retries", "RetryCount")
@@ -371,7 +413,7 @@ internal static class Program
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue(jobs);
-        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private static IHost BuildTickerQHost(string connString, string mode, bool enableWorkers)
@@ -447,7 +489,7 @@ internal static class Program
 
             using var scope = services.CreateScope();
             var manager = scope.ServiceProvider.GetRequiredService<ITimeTickerManager<TimeTickerEntity>>();
-            var res = await manager.AddBatchAsync(batch, CancellationToken.None).ConfigureAwait(false);
+            var res = await manager.AddBatchAsync(batch, CancellationToken.None);
             if (!res.IsSucceeded)
             {
                 throw res.Exception ?? new InvalidOperationException("TickerQ AddBatchAsync failed.");
@@ -471,30 +513,30 @@ internal static class Program
                 }
 
                 return ValueTask.CompletedTask;
-            }).ConfigureAwait(false);
+            });
     }
 
     private static async Task ClearHangfireTablesAsync(string harnessConn)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand(
             CommentPrefix + "TRUNCATE TABLE hangfire.job, hangfire.jobqueue, hangfire.state, hangfire.jobparameter, hangfire.counter, hangfire.aggregatedcounter RESTART IDENTITY CASCADE;",
             conn);
-        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private static async Task WaitHangfireSucceededAsync(string harnessConn, int expected, TimeSpan timeout)
     {
         long start = Stopwatch.GetTimestamp();
         await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         while (true)
         {
             await using var cmd = new NpgsqlCommand(
                 CommentPrefix + "SELECT count(*)::bigint FROM hangfire.job WHERE statename = 'Succeeded'",
                 conn);
-            long done = Convert.ToInt64(await cmd.ExecuteScalarAsync().ConfigureAwait(false), CultureInfo.InvariantCulture);
+            long done = Convert.ToInt64(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
             if (done >= expected)
             {
                 return;
@@ -505,22 +547,22 @@ internal static class Program
                 throw new TimeoutException($"Hangfire timed out waiting for Succeeded: {done}/{expected}.");
             }
 
-            await Task.Delay(5).ConfigureAwait(false);
+            await Task.Delay(5);
         }
     }
 
     private static async Task<double> ReadHangfireEventSpanAsync(string harnessConn, int expected)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         string sql = CommentPrefix + """
             SELECT count(*)::bigint, coalesce(extract(epoch FROM max(createdat) - min(createdat))::float8, 0)
             FROM hangfire.state
             WHERE name = 'Succeeded'
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
-        await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
-        await r.ReadAsync().ConfigureAwait(false);
+        await using var r = await cmd.ExecuteReaderAsync();
+        await r.ReadAsync();
         long count = r.GetInt64(0);
         if (count < expected)
         {
@@ -534,17 +576,17 @@ internal static class Program
     {
         long start = Stopwatch.GetTimestamp();
         await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         while (true)
         {
             await using var cmd = new NpgsqlCommand(
                 CommentPrefix + $"SELECT count(*)::bigint, count(*) FILTER (WHERE \"Status\" = 5)::bigint FROM {tableSql} WHERE \"Status\" IN (3, 4, 5)",
                 conn);
-            await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
-            await r.ReadAsync().ConfigureAwait(false);
+            await using var r = await cmd.ExecuteReaderAsync();
+            await r.ReadAsync();
             long terminal = r.GetInt64(0);
             long failed = r.GetInt64(1);
-            await r.CloseAsync().ConfigureAwait(false);
+            await r.CloseAsync();
 
             if (failed > 0)
             {
@@ -561,22 +603,22 @@ internal static class Program
                 throw new TimeoutException($"Timed out waiting for durable Done status: {terminal}/{expected}.");
             }
 
-            await Task.Delay(5).ConfigureAwait(false);
+            await Task.Delay(5);
         }
     }
 
     private static async Task<double> ReadTickerQEventSpanAsync(string harnessConn, string tableSql, int expected)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         string sql = CommentPrefix + $"""
             SELECT count(*)::bigint, coalesce(extract(epoch FROM max("ExecutedAt") - min("ExecutedAt"))::float8, 0)
             FROM {tableSql}
             WHERE "Status" IN (3, 4)
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
-        await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
-        await r.ReadAsync().ConfigureAwait(false);
+        await using var r = await cmd.ExecuteReaderAsync();
+        await r.ReadAsync();
         long count = r.GetInt64(0);
         if (count != expected)
         {
@@ -615,9 +657,9 @@ internal static class Program
         using var cts = new CancellationTokenSource(timeout);
         Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
         Task<string> stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
-        await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-        string stdout = await stdoutTask.ConfigureAwait(false);
-        string stderr = await stderrTask.ConfigureAwait(false);
+        await proc.WaitForExitAsync(cts.Token);
+        string stdout = await stdoutTask;
+        string stderr = await stderrTask;
         if (proc.ExitCode != 0)
         {
             throw new InvalidOperationException($"Child failed ({proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
@@ -642,17 +684,17 @@ internal static class Program
     private static async Task ClearJobsAsync(string harnessConn, string tableSql)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand(CommentPrefix + $"TRUNCATE TABLE {tableSql} CASCADE;", conn);
-        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private static async Task VacuumAnalyzeAsync(string harnessConn)
     {
         await using var conn = new NpgsqlConnection(harnessConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand(CommentPrefix + "VACUUM ANALYZE;", conn);
-        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private static async Task DropStaleBenchDatabasesAsync(string monitorConn)
@@ -660,12 +702,12 @@ internal static class Program
         var dbs = new List<string>();
         await using (var conn = new NpgsqlConnection(monitorConn))
         {
-            await conn.OpenAsync().ConfigureAwait(false);
+            await conn.OpenAsync();
             await using var cmd = new NpgsqlCommand(
                 "SELECT datname FROM pg_database WHERE datname LIKE 'tqb_%' OR datname LIKE 'hfb_%'",
                 conn);
-            await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
-            while (await r.ReadAsync().ConfigureAwait(false))
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
             {
                 dbs.Add(r.GetString(0));
             }
@@ -673,50 +715,50 @@ internal static class Program
 
         foreach (string db in dbs)
         {
-            await DropDatabaseAsync(monitorConn, db).ConfigureAwait(false);
+            await DropDatabaseAsync(monitorConn, db);
         }
     }
 
     private static async Task RecreateDatabaseAsync(string monitorConn, string dbName)
     {
-        await DropDatabaseAsync(monitorConn, dbName).ConfigureAwait(false);
+        await DropDatabaseAsync(monitorConn, dbName);
         await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand($"CREATE DATABASE \"{dbName}\"", conn);
-        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private static async Task DropDatabaseAsync(string monitorConn, string dbName)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         await using (var term = new NpgsqlCommand(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = @db AND pid <> pg_backend_pid()",
             conn))
         {
             term.Parameters.AddWithValue("db", dbName);
-            await term.ExecuteNonQueryAsync().ConfigureAwait(false);
+            await term.ExecuteNonQueryAsync();
         }
 
         await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{dbName}\"", conn);
-        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private static async Task ResetCountersAsync(string monitorConn)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         await using var cmd = new NpgsqlCommand("SELECT pg_stat_statements_reset()", conn);
-        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private static async Task<(long Statements, long WalBytes, double DbMs, long Commits)> ReadCountersAsync(string monitorConn, string dbName)
     {
         await using var conn = new NpgsqlConnection(monitorConn);
-        await conn.OpenAsync().ConfigureAwait(false);
+        await conn.OpenAsync();
         await using (var flush = new NpgsqlCommand("SELECT pg_stat_force_next_flush()", conn))
         {
-            await flush.ExecuteNonQueryAsync().ConfigureAwait(false);
+            await flush.ExecuteNonQueryAsync();
         }
 
         string sql = $"""
@@ -731,8 +773,8 @@ internal static class Program
             """;
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("db", dbName);
-        await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
-        await r.ReadAsync().ConfigureAwait(false);
+        await using var r = await cmd.ExecuteReaderAsync();
+        await r.ReadAsync();
         return (r.GetInt64(0), r.GetInt64(1), r.GetDouble(2), r.GetInt64(3));
     }
 }

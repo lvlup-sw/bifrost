@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Wolverine;
+using Bifrost.Wolverine;
 
 if (args is not (["run", _, _] or ["enqueue" or "approve-invoice", _, _, _] or ["enqueue" or "approve-invoice", _, _, _, "--foreground"]
         or ["adopt-rerun", _, _, _, _] or ["adopt-rerun", _, _, _, _, "--foreground"]

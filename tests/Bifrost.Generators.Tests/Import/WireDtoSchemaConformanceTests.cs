@@ -9,19 +9,19 @@ using System.IO;
 using System.Reflection;
 using System.Text.Json;
 
-using Strategos.Generators.Import;
+using Bifrost.Generators.Import;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// DR-12 (#100) conformance guard: pins the hand-authored wire-DTO twins in
-/// <c>Strategos.Generators.Import</c> to the Contracts-emitted JSON Schema
+/// <c>Bifrost.Generators.Import</c> to the Contracts-emitted JSON Schema
 /// (<c>src/Bifrost.Platform.Contracts/schemas/json-schema/*.json</c>).
 /// </summary>
 /// <remarks>
 /// <para>
 /// The generator is an isolated netstandard2.0 analyzer that cannot reference
-/// <c>Strategos.Contracts</c>. The legacy workflow import reader binds JSON onto
+/// <c>Bifrost.Contracts</c>. The legacy workflow import reader binds JSON onto
 /// hand-authored twins. This test — in the
 /// net-current test project, which CAN load the schemas — is the mechanical parity
 /// gate that keeps those twins honest: it fails when a twin drifts from the schema
@@ -399,14 +399,14 @@ public sealed class WireDtoSchemaConformanceTests
     [Test]
     public async Task GeneratedRecords_JsonRequiredMatchesSchemaRequired()
     {
-        var generatedAssembly = typeof(Strategos.Contracts.Generated.WorkflowDefinitionV1).Assembly;
+        var generatedAssembly = typeof(Bifrost.Contracts.Generated.WorkflowDefinitionV1).Assembly;
         var discrepancies = new List<string>();
         var compared = 0;
 
         foreach (var schemaFile in Directory.GetFiles(SchemaDir, "*.json").OrderBy(f => f, StringComparer.Ordinal))
         {
             var name = Path.GetFileNameWithoutExtension(schemaFile);
-            var generated = generatedAssembly.GetType("Strategos.Contracts.Generated." + name);
+            var generated = generatedAssembly.GetType("Bifrost.Contracts.Generated." + name);
             if (generated is null || !generated.IsClass)
             {
                 continue;
@@ -451,7 +451,7 @@ public sealed class WireDtoSchemaConformanceTests
         await Assert.That(compared).IsGreaterThan(20)
             .Because("the comparison must actually reach the generated record surface.");
 
-        await Assert.That(PolymorphicDiscriminatorOf(typeof(Strategos.Contracts.Generated.SkillStep)))
+        await Assert.That(PolymorphicDiscriminatorOf(typeof(Bifrost.Contracts.Generated.SkillStep)))
             .IsEqualTo("kind")
             .Because("a union arm's discriminator is enforced by the polymorphic converter, "
                 + "which is why it is exempt from the [JsonRequired] comparison.");

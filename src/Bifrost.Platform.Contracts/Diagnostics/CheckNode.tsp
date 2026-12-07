@@ -1,6 +1,6 @@
 import "@typespec/json-schema";
 using JsonSchema;
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /** Declarative grep match. Pattern and glob are inert data; threshold is consumer-interpreted. */
 @extension("additionalProperties", false)

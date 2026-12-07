@@ -10,11 +10,11 @@ internal sealed class WorkerOccurrence : Microsoft.EntityFrameworkCore.Migration
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.CreateIndex(
-            name: "worker_effect_occurrence", schema: "strategos_effects", table: "review_case",
+            name: "worker_effect_occurrence", schema: "bifrost_effects", table: "review_case",
             columns: ["tenant", "occurrence_id", "item_key"],
             filter: "(kind = ANY (ARRAY[1, 2]))");
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 4, schema: "strategos_effects");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 4, schema: "bifrost_effects");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

@@ -1,14 +1,14 @@
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
 using Wolverine;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>A committed terminal disposition for an approval cursor.</summary>
 public enum DurableApprovalOutcome
@@ -93,14 +93,14 @@ public sealed partial class DurableCoordinator
         return transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, expectedWakeToken, null,
             new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
         {
-            var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct).ConfigureAwait(false);
+            var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);
             if (active != run.Generation)
             {
                 return false;
             }
 
-            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct).ConfigureAwait(false);
-            var ticket = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursorId, ct).ConfigureAwait(false);
+            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
+            var ticket = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursorId, ct);
             if (document is null || document.Run != run || document.CursorId != cursorId ||
                 ticket is not { Outcome: null, Deadline: { } due } || ticket.Id != cursorId || ticket.Run != document.Run || ticket.Node != document.NextNode ||
                 ticket.WakeToken != expectedWakeToken)
@@ -108,14 +108,14 @@ public sealed partial class DurableCoordinator
                 return false;
             }
 
-            var now = await DatabaseNowAsync(context, ct).ConfigureAwait(false);
+            var now = await DatabaseNowAsync(context, ct);
             var execution = this.RestoreExecution(document, now);
             if (!execution.Table.Nodes.TryGetValue(ticket.Node, out var node) || node is not { Kind: NodeKind.Approval, Timeout: not null })
             {
                 return false;
             }
 
-            await ScheduleReplacementApprovalWakeAsync(context, ticket, due, ct).ConfigureAwait(false);
+            await ScheduleReplacementApprovalWakeAsync(context, ticket, due, ct);
             return true;
         }, cancellationToken);
     }
@@ -125,14 +125,14 @@ public sealed partial class DurableCoordinator
     {
         var replacement = Guid.NewGuid();
         context.Documents.Store(ticket with { WakeToken = replacement });
-        await context.Outbox.ScheduleAsync(new DurableApprovalTimeout(ticket.Run, ticket.Id, replacement), due).ConfigureAwait(false);
-        await context.ObserveWriteAsync("approval-retry", cancellationToken).ConfigureAwait(false);
+        await context.Outbox.ScheduleAsync(new DurableApprovalTimeout(ticket.Run, ticket.Id, replacement), due);
+        await context.ObserveWriteAsync("approval-retry", cancellationToken);
     }
 
     private static async Task StageApprovalAsync(
         WorkflowTransactionContext context, WorkflowRunIdentity run, Guid cursorId, NodeDefinition node, CancellationToken cancellationToken)
     {
-        var now = await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
+        var now = await DatabaseNowAsync(context, cancellationToken);
         DateTimeOffset? deadline = node.Timeout is { } timeout
             ? timeout < DateTimeOffset.MaxValue - now ? now + timeout : DateTimeOffset.MaxValue
             : null;
@@ -141,10 +141,10 @@ public sealed partial class DurableCoordinator
         context.Documents.Insert(new WorkflowApprovalDocument(cursorId, run, node.Key, now, deadline, token));
         if (deadline is { } due && token is { } wake)
         {
-            await context.Outbox.ScheduleAsync(new DurableApprovalTimeout(run, cursorId, wake), due).ConfigureAwait(false);
+            await context.Outbox.ScheduleAsync(new DurableApprovalTimeout(run, cursorId, wake), due);
         }
 
-        await context.ObserveWriteAsync("workflow-approval", cancellationToken).ConfigureAwait(false);
+        await context.ObserveWriteAsync("workflow-approval", cancellationToken);
     }
 
     // Older unbounded cursors recorded only the workflow position. Persist the recovered evidence with the decision.
@@ -157,14 +157,14 @@ public sealed partial class DurableCoordinator
         return transactions.ExecuteScopedAsync<DurableApprovalResult>(ExecutionTransaction.Resume, cursorId, incoming,
             new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
         {
-            var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct).ConfigureAwait(false);
-            var ticket = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursorId, ct).ConfigureAwait(false);
+            var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct);
+            var ticket = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursorId, ct);
             if (ticket is not null && ticket.Run != run)
             {
                 return new(null);
             }
 
-            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct).ConfigureAwait(false);
+            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
             if (document is null || document.Run != run)
             {
                 return new(null);
@@ -177,7 +177,7 @@ public sealed partial class DurableCoordinator
                 return new(null);
             }
 
-            var now = await DatabaseNowAsync(context, ct).ConfigureAwait(false);
+            var now = await DatabaseNowAsync(context, ct);
             var execution = this.RestoreExecution(document, ticket?.DecidedAt ?? now);
             if (approvalNode is null || !execution.Table.Nodes.TryGetValue(approvalNode, out var node) || node.Kind != NodeKind.Approval)
             {
@@ -205,7 +205,7 @@ public sealed partial class DurableCoordinator
                 }
 
                 var replayedIntent = ticket.DecisionId == (decision?.Id ?? wakeToken) && ticket.SuccessorInvocation is { } invocation
-                    ? (await context.Documents.LoadAsync<WorkflowVisitDocument>(invocation, ct).ConfigureAwait(false))?.Visit.Intent
+                    ? (await context.Documents.LoadAsync<WorkflowVisitDocument>(invocation, ct))?.Visit.Intent
                     : null;
                 return new(ticket, replayedIntent);
             }
@@ -224,7 +224,7 @@ public sealed partial class DurableCoordinator
 
                 if (now < due)
                 {
-                    await ScheduleReplacementApprovalWakeAsync(context, ticket, due, ct).ConfigureAwait(false);
+                    await ScheduleReplacementApprovalWakeAsync(context, ticket, due, ct);
                     return new(null);
                 }
             }
@@ -237,7 +237,7 @@ public sealed partial class DurableCoordinator
             var edge = execution.Table.FindEdge(ticket.Node,
                 outcome == DurableApprovalOutcome.Approved ? EdgeKind.Approved : EdgeKind.Rejected);
             var cursor = ResolveCursor(execution, edge?.Target, document.State, document.LoopIterations);
-            var entry = await this.EnterCursorAsync(context, execution, run, checked(document.Revision + 1), cursor, null, null, now, ct).ConfigureAwait(false);
+            var entry = await this.EnterCursorAsync(context, execution, run, checked(document.Revision + 1), cursor, null, null, now, ct);
             ticket = ticket with
             {
                 Outcome = outcome,
@@ -261,9 +261,9 @@ public sealed partial class DurableCoordinator
                     : null,
             };
             context.Documents.Store(advanced);
-            await StoreTerminalChildAsync(context, advanced, now, ct).ConfigureAwait(false);
-            await context.ObserveWriteAsync("approval-decision", ct).ConfigureAwait(false);
-            await this.StageTerminalAsync(context, execution, entry, advanced, ct, approval: ticket, grant: node.ApprovalGrant).ConfigureAwait(false);
+            await StoreTerminalChildAsync(context, advanced, now, ct);
+            await context.ObserveWriteAsync("approval-decision", ct);
+            await this.StageTerminalAsync(context, execution, entry, advanced, ct, approval: ticket, grant: node.ApprovalGrant);
             return new(ticket, entry.FirstIntent);
         }, cancellationToken);
     }
@@ -271,7 +271,7 @@ public sealed partial class DurableCoordinator
     internal static async Task<DateTimeOffset> DatabaseNowAsync(WorkflowTransactionContext context, CancellationToken cancellationToken)
     {
         await using var query = new NpgsqlCommand("SELECT clock_timestamp()", context.Transaction.Connection, context.Transaction);
-        var timestamp = (DateTime)(await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        var timestamp = (DateTime)(await query.ExecuteScalarAsync(cancellationToken))!;
         return new DateTimeOffset(timestamp);
     }
 }

@@ -9,21 +9,21 @@ internal sealed class Publication : Microsoft.EntityFrameworkCore.Migrations.Mig
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.DropCheckConstraint(name: "review_case_kind_check", table: "review_case", schema: "strategos_effects");
+        migrationBuilder.DropCheckConstraint(name: "review_case_kind_check", table: "review_case", schema: "bifrost_effects");
 
-        migrationBuilder.DropCheckConstraint(name: "review_case_check", table: "review_case", schema: "strategos_effects");
+        migrationBuilder.DropCheckConstraint(name: "review_case_check", table: "review_case", schema: "bifrost_effects");
 
-        migrationBuilder.AddCheckConstraint(name: "effect_case_kind", schema: "strategos_effects", table: "review_case", sql: "((kind >= 0) AND (kind <= 3))");
+        migrationBuilder.AddCheckConstraint(name: "effect_case_kind", schema: "bifrost_effects", table: "review_case", sql: "((kind >= 0) AND (kind <= 3))");
 
-        migrationBuilder.AddCheckConstraint(name: "effect_case_fields", schema: "strategos_effects", table: "review_case", sql: "(((kind = 0) AND (work_id IS NULL) AND (occurrence_id IS NULL) AND (first_send_at IS NULL)) OR ((kind = ANY (ARRAY[1, 2, 3])) AND (work_id IS NOT NULL) AND (occurrence_id IS NOT NULL) AND (item_key IS NOT NULL) AND (destination IS NOT NULL) AND (account IS NOT NULL) AND (adapter_version IS NOT NULL) AND (payload_digest IS NOT NULL) AND (replay_ticks IS NOT NULL) AND (first_send_at IS NOT NULL) AND (replay_until IS NOT NULL) AND (last_send_revision IS NOT NULL)))");
+        migrationBuilder.AddCheckConstraint(name: "effect_case_fields", schema: "bifrost_effects", table: "review_case", sql: "(((kind = 0) AND (work_id IS NULL) AND (occurrence_id IS NULL) AND (first_send_at IS NULL)) OR ((kind = ANY (ARRAY[1, 2, 3])) AND (work_id IS NOT NULL) AND (occurrence_id IS NOT NULL) AND (item_key IS NOT NULL) AND (destination IS NOT NULL) AND (account IS NOT NULL) AND (adapter_version IS NOT NULL) AND (payload_digest IS NOT NULL) AND (replay_ticks IS NOT NULL) AND (first_send_at IS NOT NULL) AND (replay_until IS NOT NULL) AND (last_send_revision IS NOT NULL)))");
 
         migrationBuilder.CreateIndex(
-            name: "publication_unsettled_destination", schema: "strategos_effects", table: "review_case",
+            name: "publication_unsettled_destination", schema: "bifrost_effects", table: "review_case",
             columns: ["tenant", "scope", "destination", "account", "generation", "created_at", "case_id"],
             filter: "((kind = 3) AND ((observation IS NULL) OR (observation = 1)))");
 
         migrationBuilder.CreateTable(
-            name: "publication_anchor", schema: "strategos_effects",
+            name: "publication_anchor", schema: "bifrost_effects",
             columns: table => new
             {
                 tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -46,16 +46,16 @@ internal sealed class Publication : Microsoft.EntityFrameworkCore.Migrations.Mig
                 table.ForeignKey(
                     name: "publication_anchor_tenant_case_id_fkey",
                     columns: x => new { x.tenant, x.case_id },
-                    principalSchema: "strategos_effects", principalTable: "review_case",
+                    principalSchema: "bifrost_effects", principalTable: "review_case",
                     principalColumns: ["tenant", "case_id"]);
                 table.ForeignKey(
                     name: "publication_anchor_tenant_work_id_outcome_revision_fkey",
                     columns: x => new { x.tenant, x.work_id, x.outcome_revision },
-                    principalSchema: "strategos_allocation", principalTable: "outcome",
+                    principalSchema: "bifrost_allocation", principalTable: "outcome",
                     principalColumns: ["tenant", "work_id", "revision"]);
             });
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 3, schema: "strategos_effects");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 3, schema: "bifrost_effects");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Generators.Diagnostics;
+namespace Bifrost.Ontology.Generators.Diagnostics;
 
 internal static class OntologyDiagnosticIds
 {

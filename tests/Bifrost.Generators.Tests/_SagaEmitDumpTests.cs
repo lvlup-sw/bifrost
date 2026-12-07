@@ -6,16 +6,16 @@
 
 using System.IO;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// One-shot diagnostic that writes a representative saga emit to the system temp
 /// directory for manual diff inspection during T10.
 /// </summary>
 /// <remarks>
-/// Disabled by default. Enable via the <c>STRATEGOS_DUMP_SAGA</c> env var.
+/// Disabled by default. Enable via the <c>BIFROST_DUMP_SAGA</c> env var.
 /// Not intended for CI — the snapshot inspection contract lives in
 /// <see cref="SagaSnapshotInspectionTests"/>.
 /// </remarks>
@@ -26,7 +26,7 @@ public class _SagaEmitDumpTests
     [Test]
     public async Task DumpEmit_LinearWorkflow_WhenEnvVarSet()
     {
-        if (Environment.GetEnvironmentVariable("STRATEGOS_DUMP_SAGA") is null)
+        if (Environment.GetEnvironmentVariable("BIFROST_DUMP_SAGA") is null)
         {
             return;
         }

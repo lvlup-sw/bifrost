@@ -6,12 +6,12 @@
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Abstractions;
-using Strategos.Infrastructure.ExecutionLedgers;
+using Bifrost.Abstractions;
+using Bifrost.Infrastructure.ExecutionLedgers;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.StepExecution;
+namespace Bifrost.Benchmarks.Subsystems.StepExecution;
 
 /// <summary>
 /// Benchmarks for <see cref="IStepExecutionLedger"/> cache hit and miss latency.

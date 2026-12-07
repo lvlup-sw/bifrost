@@ -1,9 +1,9 @@
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Zod;
+namespace Bifrost.Contracts.Tests.Zod;
 
 /// <summary>
-/// #219 — Strategos owns the TypeScript/Zod projection of its own contracts.
+/// #219 — Bifrost owns the TypeScript/Zod projection of its own contracts.
 /// </summary>
 /// <remarks>
 /// The claim these tests defend is not "a Zod file exists". It is that the
@@ -279,7 +279,7 @@ public sealed class ZodProjectionTests
             await File.WriteAllTextAsync(sourcePath, """
                 import "./main.tsp";
 
-                using LevelUp.Strategos.Contracts;
+                using LevelUp.Bifrost.Contracts;
 
                 model UnrootedCollectionFixture {
                   @references("gates", "id")
@@ -330,7 +330,7 @@ public sealed class ZodProjectionTests
         var owner = Path.GetFileNameWithoutExtension(schemaPath);
         foreach (var property in properties.EnumerateObject())
         {
-            if (property.Value.TryGetProperty("x-strategos-references-v1", out _))
+            if (property.Value.TryGetProperty("x-bifrost-references-v1", out _))
             {
                 yield return $"{owner}.{property.Name}";
             }

@@ -10,11 +10,11 @@ using System.Runtime.CompilerServices;
 
 using Microsoft.Extensions.Logging;
 
-using Strategos.Abstractions;
-using Strategos.Primitives;
-using Strategos.Selection;
+using Bifrost.Abstractions;
+using Bifrost.Primitives;
+using Bifrost.Selection;
 
-namespace Strategos.Infrastructure.Selection;
+namespace Bifrost.Infrastructure.Selection;
 
 /// <summary>
 /// In-memory implementation of <see cref="IBeliefStore"/> for testing

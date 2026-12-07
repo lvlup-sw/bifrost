@@ -7,9 +7,9 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Proof;
+namespace Bifrost.Generators.Tests.Proof;
 
 /// <summary>
 /// Driver-level proof that a refuted binding cannot be silenced. The descriptor tag alone says
@@ -28,14 +28,14 @@ public sealed class WorkflowBindingProofSuppressionTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
+        using Bifrost.Steps;
 
         namespace SuppressionProbe;
 
@@ -187,7 +187,7 @@ public sealed class WorkflowBindingProofSuppressionTests
 
         var endOfChain = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["StrategosProofRequireLocalBindings"] = "true",
+            ["BifrostProofRequireLocalBindings"] = "true",
         };
         var unsilenced = GeneratorTestHelper.RunWorkflowGeneratorThroughDriverFilter(
             source, plain, endOfChain);

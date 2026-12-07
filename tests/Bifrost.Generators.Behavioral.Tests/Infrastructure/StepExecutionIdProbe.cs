@@ -6,9 +6,9 @@
 
 using System.Collections.Concurrent;
 
-using Strategos.Steps;
+using Bifrost.Steps;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// One observation of the durable identity a step saw on its

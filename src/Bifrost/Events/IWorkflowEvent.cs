@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Events;
+namespace Bifrost.Events;
 
 /// <summary>
 /// Base interface for all workflow events in the event sourcing system.

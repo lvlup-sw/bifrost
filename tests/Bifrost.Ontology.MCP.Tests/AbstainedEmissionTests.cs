@@ -1,9 +1,9 @@
 using System.Collections;
 using System.Reflection;
 
-using Strategos.Ontology.MCP;
+using Bifrost.Ontology.MCP;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// DR-17 (emission half, #152): the <see cref="OntologyAnswerComposer"/> emits an
@@ -159,7 +159,7 @@ public sealed class AbstainedEmissionTests
         foreach (var refName in coreAssembly.GetReferencedAssemblies())
         {
             var name = refName.Name ?? string.Empty;
-            await Assert.That(name.Contains("Strategos.Contracts", StringComparison.OrdinalIgnoreCase)).IsFalse();
+            await Assert.That(name.Contains("Bifrost.Contracts", StringComparison.OrdinalIgnoreCase)).IsFalse();
             await Assert.That(name.Contains("ModelContextProtocol", StringComparison.OrdinalIgnoreCase)).IsFalse();
         }
     }

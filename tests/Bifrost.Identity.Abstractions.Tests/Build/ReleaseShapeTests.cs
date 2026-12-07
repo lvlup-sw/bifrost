@@ -6,7 +6,7 @@
 
 using System.IO;
 
-namespace Strategos.Identity.Abstractions.Tests.Build;
+namespace Bifrost.Identity.Abstractions.Tests.Build;
 
 /// <summary>
 /// T14: release-shape verification anchored against CHANGELOG content.
@@ -21,9 +21,9 @@ namespace Strategos.Identity.Abstractions.Tests.Build;
 /// nupkgs at exactly <c>2.7.0-preview.1</c>) is run as a CI gate via:
 /// </para>
 /// <code>
-/// dotnet pack src/Bifrost.Identity.Abstractions/Strategos.Identity.Abstractions.csproj /p:MinVerVersionOverride=2.7.0-preview.1
-/// dotnet pack src/Bifrost.Generators/Strategos.Generators.csproj             /p:MinVerVersionOverride=2.7.0-preview.1
-/// dotnet pack src/Bifrost/Strategos.csproj                                   /p:MinVerVersionOverride=2.7.0-preview.1
+/// dotnet pack src/Bifrost.Identity.Abstractions/Bifrost.Identity.Abstractions.csproj /p:MinVerVersionOverride=2.7.0-preview.1
+/// dotnet pack src/Bifrost.Generators/Bifrost.Generators.csproj             /p:MinVerVersionOverride=2.7.0-preview.1
+/// dotnet pack src/Bifrost/Bifrost.csproj                                   /p:MinVerVersionOverride=2.7.0-preview.1
 /// </code>
 /// <para>
 /// MinVer is git-tag-driven for releases (v-prefixed tags); the
@@ -57,7 +57,7 @@ public class ReleaseShapeTests
         var content = await File.ReadAllTextAsync(changelogPath);
 
         await Assert.That(content).Contains("## [2.7.0-preview.1] - 2026-05-17");
-        await Assert.That(content).Contains("Strategos.Identity.Abstractions");
+        await Assert.That(content).Contains("Bifrost.Identity.Abstractions");
         await Assert.That(content).Contains("PropagateIncomingHeaderToOutgoing");
     }
 
@@ -72,7 +72,7 @@ public class ReleaseShapeTests
     [Test]
     public async Task Release_AbstractionsCsproj_DocumentsIdentitySeam()
     {
-        var csprojPath = Path.Combine(RepoRoot, "src", "Bifrost.Identity.Abstractions", "Strategos.Identity.Abstractions.csproj");
+        var csprojPath = Path.Combine(RepoRoot, "src", "Bifrost.Identity.Abstractions", "Bifrost.Identity.Abstractions.csproj");
         var content = await File.ReadAllTextAsync(csprojPath);
 
         await Assert.That(content).Contains("Identity seam");
@@ -87,11 +87,11 @@ public class ReleaseShapeTests
     [Test]
     public async Task Release_AbstractionsShipInBifrost()
     {
-        var csprojPath = Path.Combine(RepoRoot, "src", "Bifrost.Identity.Abstractions", "Strategos.Identity.Abstractions.csproj");
+        var csprojPath = Path.Combine(RepoRoot, "src", "Bifrost.Identity.Abstractions", "Bifrost.Identity.Abstractions.csproj");
         var content = await File.ReadAllTextAsync(csprojPath);
 
         await Assert.That(content).Contains("<IsPackable>false</IsPackable>");
-        var core = await File.ReadAllTextAsync(Path.Combine(RepoRoot, "src", "Bifrost", "Strategos.csproj"));
-        await Assert.That(core).Contains("BundleProject Include=\"../Bifrost.Identity.Abstractions/Strategos.Identity.Abstractions.csproj\"");
+        var core = await File.ReadAllTextAsync(Path.Combine(RepoRoot, "src", "Bifrost", "Bifrost.csproj"));
+        await Assert.That(core).Contains("BundleProject Include=\"../Bifrost.Identity.Abstractions/Bifrost.Identity.Abstractions.csproj\"");
     }
 }

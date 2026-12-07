@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Tests.FixtureExport;
+using Bifrost.Tests.FixtureExport;
 
-namespace Strategos.Tests.PublicApi;
+namespace Bifrost.Tests.PublicApi;
 
 /// <summary>
 /// Keeps the cross-product notification's documented surface in sync with the

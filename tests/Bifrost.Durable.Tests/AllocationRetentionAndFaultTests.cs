@@ -1,10 +1,10 @@
 using Npgsql;
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
-using Strategos.Testing;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Testing;
 using TUnit.Core;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
@@ -170,7 +170,7 @@ public sealed partial class PostgresAllocatorTests
             .IsEqualTo(IntentStatus.Recorded);
         await InterruptAsync(ExecutionTransaction.Admit, invocationId, "pool", tx => observed.AdmitAsync(tx, request, limits));
         await Assert.That(await ExecuteAsync(connection, null,
-            "SELECT pool FROM strategos_allocation.pool WHERE pool = $1", request.Pool)).IsNull();
+            "SELECT pool FROM bifrost_allocation.pool WHERE pool = $1", request.Pool)).IsNull();
         await InterruptAsync(ExecutionTransaction.Admit, invocationId, "receipt", tx => observed.AdmitAsync(tx, request, limits));
         var missingReceipt = await InTransactionAsync(connection,
             tx => this.allocator.FindReceiptAsync(tx, request.Tenant, request.Scope, request.Pool, request.OperationKey));
@@ -227,7 +227,7 @@ public sealed partial class PostgresAllocatorTests
 
     private static Task<object?> ExpireReceiptAsync(NpgsqlConnection connection, string tenant, Guid work) =>
         ExecuteAsync(connection, null, """
-            UPDATE strategos_allocation.intent SET receipt_replay_until = clock_timestamp()
+            UPDATE bifrost_allocation.intent SET receipt_replay_until = clock_timestamp()
             WHERE tenant = $1 AND work_id = $2
             """, tenant, work);
 }

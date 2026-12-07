@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
+using Bifrost.Abstractions;
 
-namespace Strategos.Agents.Abstractions;
+namespace Bifrost.Agents.Abstractions;
 
 /// <summary>
 /// Contract for workflow state types that support event-sourced persistence.
@@ -14,7 +14,7 @@ namespace Strategos.Agents.Abstractions;
 /// <typeparam name="TState">The concrete state type (for covariant return).</typeparam>
 /// <remarks>
 /// <para>
-/// When a workflow uses <see cref="Strategos.Attributes.PersistenceMode.EventSourced"/>,
+/// When a workflow uses <see cref="Bifrost.Attributes.PersistenceMode.EventSourced"/>,
 /// the state type must implement this interface. Generated saga handlers will call
 /// <see cref="ApplyEvent"/> instead of using the reducer pattern.
 /// </para>

@@ -1,8 +1,8 @@
 using Microsoft.CodeAnalysis;
-using Strategos.Ontology.Generators.Analyzers;
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Analyzers;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 /// <summary>
 /// Task 18 — AONT037 PolyglotInvariantViolated diagnostic registration tests.

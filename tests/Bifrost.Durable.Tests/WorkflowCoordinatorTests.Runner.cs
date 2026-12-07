@@ -17,13 +17,13 @@ using Microsoft.Extensions.Options;
 
 using Npgsql;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Durable.Workflow.Supervisor.Runner;
-using Strategos.Execution;
-using Strategos.WorkerRunner.Hosting;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow.Supervisor.Runner;
+using Bifrost.Execution;
+using Bifrost.WorkerRunner.Hosting;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -44,7 +44,7 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.Supervisor.AdvanceAsync(claim);
         var request = capture.CapturedRequest!;
         await Assert.That(request.IngressActor).IsEqualTo(principal.ActorId);
-        await using var runnerStore = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
+        await using var runnerStore = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
         await TrustedWorkerRunner.MigrateAsync(runnerStore);
         var backend = new RunnerIsolationBackend(runnerStore);
         var first = fixture.NewTrustedRunner(runnerStore, new RunnerDeployments(), backend);
@@ -67,7 +67,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var host = builder.Build();
         host.UseAuthentication();
         host.UseAuthorization();
-        host.MapStrategosTrustedWorkerRunner(controlPolicy);
+        host.MapBifrostTrustedWorkerRunner(controlPolicy);
         await host.StartAsync();
 
         var certificateDigest = certificate.GetCertHashString(HashAlgorithmName.SHA256);
@@ -125,8 +125,8 @@ public sealed partial class WorkflowCoordinatorTests
     [NotInParallel]
     public async Task ProtectedRunnerCommitsAcceptanceOnlyInItsIndependentLedger()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"native-runner-{Guid.NewGuid():N}");
         var recovery = new RecoveryRuntimeSession(gate, epoch);
@@ -162,7 +162,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(unauthorizedBackend.Stops).IsEqualTo(0);
 
         await using var permit = control.CreateCommand("""
-            SELECT count(*) FROM strategos_recovery_control.permit
+            SELECT count(*) FROM bifrost_recovery_control.permit
             WHERE installation = $1 AND epoch = $2 AND tenant = $3 AND scope = $4
                 AND operation_id = $5 AND mutation = 3 AND disposition = 1
             """);
@@ -203,7 +203,7 @@ public sealed partial class WorkflowCoordinatorTests
         var expected = new WorkerIsolationDeployment(request.Executable.ArtifactDigest,
             $"fixture.invalid/review@sha256:{Digest("pinned-image")}", "pinned-review-worker");
         var replacement = expected with { WorkerIdentity = "replacement-worker", Image = $"fixture.invalid/review@sha256:{Digest("new-image")}" };
-        var directory = Directory.CreateTempSubdirectory("strategos-worker-manifest-");
+        var directory = Directory.CreateTempSubdirectory("bifrost-worker-manifest-");
         try
         {
             var manifestPath = Path.Combine(directory.FullName, "deployments.json");
@@ -265,7 +265,7 @@ public sealed partial class WorkflowCoordinatorTests
                 };
                 var document = new
                 {
-                    Contract = "strategos-worker-deployments/v1",
+                    Contract = "bifrost-worker-deployments/v1",
                     Bindings = duplicate ? new[] { row, row } : new[] { row },
                 };
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(document,
@@ -313,7 +313,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async ValueTask<IsolatedWorkerObservation> StartAsync(WorkerIsolationLaunch launch,
             Func<CancellationToken, ValueTask<bool>> authorizeAcceptance, CancellationToken cancellationToken)
         {
-            await using var count = database.CreateCommand("SELECT count(*) FROM strategos_worker_runner.launch WHERE launch_id = $1");
+            await using var count = database.CreateCommand("SELECT count(*) FROM bifrost_worker_runner.launch WHERE launch_id = $1");
             count.Parameters.AddWithValue(launch.Request.LaunchId);
             this.ReservationSeen = await count.ExecuteScalarAsync(cancellationToken) is 1L;
             if (this.RefuseStart || launch.Request.RecoveryEpoch != expectedEpoch || !await authorizeAcceptance(cancellationToken))

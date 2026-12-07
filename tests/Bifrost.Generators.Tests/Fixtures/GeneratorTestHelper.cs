@@ -11,7 +11,7 @@ using System.Runtime.CompilerServices;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Fixtures;
+namespace Bifrost.Generators.Tests.Fixtures;
 
 /// <summary>
 /// Provides test infrastructure for running source generators in tests.
@@ -149,7 +149,7 @@ public static class GeneratorTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -195,7 +195,7 @@ public static class GeneratorTestHelper
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -219,7 +219,7 @@ public static class GeneratorTestHelper
         ArgumentNullException.ThrowIfNull(source, nameof(source));
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees:
             [
                 CSharpSyntaxTree.ParseText(source),
@@ -269,7 +269,7 @@ public static class GeneratorTestHelper
         ArgumentNullException.ThrowIfNull(allowedGeneratorErrorIds, nameof(allowedGeneratorErrorIds));
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees:
             [
                 CSharpSyntaxTree.ParseText(source),
@@ -355,7 +355,7 @@ public static class GeneratorTestHelper
         ArgumentNullException.ThrowIfNull(options, nameof(options));
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [CSharpSyntaxTree.ParseText(source)],
             references: GetMetadataReferences(),
             options: options);
@@ -407,7 +407,7 @@ public static class GeneratorTestHelper
 
     /// <summary>
     /// Gets the ambient compile graph every fixture compilation references — the test host's
-    /// dependencies, the target-framework surface, and the Strategos authoring assemblies.
+    /// dependencies, the target-framework surface, and the Bifrost authoring assemblies.
     /// </summary>
     /// <remarks>
     /// Internal so the two-assembly harness builds its producer and consumer compilations from
@@ -471,13 +471,13 @@ public static class GeneratorTestHelper
             }
         }
 
-        var workflowAssembly = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
+        var workflowAssembly = typeof(Bifrost.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(workflowAssembly.Location))
         {
             AddReference(workflowAssembly.Location);
         }
 
-        var ontologyAssembly = typeof(Strategos.Ontology.DomainOntology).Assembly;
+        var ontologyAssembly = typeof(Bifrost.Ontology.DomainOntology).Assembly;
         if (!string.IsNullOrEmpty(ontologyAssembly.Location))
         {
             AddReference(ontologyAssembly.Location);

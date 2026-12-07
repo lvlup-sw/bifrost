@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Provenance;
+namespace Bifrost.Ontology.Provenance;
 
 /// <summary>
 /// The seven W3C PROV-DM <b>core</b> relations (DR-16, T23, #126). This is the

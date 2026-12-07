@@ -2,13 +2,13 @@ using Microsoft.Extensions.DependencyInjection;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -56,7 +56,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(beforeLeaseLoss.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
 
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            UPDATE strategos_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second'
+            UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second'
             WHERE tenant = $1 AND work_id = $2 RETURNING lease_id
             """, claim.Address.Tenant, claim.WorkId);
         await Assert.That((await fixture.Effects.ObserveAsync(claim, repeated.Id, repeated.Revision, Applied(repeated))).Disposition)
@@ -237,8 +237,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Status).IsEqualTo(AdmissionStatus.Expired);
 
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority)
-            SELECT tenant, invocation_id, pool, 0 FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2
+            INSERT INTO bifrost_allocation.workflow_pending (tenant, invocation_id, pool, priority)
+            SELECT tenant, invocation_id, pool, 0 FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2
             """, intent.Run.Tenant, intent.InvocationId);
         var effect = (await fixture.Effects.OpenPreAdmissionReviewAsync(intent.Address)).Case!;
         var stored = (await fixture.ReadRunAsync(run))!;
@@ -252,7 +252,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Effects.CloseBeforeAdmissionAsync(intent.Address, effect.Id, decision, closure));
         await Assert.That((await fixture.ReadRunAsync(run))!.CurrentInvocation).IsEqualTo(intent.InvocationId);
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(
-            "SELECT count(*) FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2", intent.Run.Tenant, intent.InvocationId)).IsEqualTo((object)1L);
+            "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2", intent.Run.Tenant, intent.InvocationId)).IsEqualTo((object)1L);
 
         var result = await fixture.Effects.CloseBeforeAdmissionAsync(intent.Address, effect.Id, decision, closure);
         await Assert.That(result.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
@@ -263,7 +263,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.FindReceiptAsync(intent)).IsNull();
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Status).IsEqualTo(AdmissionStatus.UnknownInvocation);
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(
-            "SELECT count(*) FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2", intent.Run.Tenant, intent.InvocationId)).IsEqualTo((object)0L);
+            "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2", intent.Run.Tenant, intent.InvocationId)).IsEqualTo((object)0L);
         await Assert.That(await fixture.Effects.CloseBeforeAdmissionAsync(intent.Address, effect.Id, decision, closure))
             .IsEqualTo(result);
     }

@@ -1,7 +1,7 @@
 using Npgsql;
-using Strategos.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Effects;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <inheritdoc cref="PostgresRecoveryRuntimeGate"/>
 public sealed partial class PostgresRecoveryRuntimeGate
@@ -13,12 +13,12 @@ public sealed partial class PostgresRecoveryRuntimeGate
         var intent = effect.Intent!;
         var destination = RecoveryEffectDestination.Key(
             intent.Destination.Name, intent.Destination.Account, intent.Destination.AdapterVersion);
-        await using var connection = await this.control.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var phase = await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken).ConfigureAwait(false);
+        await using var connection = await this.control.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var phase = await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken);
         if (phase != RecoveryRuntimePhase.Running &&
             (phase != RecoveryRuntimePhase.Recovering ||
-                !await ScopeIsClearedAsync(connection, transaction, epoch, scope, cancellationToken).ConfigureAwait(false)))
+                !await ScopeIsClearedAsync(connection, transaction, epoch, scope, cancellationToken)))
         {
             throw new RecoveryGateException("The recovery scope cannot authorize an external send.");
         }
@@ -26,17 +26,17 @@ public sealed partial class PostgresRecoveryRuntimeGate
         await using (var serialize = new NpgsqlCommand(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", connection, transaction))
         {
-            serialize.Parameters.AddWithValue($"strategos-effect-send/{epoch.Installation}/{effect.Id:N}");
-            await serialize.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            serialize.Parameters.AddWithValue($"bifrost-effect-send/{epoch.Installation}/{effect.Id:N}");
+            await serialize.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using var insert = new NpgsqlCommand("""
             WITH prior AS (
-                SELECT * FROM strategos_recovery_control.effect_send
+                SELECT * FROM bifrost_recovery_control.effect_send
                 WHERE installation = $1 AND effect_id = $5
                 ORDER BY send_revision DESC LIMIT 1
             )
-            INSERT INTO strategos_recovery_control.effect_send
+            INSERT INTO bifrost_recovery_control.effect_send
                 (installation, epoch, tenant, scope, effect_id, operation_id, work_id, destination,
                  payload_digest, first_send_at, replay_until, send_revision)
             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
@@ -57,11 +57,11 @@ public sealed partial class PostgresRecoveryRuntimeGate
         insert.Parameters.AddWithValue(effect.FirstSendAt!.Value.ToUniversalTime());
         insert.Parameters.AddWithValue(effect.ReplayUntil!.Value.ToUniversalTime());
         insert.Parameters.AddWithValue(effect.LastSendRevision!.Value);
-        if (await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+        if (await insert.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             throw new RecoveryGateException("The independent journal could not establish authority for this external send.");
         }
 
-        await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+        await transaction.CommitAsync(CancellationToken.None);
     }
 }

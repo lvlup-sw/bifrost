@@ -7,11 +7,11 @@
 using System.Collections.Generic;
 using System.Text;
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Emits the NotFound handlers for a Wolverine saga class.

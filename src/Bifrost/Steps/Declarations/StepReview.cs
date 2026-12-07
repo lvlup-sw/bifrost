@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Steps.Declarations;
+namespace Bifrost.Steps.Declarations;
 
 /// <summary>An approval gate with independent rejection and timeout continuations.</summary>
 public sealed class StepReview<TState, TApprover> : StepPlanNode<TState>

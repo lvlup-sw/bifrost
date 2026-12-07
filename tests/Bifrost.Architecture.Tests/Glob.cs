@@ -7,7 +7,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// The subset of glob syntax the catalog's <c>applies-to</c> entries use, compiled to

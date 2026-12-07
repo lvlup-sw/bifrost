@@ -22,8 +22,8 @@ public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransp
         ValidateWorkId(job, workId);
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.StandaloneWorkPath(job, workId) + "/status");
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var status = await ReadJobResponseAsync<JobStatusV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var status = await ReadJobResponseAsync<JobStatusV1>(response, MaxReceiptBytes, cancellationToken);
         return status is null || JobHttpProtocol.Matches(job, workId, status) ? status :
             throw new HttpRequestException("The server returned another standalone admission.");
     }
@@ -34,8 +34,8 @@ public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransp
         ValidateWorkId(job, workId);
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.StandaloneWorkPath(job, workId) + "/result");
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var result = await ReadJobResponseAsync<JobResultV1>(response, 1_048_576, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var result = await ReadJobResponseAsync<JobResultV1>(response, 1_048_576, cancellationToken);
         return result is null || (result.Job == job && result.WorkId == workId.ToString("N")) ? result :
             throw new HttpRequestException("The server returned another standalone job's result.");
     }
@@ -46,8 +46,8 @@ public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransp
         _ = WireJson.Serialize(job);
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.StandaloneCapabilitiesPath(job));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var wire = await ReadJobResponseAsync<JobCapabilitiesV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var wire = await ReadJobResponseAsync<JobCapabilitiesV1>(response, MaxReceiptBytes, cancellationToken);
         if (wire is null)
         {
             return null;
@@ -71,8 +71,7 @@ public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransp
             Content = new ByteArrayContent(body),
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (response.StatusCode == HttpStatusCode.OK || (!lookup && response.StatusCode == HttpStatusCode.Accepted))
         {
             if (!HasJsonContent(response.Content))
@@ -80,7 +79,7 @@ public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransp
                 throw new HttpRequestException("The job start response requires a JSON receipt.");
             }
 
-            var receipt = WireJson.Deserialize<ReceiptV1>(await ReadResponseAsync(response.Content, cancellationToken).ConfigureAwait(false));
+            var receipt = WireJson.Deserialize<ReceiptV1>(await ReadResponseAsync(response.Content, cancellationToken));
             if (receipt.Job != job || receipt.OperationKey != deliveryKey || !Guid.TryParseExact(receipt.WorkId, "N", out var workId) ||
                 workId == Guid.Empty || receipt.AcceptedAt >= receipt.AdmissionDeadline)
             {

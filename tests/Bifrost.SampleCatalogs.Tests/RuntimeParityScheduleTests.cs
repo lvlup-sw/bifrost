@@ -2,14 +2,14 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Time.Testing;
-using Strategos.Builders;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Samples.RuntimeParity;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
-using Strategos.Testing;
+using Bifrost.Builders;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Samples.RuntimeParity;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
+using Bifrost.Testing;
 
 namespace Bifrost.SampleCatalogs.Tests;
 

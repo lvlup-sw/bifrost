@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Infrastructure.ExecutionLedgers;
+using Bifrost.Infrastructure.ExecutionLedgers;
 
-namespace Strategos.Infrastructure.Tests.ExecutionLedgers;
+namespace Bifrost.Infrastructure.Tests.ExecutionLedgers;
 
 /// <summary>
 /// Tests for the <see cref="StepExecutionLedgerOptions"/> class.

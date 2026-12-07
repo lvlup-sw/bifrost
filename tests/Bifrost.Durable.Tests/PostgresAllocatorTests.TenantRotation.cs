@@ -1,8 +1,8 @@
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
 using TUnit.Core;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
@@ -36,7 +36,7 @@ public sealed partial class PostgresAllocatorTests
 
                 long offset = entry.Class == PoolWorkClass.Interactive ? -10_000_000L : 0;
                 var changed = await ExecuteAsync(connection, tx, """
-                    UPDATE strategos_allocation.workflow_pending SET virtual_time = $1
+                    UPDATE bifrost_allocation.workflow_pending SET virtual_time = $1
                     WHERE tenant = $2 AND invocation_id = $3 AND virtual_time BETWEEN $4 + $5
                         AND (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $5
                     RETURNING position

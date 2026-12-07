@@ -1,7 +1,7 @@
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Handles a typed job in the dependency injection scope of one attempt.</summary>
 public interface IJobHandler<in TRequest, TResult>

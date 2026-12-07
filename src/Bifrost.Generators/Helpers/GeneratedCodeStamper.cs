@@ -4,12 +4,12 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>
 /// Central, structural enforcement point for marking generated code (#148). Every
 /// emitted top-level type (and top-level delegate) is stamped with
-/// <c>[global::System.CodeDom.Compiler.GeneratedCode("LevelUp.Strategos", version)]</c>, and
+/// <c>[global::System.CodeDom.Compiler.GeneratedCode("LevelUp.Bifrost", version)]</c>, and
 /// every class/struct/record additionally with
 /// <c>[global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]</c> (the compiler rejects
 /// that attribute on enum/interface/delegate, which carry no executable code to cover), so that

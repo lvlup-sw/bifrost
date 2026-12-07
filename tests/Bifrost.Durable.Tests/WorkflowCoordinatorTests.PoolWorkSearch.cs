@@ -1,11 +1,11 @@
 using Bifrost.Contracts;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -105,7 +105,7 @@ public sealed partial class WorkflowCoordinatorTests
         Fixture fixture, WorkflowRunIdentity run, string pool, DateTimeOffset at) =>
         fixture.ExecuteEffectFixtureSqlAsync("""
             WITH retained AS (
-                INSERT INTO strategos_allocation.intent (tenant, invocation_id, scope, generation, pool, operation_key,
+                INSERT INTO bifrost_allocation.intent (tenant, invocation_id, scope, generation, pool, operation_key,
                     request_fingerprint, payload, deadline, work_id, admitted_at)
                 SELECT $1, gen_random_uuid(), $2, $3, $4, 'pool-search-fixture-' || index,
                     decode(repeat('00', 32), 'hex'), '0', $5 + interval '10 minutes', gen_random_uuid(), $5

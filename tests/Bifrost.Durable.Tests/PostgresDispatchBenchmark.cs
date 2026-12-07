@@ -3,11 +3,11 @@ using System.Globalization;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
-using Strategos.Services;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed class PostgresDispatchBenchmark
 {
@@ -47,7 +47,7 @@ public sealed class PostgresDispatchBenchmark
         int round = int.Parse(Environment.GetEnvironmentVariable("BIFROST_PG_ROUND") ?? "1", CultureInfo.InvariantCulture);
         ArgumentOutOfRangeException.ThrowIfLessThan(clients, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(clients, Jobs);
-        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN"))
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN"))
         {
             ApplicationName = "bifrost-dispatch-client",
         };

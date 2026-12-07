@@ -5,13 +5,13 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using static Strategos.Samples.RuntimeParity.RuntimeParityCatalog;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using static Bifrost.Samples.RuntimeParity.RuntimeParityCatalog;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Samples.RuntimeParity;
+namespace Bifrost.Samples.RuntimeParity;
 
 internal sealed partial class ParityScenario(string requestId, bool full)
 {

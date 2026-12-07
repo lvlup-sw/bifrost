@@ -1,18 +1,18 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using Strategos.Ontology;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Tests.Integration;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Tests.Integration;
 
-namespace Strategos.Ontology.Npgsql.Tests.Integration;
+namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 
 // ---------------------------------------------------------------------------
 // DR-9 / DR-10 (#114) cross-provider parity (t13): replay T12's SymbolKey-only
 // rationale corpus against BOTH the in-memory evaluator and the Npgsql provider
 // and assert IDENTICAL observable results. The corpus + relate/traverse SCRIPT
 // live in the provider-agnostic RationaleOntologyFixture (T12), reused here via
-// a <ProjectReference> to Strategos.Ontology.Tests — the fixture binds to NO
+// a <ProjectReference> to Bifrost.Ontology.Tests — the fixture binds to NO
 // executor, so the SAME ontology and the SAME relate rows drive both backends.
 //
 // Parity is proven on two seams:
@@ -31,7 +31,7 @@ namespace Strategos.Ontology.Npgsql.Tests.Integration;
 //      a real Npgsql store, replay the relate rows, read them back through the
 //      SAME traversal expressions, and assert the resolved instances + reified-
 //      association edge attributes are byte-identical to the in-memory replay.
-//      There is no local Postgres, so this test SKIPS unless STRATEGOS_PG_TEST_CONN
+//      There is no local Postgres, so this test SKIPS unless BIFROST_PG_TEST_CONN
 //      names a reachable database (provisioned CI lane); it is correctly
 //      structured to RUN and ASSERT parity when a DB is present.
 //
@@ -204,7 +204,7 @@ public class RationaleOntologyParityTests
     }
 
     // -----------------------------------------------------------------------
-    // (2) EXECUTION parity — DB-GATED. Skips unless STRATEGOS_PG_TEST_CONN names
+    // (2) EXECUTION parity — DB-GATED. Skips unless BIFROST_PG_TEST_CONN names
     //     a reachable Postgres. Seeds the corpus, replays the relate rows, reads
     //     them back through the SAME traversal expressions, and asserts byte-
     //     identical results vs. the in-memory replay.

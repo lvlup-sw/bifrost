@@ -1,8 +1,8 @@
 using System.Text.Json;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 public class OntologyActionToolMetaTests
 {

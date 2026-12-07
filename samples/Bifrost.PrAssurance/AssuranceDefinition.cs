@@ -3,12 +3,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 using Bifrost.Contracts;
-using Strategos.Execution.Continuation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 [Service(ServiceKey)]
 [Services.Routes.IncludesWorkflow(typeof(ReviewGeneration))]
@@ -59,7 +59,7 @@ internal static partial class AssuranceDefinition
             throw new InvalidOperationException("PR Assurance C# and portable definition artifacts differ.");
         }
 
-        var generated = Strategos.Generated.ServiceCatalog.For(ServiceKey);
+        var generated = Bifrost.Generated.ServiceCatalog.For(ServiceKey);
         if (generated.GraphDigest != csharp.Digest || generated.Role != "Coordinator" ||
             generated.ManifestJson != RoleArtifacts.Write(csharp.Coordinator) ||
             generated.RequirementsJson != RoleArtifacts.Write(RoleArtifacts.Requirements(csharp.Coordinator)))
@@ -117,7 +117,7 @@ internal static partial class AssuranceDefinition
 
     internal static string ComponentDigest(string name) => AssuranceIdentity.Digest(ImageDigest, name);
 
-    internal sealed class RuntimeBindings : IActivatedContinuationBindings, Strategos.Durable.Workflow.IDurableResultReader
+    internal sealed class RuntimeBindings : IActivatedContinuationBindings, Bifrost.Durable.Workflow.IDurableResultReader
     {
         internal static HostRegistration Registration { get; } = new(HostExecutionMode.Durable,
             [

@@ -1,12 +1,12 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
-using Strategos.Durable.Workflow;
-using Strategos.Services;
-using Strategos.Services.Routes;
+using Bifrost.Durable.Workflow;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 using Wolverine;
 
-namespace Strategos.Durable.Hosting;
+namespace Bifrost.Durable.Hosting;
 
 /// <summary>Groups terminal messages that use the same durable destination and reader conventions.</summary>
 public sealed class TerminalRoutes(PostgresQueue destination)

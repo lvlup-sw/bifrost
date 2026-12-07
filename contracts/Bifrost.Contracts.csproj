@@ -13,16 +13,16 @@
     <Description>Portable Bifrost wire contracts and JSON Schema.</Description>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="Strategos" />
-    <InternalsVisibleTo Include="Strategos.Durable" />
-    <InternalsVisibleTo Include="Strategos.AspNetCore" />
+    <InternalsVisibleTo Include="Bifrost" />
+    <InternalsVisibleTo Include="Bifrost.Durable" />
+    <InternalsVisibleTo Include="Bifrost.AspNetCore" />
     <None Update="README.md" Pack="true" PackagePath="/" />
     <EmbeddedResource Include="schemas/*.json" LogicalName="Bifrost.Contracts.Schemas.%(Filename)%(Extension)" />
     <None Update="schemas/*.json" Pack="true" PackagePath="contentFiles/any/any/schemas/%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj" PrivateAssets="all" />
-    <BundleProject Include="../src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj" />
+    <ProjectReference Include="../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" PrivateAssets="all" />
+    <BundleProject Include="../src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj" />
     <None Include="../src/Bifrost.Platform.Contracts/schemas/**/*.json" Pack="true" PackagePath="contentFiles/any/any/schemas/platform/%(RecursiveDir)%(Filename)%(Extension)" />
     <None Include="../src/Bifrost.Platform.Contracts/Generated/agwf-catalog.json" Pack="true" PackagePath="contentFiles/any/any/diagnostics/" />
     <None Include="../src/Bifrost.Platform.Contracts/fixtures/invariants/**/*" Pack="true" PackagePath="contentFiles/any/any/invariant-fixtures/%(RecursiveDir)%(Filename)%(Extension)" />

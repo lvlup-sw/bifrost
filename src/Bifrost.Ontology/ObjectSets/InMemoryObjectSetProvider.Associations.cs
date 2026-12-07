@@ -1,9 +1,9 @@
 using System.Linq.Expressions;
 
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Knowledge;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Knowledge;
 
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 public sealed partial class InMemoryObjectSetProvider
 {

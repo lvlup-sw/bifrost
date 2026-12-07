@@ -5,11 +5,11 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Checks a current operator's authority to audit an exact decision on a persisted workflow visit.</summary>
 public interface IRemoteWorkflowActionAuditAccess
@@ -22,11 +22,11 @@ public interface IRemoteWorkflowActionAuditAccess
 public static class DurableWorkActionAuditRegistration
 {
     /// <summary>Binds the work-action audit port to the application's explicit authorization policy.</summary>
-    public static IServiceCollection AddStrategosDurableWorkActionAudit<TAccess>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableWorkActionAudit<TAccess>(this IServiceCollection services)
         where TAccess : class, IRemoteWorkflowActionAuditAccess
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddStrategosDurableRemoteJobAdmission();
+        services.AddBifrostDurableRemoteJobAdmission();
         services.TryAddScoped<IRemoteWorkflowActionAuditAccess, TAccess>();
         services.TryAddScoped<IRemoteJobActionAudit, DurableWorkActionAudit>();
         return services;
@@ -51,17 +51,16 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        var visit = await this.ResolveWorkAsync(principal, job, workId, ct).ConfigureAwait(false);
-        if (visit is null || !await authority.AllowsAsync(principal, visit.Visit.Intent, decisionId, ct).ConfigureAwait(false))
+        var visit = await this.ResolveWorkAsync(principal, job, workId, ct);
+        if (visit is null || !await authority.AllowsAsync(principal, visit.Visit.Intent, decisionId, ct))
         {
             return null;
         }
 
         var intent = visit.Visit.Intent;
-        await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
-        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, visit.Route.Pool, workId, decisionId, ct)
-            .ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, visit.Route.Pool, workId, decisionId, ct);
         return audit is null ? null : new(1, Receipt(job, intent, audit.Receipt), decisionId.ToString("N"), audit.Actor,
             audit.ExpectedRevision, audit.CommittedRevision, ToWireOutcome(audit.Outcome), audit.RecordedAt, audit.DecisionReason);
     }

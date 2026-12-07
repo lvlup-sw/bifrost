@@ -1,10 +1,10 @@
 using Npgsql;
 
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Testing;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Testing;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -23,7 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await using var gate = new NpgsqlCommand(
-            "SELECT generation FROM strategos_allocation.generation WHERE tenant=$1 AND scope=$2 FOR UPDATE", connection, transaction);
+            "SELECT generation FROM bifrost_allocation.generation WHERE tenant=$1 AND scope=$2 FOR UPDATE", connection, transaction);
         gate.Parameters.AddWithValue(run.Tenant);
         gate.Parameters.AddWithValue(run.Scope);
         await Assert.That(await gate.ExecuteScalarAsync(ct)).IsEqualTo((object)run.Generation);

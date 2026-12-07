@@ -6,11 +6,11 @@
 
 using System.Text;
 
-using Strategos.Generators.Models;
+using Bifrost.Generators.Models;
 
 using Microsoft.CodeAnalysis;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Emits durable completion-journal writes at forward completion sites.
@@ -252,7 +252,7 @@ internal static class CompensationJournalEmitter
         sb.AppendLine($"{indent}if (string.Equals(PendingCompensationForkId, {forkIdLiteral}, StringComparison.Ordinal))");
         sb.AppendLine($"{indent}{{");
         sb.AppendLine($"{indent}    Fork_{sanitizedId}_Path{pathIndex}CompensationQuiesced = true;");
-        sb.AppendLine($"{indent}    Fork_{sanitizedId}_Path{pathIndex}Status = Strategos.Definitions.ForkPathStatus.Success;");
+        sb.AppendLine($"{indent}    Fork_{sanitizedId}_Path{pathIndex}Status = Bifrost.Definitions.ForkPathStatus.Success;");
         sb.AppendLine($"{indent}    if (CheckJoinReady_{sanitizedId}() && PendingCompensationScopeKey is not null)");
         sb.AppendLine($"{indent}    {{");
         sb.AppendLine($"{indent}        foreach (var rollbackMessage in BeginCompensationScope(PendingCompensationScopeKey, logger))");

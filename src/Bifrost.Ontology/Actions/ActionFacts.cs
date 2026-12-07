@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>
 /// Immutable facts used to evaluate action predicates. A missing key is

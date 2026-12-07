@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Primitives;
+namespace Bifrost.Primitives;
 
 /// <summary>
 /// Defines the types of errors that can occur in the application.

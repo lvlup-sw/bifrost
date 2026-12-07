@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Extensions;
+namespace Bifrost.Ontology.Extensions;
 
 /// <summary>
 /// Collects workflow metadata (consumed/produced types) for ontology graph integration.

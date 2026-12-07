@@ -1,8 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Strategos.Ontology.Embeddings;
+using Bifrost.Ontology.Embeddings;
 
-namespace Strategos.Ontology.Embeddings;
+namespace Bifrost.Ontology.Embeddings;
 
 /// <summary>
 /// Extension methods for registering OpenAI embedding services.

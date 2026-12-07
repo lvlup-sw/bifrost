@@ -1,6 +1,6 @@
-using Strategos.Ontology.Events;
+using Bifrost.Ontology.Events;
 
-namespace Strategos.Ontology.Tests.Events;
+namespace Bifrost.Ontology.Tests.Events;
 
 public class EventProviderTests
 {

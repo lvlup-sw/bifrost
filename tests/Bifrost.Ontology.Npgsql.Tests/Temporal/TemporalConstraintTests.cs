@@ -1,7 +1,7 @@
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
 
-namespace Strategos.Ontology.Npgsql.Tests.Temporal;
+namespace Bifrost.Ontology.Npgsql.Tests.Temporal;
 
 /// <summary>
 /// DR-16 (T21, #126): the temporal-integrity DDL on the reified-association
@@ -13,7 +13,7 @@ namespace Strategos.Ontology.Npgsql.Tests.Temporal;
 /// <remarks>
 /// Asserts generated DDL SHAPE only — no live database (INV-2: raw Npgsql +
 /// pgvector). The live-execution variant (a real overlapping INSERT hitting the
-/// constraint) is gated by the repo's <c>STRATEGOS_PG_TEST_CONN</c> DB-gate and
+/// constraint) is gated by the repo's <c>BIFROST_PG_TEST_CONN</c> DB-gate and
 /// runs only in a provisioned lane.
 ///
 /// <para>

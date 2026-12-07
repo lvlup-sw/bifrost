@@ -15,7 +15,7 @@
 // bump absorbs every narrowing and the gate can never fail for a product reason.
 //
 // The recursive rules mirror the authoritative C# classifier in
-// Strategos.Contracts.SchemaDiff.JsonSchemaDiff.
+// Bifrost.Contracts.SchemaDiff.JsonSchemaDiff.
 // =============================================================================
 
 import { readdir, readFile } from "node:fs/promises";

@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
-namespace Strategos.Infrastructure.LoopDetection;
+namespace Bifrost.Infrastructure.LoopDetection;
 
 /// <summary>
 /// Hardware-accelerated SIMD cosine similarity kernels using <see cref="Vector256{T}"/>

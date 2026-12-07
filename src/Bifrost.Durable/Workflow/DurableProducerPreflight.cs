@@ -1,9 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 internal sealed class DurableProducerPreflight(IServiceScopeFactory scopes) : IHostedLifecycleService
 {

@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Definitions;
+using Bifrost.Definitions;
 
-using Wire = Strategos.Contracts.Generated;
+using Wire = Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts;
+namespace Bifrost.Contracts;
 
 /// <summary>
 /// Projects the in-memory builder IR (<see cref="WorkflowDefinition{TState}"/>)

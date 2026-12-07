@@ -1,9 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal static partial class AssuranceVerification
 {

@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// Unit tests for <see cref="FailureHandlerExtractor"/> class.
@@ -41,8 +41,8 @@ public class FailureHandlerExtractorTests
     public async Task Extract_NoOnFailure_ReturnsEmptyList()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -76,8 +76,8 @@ public class CompleteStep : IWorkflowStep<TestState> { }
     public async Task Extract_WithWorkflowOnFailure_ReturnsFailureHandler()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -114,8 +114,8 @@ public class LogFailure : IWorkflowStep<TestState> { }
     public async Task Extract_WithMultipleSteps_CapturesAllSteps()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -161,8 +161,8 @@ public class NotifyAdmin : IWorkflowStep<TestState> { }
     public async Task Extract_WithComplete_SetsIsTerminalTrue()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -198,8 +198,8 @@ public class LogFailure : IWorkflowStep<TestState> { }
     public async Task Extract_WithoutComplete_SetsIsTerminalFalse()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -241,8 +241,8 @@ public class LogFailure : IWorkflowStep<TestState> { }
     public async Task Extract_GeneratesHandlerId()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {

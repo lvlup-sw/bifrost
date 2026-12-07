@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Builders;
-using Strategos.Tests.Fixtures;
+using Bifrost.Builders;
+using Bifrost.Tests.Fixtures;
 
-namespace Strategos.Tests.Builders;
+namespace Bifrost.Tests.Builders;
 
 /// <summary>
 /// Unit tests for Fork/Join support inside <see cref="ILoopBuilder{TState}"/>.

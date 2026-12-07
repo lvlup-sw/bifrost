@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Models;
+namespace Bifrost.Models;
 
 /// <summary>
 /// Defines the types of approval that can be requested from humans.

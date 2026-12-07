@@ -1,13 +1,13 @@
 using System.Reflection;
 
-using Strategos.Ontology.MCP.Hosting;
+using Bifrost.Ontology.MCP.Hosting;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 /// <summary>
 /// The .Hosting package is the SDK-bound companion to the SDK-free core. It must ship
 /// the descriptor->tool adapter and the builder extension, and its assembly must
-/// reference BOTH the ModelContextProtocol SDK AND the core Strategos.Ontology.MCP
+/// reference BOTH the ModelContextProtocol SDK AND the core Bifrost.Ontology.MCP
 /// package (the bridge depends on both ends).
 /// </summary>
 public sealed class PackagingTests
@@ -34,7 +34,7 @@ public sealed class PackagingTests
     {
         var hostingAssembly = typeof(OntologyServerToolFactory).Assembly;
 
-        var factory = hostingAssembly.GetType("Strategos.Ontology.MCP.Hosting.OntologyServerToolFactory");
+        var factory = hostingAssembly.GetType("Bifrost.Ontology.MCP.Hosting.OntologyServerToolFactory");
         await Assert.That(factory).IsNotNull();
         await Assert.That(factory!.IsPublic).IsTrue();
         await Assert.That(factory.GetMethod("CreateServerTools", BindingFlags.Public | BindingFlags.Static)).IsNotNull();
@@ -70,7 +70,7 @@ public sealed class PackagingTests
         await Assert.That(referencesSdk).IsTrue();
 
         var referencesCore = referencedNames.Any(
-            n => string.Equals(n, "Strategos.Ontology.MCP", StringComparison.Ordinal));
+            n => string.Equals(n, "Bifrost.Ontology.MCP", StringComparison.Ordinal));
         await Assert.That(referencesCore).IsTrue();
     }
 }

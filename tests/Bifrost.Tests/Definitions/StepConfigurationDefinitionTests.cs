@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Tests.Definitions;
+namespace Bifrost.Tests.Definitions;
 
 /// <summary>
 /// Unit tests for <see cref="StepConfigurationDefinition"/>.

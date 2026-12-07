@@ -1,149 +1,149 @@
 #nullable enable
-static Strategos.Definitions.CompensationConfiguration.Create(System.Type! stepType) -> Strategos.Definitions.CompensationConfiguration!
-static Strategos.Definitions.CompensationConfiguration.Create<TStep>() -> Strategos.Definitions.CompensationConfiguration!
-static Strategos.Definitions.StepDefinition.Create(System.Type! stepType, string? customName = null, string? instanceName = null) -> Strategos.Definitions.StepDefinition!
-static Strategos.Definitions.StepDefinition.CreateFromLambda(string! stepName, System.Delegate! lambdaDelegate) -> Strategos.Definitions.StepDefinition!
-Strategos.Builders.IApprovalBuilder<TState, TApprover>
-Strategos.Builders.IApprovalBuilder<TState, TApprover>.Build() -> Strategos.Definitions.ApprovalDefinition!
-Strategos.Builders.IApprovalBuilder<TState, TApprover>.OnRejection(System.Action<Strategos.Builders.IApprovalRejectionBuilder<TState!>!>! configure) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-Strategos.Builders.IApprovalBuilder<TState, TApprover>.OnTimeout(System.Action<Strategos.Builders.IApprovalEscalationBuilder<TState!>!>! configure) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithContextFrom(System.Func<TState!, string!>! contextFactory) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithContext(string! context) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithMetadataFrom(string! key, System.Func<TState!, object!>! valueFactory) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithMetadata(string! key, object! value) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithOption(string! optionId, string! label, string! description, bool isDefault = false) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-Strategos.Builders.IApprovalBuilder<TState, TApprover>.WithTimeout(System.TimeSpan timeout) -> Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!
-Strategos.Builders.IApprovalEscalationBuilder<TState>
-Strategos.Builders.IApprovalEscalationBuilder<TState>.Build() -> Strategos.Definitions.ApprovalEscalationDefinition!
-Strategos.Builders.IApprovalEscalationBuilder<TState>.Complete() -> void
-Strategos.Builders.IApprovalEscalationBuilder<TState>.EscalateTo<TNextApprover>(System.Action<Strategos.Builders.IApprovalBuilder<TState!, TNextApprover!>!>! configure) -> Strategos.Builders.IApprovalEscalationBuilder<TState!>!
-Strategos.Builders.IApprovalEscalationBuilder<TState>.IsTerminal.get -> bool
-Strategos.Builders.IApprovalEscalationBuilder<TState>.NestedApprovals.get -> System.Collections.Generic.IReadOnlyList<Strategos.Definitions.ApprovalDefinition!>!
-Strategos.Builders.IApprovalEscalationBuilder<TState>.Steps.get -> System.Collections.Generic.IReadOnlyList<Strategos.Definitions.StepDefinition!>!
-Strategos.Builders.IApprovalEscalationBuilder<TState>.Then<TStep>() -> Strategos.Builders.IApprovalEscalationBuilder<TState!>!
-Strategos.Builders.IApprovalRejectionBuilder<TState>
-Strategos.Builders.IApprovalRejectionBuilder<TState>.Build() -> Strategos.Definitions.ApprovalRejectionDefinition!
-Strategos.Builders.IApprovalRejectionBuilder<TState>.Complete() -> void
-Strategos.Builders.IApprovalRejectionBuilder<TState>.IsTerminal.get -> bool
-Strategos.Builders.IApprovalRejectionBuilder<TState>.Steps.get -> System.Collections.Generic.IReadOnlyList<Strategos.Definitions.StepDefinition!>!
-Strategos.Builders.IApprovalRejectionBuilder<TState>.Then<TStep>() -> Strategos.Builders.IApprovalRejectionBuilder<TState!>!
-Strategos.Builders.IBranchBuilder<TState>
-Strategos.Builders.IBranchBuilder<TState>.AwaitApproval<TApprover>(System.Action<Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!>! configure) -> Strategos.Builders.IBranchBuilder<TState!>!
-Strategos.Builders.IBranchBuilder<TState>.Complete() -> void
-Strategos.Builders.IBranchBuilder<TState>.RejoinMainFlow() -> Strategos.Builders.IBranchBuilder<TState!>!
-Strategos.Builders.IBranchBuilder<TState>.Then<TStep>() -> Strategos.Builders.IBranchBuilder<TState!>!
-Strategos.Builders.IBranchBuilder<TState>.Then<TStep>(string! instanceName) -> Strategos.Builders.IBranchBuilder<TState!>!
-Strategos.Builders.IBranchBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IBranchBuilder<TState!>!
-Strategos.Builders.IFailureBuilder<TState>
-Strategos.Builders.IFailureBuilder<TState>.Complete() -> void
-Strategos.Builders.IFailureBuilder<TState>.Then<TStep>() -> Strategos.Builders.IFailureBuilder<TState!>!
-Strategos.Builders.IFailureBuilder<TState>.Then<TStep>(string! instanceName) -> Strategos.Builders.IFailureBuilder<TState!>!
-Strategos.Builders.IFailureBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IFailureBuilder<TState!>!
-Strategos.Builders.IForkJoinBuilder<TState>
-Strategos.Builders.IForkJoinBuilder<TState>.Join<TJoinStep>() -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.ILoopBuilder<TState>
-Strategos.Builders.ILoopBuilder<TState>.Branch<TDiscriminator>(System.Func<TState!, TDiscriminator>! discriminator, params Strategos.Definitions.BranchCase<TState!, TDiscriminator>![]! cases) -> Strategos.Builders.ILoopBuilder<TState!>!
-Strategos.Builders.ILoopBuilder<TState>.Fork(params System.Action<Strategos.Builders.IForkPathBuilder<TState!>!>![]! paths) -> Strategos.Builders.ILoopForkJoinBuilder<TState!>!
-Strategos.Builders.ILoopBuilder<TState>.RepeatUntil(System.Func<TState!, bool>! condition, string! loopName, System.Action<Strategos.Builders.ILoopBuilder<TState!>!>! body, int maxIterations = 100) -> Strategos.Builders.ILoopBuilder<TState!>!
-Strategos.Builders.ILoopBuilder<TState>.Then<TStep>() -> Strategos.Builders.ILoopBuilder<TState!>!
-Strategos.Builders.ILoopBuilder<TState>.Then<TStep>(string! instanceName) -> Strategos.Builders.ILoopBuilder<TState!>!
-Strategos.Builders.ILoopBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.ILoopBuilder<TState!>!
-Strategos.Builders.ILoopForkJoinBuilder<TState>
-Strategos.Builders.ILoopForkJoinBuilder<TState>.Join<TJoinStep>() -> Strategos.Builders.ILoopBuilder<TState!>!
-Strategos.Builders.IStepConfiguration<TState>
-Strategos.Builders.IStepConfiguration<TState>.Compensate<TCompensation>() -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.OnLowConfidence(System.Action<Strategos.Builders.IBranchBuilder<TState!>!>! handler) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.RequireConfidence(double threshold) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.ValidateState(System.Linq.Expressions.Expression<System.Func<TState!, bool>!>! predicate, string! errorMessage) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.WithContext(System.Action<Strategos.Builders.IContextBuilder<TState!>!>! configure) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.WithRetry(int maxAttempts) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.WithRetry(int maxAttempts, System.TimeSpan initialDelay) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.WithTimeout(System.TimeSpan timeout) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>
-Strategos.Builders.IWorkflowBuilder<TState>.AwaitApproval<TApprover>(System.Action<Strategos.Builders.IApprovalBuilder<TState!, TApprover!>!>! configure) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.Branch<TDiscriminator>(System.Func<TState!, TDiscriminator>! discriminator, params Strategos.Definitions.BranchCase<TState!, TDiscriminator>![]! cases) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.Finally<TStep>() -> Strategos.Definitions.WorkflowDefinition<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.Fork(params System.Action<Strategos.Builders.IForkPathBuilder<TState!>!>![]! paths) -> Strategos.Builders.IForkJoinBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.OnFailure(System.Action<Strategos.Builders.IFailureBuilder<TState!>!>! handler) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.RepeatUntil(System.Func<TState!, bool>! condition, string! loopName, System.Action<Strategos.Builders.ILoopBuilder<TState!>!>! body, int maxIterations = 100) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.StartWith<TStep>() -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(string! instanceName) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.Then(string! stepName, Strategos.Steps.StepDelegate<TState!>! stepDelegate) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.Then<TStep>() -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.Then<TStep>(string! instanceName) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Definitions.CompensationConfiguration
-Strategos.Definitions.CompensationConfiguration.CompensationStepType.get -> System.Type!
-Strategos.Definitions.CompensationConfiguration.CompensationStepType.init -> void
-Strategos.Definitions.CompensationConfiguration.RequiredOnFailure.get -> bool
-Strategos.Definitions.CompensationConfiguration.RequiredOnFailure.init -> void
-Strategos.Definitions.CompensationConfiguration.Timeout.get -> System.TimeSpan?
-Strategos.Definitions.CompensationConfiguration.Timeout.init -> void
-Strategos.Definitions.CompensationConfiguration.WithTimeout(System.TimeSpan timeout) -> Strategos.Definitions.CompensationConfiguration!
-Strategos.Definitions.StepDefinition
-Strategos.Definitions.StepDefinition.AsLoopBodyStep(string! loopId) -> Strategos.Definitions.StepDefinition!
-Strategos.Definitions.StepDefinition.AsTerminal() -> Strategos.Definitions.StepDefinition!
-Strategos.Definitions.StepDefinition.Configuration.get -> Strategos.Definitions.StepConfigurationDefinition?
-Strategos.Definitions.StepDefinition.Configuration.init -> void
-Strategos.Definitions.StepDefinition.InstanceName.get -> string?
-Strategos.Definitions.StepDefinition.InstanceName.init -> void
-Strategos.Definitions.StepDefinition.IsLambdaStep.get -> bool
-Strategos.Definitions.StepDefinition.IsLambdaStep.init -> void
-Strategos.Definitions.StepDefinition.IsLoopBodyStep.get -> bool
-Strategos.Definitions.StepDefinition.IsLoopBodyStep.init -> void
-Strategos.Definitions.StepDefinition.IsTerminal.get -> bool
-Strategos.Definitions.StepDefinition.IsTerminal.init -> void
-Strategos.Definitions.StepDefinition.LambdaDelegate.get -> System.Delegate?
-Strategos.Definitions.StepDefinition.LambdaDelegate.init -> void
-Strategos.Definitions.StepDefinition.ParentLoopId.get -> string?
-Strategos.Definitions.StepDefinition.ParentLoopId.init -> void
-Strategos.Definitions.StepDefinition.StepId.get -> string!
-Strategos.Definitions.StepDefinition.StepId.init -> void
-Strategos.Definitions.StepDefinition.StepName.get -> string!
-Strategos.Definitions.StepDefinition.StepName.init -> void
-Strategos.Definitions.StepDefinition.StepType.get -> System.Type!
-Strategos.Definitions.StepDefinition.StepType.init -> void
-Strategos.Definitions.StepDefinition.StepTypeName.get -> string!
-Strategos.Definitions.StepDefinition.WithConfiguration(Strategos.Definitions.StepConfigurationDefinition! configuration) -> Strategos.Definitions.StepDefinition!
-static Strategos.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Strategos.Steps.StepContext!
-Strategos.Steps.StepContext
-Strategos.Steps.StepContext.CorrelationId.get -> string!
-Strategos.Steps.StepContext.CorrelationId.init -> void
-Strategos.Steps.StepContext.CurrentPhase.get -> string!
-Strategos.Steps.StepContext.CurrentPhase.init -> void
-Strategos.Steps.StepContext.RetryCount.get -> int
-Strategos.Steps.StepContext.RetryCount.init -> void
-Strategos.Steps.StepContext.StepName.get -> string!
-Strategos.Steps.StepContext.StepName.init -> void
-Strategos.Steps.StepContext.Timestamp.get -> System.DateTimeOffset
-Strategos.Steps.StepContext.Timestamp.init -> void
-Strategos.Steps.StepContext.WorkflowId.get -> System.Guid
-Strategos.Steps.StepContext.WorkflowId.init -> void
-static Strategos.Definitions.CompensationConfiguration.Create(System.Type! stepType, Strategos.Definitions.WorkflowActionReference! inverseAction) -> Strategos.Definitions.CompensationConfiguration!
-static Strategos.Definitions.CompensationConfiguration.Create<TStep>(Strategos.Definitions.WorkflowActionReference! inverseAction) -> Strategos.Definitions.CompensationConfiguration!
-Strategos.Builders.IApprovalEscalationBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IApprovalEscalationBuilder<TState!>!
-Strategos.Builders.IApprovalRejectionBuilder<TState>.Then<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IApprovalRejectionBuilder<TState!>!
-Strategos.Builders.IForkJoinBuilder<TState>.Join<TJoinStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.ILoopForkJoinBuilder<TState>.Join<TJoinStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.ILoopBuilder<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.Performs(Strategos.Definitions.WorkflowActionReference! action) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(Strategos.Definitions.WorkflowActionReference! inverseAction) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(Strategos.Definitions.WorkflowActionReference! inverseAction, System.TimeSpan timeout) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(System.TimeSpan timeout) -> Strategos.Builders.IStepConfiguration<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.Finally<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Definitions.WorkflowDefinition<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(string! instanceName, System.Action<Strategos.Builders.IStepConfiguration<TState!>!>! configure) -> Strategos.Builders.IWorkflowBuilder<TState!>!
-Strategos.Definitions.CompensationConfiguration.InverseAction.get -> Strategos.Definitions.WorkflowActionReference?
-Strategos.Definitions.CompensationConfiguration.InverseAction.init -> void
-Strategos.Definitions.StepDefinition.Action.get -> Strategos.Definitions.WorkflowActionReference?
-Strategos.Definitions.StepDefinition.Action.init -> void
-Strategos.Definitions.WorkflowActionReference
-Strategos.Definitions.WorkflowActionReference.ActionName.get -> string!
-Strategos.Definitions.WorkflowActionReference.Deconstruct(out string! domainName, out string! objectTypeName, out string! actionName) -> void
-Strategos.Definitions.WorkflowActionReference.DomainName.get -> string!
-Strategos.Definitions.WorkflowActionReference.ObjectTypeName.get -> string!
-Strategos.Definitions.WorkflowActionReference.WorkflowActionReference(string! domainName, string! objectTypeName, string! actionName) -> void
-Strategos.Steps.StepContext.ExecutionId.get -> System.Guid
-Strategos.Steps.StepContext.ExecutionId.init -> void
-Strategos.Steps.StepContext.IsCompensation.get -> bool
-Strategos.Steps.StepContext.RollbackId.get -> System.Guid?
-Strategos.Steps.StepContext.RollbackId.init -> void
+static Bifrost.Definitions.CompensationConfiguration.Create(System.Type! stepType) -> Bifrost.Definitions.CompensationConfiguration!
+static Bifrost.Definitions.CompensationConfiguration.Create<TStep>() -> Bifrost.Definitions.CompensationConfiguration!
+static Bifrost.Definitions.StepDefinition.Create(System.Type! stepType, string? customName = null, string? instanceName = null) -> Bifrost.Definitions.StepDefinition!
+static Bifrost.Definitions.StepDefinition.CreateFromLambda(string! stepName, System.Delegate! lambdaDelegate) -> Bifrost.Definitions.StepDefinition!
+Bifrost.Builders.IApprovalBuilder<TState, TApprover>
+Bifrost.Builders.IApprovalBuilder<TState, TApprover>.Build() -> Bifrost.Definitions.ApprovalDefinition!
+Bifrost.Builders.IApprovalBuilder<TState, TApprover>.OnRejection(System.Action<Bifrost.Builders.IApprovalRejectionBuilder<TState!>!>! configure) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+Bifrost.Builders.IApprovalBuilder<TState, TApprover>.OnTimeout(System.Action<Bifrost.Builders.IApprovalEscalationBuilder<TState!>!>! configure) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithContextFrom(System.Func<TState!, string!>! contextFactory) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithContext(string! context) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithMetadataFrom(string! key, System.Func<TState!, object!>! valueFactory) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithMetadata(string! key, object! value) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithOption(string! optionId, string! label, string! description, bool isDefault = false) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+Bifrost.Builders.IApprovalBuilder<TState, TApprover>.WithTimeout(System.TimeSpan timeout) -> Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!
+Bifrost.Builders.IApprovalEscalationBuilder<TState>
+Bifrost.Builders.IApprovalEscalationBuilder<TState>.Build() -> Bifrost.Definitions.ApprovalEscalationDefinition!
+Bifrost.Builders.IApprovalEscalationBuilder<TState>.Complete() -> void
+Bifrost.Builders.IApprovalEscalationBuilder<TState>.EscalateTo<TNextApprover>(System.Action<Bifrost.Builders.IApprovalBuilder<TState!, TNextApprover!>!>! configure) -> Bifrost.Builders.IApprovalEscalationBuilder<TState!>!
+Bifrost.Builders.IApprovalEscalationBuilder<TState>.IsTerminal.get -> bool
+Bifrost.Builders.IApprovalEscalationBuilder<TState>.NestedApprovals.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Definitions.ApprovalDefinition!>!
+Bifrost.Builders.IApprovalEscalationBuilder<TState>.Steps.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Definitions.StepDefinition!>!
+Bifrost.Builders.IApprovalEscalationBuilder<TState>.Then<TStep>() -> Bifrost.Builders.IApprovalEscalationBuilder<TState!>!
+Bifrost.Builders.IApprovalRejectionBuilder<TState>
+Bifrost.Builders.IApprovalRejectionBuilder<TState>.Build() -> Bifrost.Definitions.ApprovalRejectionDefinition!
+Bifrost.Builders.IApprovalRejectionBuilder<TState>.Complete() -> void
+Bifrost.Builders.IApprovalRejectionBuilder<TState>.IsTerminal.get -> bool
+Bifrost.Builders.IApprovalRejectionBuilder<TState>.Steps.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Definitions.StepDefinition!>!
+Bifrost.Builders.IApprovalRejectionBuilder<TState>.Then<TStep>() -> Bifrost.Builders.IApprovalRejectionBuilder<TState!>!
+Bifrost.Builders.IBranchBuilder<TState>
+Bifrost.Builders.IBranchBuilder<TState>.AwaitApproval<TApprover>(System.Action<Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!>! configure) -> Bifrost.Builders.IBranchBuilder<TState!>!
+Bifrost.Builders.IBranchBuilder<TState>.Complete() -> void
+Bifrost.Builders.IBranchBuilder<TState>.RejoinMainFlow() -> Bifrost.Builders.IBranchBuilder<TState!>!
+Bifrost.Builders.IBranchBuilder<TState>.Then<TStep>() -> Bifrost.Builders.IBranchBuilder<TState!>!
+Bifrost.Builders.IBranchBuilder<TState>.Then<TStep>(string! instanceName) -> Bifrost.Builders.IBranchBuilder<TState!>!
+Bifrost.Builders.IBranchBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IBranchBuilder<TState!>!
+Bifrost.Builders.IFailureBuilder<TState>
+Bifrost.Builders.IFailureBuilder<TState>.Complete() -> void
+Bifrost.Builders.IFailureBuilder<TState>.Then<TStep>() -> Bifrost.Builders.IFailureBuilder<TState!>!
+Bifrost.Builders.IFailureBuilder<TState>.Then<TStep>(string! instanceName) -> Bifrost.Builders.IFailureBuilder<TState!>!
+Bifrost.Builders.IFailureBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IFailureBuilder<TState!>!
+Bifrost.Builders.IForkJoinBuilder<TState>
+Bifrost.Builders.IForkJoinBuilder<TState>.Join<TJoinStep>() -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.ILoopBuilder<TState>
+Bifrost.Builders.ILoopBuilder<TState>.Branch<TDiscriminator>(System.Func<TState!, TDiscriminator>! discriminator, params Bifrost.Definitions.BranchCase<TState!, TDiscriminator>![]! cases) -> Bifrost.Builders.ILoopBuilder<TState!>!
+Bifrost.Builders.ILoopBuilder<TState>.Fork(params System.Action<Bifrost.Builders.IForkPathBuilder<TState!>!>![]! paths) -> Bifrost.Builders.ILoopForkJoinBuilder<TState!>!
+Bifrost.Builders.ILoopBuilder<TState>.RepeatUntil(System.Func<TState!, bool>! condition, string! loopName, System.Action<Bifrost.Builders.ILoopBuilder<TState!>!>! body, int maxIterations = 100) -> Bifrost.Builders.ILoopBuilder<TState!>!
+Bifrost.Builders.ILoopBuilder<TState>.Then<TStep>() -> Bifrost.Builders.ILoopBuilder<TState!>!
+Bifrost.Builders.ILoopBuilder<TState>.Then<TStep>(string! instanceName) -> Bifrost.Builders.ILoopBuilder<TState!>!
+Bifrost.Builders.ILoopBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.ILoopBuilder<TState!>!
+Bifrost.Builders.ILoopForkJoinBuilder<TState>
+Bifrost.Builders.ILoopForkJoinBuilder<TState>.Join<TJoinStep>() -> Bifrost.Builders.ILoopBuilder<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>
+Bifrost.Builders.IStepConfiguration<TState>.Compensate<TCompensation>() -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.OnLowConfidence(System.Action<Bifrost.Builders.IBranchBuilder<TState!>!>! handler) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.RequireConfidence(double threshold) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.ValidateState(System.Linq.Expressions.Expression<System.Func<TState!, bool>!>! predicate, string! errorMessage) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.WithContext(System.Action<Bifrost.Builders.IContextBuilder<TState!>!>! configure) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.WithRetry(int maxAttempts) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.WithRetry(int maxAttempts, System.TimeSpan initialDelay) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.WithTimeout(System.TimeSpan timeout) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>
+Bifrost.Builders.IWorkflowBuilder<TState>.AwaitApproval<TApprover>(System.Action<Bifrost.Builders.IApprovalBuilder<TState!, TApprover!>!>! configure) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.Branch<TDiscriminator>(System.Func<TState!, TDiscriminator>! discriminator, params Bifrost.Definitions.BranchCase<TState!, TDiscriminator>![]! cases) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.Finally<TStep>() -> Bifrost.Definitions.WorkflowDefinition<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.Fork(params System.Action<Bifrost.Builders.IForkPathBuilder<TState!>!>![]! paths) -> Bifrost.Builders.IForkJoinBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.OnFailure(System.Action<Bifrost.Builders.IFailureBuilder<TState!>!>! handler) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.RepeatUntil(System.Func<TState!, bool>! condition, string! loopName, System.Action<Bifrost.Builders.ILoopBuilder<TState!>!>! body, int maxIterations = 100) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.StartWith<TStep>() -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(string! instanceName) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.Then(string! stepName, Bifrost.Steps.StepDelegate<TState!>! stepDelegate) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.Then<TStep>() -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.Then<TStep>(string! instanceName) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Definitions.CompensationConfiguration
+Bifrost.Definitions.CompensationConfiguration.CompensationStepType.get -> System.Type!
+Bifrost.Definitions.CompensationConfiguration.CompensationStepType.init -> void
+Bifrost.Definitions.CompensationConfiguration.RequiredOnFailure.get -> bool
+Bifrost.Definitions.CompensationConfiguration.RequiredOnFailure.init -> void
+Bifrost.Definitions.CompensationConfiguration.Timeout.get -> System.TimeSpan?
+Bifrost.Definitions.CompensationConfiguration.Timeout.init -> void
+Bifrost.Definitions.CompensationConfiguration.WithTimeout(System.TimeSpan timeout) -> Bifrost.Definitions.CompensationConfiguration!
+Bifrost.Definitions.StepDefinition
+Bifrost.Definitions.StepDefinition.AsLoopBodyStep(string! loopId) -> Bifrost.Definitions.StepDefinition!
+Bifrost.Definitions.StepDefinition.AsTerminal() -> Bifrost.Definitions.StepDefinition!
+Bifrost.Definitions.StepDefinition.Configuration.get -> Bifrost.Definitions.StepConfigurationDefinition?
+Bifrost.Definitions.StepDefinition.Configuration.init -> void
+Bifrost.Definitions.StepDefinition.InstanceName.get -> string?
+Bifrost.Definitions.StepDefinition.InstanceName.init -> void
+Bifrost.Definitions.StepDefinition.IsLambdaStep.get -> bool
+Bifrost.Definitions.StepDefinition.IsLambdaStep.init -> void
+Bifrost.Definitions.StepDefinition.IsLoopBodyStep.get -> bool
+Bifrost.Definitions.StepDefinition.IsLoopBodyStep.init -> void
+Bifrost.Definitions.StepDefinition.IsTerminal.get -> bool
+Bifrost.Definitions.StepDefinition.IsTerminal.init -> void
+Bifrost.Definitions.StepDefinition.LambdaDelegate.get -> System.Delegate?
+Bifrost.Definitions.StepDefinition.LambdaDelegate.init -> void
+Bifrost.Definitions.StepDefinition.ParentLoopId.get -> string?
+Bifrost.Definitions.StepDefinition.ParentLoopId.init -> void
+Bifrost.Definitions.StepDefinition.StepId.get -> string!
+Bifrost.Definitions.StepDefinition.StepId.init -> void
+Bifrost.Definitions.StepDefinition.StepName.get -> string!
+Bifrost.Definitions.StepDefinition.StepName.init -> void
+Bifrost.Definitions.StepDefinition.StepType.get -> System.Type!
+Bifrost.Definitions.StepDefinition.StepType.init -> void
+Bifrost.Definitions.StepDefinition.StepTypeName.get -> string!
+Bifrost.Definitions.StepDefinition.WithConfiguration(Bifrost.Definitions.StepConfigurationDefinition! configuration) -> Bifrost.Definitions.StepDefinition!
+static Bifrost.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Bifrost.Steps.StepContext!
+Bifrost.Steps.StepContext
+Bifrost.Steps.StepContext.CorrelationId.get -> string!
+Bifrost.Steps.StepContext.CorrelationId.init -> void
+Bifrost.Steps.StepContext.CurrentPhase.get -> string!
+Bifrost.Steps.StepContext.CurrentPhase.init -> void
+Bifrost.Steps.StepContext.RetryCount.get -> int
+Bifrost.Steps.StepContext.RetryCount.init -> void
+Bifrost.Steps.StepContext.StepName.get -> string!
+Bifrost.Steps.StepContext.StepName.init -> void
+Bifrost.Steps.StepContext.Timestamp.get -> System.DateTimeOffset
+Bifrost.Steps.StepContext.Timestamp.init -> void
+Bifrost.Steps.StepContext.WorkflowId.get -> System.Guid
+Bifrost.Steps.StepContext.WorkflowId.init -> void
+static Bifrost.Definitions.CompensationConfiguration.Create(System.Type! stepType, Bifrost.Definitions.WorkflowActionReference! inverseAction) -> Bifrost.Definitions.CompensationConfiguration!
+static Bifrost.Definitions.CompensationConfiguration.Create<TStep>(Bifrost.Definitions.WorkflowActionReference! inverseAction) -> Bifrost.Definitions.CompensationConfiguration!
+Bifrost.Builders.IApprovalEscalationBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IApprovalEscalationBuilder<TState!>!
+Bifrost.Builders.IApprovalRejectionBuilder<TState>.Then<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IApprovalRejectionBuilder<TState!>!
+Bifrost.Builders.IForkJoinBuilder<TState>.Join<TJoinStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.ILoopForkJoinBuilder<TState>.Join<TJoinStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.ILoopBuilder<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.Performs(Bifrost.Definitions.WorkflowActionReference! action) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(Bifrost.Definitions.WorkflowActionReference! inverseAction) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(Bifrost.Definitions.WorkflowActionReference! inverseAction, System.TimeSpan timeout) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IStepConfiguration<TState>.Compensate<TCompensation>(System.TimeSpan timeout) -> Bifrost.Builders.IStepConfiguration<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.Finally<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Definitions.WorkflowDefinition<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Builders.IWorkflowBuilder<TState>.StartWith<TStep>(string! instanceName, System.Action<Bifrost.Builders.IStepConfiguration<TState!>!>! configure) -> Bifrost.Builders.IWorkflowBuilder<TState!>!
+Bifrost.Definitions.CompensationConfiguration.InverseAction.get -> Bifrost.Definitions.WorkflowActionReference?
+Bifrost.Definitions.CompensationConfiguration.InverseAction.init -> void
+Bifrost.Definitions.StepDefinition.Action.get -> Bifrost.Definitions.WorkflowActionReference?
+Bifrost.Definitions.StepDefinition.Action.init -> void
+Bifrost.Definitions.WorkflowActionReference
+Bifrost.Definitions.WorkflowActionReference.ActionName.get -> string!
+Bifrost.Definitions.WorkflowActionReference.Deconstruct(out string! domainName, out string! objectTypeName, out string! actionName) -> void
+Bifrost.Definitions.WorkflowActionReference.DomainName.get -> string!
+Bifrost.Definitions.WorkflowActionReference.ObjectTypeName.get -> string!
+Bifrost.Definitions.WorkflowActionReference.WorkflowActionReference(string! domainName, string! objectTypeName, string! actionName) -> void
+Bifrost.Steps.StepContext.ExecutionId.get -> System.Guid
+Bifrost.Steps.StepContext.ExecutionId.init -> void
+Bifrost.Steps.StepContext.IsCompensation.get -> bool
+Bifrost.Steps.StepContext.RollbackId.get -> System.Guid?
+Bifrost.Steps.StepContext.RollbackId.init -> void

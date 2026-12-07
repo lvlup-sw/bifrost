@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Npgsql.Schema;
+namespace Bifrost.Ontology.Npgsql.Schema;
 
 /// <summary>
 /// Thrown when two DISTINCT schema inputs (e.g. two per-<c>(link, target-descriptor)</c>

@@ -1,8 +1,8 @@
 using System.Text.Json;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.AgentFramework;
+namespace Bifrost.AgentFramework;
 
 internal readonly record struct SessionKey(string TenantId, string SessionId)
 {

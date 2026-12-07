@@ -6,10 +6,10 @@
 
 using System.Text.Json;
 using NJsonSchema;
-using Strategos.Contracts;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Workflow;
+namespace Bifrost.Contracts.Tests.Workflow;
 
 /// <summary>
 /// Negative gate for the workflow-IR discriminator / version literals. Makes the

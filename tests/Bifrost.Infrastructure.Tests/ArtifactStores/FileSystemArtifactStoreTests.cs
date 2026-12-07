@@ -6,11 +6,11 @@
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Infrastructure.Configuration;
+using Bifrost.Infrastructure.Configuration;
 
 using Microsoft.Extensions.Options;
 
-namespace Strategos.Infrastructure.Tests.ArtifactStores;
+namespace Bifrost.Infrastructure.Tests.ArtifactStores;
 
 /// <summary>
 /// Tests for the <see cref="FileSystemArtifactStore"/> class.

@@ -10,7 +10,7 @@ using System.Threading;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// INV-1 architecture guard (task 017): the JSON import front-end feeds the EXISTING
@@ -36,9 +36,9 @@ public sealed class SingleLoweringPathGuardTests
     private const string LinearStepTypes = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
 
         namespace GuardNs;
 
@@ -64,11 +64,11 @@ public sealed class SingleLoweringPathGuardTests
     private const string LinearCSharpWorkflow = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
-        using Strategos.Steps.Declarations;
-        using Strategos.Definitions;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
+        using Bifrost.Steps.Declarations;
+        using Bifrost.Definitions;
 
         namespace GuardNs;
 
@@ -129,9 +129,9 @@ public sealed class SingleLoweringPathGuardTests
     private const string ConfidenceStepTypes = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
 
         namespace GuardNs;
 
@@ -169,11 +169,11 @@ public sealed class SingleLoweringPathGuardTests
     private const string ConfidenceCSharpWorkflow = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
-        using Strategos.Steps.Declarations;
-        using Strategos.Definitions;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
+        using Bifrost.Steps.Declarations;
+        using Bifrost.Definitions;
 
         namespace GuardNs;
 
@@ -259,9 +259,9 @@ public sealed class SingleLoweringPathGuardTests
     private const string ForkStepTypes = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
 
         namespace GuardNs;
 
@@ -305,11 +305,11 @@ public sealed class SingleLoweringPathGuardTests
     private const string ForkCSharpWorkflow = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
-        using Strategos.Steps.Declarations;
-        using Strategos.Definitions;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
+        using Bifrost.Steps.Declarations;
+        using Bifrost.Definitions;
 
         namespace GuardNs;
 
@@ -403,9 +403,9 @@ public sealed class SingleLoweringPathGuardTests
     private const string GateStepTypes = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
 
         namespace GuardNs;
 
@@ -800,7 +800,7 @@ public sealed class SingleLoweringPathGuardTests
             }
         }
 
-        var abstractions = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
+        var abstractions = typeof(Bifrost.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(abstractions.Location))
         {
             references.Add(MetadataReference.CreateFromFile(abstractions.Location));

@@ -4,11 +4,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Execution;
-using Strategos.RelaxedDispatch;
-using Strategos.Services.Routes;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.RelaxedDispatch;
+using Bifrost.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 int? stripeOverride = null;
 if (args.Length == 1 && int.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out int stripes) &&
@@ -58,8 +58,8 @@ limits[DispatchCatalog.Requests.Key] = new(8, 1, 2, boost) { RelaxedStripeCount 
 
 var builder = Host.CreateApplicationBuilder();
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
-builder.Services.AddStrategosHostProfile(HostProfile.Development);
-builder.Services.AddStrategosKeyedLocalExecution(compiled, worker.Build(), limits,
+builder.Services.AddBifrostHostProfile(HostProfile.Development);
+builder.Services.AddBifrostKeyedLocalExecution(compiled, worker.Build(), limits,
 [
     LocalFairnessBinding.Create(DispatchCatalog.Keyed.Key, DispatchCatalog.KeyedRoute, job.Input, DispatchCatalog.ReadKey),
     LocalFairnessBinding.Create(DispatchCatalog.KeyedPriority.Key, DispatchCatalog.KeyedPriorityRoute, job.Input, DispatchCatalog.ReadPriorityKey),

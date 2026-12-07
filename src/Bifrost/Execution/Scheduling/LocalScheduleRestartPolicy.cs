@@ -1,4 +1,4 @@
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 /// <summary>Bounds automatic recovery of the in-process schedule delivery loop after faults.</summary>
 public sealed class LocalScheduleRestartPolicy

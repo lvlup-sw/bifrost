@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Provenance;
+namespace Bifrost.Ontology.Provenance;
 
 /// <summary>
 /// One W3C PROV-DM <b>qualified influence</b> edge (DR-16, T23, #126): a

@@ -10,11 +10,11 @@ internal sealed class WorkSearch : Microsoft.EntityFrameworkCore.Migrations.Migr
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.CreateIndex(
-            name: "intent_retained_scope_search", schema: "strategos_allocation", table: "intent",
+            name: "intent_retained_scope_search", schema: "bifrost_allocation", table: "intent",
             columns: ["tenant", "scope", "generation", "admitted_at", "work_id"],
             filter: "((work_id IS NOT NULL) AND (pruned_at IS NULL))");
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 9, schema: "strategos_allocation");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 9, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

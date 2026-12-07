@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>
 /// Field-level provenance for ontology descriptors. Distinguishes the
@@ -26,7 +26,7 @@ namespace Strategos.Ontology.Descriptors;
 /// <item>
 /// <description>
 /// <see cref="HandAuthoredContract"/> (<c>2</c>) — TypeSpec / JSON
-/// contract authoring in <c>Strategos.Contracts</c> (<c>op</c>,
+/// contract authoring in <c>Bifrost.Contracts</c> (<c>op</c>,
 /// <c>interface</c>, <c>extern dec</c>).
 /// </description>
 /// </item>
@@ -55,7 +55,7 @@ public enum DescriptorSource
 
     /// <summary>
     /// Descriptor or field contributed by the TypeSpec / JSON contract
-    /// authoring surface (<c>Strategos.Contracts</c> ontology documents —
+    /// authoring surface (<c>Bifrost.Contracts</c> ontology documents —
     /// <c>op</c>, <c>interface</c>, <c>extern dec</c>). Contract-authored
     /// intent is first-class and survives graph merge; AONT205 does not
     /// apply.

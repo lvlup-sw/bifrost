@@ -2,9 +2,9 @@ using System.Data;
 
 using Npgsql;
 
-using Strategos.Services.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 /// <summary>Describes the scope of observations made together in one source snapshot.</summary>
 public enum PortableScheduleSnapshotCoverage
@@ -40,34 +40,34 @@ public sealed class PortableScheduleHandoverSnapshotReader(NpgsqlDataSource sour
         PortableScheduleSourceIdentity.Validate(identity);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 200);
-        await using var connection = await this.source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+        await using var connection = await this.source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction))
         {
-            await readOnly.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await readOnly.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        var snapshot = await this.CaptureAsync(identity, settings, target, limit, transaction, cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        var snapshot = await this.CaptureAsync(identity, settings, target, limit, transaction, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return snapshot;
     }
 
     internal async Task<PortableScheduleHandoverSnapshot> CaptureAsync(PortableScheduleSource identity, PortableScheduleSourceSettings settings,
         WorkflowSchedule target, int limit, NpgsqlTransaction transaction, CancellationToken cancellationToken)
     {
-        var check = await this.timing.CheckAsync(identity, settings, target, transaction, cancellationToken).ConfigureAwait(false);
+        var check = await this.timing.CheckAsync(identity, settings, target, transaction, cancellationToken);
         if (check.Source is null)
         {
             return new(check, null, [], PortableScheduleSnapshotCoverage.Unknown);
         }
 
-        var deliveries = await this.delivery.ReadAsync(identity, null, limit, transaction, cancellationToken).ConfigureAwait(false);
+        var deliveries = await this.delivery.ReadAsync(identity, null, limit, transaction, cancellationToken);
         if (!deliveries.SourceKnown)
         {
             return new(check, deliveries, [], PortableScheduleSnapshotCoverage.Unknown);
         }
 
-        var revisions = await ReadRevisionsAsync(transaction, identity, limit + 1, cancellationToken).ConfigureAwait(false);
+        var revisions = await ReadRevisionsAsync(transaction, identity, limit + 1, cancellationToken);
         bool truncated = revisions.Count > limit || deliveries.Next is not null;
         if (revisions.Count > limit)
         {
@@ -90,12 +90,12 @@ public sealed class PortableScheduleHandoverSnapshotReader(NpgsqlDataSource sour
         command.Parameters.AddWithValue(identity.Tenant);
         command.Parameters.AddWithValue(identity.ScheduleId);
         command.Parameters.AddWithValue(take);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var revisions = new List<PortableScheduleRevision>(take);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (await reader.ReadAsync(cancellationToken))
         {
             var revision = identity with { Generation = reader.GetGuid(0), Version = reader.GetInt64(1) };
-            var createdAt = await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken).ConfigureAwait(false);
+            var createdAt = await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken);
             revisions.Add(new(revision, reader.GetString(2), createdAt));
         }
 

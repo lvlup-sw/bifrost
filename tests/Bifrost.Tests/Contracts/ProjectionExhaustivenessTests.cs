@@ -5,13 +5,13 @@
 // =============================================================================
 
 using System.Reflection;
-using Strategos.Contracts;
-using Strategos.Definitions;
-using Strategos.Tests.Fixtures;
-using BuilderStep = Strategos.Definitions.StepDefinition;
-using Wire = Strategos.Contracts.Generated;
+using Bifrost.Contracts;
+using Bifrost.Definitions;
+using Bifrost.Tests.Fixtures;
+using BuilderStep = Bifrost.Definitions.StepDefinition;
+using Wire = Bifrost.Contracts.Generated;
 
-namespace Strategos.Tests.Contracts;
+namespace Bifrost.Tests.Contracts;
 
 /// <summary>
 /// Mechanical guard against <b>builder-IR → <c>ToContract()</c> projection

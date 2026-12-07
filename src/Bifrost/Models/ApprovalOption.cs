@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Models;
+namespace Bifrost.Models;
 
 /// <summary>
 /// Represents an option that the approver can select in response to an approval request.

@@ -1,8 +1,8 @@
 using Npgsql;
 
-using Strategos.Execution.Continuation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 internal sealed record AttemptHistoryEntry(long Sequence, long Attempt, short Kind, DateTimeOffset RecordedAt, long? OutcomeRevision);
 
@@ -17,10 +17,10 @@ public sealed partial class PostgresAllocator
     {
         await using var command = Command(transaction, """
             SELECT i.invocation_id, i.work_id, i.admitted_at, o.sequence, o.attempt, o.kind, o.recorded_at, o.outcome_revision
-            FROM strategos_allocation.intent i
+            FROM bifrost_allocation.intent i
             LEFT JOIN LATERAL (
                 SELECT sequence, attempt, kind, recorded_at, outcome_revision
-                FROM strategos_allocation.attempt_event
+                FROM bifrost_allocation.attempt_event
                 WHERE tenant = i.tenant AND work_id = i.work_id AND sequence > $8 AND ($10 OR kind <> 3)
                 ORDER BY sequence
                 LIMIT ($9 + 1)
@@ -30,8 +30,8 @@ public sealed partial class PostgresAllocator
             ORDER BY o.sequence
             """, intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId, pool, intent.OperationKey,
             workId, after, limit, includeFinished);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
@@ -40,7 +40,7 @@ public sealed partial class PostgresAllocator
         var entries = new List<AttemptHistoryEntry>(limit);
         do
         {
-            if (await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false))
+            if (await reader.IsDBNullAsync(3, cancellationToken))
             {
                 break;
             }
@@ -50,10 +50,10 @@ public sealed partial class PostgresAllocator
                 return new(receipt, entries, entries[^1].Sequence);
             }
 
-            var revision = await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false) ? (long?)null : reader.GetInt64(7);
+            var revision = await reader.IsDBNullAsync(7, cancellationToken) ? (long?)null : reader.GetInt64(7);
             entries.Add(new(reader.GetInt64(3), reader.GetInt64(4), reader.GetInt16(5), AsUtc(reader.GetDateTime(6)), revision));
         }
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
+        while (await reader.ReadAsync(cancellationToken));
 
         return new(receipt, entries, null);
     }

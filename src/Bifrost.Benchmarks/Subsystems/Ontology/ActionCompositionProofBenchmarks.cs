@@ -17,9 +17,9 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Benchmarks.Subsystems.ActionProofs;
+namespace Bifrost.Benchmarks.Subsystems.ActionProofs;
 
 /// <summary>
 /// Measures the exact finite-domain action-composition proof kernel and compile-time proof analyzers.
@@ -365,11 +365,11 @@ public class ActionCompositionProofBenchmarks
             var ontologyAnalyzerPath = ResolveReleaseComponentAssembly(
                 repoRoot,
                 "src/Bifrost.Ontology.Generators",
-                "Strategos.Ontology.Generators.dll");
+                "Bifrost.Ontology.Generators.dll");
             var workflowGeneratorPath = ResolveReleaseComponentAssembly(
                 repoRoot,
                 "src/Bifrost.Generators",
-                "Strategos.Generators.dll");
+                "Bifrost.Generators.dll");
 
             LoadSiblingAssemblies(Path.GetDirectoryName(workflowGeneratorPath)!);
             var ontologyAnalyzerAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(ontologyAnalyzerPath);
@@ -378,10 +378,10 @@ public class ActionCompositionProofBenchmarks
             EnsureJitOptimizedReleaseAssembly(workflowGeneratorAssembly, workflowGeneratorPath);
 
             var analyzerType = ontologyAnalyzerAssembly.GetType(
-                "Strategos.Ontology.Generators.Analyzers.OntologyDefinitionAnalyzer",
+                "Bifrost.Ontology.Generators.Analyzers.OntologyDefinitionAnalyzer",
                 throwOnError: true)!;
             var generatorType = workflowGeneratorAssembly.GetType(
-                "Strategos.Generators.WorkflowIncrementalGenerator",
+                "Bifrost.Generators.WorkflowIncrementalGenerator",
                 throwOnError: true)!;
 
             ontologyAnalyzers = [(DiagnosticAnalyzer)Activator.CreateInstance(analyzerType)!];
@@ -419,7 +419,7 @@ public class ActionCompositionProofBenchmarks
                 .GetRunResult();
             EnsureZeroErrors(generatorDiagnostics, "MixedConsumerCompilation.Generators");
             var proofCatalogTree = generatorRunResult.GeneratedTrees.Single(
-                static tree => tree.FilePath.EndsWith("StrategosProofCatalog.g.cs", StringComparison.Ordinal));
+                static tree => tree.FilePath.EndsWith("BifrostProofCatalog.g.cs", StringComparison.Ordinal));
             mixedPostGeneratorTrees = [ontologyAndWorkflowTree, proofCatalogTree, .. appOnlyTrees];
             var validationPostGen = CSharpCompilation.Create(
                 "ValidationMixedPostGeneratorCompilation",
@@ -615,8 +615,8 @@ public class ActionCompositionProofBenchmarks
                 }
             }
 
-            AddReference(typeof(Strategos.Abstractions.IWorkflowState).Assembly.Location);
-            AddReference(typeof(Strategos.Ontology.DomainOntology).Assembly.Location);
+            AddReference(typeof(Bifrost.Abstractions.IWorkflowState).Assembly.Location);
+            AddReference(typeof(Bifrost.Ontology.DomainOntology).Assembly.Location);
             return references;
 
             void AddReference(string path)
@@ -671,14 +671,14 @@ public class ActionCompositionProofBenchmarks
             using System;
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Definitions;
-            using Strategos.Ontology;
-            using Strategos.Ontology.Builder;
-            using Strategos.Ontology.Descriptors;
-            using Strategos.Steps;
-            using Strategos.Steps.Declarations;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Definitions;
+            using Bifrost.Ontology;
+            using Bifrost.Ontology.Builder;
+            using Bifrost.Ontology.Descriptors;
+            using Bifrost.Steps;
+            using Bifrost.Steps.Declarations;
 
             namespace ConsumerApp.Domain;
 

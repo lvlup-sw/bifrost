@@ -6,7 +6,7 @@
 
 using System.Reflection;
 
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>
 /// Single source of truth for the identity a generated type advertises via
@@ -18,10 +18,10 @@ internal static class GeneratorMetadata
 {
     /// <summary>
     /// The tool name advertised in the generated <c>[GeneratedCode(...)]</c> attribute.
-    /// This is the package family (<c>LevelUp.Strategos.*</c>), not the assembly name,
+    /// This is the package family (<c>LevelUp.Bifrost.*</c>), not the assembly name,
     /// so a consumer's coverage report attributes the generated code to the product.
     /// </summary>
-    public const string ToolName = "LevelUp.Strategos";
+    public const string ToolName = "LevelUp.Bifrost";
 
     /// <summary>
     /// The version advertised in the generated <c>[GeneratedCode(...)]</c> attribute,

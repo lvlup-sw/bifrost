@@ -6,7 +6,7 @@ using Bifrost.Transport;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
+using Bifrost.Durable.Workflow;
 
 namespace Bifrost.AspNetCore;
 
@@ -29,7 +29,7 @@ public static partial class JobHttpEndpoints
         }
 
         JobScopeSearchV1 search;
-        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, context.RequestAborted).ConfigureAwait(false);
+        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, context.RequestAborted);
         try
         {
             if (pooledBody.IsTooLarge)
@@ -84,7 +84,7 @@ public static partial class JobHttpEndpoints
         var reader = context.RequestServices.GetRequiredService<IRemoteWorkflowWorkSearch>();
         var query = new WorkflowWorkSearchQuery(search.Job, search.Scope, search.Generation, search.AdmittedFrom,
             search.AdmittedBefore, checked((int)search.Limit), after) { State = search.State };
-        var page = await reader.SearchAsync(new(principal.TenantId, principal.ActorId), query, context.RequestAborted).ConfigureAwait(false);
+        var page = await reader.SearchAsync(new(principal.TenantId, principal.ActorId), query, context.RequestAborted);
         if (page is null)
         {
             response.StatusCode = StatusCodes.Status404NotFound;
@@ -106,6 +106,6 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned invalid scoped work search results.");
         }
 
-        await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(result), context.RequestAborted).ConfigureAwait(false);
+        await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(result), context.RequestAborted);
     }
 }

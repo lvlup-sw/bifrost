@@ -1,6 +1,6 @@
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 /// <summary>
 /// Task 19 — AONT037 analyzer trigger tests.
@@ -18,8 +18,8 @@ public class AONT037AnalyzerTests
     public async Task Analyze_DescriptorOverloadWithoutSymbolKey_FiresAONT037()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestDomain : DomainOntology
 {
@@ -40,8 +40,8 @@ public class TestDomain : DomainOntology
     public async Task Analyze_GenericObjectTypeCall_DoesNotFireAONT037()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TradeOrder { public System.Guid Id { get; set; } }
 
@@ -64,8 +64,8 @@ public class TestDomain : DomainOntology
     public async Task Analyze_DescriptorOverloadWithSymbolKeyNamedArg_DoesNotFireAONT037()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestDomain : DomainOntology
 {
@@ -86,8 +86,8 @@ public class TestDomain : DomainOntology
     public async Task Analyze_DescriptorOverloadWithTypeArgument_DoesNotFireAONT037()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TradeOrder { public System.Guid Id { get; set; } }
 
@@ -116,8 +116,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TradeOrder { public System.Guid Id { get; set; } }
 
@@ -144,8 +144,8 @@ public class TestDomain : DomainOntology
     public async Task Analyze_ObjectTypeOnNonBuilderReceiver_DoesNotFireAONT037()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class Bystander
 {

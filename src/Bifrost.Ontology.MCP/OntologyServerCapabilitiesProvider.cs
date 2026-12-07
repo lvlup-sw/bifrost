@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Exposes server initialization metadata that MCP-server hosts (Basileus AgentHost,

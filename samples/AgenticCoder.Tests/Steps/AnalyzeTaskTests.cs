@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Steps;
+using Bifrost.Steps;
 using AgenticCoder.Services;
 using AgenticCoder.State;
 using AgenticCoder.Steps;

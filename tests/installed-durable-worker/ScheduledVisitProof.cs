@@ -2,15 +2,15 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
 internal static class ScheduledVisitProof
 {
@@ -42,7 +42,7 @@ internal static class ScheduledVisitProof
         var installed = Bind(DependencyJobs.ScheduledInput);
         var foreign = Bind(_ => throw new InvalidOperationException("Unregistered schedule binding executed."));
         using var first = host(new(installed, false, fault));
-        await first.Services.MigrateStrategosWorkflowStorageAsync(ct);
+        await first.Services.MigrateBifrostWorkflowStorageAsync(ct);
         var journal = first.Services.GetRequiredService<PostgresWorkflowScheduleJournal>();
         await journal.InitializeAsync(ct);
         await first.StartAsync(ct);
@@ -84,7 +84,7 @@ internal static class ScheduledVisitProof
         var invocation = new Guid(Convert.FromHexString(pending.Occurrence.Id[..32]));
         await using var check = new NpgsqlCommand($"""
             SELECT NOT EXISTS(SELECT FROM {pool}doc.mt_doc_workflowvisitdocument WHERE id=$1)
-                AND NOT EXISTS(SELECT FROM strategos_allocation.intent WHERE invocation_id=$1)
+                AND NOT EXISTS(SELECT FROM bifrost_allocation.intent WHERE invocation_id=$1)
             """,read);
         check.Parameters.AddWithValue(invocation);
         if (await check.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("Failed schedule settlement left an issuance or allocation.");

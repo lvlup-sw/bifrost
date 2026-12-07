@@ -9,11 +9,11 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 
-using Strategos.Analyzers.Proof;
-using Strategos.Generators.Import;
-using Strategos.Ontology.ActionLogic;
+using Bifrost.Analyzers.Proof;
+using Bifrost.Generators.Import;
+using Bifrost.Ontology.ActionLogic;
 
-namespace Strategos.Generators.Proof;
+namespace Bifrost.Generators.Proof;
 
 // =============================================================================
 // ProofCatalogV1 consumption (#204).

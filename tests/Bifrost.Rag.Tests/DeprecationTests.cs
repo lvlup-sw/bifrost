@@ -6,10 +6,10 @@
 
 using System.Reflection;
 
-using Strategos.Agents.Configuration;
-using Strategos.Rag.Adapters;
+using Bifrost.Agents.Configuration;
+using Bifrost.Rag.Adapters;
 
-namespace Strategos.Rag.Tests;
+namespace Bifrost.Rag.Tests;
 
 /// <summary>
 /// Reflection tests verifying that deprecated RAG types carry the <see cref="ObsoleteAttribute"/>.

@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Models;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Models;
 
-namespace Strategos.Agents.Events;
+namespace Bifrost.Agents.Events;
 
 /// <summary>
 /// Event raised when a chat message is exchanged with an LLM during workflow execution.

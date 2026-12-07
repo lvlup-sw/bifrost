@@ -28,7 +28,7 @@
     <!-- #51 builder API-stability gate. NOTE: the canonical package id is
          Microsoft.CodeAnalysis.PublicApiAnalyzers (the design/plan's
          "Microsoft.DotNet.PublicApiAnalyzers" id does not exist on NuGet).
-         Tracks the 7 Strategos.Builders interfaces via scoped <AdditionalFiles>. -->
+         Tracks the 7 Bifrost.Builders interfaces via scoped <AdditionalFiles>. -->
     <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="3.3.4" />
     <PackageVersion Include="MinVer" Version="6.0.0" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.401" />

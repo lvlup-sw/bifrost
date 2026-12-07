@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.Ledgers;
+using Bifrost.Orchestration.Ledgers;
 
-namespace Strategos.Abstractions;
+namespace Bifrost.Abstractions;
 
 /// <summary>
 /// Contract for the immutable task ledger containing the goal specification for a workflow.

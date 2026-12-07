@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Generators.ServiceModel.Compilation;
+using Bifrost.Generators.ServiceModel.Compilation;
 
-namespace Strategos.Generators.Services;
+namespace Bifrost.Generators.Services;
 
 internal sealed class DeclarationException(CompilerDiagnostic diagnostic, Location? location = null) : Exception(diagnostic.Message)
 {

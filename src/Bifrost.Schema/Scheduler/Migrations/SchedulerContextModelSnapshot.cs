@@ -55,7 +55,7 @@ namespace Bifrost.Schema.Scheduler.Migrations
                     b.Property<Guid>("HistoryId")
                         .HasColumnType("uuid").HasColumnName("history_id");
                     b.HasKey("Service", "Tenant", "ScheduleKey", "Sequence").HasName("calendar_change_pkey");
-                    b.ToTable("calendar_change", "strategos_schedule", t =>
+                    b.ToTable("calendar_change", "bifrost_schedule", t =>
                         t.HasCheckConstraint("calendar_change_sequence_check", "(sequence > 0)"));
                 });
 
@@ -74,7 +74,7 @@ namespace Bifrost.Schema.Scheduler.Migrations
                     b.HasKey("Id")
                         .HasName("archived_occurrence_pkey");
 
-                    b.ToTable("archived_occurrence", "strategos_schedule");
+                    b.ToTable("archived_occurrence", "bifrost_schedule");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Scheduler.Capacity", b =>
@@ -107,7 +107,7 @@ namespace Bifrost.Schema.Scheduler.Migrations
                     b.HasKey("Service")
                         .HasName("capacity_pkey");
 
-                    b.ToTable("capacity", "strategos_schedule", t =>
+                    b.ToTable("capacity", "bifrost_schedule", t =>
                         {
                             t.HasCheckConstraint("capacity_manual_slots_per_service_check", "(manual_slots_per_service > 0)");
 
@@ -130,7 +130,7 @@ namespace Bifrost.Schema.Scheduler.Migrations
                     b.HasKey("Version")
                         .HasName("migration_pkey");
 
-                    b.ToTable("migration", "strategos_schedule");
+                    b.ToTable("migration", "bifrost_schedule");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Scheduler.Occurrence", b =>
@@ -239,7 +239,7 @@ namespace Bifrost.Schema.Scheduler.Migrations
 
                     NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "Service", "NominalAt", "Tenant", "ScheduleKey", "Id" }, "occurrences_pending"), new[] { "C", null!, "C", "C", "C" });
 
-                    b.ToTable("occurrence", "strategos_schedule", t =>
+                    b.ToTable("occurrence", "bifrost_schedule", t =>
                         {
                             t.HasCheckConstraint("occurrence_archive_marker", "((NOT archived) OR ((disposition = 1) AND (work_id IS NOT NULL) AND (body = '{}'::jsonb)))");
 
@@ -305,7 +305,7 @@ namespace Bifrost.Schema.Scheduler.Migrations
                     b.HasIndex(new[] { "Service", "Tenant", "ScheduleKey" }, "portable_handover_service_tenant_schedule_key_key")
                         .IsUnique();
 
-                    b.ToTable("portable_handover", "strategos_schedule");
+                    b.ToTable("portable_handover", "bifrost_schedule");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Scheduler.PortableManualReceipt", b =>
@@ -339,7 +339,7 @@ namespace Bifrost.Schema.Scheduler.Migrations
                     b.HasKey("Service", "Tenant", "ScheduleKey", "RequestId")
                         .HasName("portable_manual_receipt_pkey");
 
-                    b.ToTable("portable_manual_receipt", "strategos_schedule");
+                    b.ToTable("portable_manual_receipt", "bifrost_schedule");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Scheduler.Schedule", b =>
@@ -385,7 +385,7 @@ namespace Bifrost.Schema.Scheduler.Migrations
 
                     NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "Service", "NextAt", "Tenant", "ScheduleKey" }, "schedule_due"), new[] { "C", null!, "C", "C" });
 
-                    b.ToTable("schedule", "strategos_schedule", t =>
+                    b.ToTable("schedule", "bifrost_schedule", t =>
                         {
                             t.HasCheckConstraint("schedule_generation_check", "(generation > 0)");
                         });

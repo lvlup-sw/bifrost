@@ -1,7 +1,7 @@
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Tests.PublicApi;
+namespace Bifrost.Tests.PublicApi;
 
 /// <summary>Guards the 4.0 portable authoring boundary.</summary>
 public sealed class PortableFluentMigrationInventoryTests
@@ -10,9 +10,9 @@ public sealed class PortableFluentMigrationInventoryTests
     public async Task PackageExportsPortableCompositionAndHidesFluentBuilders()
     {
         var exports = typeof(ServiceDefinition).Assembly.GetExportedTypes();
-        await Assert.That(exports.Where(t => t.Namespace == "Strategos.Services" &&
+        await Assert.That(exports.Where(t => t.Namespace == "Bifrost.Services" &&
             t.Name.Split('`')[0].EndsWith("Builder", StringComparison.Ordinal))).IsEmpty();
-        await Assert.That(exports.Any(t => t.FullName == "Strategos.Builders.Service")).IsFalse();
+        await Assert.That(exports.Any(t => t.FullName == "Bifrost.Builders.Service")).IsFalse();
 
         var definition = new ServiceDefinition("runtime", 1, [], [], [], [], [], [], []);
         var compiled = ServiceCompiler.Compile(definition);

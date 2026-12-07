@@ -23,16 +23,16 @@ using Npgsql;
 
 using NSubstitute;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine.Runtime;
 
-namespace Strategos.Durable.Benchmarks;
+namespace Bifrost.Durable.Benchmarks;
 
 [MemoryDiagnoser]
 public class ManagedAllocatorProbe : IDisposable
@@ -83,8 +83,8 @@ public class ManagedAllocatorProbe : IDisposable
         if (args is ["--summary", ..])
         {
             using var probe = new ManagedAllocatorProbe();
-            await probe.GlobalSetupAsync().ConfigureAwait(false);
-            await probe.RunDeterministicSummaryAsync(Console.Out).ConfigureAwait(false);
+            await probe.GlobalSetupAsync();
+            await probe.RunDeterministicSummaryAsync(Console.Out);
             return 0;
         }
 
@@ -222,12 +222,12 @@ public class ManagedAllocatorProbe : IDisposable
             MaxAutoPrepare = 0,
         };
         this.pooledDataSource = NpgsqlDataSource.Create(pooledCsb.ConnectionString);
-        await using (var warm0 = await this.pooledDataSource.OpenConnectionAsync().ConfigureAwait(false))
-        await using (var warm1 = await this.pooledDataSource.OpenConnectionAsync().ConfigureAwait(false))
+        await using (var warm0 = await this.pooledDataSource.OpenConnectionAsync())
+        await using (var warm1 = await this.pooledDataSource.OpenConnectionAsync())
         {
         }
 
-        this.connection = await this.dataSource.OpenConnectionAsync().ConfigureAwait(false);
+        this.connection = await this.dataSource.OpenConnectionAsync();
 
         var serviceProvider = Substitute.For<IServiceProvider>();
         var wolverineRuntime = Substitute.For<IWolverineRuntime>();
@@ -344,7 +344,7 @@ public class ManagedAllocatorProbe : IDisposable
                 CompletionFlushInterval = TimeSpan.Zero,
                 PollDelay = TimeSpan.Zero,
             });
-        return await dispatcher.DrainAsync().ConfigureAwait(false);
+        return await dispatcher.DrainAsync();
     }
 
     [Benchmark]
@@ -366,7 +366,7 @@ public class ManagedAllocatorProbe : IDisposable
                 CompletionFlushInterval = TimeSpan.Zero,
                 PollDelay = TimeSpan.Zero,
             });
-        return await dispatcher.DrainAsync().ConfigureAwait(false);
+        return await dispatcher.DrainAsync();
     }
 
     [Benchmark]
@@ -388,7 +388,7 @@ public class ManagedAllocatorProbe : IDisposable
                 CompletionFlushInterval = TimeSpan.Zero,
                 PollDelay = TimeSpan.Zero,
             });
-        return await dispatcher.DrainAsync().ConfigureAwait(false);
+        return await dispatcher.DrainAsync();
     }
 
     [Benchmark]
@@ -414,7 +414,7 @@ public class ManagedAllocatorProbe : IDisposable
     public async Task<OutcomeResult> OutcomeWriter_DecideInTx_4KiB()
     {
         this.server!.OutcomeResultIs4KiB = true;
-        await using var tx = await this.connection!.BeginTransactionAsync().ConfigureAwait(false);
+        await using var tx = await this.connection!.BeginTransactionAsync();
         await using var ctx = new WorkflowTransactionContext(
             tx,
             this.visitDocumentSession,
@@ -429,40 +429,40 @@ public class ManagedAllocatorProbe : IDisposable
             this.sampleWorkId,
             this.sampleDecision4KiB,
             this.typedResult4KiB,
-            CancellationToken.None).ConfigureAwait(false);
+            CancellationToken.None);
     }
 
     [Benchmark]
     public async Task<GenerationAdvanceResult> AdvanceGeneration_Gen1()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync().ConfigureAwait(false);
-        return await this.allocator.AdvanceGenerationAsync(tx, Tenant, Scope, 1).ConfigureAwait(false);
+        await using var tx = await this.connection!.BeginTransactionAsync();
+        return await this.allocator.AdvanceGenerationAsync(tx, Tenant, Scope, 1);
     }
 
     [Benchmark]
     public async Task<IntentStatus> RecordWorkflowIntent_WarmPool()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync().ConfigureAwait(false);
+        await using var tx = await this.connection!.BeginTransactionAsync();
         return await this.allocator.RecordWorkflowIntentAsync(
             tx,
             this.request103B,
             new WorkflowPendingLimits(256, 256),
             5,
             this.keyedRelaxedLimits,
-            CancellationToken.None).ConfigureAwait(false);
+            CancellationToken.None);
     }
 
     [Benchmark]
     public async Task<AdmissionResult> GrantNext_Accepted()
     {
         this.server!.Saturated = false;
-        await using var tx = await this.connection!.BeginTransactionAsync().ConfigureAwait(false);
+        await using var tx = await this.connection!.BeginTransactionAsync();
         var (_, result) = await this.allocator.GrantNextWorkflowAsync(
             tx,
             Pool,
             this.keyedRelaxedLimits,
             static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue),
-            CancellationToken.None).ConfigureAwait(false);
+            CancellationToken.None);
         return result;
     }
 
@@ -470,13 +470,13 @@ public class ManagedAllocatorProbe : IDisposable
     public async Task<AdmissionResult> GrantNext_Saturated_Full()
     {
         this.server!.Saturated = true;
-        await using var tx = await this.connection!.BeginTransactionAsync().ConfigureAwait(false);
+        await using var tx = await this.connection!.BeginTransactionAsync();
         var (_, result) = await this.allocator.GrantNextWorkflowAsync(
             tx,
             Pool,
             this.keyedRelaxedLimits,
             static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue),
-            CancellationToken.None).ConfigureAwait(false);
+            CancellationToken.None);
         return result;
     }
 
@@ -484,32 +484,32 @@ public class ManagedAllocatorProbe : IDisposable
     public async Task<AdmissionResult> AdmitWorkflow_Deferred_Full()
     {
         this.server!.Saturated = true;
-        await using var tx = await this.connection!.BeginTransactionAsync().ConfigureAwait(false);
+        await using var tx = await this.connection!.BeginTransactionAsync();
         return await this.allocator.AdmitWorkflowAsync(
             tx,
             this.request103B,
             this.keyedRelaxedLimits,
             CancellationToken.None,
-            allowNewAllocation: false).ConfigureAwait(false);
+            allowNewAllocation: false);
     }
 
     [Benchmark]
     public async Task<OutcomeResult> CompleteAsync_Applied()
     {
         this.server!.OutcomeResultIs4KiB = false;
-        await using var tx = await this.connection!.BeginTransactionAsync().ConfigureAwait(false);
+        await using var tx = await this.connection!.BeginTransactionAsync();
         return await this.allocator.CompleteAsync(
             tx,
             Tenant,
             this.sampleWorkId,
             this.sampleLeaseId,
-            this.sampleSucceeded).ConfigureAwait(false);
+            this.sampleSucceeded);
     }
 
     [Benchmark]
     public async Task<OutcomeResult> RequestStopAsync_Unleased()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync().ConfigureAwait(false);
+        await using var tx = await this.connection!.BeginTransactionAsync();
         return await this.allocator.RequestStopAsync(
             tx,
             Tenant,
@@ -517,168 +517,168 @@ public class ManagedAllocatorProbe : IDisposable
             this.sampleDecisionId,
             "operator-1",
             "withdraw queued work",
-            CancellationToken.None).ConfigureAwait(false);
+            CancellationToken.None);
     }
 
     [Benchmark]
     public async Task CloseScheduledPending_Count16()
     {
-        await using var tx = await this.connection!.BeginTransactionAsync().ConfigureAwait(false);
-        await PostgresAllocator.CloseScheduledPendingAsync(tx, this.scheduled16, CancellationToken.None).ConfigureAwait(false);
+        await using var tx = await this.connection!.BeginTransactionAsync();
+        await PostgresAllocator.CloseScheduledPendingAsync(tx, this.scheduled16, CancellationToken.None);
     }
 
     public async Task RunDeterministicSummaryAsync(TextWriter output)
     {
-        await output.WriteLineAsync("### Pure Managed CPU & Allocation Microbenchmarks (No I/O)").ConfigureAwait(false);
-        await output.WriteLineAsync().ConfigureAwait(false);
-        await output.WriteLineAsync("| Operation | Mean (ns) | P95 (ns) | Ops/sec | Allocated (B) |").ConfigureAwait(false);
-        await output.WriteLineAsync("|---|---:|---:|---:|---:|").ConfigureAwait(false);
+        await output.WriteLineAsync("### Pure Managed CPU & Allocation Microbenchmarks (No I/O)");
+        await output.WriteLineAsync();
+        await output.WriteLineAsync("| Operation | Mean (ns) | P95 (ns) | Ops/sec | Allocated (B) |");
+        await output.WriteLineAsync("|---|---:|---:|---:|---:|");
 
-        await MeasureSyncAsync(output, "Fingerprint (103 B)", 8000, () => this.Fingerprint_103B()).ConfigureAwait(false);
-        await MeasureSyncAsync(output, "Fingerprint (4 KiB)", 8000, () => this.Fingerprint_4KiB()).ConfigureAwait(false);
-        await MeasureSyncAsync(output, "DurableOutcomeWriter.Digest (103 B)", 8000, () => this.Digest_103B()).ConfigureAwait(false);
-        await MeasureSyncAsync(output, "DurableOutcomeWriter.Digest (4 KiB)", 8000, () => this.Digest_4KiB()).ConfigureAwait(false);
-        await MeasureSyncAsync(output, "ValidateResult + Digest (103 B)", 6000, () => this.ValidateResultAndDigest_103B()).ConfigureAwait(false);
-        await MeasureSyncAsync(output, "ValidateResult + Digest (4 KiB)", 4000, () => this.ValidateResultAndDigest_4KiB()).ConfigureAwait(false);
-        await MeasureSyncAsync(output, "DurableStandaloneJobStore.DeliveryId (ASCII)", 8000, () => this.DeliveryId_Ascii()).ConfigureAwait(false);
-        await MeasureSyncAsync(output, "DurableStandaloneJobStore.DeliveryId (Unicode/Escaped)", 8000, () => this.DeliveryId_UnicodeEscaped()).ConfigureAwait(false);
-        await MeasureSyncAsync(output, "StandaloneStart Oversized Guard (1.05 MiB)", 400, () => this.StandaloneStart_Oversized1MiB().GetAwaiter().GetResult()).ConfigureAwait(false);
-        await MeasureSyncAsync(output, "PackCompletions (32 items)", 8000, () => this.PackCompletions_32()).ConfigureAwait(false);
-        await MeasureSyncAsync(output, "PackCompletions (128 items)", 6000, () => this.PackCompletions_128()).ConfigureAwait(false);
+        await MeasureSyncAsync(output, "Fingerprint (103 B)", 8000, () => this.Fingerprint_103B());
+        await MeasureSyncAsync(output, "Fingerprint (4 KiB)", 8000, () => this.Fingerprint_4KiB());
+        await MeasureSyncAsync(output, "DurableOutcomeWriter.Digest (103 B)", 8000, () => this.Digest_103B());
+        await MeasureSyncAsync(output, "DurableOutcomeWriter.Digest (4 KiB)", 8000, () => this.Digest_4KiB());
+        await MeasureSyncAsync(output, "ValidateResult + Digest (103 B)", 6000, () => this.ValidateResultAndDigest_103B());
+        await MeasureSyncAsync(output, "ValidateResult + Digest (4 KiB)", 4000, () => this.ValidateResultAndDigest_4KiB());
+        await MeasureSyncAsync(output, "DurableStandaloneJobStore.DeliveryId (ASCII)", 8000, () => this.DeliveryId_Ascii());
+        await MeasureSyncAsync(output, "DurableStandaloneJobStore.DeliveryId (Unicode/Escaped)", 8000, () => this.DeliveryId_UnicodeEscaped());
+        await MeasureSyncAsync(output, "StandaloneStart Oversized Guard (1.05 MiB)", 400, () => this.StandaloneStart_Oversized1MiB().GetAwaiter().GetResult());
+        await MeasureSyncAsync(output, "PackCompletions (32 items)", 8000, () => this.PackCompletions_32());
+        await MeasureSyncAsync(output, "PackCompletions (128 items)", 6000, () => this.PackCompletions_128());
 
-        await output.WriteLineAsync().ConfigureAwait(false);
-        await output.WriteLineAsync("### Loopback PostgreSQL Wire-Protocol, Batch Dispatcher & Allocator Benchmarks (0-ms Unix-Socket Responder)").ConfigureAwait(false);
-        await output.WriteLineAsync().ConfigureAwait(false);
-        await output.WriteLineAsync("| Operation | Mean (us) | P95 (us) | Ops/sec | Allocated (B) | SQL RTs/op | Wire TX (B/op) |").ConfigureAwait(false);
-        await output.WriteLineAsync("|---|---:|---:|---:|---:|---:|---:|").ConfigureAwait(false);
+        await output.WriteLineAsync();
+        await output.WriteLineAsync("### Loopback PostgreSQL Wire-Protocol, Batch Dispatcher & Allocator Benchmarks (0-ms Unix-Socket Responder)");
+        await output.WriteLineAsync();
+        await output.WriteLineAsync("| Operation | Mean (us) | P95 (us) | Ops/sec | Allocated (B) | SQL RTs/op | Wire TX (B/op) |");
+        await output.WriteLineAsync("|---|---:|---:|---:|---:|---:|---:|");
 
         await this.MeasureDbAsync(output, "PostgresWorkDispatcher.DrainAsync Exact (256 items, batch=32)", 200, txOverheadRts: 0, async () =>
         {
-            long drained = await this.WorkDispatcher_Exact_Drain256_Batch32().ConfigureAwait(false);
+            long drained = await this.WorkDispatcher_Exact_Drain256_Batch32();
             if (drained != 256)
             {
                 throw new InvalidOperationException($"Expected 256 drained, got {drained}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "PostgresWorkDispatcher.DrainAsync ShardedRelaxed (256 items, 2 shards)", 200, txOverheadRts: 0, async () =>
         {
-            long drained = await this.WorkDispatcher_ShardedRelaxed_Drain256_Shards2().ConfigureAwait(false);
+            long drained = await this.WorkDispatcher_ShardedRelaxed_Drain256_Shards2();
             if (drained != 256)
             {
                 throw new InvalidOperationException($"Expected 256 drained, got {drained}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "PostgresWorkDispatcher.DrainAsync ShardedRelaxed (1024 items, 2 shards)", 150, txOverheadRts: 0, async () =>
         {
-            long drained = await this.WorkDispatcher_ShardedRelaxed_Drain1024_Shards2().ConfigureAwait(false);
+            long drained = await this.WorkDispatcher_ShardedRelaxed_Drain1024_Shards2();
             if (drained != 1024)
             {
                 throw new InvalidOperationException($"Expected 1024 drained, got {drained}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "PostgresAllocator.GrantBatchAsync (32 leased)", 1500, txOverheadRts: 0, async () =>
         {
-            var grants = await this.GrantBatch_32().ConfigureAwait(false);
+            var grants = await this.GrantBatch_32();
             if (grants.Count != 32)
             {
                 throw new InvalidOperationException($"Expected 32 grants, got {grants.Count}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "PostgresAllocator.CompleteBatchAsync (32 items)", 1500, txOverheadRts: 0, async () =>
         {
-            var applied = await this.CompleteBatch_32().ConfigureAwait(false);
+            var applied = await this.CompleteBatch_32();
             if (applied.Count != 32)
             {
                 throw new InvalidOperationException($"Expected 32 completions, got {applied.Count}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "PostgresAllocator.HandoffBatchAsync (32+32 items)", 1500, txOverheadRts: 0, async () =>
         {
-            var handoff = await this.HandoffBatch_32().ConfigureAwait(false);
+            var handoff = await this.HandoffBatch_32();
             if (handoff.Completed.Count != 32 || handoff.Granted.Count != 32)
             {
                 throw new InvalidOperationException($"Expected 32+32 handoff, got {handoff.Completed.Count}+{handoff.Granted.Count}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "DurableOutcomeWriter.DecideInTx (4 KiB result)", 1500, txOverheadRts: 2, async () =>
         {
-            var res = await this.OutcomeWriter_DecideInTx_4KiB().ConfigureAwait(false);
+            var res = await this.OutcomeWriter_DecideInTx_4KiB();
             if (res.Status != OutcomeStatus.Applied)
             {
                 throw new InvalidOperationException($"Expected Applied, got {res.Status}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "AdvanceGenerationAsync (gen=1)", 2000, txOverheadRts: 2, async () =>
         {
-            var r = await this.AdvanceGeneration_Gen1().ConfigureAwait(false);
+            var r = await this.AdvanceGeneration_Gen1();
             if (!r.Active)
             {
                 throw new InvalidOperationException("Expected active generation.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "RecordWorkflowIntentAsync (warm pool)", 1500, txOverheadRts: 2, async () =>
         {
-            var s = await this.RecordWorkflowIntent_WarmPool().ConfigureAwait(false);
+            var s = await this.RecordWorkflowIntent_WarmPool();
             if (s != IntentStatus.Recorded)
             {
                 throw new InvalidOperationException($"Expected Recorded, got {s}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "GrantNextWorkflowAsync (Accepted)", 1500, txOverheadRts: 2, async () =>
         {
-            var r = await this.GrantNext_Accepted().ConfigureAwait(false);
+            var r = await this.GrantNext_Accepted();
             if (r.Status != AdmissionStatus.Accepted)
             {
                 throw new InvalidOperationException($"Expected Accepted, got {r.Status}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "GrantNextWorkflowAsync (Saturated Full)", 2000, txOverheadRts: 2, async () =>
         {
-            var r = await this.GrantNext_Saturated_Full().ConfigureAwait(false);
+            var r = await this.GrantNext_Saturated_Full();
             if (r.Status != AdmissionStatus.Full)
             {
                 throw new InvalidOperationException($"Expected Full, got {r.Status}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "AdmitWorkflowAsync (Deferred Full)", 2000, txOverheadRts: 2, async () =>
         {
-            var r = await this.AdmitWorkflow_Deferred_Full().ConfigureAwait(false);
+            var r = await this.AdmitWorkflow_Deferred_Full();
             if (r.Status != AdmissionStatus.Full)
             {
                 throw new InvalidOperationException($"Expected Full, got {r.Status}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "CompleteAsync (Applied)", 2000, txOverheadRts: 2, async () =>
         {
-            var r = await this.CompleteAsync_Applied().ConfigureAwait(false);
+            var r = await this.CompleteAsync_Applied();
             if (r.Status != OutcomeStatus.Applied)
             {
                 throw new InvalidOperationException($"Expected Applied, got {r.Status}.");
             }
-        }).ConfigureAwait(false);
+        });
 
         await this.MeasureDbAsync(output, "RequestStopAsync (Unleased)", 2000, txOverheadRts: 2, async () =>
         {
-            var r = await this.RequestStopAsync_Unleased().ConfigureAwait(false);
+            var r = await this.RequestStopAsync_Unleased();
             if (r.Status != OutcomeStatus.Applied || r.Receipt?.Outcome.Kind != AllocationOutcomeKind.Cancelled)
             {
                 throw new InvalidOperationException($"Expected Cancelled Applied, got {r.Status}.");
             }
-        }).ConfigureAwait(false);
+        });
 
-        await this.MeasureDbAsync(output, "CloseScheduledPendingAsync (16 items)", 2000, txOverheadRts: 2, () => this.CloseScheduledPending_Count16()).ConfigureAwait(false);
+        await this.MeasureDbAsync(output, "CloseScheduledPendingAsync (16 items)", 2000, txOverheadRts: 2, () => this.CloseScheduledPending_Count16());
     }
 
     private static AllocationCompletionItem[] BuildCompletions(int count, AllocationOutcome outcome)
@@ -723,7 +723,7 @@ public class ManagedAllocatorProbe : IDisposable
         double p95Ns = samples[(int)(iterations * 0.95)];
         double opsPerSec = 1_000_000_000.0 / meanNs;
         await output.WriteLineAsync(
-            FormattableString.Invariant($"| {name} | {meanNs:F1} | {p95Ns:F1} | {opsPerSec:F0} | {allocPerOp} |")).ConfigureAwait(false);
+            FormattableString.Invariant($"| {name} | {meanNs:F1} | {p95Ns:F1} | {opsPerSec:F0} | {allocPerOp} |"));
     }
 
     private async Task MeasureDbAsync(TextWriter output, string name, int iterations, int txOverheadRts, Func<Task> action)
@@ -731,7 +731,7 @@ public class ManagedAllocatorProbe : IDisposable
         int warmup = Math.Min(150, Math.Max(20, iterations / 5));
         for (int i = 0; i < warmup; i++)
         {
-            await action().ConfigureAwait(false);
+            await action();
         }
 
         GC.Collect();
@@ -739,7 +739,7 @@ public class ManagedAllocatorProbe : IDisposable
         GC.Collect();
 
         this.server!.ResetCounters();
-        await action().ConfigureAwait(false);
+        await action();
         long rtsSingle = Math.Max(0, this.server.QueryRoundTrips - txOverheadRts);
         long wireTxSingle = this.server.BytesReceivedFromClient;
 
@@ -748,7 +748,7 @@ public class ManagedAllocatorProbe : IDisposable
         for (int i = 0; i < iterations; i++)
         {
             long t0 = Stopwatch.GetTimestamp();
-            await action().ConfigureAwait(false);
+            await action();
             samples[i] = Stopwatch.GetElapsedTime(t0).TotalMicroseconds;
         }
 
@@ -758,7 +758,7 @@ public class ManagedAllocatorProbe : IDisposable
         double p95Us = samples[(int)(iterations * 0.95)];
         double opsPerSec = 1_000_000.0 / meanUs;
         await output.WriteLineAsync(
-            FormattableString.Invariant($"| {name} | {meanUs:F2} | {p95Us:F2} | {opsPerSec:F0} | {allocPerOp} | {rtsSingle} | {wireTxSingle} |")).ConfigureAwait(false);
+            FormattableString.Invariant($"| {name} | {meanUs:F2} | {p95Us:F2} | {opsPerSec:F0} | {allocPerOp} | {rtsSingle} | {wireTxSingle} |"));
     }
 
     private static string ResolveSocketDirectory()
@@ -1053,7 +1053,7 @@ public class ManagedAllocatorProbe : IDisposable
                 Socket client;
                 try
                 {
-                    client = await this.listener.AcceptAsync(ct).ConfigureAwait(false);
+                    client = await this.listener.AcceptAsync(ct);
                 }
                 catch (OperationCanceledException)
                 {
@@ -1072,20 +1072,20 @@ public class ManagedAllocatorProbe : IDisposable
         {
             await using var stream = new NetworkStream(socket, ownsSocket: true);
             byte[] header = new byte[8];
-            await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct).ConfigureAwait(false);
+            await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
             int startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
             int code = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4, 4));
             if (code == 80877103)
             {
-                await stream.WriteAsync(new byte[] { (byte)'N' }, ct).ConfigureAwait(false);
-                await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct).ConfigureAwait(false);
+                await stream.WriteAsync(new byte[] { (byte)'N' }, ct);
+                await stream.ReadExactlyAsync(header.AsMemory(0, 8), ct);
                 startupLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(0, 4));
             }
 
             if (startupLen > 8)
             {
                 byte[] rest = new byte[startupLen - 8];
-                await stream.ReadExactlyAsync(rest, ct).ConfigureAwait(false);
+                await stream.ReadExactlyAsync(rest, ct);
             }
 
             var startupReply = new List<byte>(256);
@@ -1097,7 +1097,7 @@ public class ManagedAllocatorProbe : IDisposable
             WriteParamStatus(startupReply, "TimeZone", "UTC");
             WriteBackendKey(startupReply);
             WriteReady(startupReply, (byte)'I');
-            await this.SendAsync(stream, startupReply, ct).ConfigureAwait(false);
+            await this.SendAsync(stream, startupReply, ct);
 
             var statements = new Dictionary<string, StatementSpec>(StringComparer.Ordinal);
             var portals = new Dictionary<string, PortalSpec>(StringComparer.Ordinal);
@@ -1107,7 +1107,7 @@ public class ManagedAllocatorProbe : IDisposable
 
             while (!ct.IsCancellationRequested)
             {
-                int read = await ReadHeaderOrEofAsync(stream, msgHeader, ct).ConfigureAwait(false);
+                int read = await ReadHeaderOrEofAsync(stream, msgHeader, ct);
                 if (read == 0)
                 {
                     break;
@@ -1118,7 +1118,7 @@ public class ManagedAllocatorProbe : IDisposable
                 byte[] payload = len > 0 ? new byte[len] : [];
                 if (len > 0)
                 {
-                    await stream.ReadExactlyAsync(payload, ct).ConfigureAwait(false);
+                    await stream.ReadExactlyAsync(payload, ct);
                 }
 
                 Interlocked.Add(ref this.bytesReceived, 5 + len);
@@ -1136,7 +1136,7 @@ public class ManagedAllocatorProbe : IDisposable
                     WriteCommandComplete(outBuf, "OK");
                     WriteReady(outBuf, txState);
                     Interlocked.Increment(ref this.queryRoundTrips);
-                    await this.SendAsync(stream, outBuf, ct).ConfigureAwait(false);
+                    await this.SendAsync(stream, outBuf, ct);
                     outBuf.Clear();
                     continue;
                 }
@@ -1228,7 +1228,7 @@ public class ManagedAllocatorProbe : IDisposable
                 {
                     WriteReady(outBuf, txState);
                     Interlocked.Increment(ref this.queryRoundTrips);
-                    await this.SendAsync(stream, outBuf, ct).ConfigureAwait(false);
+                    await this.SendAsync(stream, outBuf, ct);
                     outBuf.Clear();
                 }
             }
@@ -1238,7 +1238,7 @@ public class ManagedAllocatorProbe : IDisposable
         {
             byte[] arr = bytes.ToArray();
             Interlocked.Add(ref this.bytesSent, arr.Length);
-            await stream.WriteAsync(arr, ct).ConfigureAwait(false);
+            await stream.WriteAsync(arr, ct);
         }
 
         private RowSpec ResolveQuery(string sql, byte[]?[] boundParams, ref byte txState, bool executePhase)
@@ -1392,7 +1392,7 @@ public class ManagedAllocatorProbe : IDisposable
                 return new RowSpec(oids, rows, $"SELECT {total}");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.generation", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([], [], "INSERT 0 1");
             }
@@ -1402,12 +1402,12 @@ public class ManagedAllocatorProbe : IDisposable
                 return new RowSpec([OidUuid, OidUuid, OidInt8], [], "SELECT 0");
             }
 
-            if (sql.StartsWith("DELETE FROM strategos_allocation.workflow_pending AS p", StringComparison.Ordinal))
+            if (sql.StartsWith("DELETE FROM bifrost_allocation.workflow_pending AS p", StringComparison.Ordinal))
             {
                 return new RowSpec([], [], "DELETE 1");
             }
 
-            if (sql.Contains("SELECT generation FROM strategos_allocation.generation", StringComparison.Ordinal))
+            if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([OidInt8], [[EncodeInt8(1L)]], "SELECT 1");
             }
@@ -1444,7 +1444,7 @@ public class ManagedAllocatorProbe : IDisposable
                     "SELECT 1");
             }
 
-            if (sql.Contains("FROM strategos_allocation.intent", StringComparison.Ordinal)
+            if (sql.Contains("FROM bifrost_allocation.intent", StringComparison.Ordinal)
                 && sql.Contains("request_fingerprint = $7", StringComparison.Ordinal))
             {
                 return new RowSpec(
@@ -1455,7 +1455,7 @@ public class ManagedAllocatorProbe : IDisposable
                     "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.intent", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
             {
                 this.IsRecordIntentLookup = false;
                 return new RowSpec([], [], "INSERT 0 1");
@@ -1480,12 +1480,12 @@ public class ManagedAllocatorProbe : IDisposable
                 return new RowSpec([OidText, OidInt8], [[EncodeText("tenant-prev"), EncodeInt8(42L)]], "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.pool", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.pool", StringComparison.Ordinal))
             {
                 return new RowSpec([], [], "INSERT 0 0");
             }
 
-            if (sql.Contains("SELECT pool FROM strategos_allocation.pool", StringComparison.Ordinal))
+            if (sql.Contains("SELECT pool FROM bifrost_allocation.pool", StringComparison.Ordinal))
             {
                 return new RowSpec([OidText], [[EncodeText(Pool)]], "SELECT 1");
             }
@@ -1496,12 +1496,12 @@ public class ManagedAllocatorProbe : IDisposable
                 return new RowSpec([OidBool], [[EncodeBool(true)]], "SELECT 1");
             }
 
-            if (sql.Contains("SELECT EXISTS (SELECT 1 FROM strategos_allocation.workflow_pending", StringComparison.Ordinal))
+            if (sql.Contains("SELECT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending", StringComparison.Ordinal))
             {
                 return new RowSpec([OidBool], [[EncodeBool(false)]], "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.workflow_pending", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.workflow_pending", StringComparison.Ordinal))
             {
                 this.IsRecordIntentLookup = true;
                 return new RowSpec([], [], "INSERT 0 1");
@@ -1582,7 +1582,7 @@ public class ManagedAllocatorProbe : IDisposable
                 return new RowSpec([OidBool], [[EncodeBool(false)]], "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.outcome", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.outcome", StringComparison.Ordinal))
             {
                 bool isStop = sql.Contains("An authorized stop withdrew work", StringComparison.Ordinal) || this.LastWasStopCheck(sql);
                 string activeDigest = this.OutcomeResultIs4KiB ? this.digest4KiB : this.digest103B;
@@ -1598,7 +1598,7 @@ public class ManagedAllocatorProbe : IDisposable
                     "SELECT 1");
             }
 
-            if (sql.Contains("FROM strategos_allocation.outcome WHERE tenant = $1", StringComparison.Ordinal))
+            if (sql.Contains("FROM bifrost_allocation.outcome WHERE tenant = $1", StringComparison.Ordinal))
             {
                 return new RowSpec(
                     [OidInt8, OidInt2, OidText, OidText, OidTimestampTz, OidInt8, OidText, OidText],
@@ -1680,7 +1680,7 @@ public class ManagedAllocatorProbe : IDisposable
             int total = 0;
             while (total < 5)
             {
-                int n = await stream.ReadAsync(buffer.AsMemory(total, 5 - total), ct).ConfigureAwait(false);
+                int n = await stream.ReadAsync(buffer.AsMemory(total, 5 - total), ct);
                 if (n == 0)
                 {
                     return 0;

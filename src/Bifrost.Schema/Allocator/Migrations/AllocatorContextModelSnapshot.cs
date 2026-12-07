@@ -66,7 +66,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .IsUnique()
                         .HasFilter("(outcome_revision IS NOT NULL)");
 
-                    b.ToTable("attempt_event", "strategos_allocation", t =>
+                    b.ToTable("attempt_event", "bifrost_allocation", t =>
                         {
                             t.HasCheckConstraint("attempt_event_check", "((attempt > 0) AND (attempt <= sequence))");
 
@@ -101,7 +101,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasKey("Tenant", "Scope")
                         .HasName("generation_pkey");
 
-                    b.ToTable("generation", "strategos_allocation", t =>
+                    b.ToTable("generation", "bifrost_allocation", t =>
                         {
                             t.HasCheckConstraint("generation_generation_check", "(generation > 0)");
                         });
@@ -140,7 +140,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasKey("PermitId")
                         .HasName("ingress_receipt_pkey");
 
-                    b.ToTable("ingress_receipt", "strategos_allocation", t =>
+                    b.ToTable("ingress_receipt", "bifrost_allocation", t =>
                         {
                             t.HasCheckConstraint("ingress_receipt_check", "((tenant IS NULL) = (scope IS NULL))");
 
@@ -293,7 +293,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasIndex(new[] { "Tenant", "WorkId" }, "intent_tenant_work_id_key")
                         .IsUnique();
 
-                    b.ToTable("intent", "strategos_allocation", t =>
+                    b.ToTable("intent", "bifrost_allocation", t =>
                         {
                             t.HasCheckConstraint("intent_check", "((work_id IS NULL) = (admitted_at IS NULL))");
 
@@ -330,7 +330,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasKey("Version")
                         .HasName("migration_pkey");
 
-                    b.ToTable("migration", "strategos_allocation");
+                    b.ToTable("migration", "bifrost_allocation");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.Outcome", b =>
@@ -395,7 +395,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .IsUnique()
                         .HasFilter("(lease_id IS NOT NULL)");
 
-                    b.ToTable("outcome", "strategos_allocation", t =>
+                    b.ToTable("outcome", "bifrost_allocation", t =>
                         {
                             t.HasCheckConstraint("outcome_check", "((outcome_kind = 1) = (result_reference IS NOT NULL))");
 
@@ -468,7 +468,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasKey("Pool1")
                         .HasName("pool_pkey");
 
-                    b.ToTable("pool", "strategos_allocation", t =>
+                    b.ToTable("pool", "bifrost_allocation", t =>
                         {
                             t.HasCheckConstraint("pool_check", "((workflow_capacity IS NULL) = (workflow_tenant_capacity IS NULL))");
 
@@ -501,7 +501,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.Property<int>("StripeStart").HasColumnType("integer").HasColumnName("stripe_start");
                     b.Property<int>("TenantCapacity").HasColumnType("integer").HasColumnName("tenant_capacity");
                     b.HasKey("Pool", "Shard").HasName("pool_shard_pkey");
-                    b.ToTable("pool_shard", "strategos_allocation", t =>
+                    b.ToTable("pool_shard", "bifrost_allocation", t =>
                         {
                             t.HasCheckConstraint("pool_shard_bounds_check", "((shard >= 0) AND (shard < shard_count) AND (stripe_start >= 0) AND (stripe_end >= stripe_start) AND (capacity >= 0) AND (tenant_capacity >= 0) AND (key_capacity >= 0) AND (active_count >= 0))");
                         });
@@ -516,7 +516,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.Property<int>("ActiveCount").HasColumnType("integer").HasColumnName("active_count");
                     b.Property<long>("LastTurn").HasColumnType("bigint").HasColumnName("last_turn");
                     b.HasKey("Pool", "Shard", "Tenant", "Key").HasName("pool_shard_key_pkey");
-                    b.ToTable("pool_shard_key", "strategos_allocation", t =>
+                    b.ToTable("pool_shard_key", "bifrost_allocation", t =>
                         {
                             t.HasCheckConstraint("pool_shard_key_bounds_check", "((shard >= 0) AND (active_count >= 0) AND (last_turn >= 0))");
                         });
@@ -529,7 +529,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.Property<string>("Key").HasColumnType("text").HasColumnName("key").UseCollation("C");
                     b.Property<long>("LastTurn").HasColumnType("bigint").HasColumnName("last_turn");
                     b.HasKey("Pool", "Tenant", "Key").HasName("workflow_key_turn_pkey");
-                    b.ToTable("workflow_key_turn", "strategos_allocation", t =>
+                    b.ToTable("workflow_key_turn", "bifrost_allocation", t =>
                         {
                             t.HasCheckConstraint("workflow_key_turn_last_turn_check", "(last_turn >= 0)");
                         });
@@ -601,7 +601,7 @@ namespace Bifrost.Schema.Allocator.Migrations
 
                     NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "DispatchStripe", "DispatchRank", "Position" }, "workflow_pending_lane_stripe_rank"), new[] { "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
 
-                    b.ToTable("workflow_pending", "strategos_allocation");
+                    b.ToTable("workflow_pending", "bifrost_allocation");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkHistoryRecord", b =>
@@ -627,7 +627,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.Property<string>("Evidence")
                         .HasColumnType("text").HasColumnName("evidence");
                     b.HasKey("Tenant", "WorkId", "Revision").HasName("work_history_pkey");
-                    b.ToTable("work_history", "strategos_allocation", t =>
+                    b.ToTable("work_history", "bifrost_allocation", t =>
                         t.HasCheckConstraint("work_history_revision_check", "(revision > 0)"));
                 });
 
@@ -668,7 +668,7 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasKey("PermitId")
                         .HasName("workload_receipt_pkey");
 
-                    b.ToTable("workload_receipt", "strategos_allocation", t =>
+                    b.ToTable("workload_receipt", "bifrost_allocation", t =>
                         {
                             t.HasCheckConstraint("workload_receipt_check", "((tenant IS NULL) = (scope IS NULL))");
 

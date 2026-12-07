@@ -1,9 +1,9 @@
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow.Effects;
+namespace Bifrost.Durable.Workflow.Effects;
 
 public sealed partial class WorkflowEffectJournal
 {
@@ -16,7 +16,7 @@ public sealed partial class WorkflowEffectJournal
         var address = outcome.Address;
         var tx = context.Transaction;
         var id = Identity(address, expected.Key);
-        var saved = await ReadAsync(tx.Connection!, tx, address, id, false, cancellationToken).ConfigureAwait(false);
+        var saved = await ReadAsync(tx.Connection!, tx, address, id, false, cancellationToken);
         if (saved is null || saved.Kind is not (External or Transactional) ||
             saved.Case is not { WorkId: { } work, Observation: WorkflowEffectObservation.Applied } effect ||
             work != outcome.WorkId || effect.Intent != expected)
@@ -26,23 +26,23 @@ public sealed partial class WorkflowEffectJournal
 
         if (status == OutcomeStatus.Duplicate)
         {
-            return await ReadBoundAppliedCaseAsync(tx, outcome, cancellationToken).ConfigureAwait(false) == id;
+            return await ReadBoundAppliedCaseAsync(tx, outcome, cancellationToken) == id;
         }
 
         await using var bind = Command(tx, """
-            INSERT INTO strategos_effects.outcome_effect
+            INSERT INTO bifrost_effects.outcome_effect
                 (tenant, scope, generation, invocation_id, work_id, outcome_revision, case_id, case_revision)
             SELECT $1, $2, $3, $4, $5, $6, $7, $8
-            FROM strategos_effects.event
+            FROM bifrost_effects.event
             WHERE tenant = $1 AND case_id = $7 AND revision = $8 AND observation = $9
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, work, outcome.Revision,
             id, effect.Revision, AppliedObservation);
-        if (await bind.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+        if (await bind.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
             return false;
         }
 
-        await context.ObserveWriteAsync("outcome-effect-evidence", cancellationToken).ConfigureAwait(false);
+        await context.ObserveWriteAsync("outcome-effect-evidence", cancellationToken);
         return true;
     }
 
@@ -51,21 +51,21 @@ public sealed partial class WorkflowEffectJournal
     {
         var address = proof.Address;
         await using var query = Command(transaction, """
-            SELECT link.case_id FROM strategos_effects.outcome_effect AS link
-            JOIN strategos_effects.review_case AS effect
+            SELECT link.case_id FROM bifrost_effects.outcome_effect AS link
+            JOIN bifrost_effects.review_case AS effect
               ON effect.tenant = link.tenant AND effect.case_id = link.case_id
                 AND effect.scope = link.scope AND effect.generation = link.generation
                 AND effect.invocation_id = link.invocation_id AND effect.work_id = link.work_id
-            JOIN strategos_effects.event AS observed
+            JOIN bifrost_effects.event AS observed
               ON observed.tenant = link.tenant AND observed.case_id = link.case_id
                 AND observed.revision = link.case_revision
-            JOIN strategos_allocation.outcome AS receipt
+            JOIN bifrost_allocation.outcome AS receipt
               ON receipt.tenant = link.tenant AND receipt.work_id = link.work_id AND receipt.revision = link.outcome_revision
             WHERE link.tenant = $1 AND link.scope = $2 AND link.generation = $3 AND link.invocation_id = $4
               AND link.work_id = $5 AND link.outcome_revision = $6 AND observed.observation = $7 AND receipt.outcome_kind = $8
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, proof.WorkId, proof.Revision,
             AppliedObservation, (short)AllocationOutcomeKind.Succeeded);
-        return await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is Guid effect ? effect : null;
+        return await query.ExecuteScalarAsync(cancellationToken) is Guid effect ? effect : null;
     }
 }
 
@@ -73,6 +73,6 @@ internal sealed class WorkflowOutcomeEffectEvidence : IDurableCompensationEviden
 {
     public async ValueTask<string?> FindAppliedEffectAsync(
         NpgsqlTransaction transaction, OutcomeNotification proof, CancellationToken cancellationToken) =>
-        (await WorkflowEffectJournal.ReadBoundAppliedCaseAsync(transaction, proof, cancellationToken).ConfigureAwait(false))
+        (await WorkflowEffectJournal.ReadBoundAppliedCaseAsync(transaction, proof, cancellationToken))
         ?.ToString("N");
 }

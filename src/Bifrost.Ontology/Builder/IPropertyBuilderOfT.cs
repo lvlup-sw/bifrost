@@ -1,6 +1,6 @@
 using System.Linq.Expressions;
 
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 public interface IPropertyBuilder<T> : IPropertyBuilder
     where T : class

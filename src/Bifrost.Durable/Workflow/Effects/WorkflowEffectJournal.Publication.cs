@@ -4,13 +4,13 @@ using Marten;
 using Marten.Services;
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Workflow.Effects;
+namespace Bifrost.Durable.Workflow.Effects;
 
 public sealed partial class WorkflowEffectJournal
 {
@@ -19,11 +19,10 @@ public sealed partial class WorkflowEffectJournal
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-            .ConfigureAwait(false);
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        return await this.ReadPublicationAnchorAsync(transaction, session, run, cancellationToken).ConfigureAwait(false);
+        return await this.ReadPublicationAnchorAsync(transaction, session, run, cancellationToken);
     }
 
     /// <summary>Recovers the original publication anchor from its exact authorized journal case.</summary>
@@ -32,8 +31,8 @@ public sealed partial class WorkflowEffectJournal
     {
         Validate(address);
         ArgumentOutOfRangeException.ThrowIfEqual(caseId, Guid.Empty);
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        return await ReadSavedPublicationAsync(connection, null, address, caseId, cancellationToken).ConfigureAwait(false);
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        return await ReadSavedPublicationAsync(connection, null, address, caseId, cancellationToken);
     }
 
     /// <summary>Looks up an existing exact publication without granting a send.</summary>
@@ -43,10 +42,10 @@ public sealed partial class WorkflowEffectJournal
         var address = ValidateAnchor(anchor);
         Validate(key);
         var caseId = Identity(address, key);
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        var existing = await ReadAsync(connection, null, address, caseId, false, cancellationToken).ConfigureAwait(false);
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        var existing = await ReadAsync(connection, null, address, caseId, false, cancellationToken);
         return existing?.Kind == Publication && existing.Case.Intent?.Key == key &&
-            await ReadSavedPublicationAsync(connection, null, address, caseId, cancellationToken).ConfigureAwait(false) == anchor
+            await ReadSavedPublicationAsync(connection, null, address, caseId, cancellationToken) == anchor
             ? existing.Case
             : null;
     }
@@ -67,49 +66,48 @@ public sealed partial class WorkflowEffectJournal
             new RecoveryScope(address.Tenant, address.Scope), async (context, ct) =>
         {
             var tx = context.Transaction;
-            var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, ct).ConfigureAwait(false);
+            var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, ct);
             if (active != address.Generation ||
-                await this.ReadPublicationAnchorAsync(tx, context.Documents, anchor.Run, ct).ConfigureAwait(false) != anchor)
+                await this.ReadPublicationAnchorAsync(tx, context.Documents, anchor.Run, ct) != anchor)
             {
                 return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
             }
 
-            var blocker = await ReadPriorPublicationAsync(tx, address, intent.Destination, ct).ConfigureAwait(false);
+            var blocker = await ReadPriorPublicationAsync(tx, address, intent.Destination, ct);
             if (blocker is not null)
             {
                 return new(WorkflowEffectDisposition.BlockedByPriorPublication, blocker);
             }
 
             var caseId = Identity(address, intent.Key);
-            var existing = await ReadAsync(tx.Connection!, tx, address, caseId, true, ct).ConfigureAwait(false);
+            var existing = await ReadAsync(tx.Connection!, tx, address, caseId, true, ct);
             if (existing is not null && (existing.Kind != Publication ||
-                await ReadSavedPublicationAsync(tx.Connection!, tx, address, caseId, ct).ConfigureAwait(false) != anchor))
+                await ReadSavedPublicationAsync(tx.Connection!, tx, address, caseId, ct) != anchor))
             {
                 return new(WorkflowEffectDisposition.Conflict);
             }
 
-            var grant = await ReserveAsync(context, address, anchor.Outcome.WorkId, null, intent, Publication, ct)
-                .ConfigureAwait(false);
+            var grant = await ReserveAsync(context, address, anchor.Outcome.WorkId, null, intent, Publication, ct);
             if (existing is null && grant.Disposition == WorkflowEffectDisposition.SendAuthorized)
             {
                 await using var insert = Command(tx, """
-                    INSERT INTO strategos_effects.publication_anchor
+                    INSERT INTO bifrost_effects.publication_anchor
                         (tenant, case_id, workflow_id, workflow_revision, workflow_name, workflow_version,
                          graph_digest, activation_id, work_id, outcome_revision)
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                     """, address.Tenant, caseId, WorkflowRunDocument.Key(anchor.Run), anchor.WorkflowRevision,
                     anchor.Run.Workflow.Name, anchor.Run.Workflow.Version,
                     anchor.Run.GraphDigest, anchor.Run.ActivationId!, anchor.Outcome.WorkId, anchor.Outcome.Revision);
-                await insert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                await context.ObserveWriteAsync("publication-anchor", ct).ConfigureAwait(false);
+                await insert.ExecuteNonQueryAsync(ct);
+                await context.ObserveWriteAsync("publication-anchor", ct);
             }
 
             return grant;
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
 
         if (result.Disposition == WorkflowEffectDisposition.SendAuthorized)
         {
-            await transactions.RecordExternalEffectSendAsync(result.Case!, cancellationToken).ConfigureAwait(false);
+            await transactions.RecordExternalEffectSendAsync(result.Case!, cancellationToken);
         }
 
         return result;
@@ -127,10 +125,10 @@ public sealed partial class WorkflowEffectJournal
             new RecoveryScope(address.Tenant, address.Scope), async (context, ct) =>
         {
             var tx = context.Transaction;
-            var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, ct).ConfigureAwait(false);
-            var existing = await ReadAsync(tx.Connection!, tx, address, caseId, true, ct).ConfigureAwait(false);
+            var active = await PostgresAllocator.LockGenerationAsync(tx, address.Tenant, address.Scope, ct);
+            var existing = await ReadAsync(tx.Connection!, tx, address, caseId, true, ct);
             if (active is null || active < address.Generation || existing is null || existing.Kind != Publication ||
-                await ReadSavedPublicationAsync(tx.Connection!, tx, address, caseId, ct).ConfigureAwait(false) != anchor)
+                await ReadSavedPublicationAsync(tx.Connection!, tx, address, caseId, ct) != anchor)
             {
                 return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
             }
@@ -146,7 +144,7 @@ public sealed partial class WorkflowEffectJournal
                 return new(WorkflowEffectDisposition.Ineligible);
             }
 
-            var recorded = await RecordAsync(context, existing.Case, observation, null, existing.Case.Owner, ct).ConfigureAwait(false);
+            var recorded = await RecordAsync(context, existing.Case, observation, null, existing.Case.Owner, ct);
             return new(WorkflowEffectDisposition.Recorded, recorded);
         }, cancellationToken);
     }
@@ -154,7 +152,7 @@ public sealed partial class WorkflowEffectJournal
     private async Task<WorkflowPublicationAnchor?> ReadPublicationAnchorAsync(NpgsqlTransaction tx, IQuerySession session,
         WorkflowRunIdentity run, CancellationToken ct)
     {
-        var document = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct).ConfigureAwait(false);
+        var document = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
         if (document?.TerminalOutcome != EdgeKind.Success || document.LastTerminalInvocation is not Guid invocation ||
             document.NextNode is not null || document.CursorId is not null || document.CurrentInvocation is not null ||
             document.Run.ActivationId is null || document.Run != run)
@@ -162,7 +160,7 @@ public sealed partial class WorkflowEffectJournal
             return null;
         }
 
-        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocation, ct).ConfigureAwait(false);
+        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocation, ct);
         var address = new DispatchAddress(run.Tenant, run.Scope, run.Generation, invocation);
         if (visit?.Visit is not { Phase: DispatchPhase.Completed, WorkId: Guid workId, LastOutcomeRevision: > 0 } completed ||
             completed.Intent.Run != run || completed.Intent.Address != address)
@@ -170,14 +168,13 @@ public sealed partial class WorkflowEffectJournal
             return null;
         }
 
-        var receipt = await allocator.FindOutcomeAsync(tx, address.Tenant, workId, completed.LastOutcomeRevision, ct).ConfigureAwait(false);
+        var receipt = await allocator.FindOutcomeAsync(tx, address.Tenant, workId, completed.LastOutcomeRevision, ct);
         if (receipt?.Outcome is not { Kind: AllocationOutcomeKind.Succeeded, ResultReference: not null } success)
         {
             return null;
         }
 
-        var result = await session.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(workId, receipt.Revision), ct)
-            .ConfigureAwait(false);
+        var result = await session.LoadAsync<WorkflowResultDocument>(WorkflowResultDocument.Key(workId, receipt.Revision), ct);
         return result is not null && result.Address == address && result.ActivationId == run.ActivationId &&
             result.Schema == completed.Intent.ResultSchema && result.Digest == success.ResultReference &&
             DurableOutcomeWriter.Digest(result.Json) == result.Digest
@@ -208,14 +205,14 @@ public sealed partial class WorkflowEffectJournal
         await using var command = new NpgsqlCommand("""
             SELECT p.workflow_id, p.workflow_revision, p.workflow_name, p.workflow_version,
                    p.graph_digest, p.activation_id, p.work_id, p.outcome_revision
-            FROM strategos_effects.publication_anchor p
-            JOIN strategos_effects.review_case c
+            FROM bifrost_effects.publication_anchor p
+            JOIN bifrost_effects.review_case c
               ON c.tenant = p.tenant AND c.case_id = p.case_id AND c.work_id = p.work_id
             WHERE c.tenant = $1 AND c.scope = $2 AND c.generation = $3 AND c.invocation_id = $4 AND c.case_id = $5 AND c.kind = 3
             """, connection, tx);
         Add(command, address.Tenant, address.Scope, address.Generation, address.InvocationId, caseId);
-        await using var row = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        if (!await row.ReadAsync(ct).ConfigureAwait(false))
+        await using var row = await command.ExecuteReaderAsync(ct);
+        if (!await row.ReadAsync(ct))
         {
             return null;
         }
@@ -231,13 +228,13 @@ public sealed partial class WorkflowEffectJournal
         WorkflowEffectDestination destination, CancellationToken ct)
     {
         await using var command = Command(tx, $"""
-            SELECT {Fields}, generation, invocation_id FROM strategos_effects.review_case
+            SELECT {Fields}, generation, invocation_id FROM bifrost_effects.review_case
             WHERE tenant = $1 AND scope = $2 AND destination = $3 AND account = $4 AND generation < $5
                 AND kind = 3 AND (observation IS NULL OR observation = 1)
             ORDER BY generation, created_at, case_id LIMIT 1
             """, address.Tenant, address.Scope, destination.Name, destination.Account, address.Generation);
-        await using var row = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        return await row.ReadAsync(ct).ConfigureAwait(false)
+        await using var row = await command.ExecuteReaderAsync(ct);
+        return await row.ReadAsync(ct)
             ? ReadCase(row, address with { Generation = row.GetInt64(20), InvocationId = row.GetGuid(21) }).Case
             : null;
     }

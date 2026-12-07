@@ -1,10 +1,10 @@
 using System.Text;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.Npgsql.Schema;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.Npgsql.Schema;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Internal;
+namespace Bifrost.Ontology.Npgsql.Internal;
 
 /// <summary>
 /// Generates SQL statements for pgvector operations.

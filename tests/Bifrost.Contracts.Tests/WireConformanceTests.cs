@@ -1,4 +1,4 @@
-namespace Strategos.Bifrost.Contracts.Tests;
+namespace Bifrost.Contracts.Tests;
 
 using System.Text;
 using System.Text.Json;

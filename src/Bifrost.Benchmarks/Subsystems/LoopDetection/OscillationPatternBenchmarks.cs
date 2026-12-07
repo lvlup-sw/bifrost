@@ -4,19 +4,19 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Configuration;
-using Strategos.Infrastructure.Ledgers;
-using Strategos.Infrastructure.LoopDetection;
-using Strategos.Orchestration.Ledgers;
-using Strategos.Orchestration.LoopDetection;
+using Bifrost.Abstractions;
+using Bifrost.Configuration;
+using Bifrost.Infrastructure.Ledgers;
+using Bifrost.Infrastructure.LoopDetection;
+using Bifrost.Orchestration.Ledgers;
+using Bifrost.Orchestration.LoopDetection;
 
 using BenchmarkDotNet.Attributes;
 
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
-namespace Strategos.Benchmarks.Subsystems.LoopDetection;
+namespace Bifrost.Benchmarks.Subsystems.LoopDetection;
 
 /// <summary>
 /// Benchmarks focused on oscillation pattern detection performance.

@@ -3,10 +3,10 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Strategos.Execution;
-using Strategos.Services;
+using Bifrost.Execution;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Authorizes discovery in an exact native allocation pool for the authenticated tenant and versioned job.</summary>
 public interface IRemoteWorkflowPoolSearchAccess
@@ -20,11 +20,11 @@ public interface IRemoteWorkflowPoolSearchAccess
 public static partial class DurableRemoteJobRegistration
 {
     /// <summary>Enables native allocation pool search through a separately registered application discovery grant.</summary>
-    public static IServiceCollection AddStrategosDurablePoolWorkSearch<TAccess>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurablePoolWorkSearch<TAccess>(this IServiceCollection services)
         where TAccess : class, IRemoteWorkflowPoolSearchAccess
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddStrategosDurableRemoteJobAdmission();
+        services.AddBifrostDurableRemoteJobAdmission();
         services.TryAddScoped<IRemoteWorkflowPoolSearchAccess, TAccess>();
         services.TryAddScoped<IRemoteWorkflowPoolWorkSearch>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         return services;
@@ -51,14 +51,14 @@ internal sealed partial class DurableRemoteJobAdmission
         var filters = query with { Cursor = null };
         if (poolSearchAccess is null || query.Job.Service != activations.Current.Manifest.Service ||
             (query.Cursor is { } cursor && (cursor.Principal != principal || cursor.Filter != filters)) ||
-            !await poolSearchAccess.AllowsAsync(principal, query.Job, query.PhysicalPool, cancellationToken).ConfigureAwait(false))
+            !await poolSearchAccess.AllowsAsync(principal, query.Job, query.PhysicalPool, cancellationToken))
         {
             return null;
         }
 
         var selection = new RetainedWorkSelection(query.Job, query.PhysicalPool, null, query.AdmittedFrom,
             query.AdmittedBefore, query.Limit, query.State, query.WorkClass);
-        var page = await this.SearchVisibleWorkAsync(principal, selection, query.Cursor?.WorkId, cancellationToken).ConfigureAwait(false);
+        var page = await this.SearchVisibleWorkAsync(principal, selection, query.Cursor?.WorkId, cancellationToken);
         return page is null ? null : new(page.Items,
             page.NextAfterWorkId is { } workId ? new(principal, filters, workId) : null, page.WindowTooBroad);
     }

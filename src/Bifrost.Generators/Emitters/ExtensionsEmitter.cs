@@ -8,11 +8,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters;
+namespace Bifrost.Generators.Emitters;
 
 /// <summary>
 /// Emits DI extension methods and event-sourced snapshot checkpoint helpers for workflow registration.
@@ -411,7 +411,7 @@ internal static class ExtensionsEmitter
         sb.AppendLine("        var tailEvents = await session.Events.FetchStreamAsync(");
         sb.AppendLine("            workflowId,");
         sb.AppendLine("            fromVersion: checked(checkpointVersion + 1),");
-        sb.AppendLine("            token: cancellationToken).ConfigureAwait(false);");
+        sb.AppendLine("            token: cancellationToken);");
         sb.AppendLine();
         sb.AppendLine("        var state = checkpointState;");
         sb.AppendLine("        for (var i = 0; i < tailEvents.Count; i++)");

@@ -30,9 +30,9 @@ wait_for_server
 [[ $(sql "SELECT current_setting('fsync')='on' AND current_setting('synchronous_commit')='on'") == t ]]
 started=$(sql 'SELECT pg_postmaster_start_time()')
 echo "PostgreSQL $(sql 'SHOW server_version') with fsync and synchronous_commit enabled"
-export STRATEGOS_ALLOCATION_TEST_CONN="Host=127.0.0.1;Port=${port##*:};Database=postgres;Username=postgres;Password=$password;Pooling=false"
+export BIFROST_ALLOCATION_TEST_CONN="Host=127.0.0.1;Port=${port##*:};Database=postgres;Username=postgres;Password=$password;Pooling=false"
 export BIFROST_GRANT_CRASH_SIGNALS="$signals"
-dotnet "$project/bin/Release/net10.0/Strategos.Durable.Tests.dll" \
+dotnet "$project/bin/Release/net10.0/Bifrost.Durable.Tests.dll" \
     --treenode-filter "/*/*/${2:-PostgresAllocatorTests}/${1:-KeyedGrantRecoversAfterServerCrashWithOneTransactionOpen}" &
 test_pid=$!
 for ((i=0; i<600; i++)); do

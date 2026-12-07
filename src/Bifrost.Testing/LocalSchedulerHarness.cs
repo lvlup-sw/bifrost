@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.Execution.Scheduling;
+using Bifrost.Execution.Scheduling;
 
-namespace Strategos.Testing;
+namespace Bifrost.Testing;
 
 /// <summary>Advances and settles a real local scheduler driven by a fake clock.</summary>
 public sealed class LocalSchedulerHarness
@@ -38,7 +38,7 @@ public sealed class LocalSchedulerHarness
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            await this.FireDueJobsAsync(linked.Token).ConfigureAwait(false);
+            await this.FireDueJobsAsync(linked.Token);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {

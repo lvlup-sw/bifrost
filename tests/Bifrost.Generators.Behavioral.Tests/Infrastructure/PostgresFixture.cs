@@ -6,7 +6,7 @@
 
 using Testcontainers.PostgreSql;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Owns the single PostgreSQL container shared across the behavioral-test
@@ -97,7 +97,7 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
     /// </remarks>
     public PostgresFixture()
     {
-        this.workerConnectionString = Environment.GetEnvironmentVariable("STRATEGOS_BEHAVIORAL_TEST_CONN");
+        this.workerConnectionString = Environment.GetEnvironmentVariable("BIFROST_BEHAVIORAL_TEST_CONN");
         if (!string.IsNullOrWhiteSpace(this.workerConnectionString))
         {
             return;

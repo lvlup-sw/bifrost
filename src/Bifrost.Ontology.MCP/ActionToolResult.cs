@@ -1,8 +1,8 @@
 using System.Text.Json.Serialization;
 
-using Strategos.Ontology.Actions;
+using Bifrost.Ontology.Actions;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Result of an ontology action execution.

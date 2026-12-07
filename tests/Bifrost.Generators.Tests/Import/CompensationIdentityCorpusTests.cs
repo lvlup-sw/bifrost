@@ -6,11 +6,11 @@
 
 using System.Text.Json;
 
-using Strategos.Generators.Import;
+using Bifrost.Generators.Import;
 
-using GeneratedWorkflow = Strategos.Contracts.Generated.WorkflowDefinitionV1;
+using GeneratedWorkflow = Bifrost.Contracts.Generated.WorkflowDefinitionV1;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 // =============================================================================
 // The "compensationStepType must be non-blank" rule has THREE independent

@@ -6,9 +6,9 @@
 
 using System.Linq;
 using System.Reflection;
-using Strategos.Agents;
+using Bifrost.Agents;
 
-namespace Strategos.Agents.Tests.Unit;
+namespace Bifrost.Agents.Tests.Unit;
 
 /// <summary>
 /// DR-11 migration invariants: reflection guards that prevent the deleted
@@ -25,9 +25,9 @@ public sealed class MigrationInvariantTests
     // Use a post-T-007 type to grab the production assembly without
     // referencing any of the to-be-deleted single-arity types directly.
     [Test]
-    public async Task Strategos_Agents_Assembly_HasNoSingleArityIAgentStepOrAgentStepBase()
+    public async Task Bifrost_Agents_Assembly_HasNoSingleArityIAgentStepOrAgentStepBase()
     {
-        var assembly = typeof(Strategos.Agents.AgentStepBase<,>).Assembly;
+        var assembly = typeof(Bifrost.Agents.AgentStepBase<,>).Assembly;
 
         var singleArityInterfaces = assembly.GetTypes()
             .Where(t => t.IsGenericTypeDefinition
@@ -45,7 +45,7 @@ public sealed class MigrationInvariantTests
     }
 
     [Test]
-    public async Task Strategos_Agents_Tests_Assembly_HasNoTestAgentStepFixture()
+    public async Task Bifrost_Agents_Tests_Assembly_HasNoTestAgentStepFixture()
     {
         var testAssembly = typeof(MigrationInvariantTests).Assembly;
 

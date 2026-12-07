@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Steps;
+using Bifrost.Steps;
 
-namespace Strategos.Tests.Steps;
+namespace Bifrost.Tests.Steps;
 
 /// <summary>
 /// Unit tests for <see cref="StepResult{TState}"/>.

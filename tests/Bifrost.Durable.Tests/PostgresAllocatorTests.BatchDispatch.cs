@@ -3,10 +3,10 @@ using System.Globalization;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
@@ -27,7 +27,7 @@ public sealed partial class PostgresAllocatorTests
             FROM unnest($1::bigint[]) AS p(pos)
             CROSS JOIN unnest($2::integer[]) AS c(stripes)
             CROSS JOIN LATERAL (SELECT p.pos, c.stripes) AS s
-            CROSS JOIN LATERAL strategos_allocation.workflow_relaxed_draw(s.pos, s.stripes) AS d
+            CROSS JOIN LATERAL bifrost_allocation.workflow_relaxed_draw(s.pos, s.stripes) AS d
             """, connection);
         cmd.Parameters.AddWithValue(seeds);
         cmd.Parameters.AddWithValue(stripeCounts);
@@ -132,9 +132,9 @@ public sealed partial class PostgresAllocatorTests
             for (int i = 0; i < controlIds.Length; i++)
             {
                 await using var syncRanks = new NpgsqlCommand("""
-                    UPDATE strategos_allocation.workflow_pending AS b
+                    UPDATE bifrost_allocation.workflow_pending AS b
                     SET virtual_time = c.virtual_time
-                    FROM strategos_allocation.workflow_pending AS c
+                    FROM bifrost_allocation.workflow_pending AS c
                     WHERE b.pool = $1 AND b.invocation_id = $2
                       AND c.pool = $3 AND c.invocation_id = $4
                     """, connection);
@@ -279,21 +279,21 @@ public sealed partial class PostgresAllocatorTests
 
         await using var census = new NpgsqlCommand("""
             SELECT
-                (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1),
-                (SELECT count(*) FROM strategos_allocation.workflow_key_turn WHERE pool = $1),
-                (SELECT count(*) FROM strategos_allocation.outcome AS o
-                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
-                (SELECT count(*) FROM strategos_allocation.attempt_event AS a
-                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
-                (SELECT count(*) FROM strategos_allocation.work_history AS h
-                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
-                (SELECT coalesce(sum(active_count), 0) FROM strategos_allocation.pool_shard WHERE pool = $1),
-                (SELECT coalesce(sum(active_count), 0) FROM strategos_allocation.pool_shard_key WHERE pool = $1),
-                (SELECT count(*) FROM strategos_allocation.intent AS i
-                 CROSS JOIN LATERAL strategos_allocation.read_work_history(i.tenant, i.work_id) AS rh
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.workflow_key_turn WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.outcome AS o
+                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.attempt_event AS a
+                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.work_history AS h
+                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard WHERE pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard_key WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.intent AS i
+                 CROSS JOIN LATERAL bifrost_allocation.read_work_history(i.tenant, i.work_id) AS rh
                  WHERE i.pool = $1),
                 (SELECT bool_and(substring(i.work_id::text FROM 15 FOR 1) = '7')
-                 FROM strategos_allocation.intent AS i WHERE i.pool = $1)
+                 FROM bifrost_allocation.intent AS i WHERE i.pool = $1)
             """, connection);
         census.Parameters.AddWithValue(pool);
         await using var row = await census.ExecuteReaderAsync();
@@ -346,7 +346,7 @@ public sealed partial class PostgresAllocatorTests
         });
 
         await using (var skew = new NpgsqlCommand(
-            "UPDATE strategos_allocation.workflow_pending SET dispatch_stripe = 0 WHERE pool = $1",
+            "UPDATE bifrost_allocation.workflow_pending SET dispatch_stripe = 0 WHERE pool = $1",
             connection))
         {
             skew.Parameters.AddWithValue(pool);
@@ -385,10 +385,10 @@ public sealed partial class PostgresAllocatorTests
 
         await using var verify = new NpgsqlCommand("""
             SELECT
-                (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1),
-                (SELECT coalesce(sum(active_count), 0) FROM strategos_allocation.pool_shard WHERE pool = $1),
-                (SELECT count(*) FROM strategos_allocation.outcome AS o
-                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1)
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.outcome AS o
+                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1)
             """, connection);
         verify.Parameters.AddWithValue(pool);
         await using var reader = await verify.ExecuteReaderAsync();
@@ -469,14 +469,14 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(finishReclaimed.Status).IsEqualTo(OutcomeStatus.Applied);
 
         await using var verifyExpired = new NpgsqlCommand(
-            "SELECT array_agg(kind ORDER BY revision) FROM strategos_allocation.read_work_history('tenant', $1)",
+            "SELECT array_agg(kind ORDER BY revision) FROM bifrost_allocation.read_work_history('tenant', $1)",
             connection);
         verifyExpired.Parameters.AddWithValue(expiredWork);
         string[] expiredKinds = (string[])(await verifyExpired.ExecuteScalarAsync())!;
         await Assert.That(expiredKinds).IsEquivalentTo(["admitted", "lease-granted", "lease-expired", "lease-granted", "outcome"]);
 
         await using var verifyReview = new NpgsqlCommand(
-            "SELECT array_agg(kind || ':' || (snapshot->>'state') ORDER BY revision) FROM strategos_allocation.read_work_history('tenant', $1)",
+            "SELECT array_agg(kind || ':' || (snapshot->>'state') ORDER BY revision) FROM bifrost_allocation.read_work_history('tenant', $1)",
             connection);
         verifyReview.Parameters.AddWithValue(reviewWork);
         string[] reviewStates = (string[])(await verifyReview.ExecuteScalarAsync())!;
@@ -492,6 +492,6 @@ public sealed partial class PostgresAllocatorTests
 
 file static class AdmissionStepExtensions
 {
-    public static Guid ReceiptOrThrow(this (Strategos.Execution.Continuation.DispatchAddress? Address, AdmissionResult Result) step) =>
+    public static Guid ReceiptOrThrow(this (Bifrost.Execution.Continuation.DispatchAddress? Address, AdmissionResult Result) step) =>
         step.Result.Receipt?.InvocationId ?? throw new InvalidOperationException("Expected an accepted workflow receipt.");
 }

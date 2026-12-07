@@ -4,7 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
 
-namespace Strategos.Ontology.MCP.Internal;
+namespace Bifrost.Ontology.MCP.Internal;
 
 /// <summary>
 /// Caches compiled CLR property getters while preserving dictionary-backed polyglot fallbacks (INV-8).

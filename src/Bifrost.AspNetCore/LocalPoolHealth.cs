@@ -1,7 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -10,11 +10,11 @@ public static class LocalPoolHealth
 {
     /// <summary>Adds a health check for an exact compiled pool key in the local dispatcher.</summary>
     /// <remarks>The host decides which health endpoint or publisher includes the check.</remarks>
-    public static IHealthChecksBuilder AddStrategosLocalPoolHealth(this IHealthChecksBuilder checks, string pool, string? name = null)
+    public static IHealthChecksBuilder AddBifrostLocalPoolHealth(this IHealthChecksBuilder checks, string pool, string? name = null)
     {
         ArgumentNullException.ThrowIfNull(checks);
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
-        name ??= $"strategos.local.pool.{pool}";
+        name ??= $"bifrost.local.pool.{pool}";
         return checks.Add(new HealthCheckRegistration(name,
             provider => new PoolHealthCheck(provider.GetService<LocalDispatcher>(), pool), HealthStatus.Unhealthy, tags: null));
     }

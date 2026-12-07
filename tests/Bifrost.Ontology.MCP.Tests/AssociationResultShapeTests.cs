@@ -1,9 +1,9 @@
 using System.Text.Json;
 
-using Strategos.Ontology;
-using Strategos.Ontology.MCP.Internal;
+using Bifrost.Ontology;
+using Bifrost.Ontology.MCP.Internal;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// DR-15 / T16 (#125): association objects and edge endpoints must be representable

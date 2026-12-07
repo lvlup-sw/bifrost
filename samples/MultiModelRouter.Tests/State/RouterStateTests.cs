@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
+using Bifrost.Abstractions;
 using MultiModelRouter.State;
 
 namespace MultiModelRouter.Tests.State;

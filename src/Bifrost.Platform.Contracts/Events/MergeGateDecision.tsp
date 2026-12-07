@@ -4,7 +4,7 @@ import "../Workflow/WorkflowRef.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * The merge-gate decision verdict (#63). Member names are PascalCase; the wire

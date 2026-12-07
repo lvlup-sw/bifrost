@@ -1,9 +1,9 @@
 using Microsoft.CodeAnalysis;
 
-using Strategos.Ontology.Generators.Analyzers;
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Analyzers;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 /// <summary>
 /// DR-11 (junction posture, #128) — AONT212 "declared target descriptor has no
@@ -50,8 +50,8 @@ public class AontPolymorphicTargetTests
     public async Task Analyze_LinkToInterfaceWithNoImplementors_FiresAONT212()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISecurity { System.Guid Id { get; set; } }
 public class Account { public System.Guid Id { get; set; } }
@@ -83,8 +83,8 @@ public class TestDomain : DomainOntology
     public async Task Analyze_LinkToInterfaceWithImplementor_DoesNotFireAONT212()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISecurity { System.Guid Id { get; set; } }
 public class Account { public System.Guid Id { get; set; } }
@@ -124,8 +124,8 @@ public class TestDomain : DomainOntology
     public async Task Analyze_LinkToInterfaceWithImplementor_DoesNotFireAONT003()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface ISecurity { System.Guid Id { get; set; } }
 public class Account { public System.Guid Id { get; set; } }

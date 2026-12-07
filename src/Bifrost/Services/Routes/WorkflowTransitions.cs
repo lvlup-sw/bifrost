@@ -1,4 +1,4 @@
-namespace Strategos.Services.Routes;
+namespace Bifrost.Services.Routes;
 
 /// <summary>Declares an entry or the outgoing edges of any named node.</summary>
 public abstract partial class WorkflowRoute<TState>

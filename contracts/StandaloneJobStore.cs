@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Authorizes each standalone start or receipt lookup for a trusted transport identity.</summary>
 public interface IJobStartPolicy

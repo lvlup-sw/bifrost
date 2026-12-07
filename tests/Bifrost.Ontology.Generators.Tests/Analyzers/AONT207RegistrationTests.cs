@@ -1,8 +1,8 @@
 using Microsoft.CodeAnalysis;
 
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 /// <summary>
 /// DR-7 (Task 29): AONT207 (branch-hand vs main-hand conflict) is

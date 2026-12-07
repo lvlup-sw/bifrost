@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>Keep runtime property lowering independent of public fluent entry points and their implementations.</summary>
 public sealed class StepPlanDependencyTests
@@ -12,7 +12,7 @@ public sealed class StepPlanDependencyTests
             .Append(RepoTree.RequireFile("src/Bifrost/Definitions/TypedWorkflowGraph.cs"))
             .Append(RepoTree.RequireFile("src/Bifrost/Definitions/LoopDefinition.cs"));
         var legacyType = new Regex(
-            @"\b(?:Strategos\.Builders|Workflow(?=\s*<)|BranchCase(?=\s*<)|I?WorkflowBuilder|I?LoopBuilder|I?BranchBuilder|" +
+            @"\b(?:Bifrost\.Builders|Workflow(?=\s*<)|BranchCase(?=\s*<)|I?WorkflowBuilder|I?LoopBuilder|I?BranchBuilder|" +
             @"I?(?:Loop)?ForkJoinBuilder|I?ForkPathBuilder|I?FailureBuilder|I?Approval(?:Escalation|Rejection)?Builder|" +
             @"I?StepConfiguration(?:Builder)?|I?ContextBuilder|I?RetrievalBuilder|I?DiagnosticFork(?:Builder|AnchorStage|TriggerStage|Closure))\b");
         var hits = new List<Hit>();

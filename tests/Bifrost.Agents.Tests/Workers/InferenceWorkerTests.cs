@@ -3,11 +3,11 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Agents.Workers;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Agents.Workers;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Agents.Tests.Workers;
+namespace Bifrost.Agents.Tests.Workers;
 
 /// <summary>Exercises standalone typed inference, tool authorization, and final output admission.</summary>
 public sealed class InferenceWorkerTests

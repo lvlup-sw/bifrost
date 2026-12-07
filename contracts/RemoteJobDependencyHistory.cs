@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Reads retained dependency ownership and committed transitions under the current grant for an original retained work receipt.</summary>
 public interface IRemoteJobDependencyHistory

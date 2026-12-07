@@ -1,7 +1,7 @@
 using Bifrost.Contracts;
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>A retained-work query bounded to one scope, generation and admission time window.</summary>
 /// <param name="Job">The exact job and version to find.</param>

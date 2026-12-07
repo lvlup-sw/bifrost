@@ -4,13 +4,13 @@ using Bifrost.Contracts;
 
 using Marten;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 /// <summary>Owns provider calls, launch reconciliation, heartbeat and fenced outcome publication.</summary>
 public sealed class AttemptSupervisor
@@ -140,11 +140,11 @@ public sealed class AttemptSupervisor
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         int settled = 0;
-        foreach (var launch in await this.store.ReadActiveAsync(cancellationToken).ConfigureAwait(false))
+        foreach (var launch in await this.store.ReadActiveAsync(cancellationToken))
         {
             try
             {
-                if (!await this.store.IsRetiredAsync(launch, cancellationToken).ConfigureAwait(false))
+                if (!await this.store.IsRetiredAsync(launch, cancellationToken))
                 {
                     continue;
                 }
@@ -152,9 +152,9 @@ public sealed class AttemptSupervisor
                 var stopped = await this.CallRunnerAsync(launch, ct => this.recovery is { } session
                         ? this.launcher.StopRetiredAsync(launch.Id, SupervisorStore.Scope(launch.Request.Address), session.Epoch, ct)
                         : this.launcher.StopRetiredAsync(launch.Id, ct),
-                    observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken).ConfigureAwait(false);
+                    observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken);
                 if (stopped is { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } &&
-                    await this.store.SettleRetiredAsync(launch, spend, cancellationToken).ConfigureAwait(false) &&
+                    await this.store.SettleRetiredAsync(launch, spend, cancellationToken) &&
                     ++settled == limit)
                 {
                     break;
@@ -172,12 +172,11 @@ public sealed class AttemptSupervisor
     public async Task<SupervisorResult> AdvanceAsync(SupervisedClaim claim, CancellationToken cancellationToken = default)
     {
         ValidateClaim(claim);
-        var (disposition, launch, beforeLaunchOutcome) = await this.store.BeginAsync(claim, cancellationToken).ConfigureAwait(false);
+        var (disposition, launch, beforeLaunchOutcome) = await this.store.BeginAsync(claim, cancellationToken);
         if (beforeLaunchOutcome is not null)
         {
             var result = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
-                beforeLaunchOutcome, cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
+                beforeLaunchOutcome, cancellationToken: cancellationToken);
             return new(result.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
                 ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost);
         }
@@ -189,12 +188,12 @@ public sealed class AttemptSupervisor
 
         if (launch.Phase == SupervisorLaunchPhase.Closed)
         {
-            return await this.FinishAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            return await this.FinishAsync(claim, launch, cancellationToken);
         }
 
         try
         {
-            return await this.AdvanceLaunchAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            return await this.AdvanceLaunchAsync(claim, launch, cancellationToken);
         }
         catch (WorkerLaunchUncertainException)
         {
@@ -208,7 +207,7 @@ public sealed class AttemptSupervisor
     private async Task<SupervisorResult> AdvanceLaunchAsync(
         SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
     {
-        var now = await this.store.ClockAsync(claim, cancellationToken).ConfigureAwait(false);
+        var now = await this.store.ClockAsync(claim, cancellationToken);
         if (now is null)
         {
             return new(SupervisorDisposition.LeaseLost, launch.Id);
@@ -216,15 +215,15 @@ public sealed class AttemptSupervisor
 
         if (now >= launch.ExternalDeadline)
         {
-            return await this.EndExternalWaitAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            return await this.EndExternalWaitAsync(claim, launch, cancellationToken);
         }
 
         if (launch.Request.RecoveryEpoch != this.recovery?.Epoch || now >= launch.Request.ExecutionDeadline)
         {
-            return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            return await this.StopAsync(claim, launch, cancellationToken);
         }
 
-        var seen = await this.launcher.LookupAsync(launch.Id, cancellationToken).ConfigureAwait(false);
+        var seen = await this.launcher.LookupAsync(launch.Id, cancellationToken);
         if (this.recovery is { } current && seen.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown) &&
             seen.RecoveryEpoch != current.Epoch)
         {
@@ -233,24 +232,24 @@ public sealed class AttemptSupervisor
 
         if (seen.State == IsolatedWorkerState.Missing && launch.Phase == SupervisorLaunchPhase.Reserved)
         {
-            if (!await this.VerifyLaunchAuthorityAsync(claim, launch.Id, cancellationToken).ConfigureAwait(false))
+            if (!await this.VerifyLaunchAuthorityAsync(claim, launch.Id, cancellationToken))
             {
                 return new(SupervisorDisposition.Waiting, launch.Id);
             }
 
             seen = await this.CallRunnerAsync(launch, ct => this.launcher.StartAsync(launch.Request, claim, ct),
                 observed => observed.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown),
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
         }
 
         switch (seen.State)
         {
             case IsolatedWorkerState.Running when launch.Phase == SupervisorLaunchPhase.ExternalWait:
-                return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+                return await this.StopAsync(claim, launch, cancellationToken);
             case IsolatedWorkerState.ExternalWait:
-                if (!await this.store.WaitAsync(claim, launch.Id, seen, cancellationToken).ConfigureAwait(false))
+                if (!await this.store.WaitAsync(claim, launch.Id, seen, cancellationToken))
                 {
-                    return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+                    return await this.StopAsync(claim, launch, cancellationToken);
                 }
 
                 if (seen.RecheckAt.HasValue)
@@ -260,11 +259,11 @@ public sealed class AttemptSupervisor
 
                 return new(seen.RecheckAt.HasValue ? SupervisorDisposition.ScheduledRecheck : SupervisorDisposition.Waiting, launch.Id);
             case IsolatedWorkerState.Succeeded:
-                return await this.CompleteAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false);
+                return await this.CompleteAsync(claim, launch, seen, cancellationToken);
             case IsolatedWorkerState.Failed:
-                return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+                return await this.StopAsync(claim, launch, cancellationToken);
             case IsolatedWorkerState.Stopped:
-                return await this.RecordStoppedAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false);
+                return await this.RecordStoppedAsync(claim, launch, seen, cancellationToken);
         }
 
         return new(SupervisorDisposition.Waiting, launch.Id);
@@ -283,25 +282,24 @@ public sealed class AttemptSupervisor
         bool verified = seen.RecoveryEpoch == request.RecoveryEpoch && request.RecoveryEpoch == this.recovery?.Epoch &&
             seen.ActivationId == request.ActivationId && seen.ExecutableDigest == request.Executable.ArtifactDigest &&
             artifact is not null && IsValidArtifact(artifact) && this.IsValidResult(request, seen.Result) &&
-            await this.artifacts.VerifyAsync(request, artifact, seen.Result, cancellationToken).ConfigureAwait(false);
+            await this.artifacts.VerifyAsync(request, artifact, seen.Result, cancellationToken);
         WorkerInferenceCandidate? candidate = null;
         if (verified && this.RequiresInference(launch))
         {
             candidate = this.inference is not null && this.inferenceArtifact is not null
-                ? await this.inferenceArtifact.ReadAsync(request, artifact!, seen.Result, cancellationToken).ConfigureAwait(false)
+                ? await this.inferenceArtifact.ReadAsync(request, artifact!, seen.Result, cancellationToken)
                 : null;
             verified = candidate is not null;
         }
 
         await using var callback = verified && this.recovery is { } session
             ? await session.EnterCallbackAsync(seen.RecoveryEpoch!, SupervisorStore.Scope(claim.Address), launch.Id, cancellationToken)
-                .ConfigureAwait(false)
             : null;
         string? reason = verified ? null : "Isolated worker result evidence failed verification.";
         RecoveryArtifactRegistration? registration = null;
         if (callback is not null)
         {
-            var receipt = await this.recoveryArtifacts!.RegisterAsync(request, artifact!, cancellationToken).ConfigureAwait(false);
+            var receipt = await this.recoveryArtifacts!.RegisterAsync(request, artifact!, cancellationToken);
             registration = receipt.Registration;
             if (registration is null)
             {
@@ -321,9 +319,9 @@ public sealed class AttemptSupervisor
             {
                 if (yield.Reason is { Length: > 0 and <= 256 } && launch.Request.DurableProgress?.ExternalDeadline is not null &&
                     await this.store.WaitAsync(claim, launch.Id, seen with { RecheckAt = yield.RecheckAt, WaitReason = yield.Reason },
-                        cancellationToken, new(spend, artifact!, registration)).ConfigureAwait(false))
+                        cancellationToken, new(spend, artifact!, registration)))
                 {
-                    if (callback is not null) await callback.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+                    if (callback is not null) await callback.RecordCommittedAsync(CancellationToken.None);
                     return new(SupervisorDisposition.ScheduledRecheck, launch.Id);
                 }
 
@@ -334,18 +332,17 @@ public sealed class AttemptSupervisor
 
         var closed = await this.store.CloseAsync(claim, launch.Id, spend,
             verified ? AllocationOutcomeKind.Succeeded : AllocationOutcomeKind.ReviewRequired, reason,
-            verified ? artifact : null, verified ? seen.Result.GetRawText() : null, null, cancellationToken, candidate, registration)
-            .ConfigureAwait(false);
-        var result = await this.FinishAsync(claim, closed, cancellationToken, registration).ConfigureAwait(false);
+            verified ? artifact : null, verified ? seen.Result.GetRawText() : null, null, cancellationToken, candidate, registration);
+        var result = await this.FinishAsync(claim, closed, cancellationToken, registration);
         if (callback is not null)
         {
             if (closed is not null)
             {
-                await callback.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+                await callback.RecordCommittedAsync(CancellationToken.None);
             }
             else
             {
-                await callback.RecordNoMutationAsync(CancellationToken.None).ConfigureAwait(false);
+                await callback.RecordNoMutationAsync(CancellationToken.None);
             }
         }
 
@@ -358,7 +355,7 @@ public sealed class AttemptSupervisor
     {
         try
         {
-            var result = await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            var result = await this.StopAsync(claim, launch, cancellationToken);
             if (result.Disposition != SupervisorDisposition.Waiting)
             {
                 return result;
@@ -370,7 +367,7 @@ public sealed class AttemptSupervisor
 
         var review = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "External wait deadline elapsed without confirmed settlement.");
         var recorded = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, review,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken);
         return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
             ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
     }
@@ -378,7 +375,7 @@ public sealed class AttemptSupervisor
     private async Task<SupervisorResult> StopAsync(
         SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
     {
-        if (!await this.VerifyStopAuthorityAsync(claim, launch.Id, cancellationToken).ConfigureAwait(false))
+        if (!await this.VerifyStopAuthorityAsync(claim, launch.Id, cancellationToken))
         {
             return new(SupervisorDisposition.LeaseLost, launch.Id);
         }
@@ -386,9 +383,9 @@ public sealed class AttemptSupervisor
         var seen = await this.CallRunnerAsync(launch, ct => this.recovery is { } session
                 ? this.launcher.StopAsync(launch.Id, claim, session.Epoch, ct)
                 : this.launcher.StopAsync(launch.Id, claim, ct),
-            observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken).ConfigureAwait(false);
+            observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken);
         return seen.State == IsolatedWorkerState.Stopped
-            ? await this.RecordStoppedAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false)
+            ? await this.RecordStoppedAsync(claim, launch, seen, cancellationToken)
             : new(SupervisorDisposition.Waiting, launch.Id);
     }
 
@@ -402,8 +399,8 @@ public sealed class AttemptSupervisor
 
         var closed = await this.store.CloseAsync(claim, launch.Id, spend,
             AllocationOutcomeKind.ReviewRequired, "Isolated worker effect requires reconciliation.",
-            null, null, this.effects, cancellationToken).ConfigureAwait(false);
-        return await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
+            null, null, this.effects, cancellationToken);
+        return await this.FinishAsync(claim, closed, cancellationToken);
     }
 
     private async Task<SupervisorResult> FinishAsync(SupervisedClaim claim, WorkflowSupervisorLaunch? launch,
@@ -428,7 +425,7 @@ public sealed class AttemptSupervisor
             }
             else if (this.recovery is not null && (launch.Artifact is not { } saved || launch.ArtifactRegistration is not { } receipt ||
                 !RecoveryWorkerArtifactRegistrar.Matches(launch.Request.Address, saved, receipt.Reference) ||
-                !await this.recoveryArtifacts!.IsRegistrationCurrentAsync(receipt, receipt == recentlyVerified, cancellationToken).ConfigureAwait(false)))
+                !await this.recoveryArtifacts!.IsRegistrationCurrentAsync(receipt, receipt == recentlyVerified, cancellationToken)))
             {
                 outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The saved isolated result could not be verified against its independent artifact registration.");
             }
@@ -442,18 +439,15 @@ public sealed class AttemptSupervisor
         {
             recorded = this.inference is not null && launch.InferenceCandidate is { } candidate && launch.Artifact is { } artifact
                 ? await this.inference.CommitIsolatedAsync(claim, launch.Request, candidate, artifact, launch.CompensableEffect, cancellationToken)
-                    .ConfigureAwait(false)
                 : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
                     new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated launch has no verified inference evidence."),
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    cancellationToken: cancellationToken);
         }
         else
         {
             recorded = outcome.Kind == AllocationOutcomeKind.Succeeded && launch.CompensableEffect is { } effect
                 ? await this.outcomes.CompleteWithEffectAsync(claim.Address, claim.WorkId, claim.LeaseId, result!, effect, cancellationToken)
-                    .ConfigureAwait(false)
-                : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, cancellationToken)
-                    .ConfigureAwait(false);
+                : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, cancellationToken);
         }
 
         return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
@@ -471,9 +465,8 @@ public sealed class AttemptSupervisor
     {
         await using var permit = this.recovery is { } session
             ? await session.EnterAsync(SupervisorStore.Scope(launch.Request.Address), RecoveryMutation.WorkerLaunch, launch.Id, cancellationToken)
-                .ConfigureAwait(false)
             : null;
-        var seen = await mutate(cancellationToken).ConfigureAwait(false);
+        var seen = await mutate(cancellationToken);
         if (permit is not null)
         {
             if (seen.RecoveryEpoch != this.recovery!.Epoch)
@@ -483,7 +476,7 @@ public sealed class AttemptSupervisor
 
             if (acknowledged(seen))
             {
-                await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+                await permit.RecordCommittedAsync(CancellationToken.None);
             }
         }
 

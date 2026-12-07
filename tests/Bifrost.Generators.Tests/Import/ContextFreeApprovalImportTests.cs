@@ -10,7 +10,7 @@ using System.Threading;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// FIX-5 (M10, DR-14 bucket a) — the import bridge lowers a CONTEXT-FREE approval whose wire
@@ -27,8 +27,8 @@ namespace Strategos.Generators.Tests.Import;
 /// (0-9), so a random id makes the crash intermittent. Reverting the derivation (restoring the raw-GUID
 /// name) makes this test go RED on that fixed id — the kill-probe. The generator runs over an in-memory
 /// host compilation, so this proves the crash is gone and the DERIVED name is emitted; the REAL compile
-/// of the lowered approval saga (which references <c>Strategos.Models.ApprovalDecision</c> and the
-/// Wolverine saga base) is proven by the <c>Strategos.Generators.Behavioral.Tests</c> BUILD compiling
+/// of the lowered approval saga (which references <c>Bifrost.Models.ApprovalDecision</c> and the
+/// Wolverine saga base) is proven by the <c>Bifrost.Generators.Behavioral.Tests</c> BUILD compiling
 /// <c>AddRoundtripApprovalImportWorkflow()</c>.
 /// </remarks>
 [Property("Category", "WorkflowIr")]
@@ -49,8 +49,8 @@ public sealed class ContextFreeApprovalImportTests
     private const string ApprovalHostTypes = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
 
         namespace ContextFreeApprovalNs;
 
@@ -199,7 +199,7 @@ public sealed class ContextFreeApprovalImportTests
             }
         }
 
-        var abstractions = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
+        var abstractions = typeof(Bifrost.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(abstractions.Location))
         {
             references.Add(MetadataReference.CreateFromFile(abstractions.Location));

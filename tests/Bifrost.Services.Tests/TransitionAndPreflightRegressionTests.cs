@@ -6,9 +6,9 @@
 
 using System.Collections.Immutable;
 
-using Strategos.Services.Compilation;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 /// <summary>
 /// Regression tests verifying fail-closed single-match invariants on <see cref="RoleArtifacts.TransitionsFor"/>

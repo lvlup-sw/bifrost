@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Agents.Mcp;
+namespace Bifrost.Agents.Mcp;
 
 /// <summary>
 /// Empty marker type so reflection-based assembly tests have a stable handle

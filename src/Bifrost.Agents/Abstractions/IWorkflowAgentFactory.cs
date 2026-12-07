@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Models;
+using Bifrost.Agents.Models;
 
 using Microsoft.Extensions.AI;
 
-namespace Strategos.Agents.Abstractions;
+namespace Bifrost.Agents.Abstractions;
 
 /// <summary>
 /// Defines the contract for creating workflow agents with conversation thread management.

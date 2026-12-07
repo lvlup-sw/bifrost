@@ -4,10 +4,10 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 /// <summary>A repeatable, bounded calendar calculation with one portable payload version.</summary>
 public interface IWorkflowScheduleCadence
@@ -117,7 +117,7 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
 public static class WorkflowScheduleCadenceRegistration
 {
     /// <summary>Adds a calendar implementation scoped to a single bounded calculation.</summary>
-    public static IServiceCollection AddStrategosScheduleCadence<T>(
+    public static IServiceCollection AddBifrostScheduleCadence<T>(
         this IServiceCollection services, Func<IServiceProvider, T> factory)
         where T : class, IWorkflowScheduleCadence
     {

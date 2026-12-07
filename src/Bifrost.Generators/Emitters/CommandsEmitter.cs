@@ -7,11 +7,11 @@
 using System.Collections.Generic;
 using System.Text;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters;
+namespace Bifrost.Generators.Emitters;
 
 /// <summary>
 /// Emits Wolverine command records for a workflow.
@@ -454,7 +454,7 @@ internal static class CommandsEmitter
         sb.AppendLine("/// </remarks>");
         sb.AppendLine($"public sealed partial record Resume{approval.ApprovalPointName}ApprovalCommand(");
         sb.AppendLine("    [property: Wolverine.Persistence.Sagas.SagaIdentity] Guid WorkflowId,");
-        sb.AppendLine("    Strategos.Models.ApprovalDecision Decision,");
+        sb.AppendLine("    Bifrost.Models.ApprovalDecision Decision,");
         sb.AppendLine("    string? SelectedOptionId,");
         sb.AppendLine("    string? Instructions,");
         sb.AppendLine("    string ApprovalRequestId);");
@@ -470,7 +470,7 @@ internal static class CommandsEmitter
         sb.AppendLine("    string ApprovalPointName,");
         sb.AppendLine("    string Context,");
         sb.AppendLine("    TimeSpan Timeout,");
-        sb.AppendLine("    IReadOnlyList<Strategos.Models.ApprovalOption>? Options,");
+        sb.AppendLine("    IReadOnlyList<Bifrost.Models.ApprovalOption>? Options,");
         sb.AppendLine("    string ApprovalRequestId);");
     }
 

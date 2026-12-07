@@ -6,11 +6,11 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Durable.Workflow.Supervisor.Runner;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow.Supervisor.Runner;
 
-namespace Strategos.WorkerRunner.Hosting;
+namespace Bifrost.WorkerRunner.Hosting;
 
 /// <summary>Maps the private control-plane endpoint contract for the trusted isolated worker runner.</summary>
 public static class TrustedWorkerRunnerEndpoints
@@ -18,7 +18,7 @@ public static class TrustedWorkerRunnerEndpoints
     private const int MaximumBody = 1024 * 1024;
 
     /// <summary>Maps worker launch, lookup, stop and retirement for an explicitly authorized dispatcher installation.</summary>
-    public static RouteGroupBuilder MapStrategosTrustedWorkerRunner(this IEndpointRouteBuilder endpoints, string authorizationPolicy)
+    public static RouteGroupBuilder MapBifrostTrustedWorkerRunner(this IEndpointRouteBuilder endpoints, string authorizationPolicy)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentException.ThrowIfNullOrWhiteSpace(authorizationPolicy);
@@ -28,7 +28,7 @@ public static class TrustedWorkerRunnerEndpoints
         group.MapGet("/{launchId:guid}", (Guid launchId, TrustedWorkerRunner runner, HttpContext context) =>
             ExecuteAsync(launchId, async (_, ct) =>
             {
-                var observed = await runner.LookupAsync(launchId, ct).ConfigureAwait(false);
+                var observed = await runner.LookupAsync(launchId, ct);
                 return observed.State == IsolatedWorkerState.Missing ? Results.NotFound() : Respond(observed);
             }, context));
 
@@ -40,13 +40,13 @@ public static class TrustedWorkerRunnerEndpoints
                     return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
                 }
 
-                var command = await http.Request.ReadFromJsonAsync(SupervisorWireContext.Default.WorkerLaunchCommand, ct).ConfigureAwait(false);
+                var command = await http.Request.ReadFromJsonAsync(SupervisorWireContext.Default.WorkerLaunchCommand, ct);
                 if (command?.Worker is not { } request || command.Authority is null || request.LaunchId != launchId)
                 {
                     return Results.BadRequest();
                 }
 
-                return Respond(await runner.StartAsync(request, command.Authority, ct).ConfigureAwait(false));
+                return Respond(await runner.StartAsync(request, command.Authority, ct));
             }, context));
 
         group.MapPut("/{launchId:guid}/stop", (Guid launchId, TrustedWorkerRunner runner, HttpContext context) =>
@@ -58,16 +58,16 @@ public static class TrustedWorkerRunnerEndpoints
                 }
 
                 using var json = await JsonDocument.ParseAsync(http.Request.Body,
-                    new JsonDocumentOptions { AllowDuplicateProperties = false }, ct).ConfigureAwait(false);
+                    new JsonDocumentOptions { AllowDuplicateProperties = false }, ct);
                 if (json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("authority", out _))
                 {
                     var command = json.RootElement.Deserialize(SupervisorWireContext.Default.WorkerStopCommand);
                     return command?.Authority is null || command.RecoveryEpoch is null ? Results.BadRequest()
-                        : Respond(await runner.StopAsync(launchId, command.Authority, command.RecoveryEpoch, ct).ConfigureAwait(false));
+                        : Respond(await runner.StopAsync(launchId, command.Authority, command.RecoveryEpoch, ct));
                 }
 
                 var authority = json.RootElement.Deserialize(SupervisorWireContext.Default.SupervisedClaim);
-                return authority is null ? Results.BadRequest() : Respond(await runner.StopAsync(launchId, authority, ct).ConfigureAwait(false));
+                return authority is null ? Results.BadRequest() : Respond(await runner.StopAsync(launchId, authority, ct));
             }, context));
 
         group.MapPut("/{launchId:guid}/retire", (Guid launchId, TrustedWorkerRunner runner, HttpContext context) =>
@@ -75,7 +75,7 @@ public static class TrustedWorkerRunnerEndpoints
             {
                 if (http.Features.Get<IHttpRequestBodyDetectionFeature>() is { CanHaveBody: false })
                 {
-                    return Respond(await runner.StopRetiredAsync(launchId, ct).ConfigureAwait(false));
+                    return Respond(await runner.StopRetiredAsync(launchId, ct));
                 }
 
                 if (!http.Request.HasJsonContentType())
@@ -83,9 +83,9 @@ public static class TrustedWorkerRunnerEndpoints
                     return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
                 }
 
-                var command = await http.Request.ReadFromJsonAsync(SupervisorWireContext.Default.WorkerRetireCommand, ct).ConfigureAwait(false);
+                var command = await http.Request.ReadFromJsonAsync(SupervisorWireContext.Default.WorkerRetireCommand, ct);
                 return command?.Scope is null || command.RecoveryEpoch is null ? Results.BadRequest()
-                    : Respond(await runner.StopRetiredAsync(launchId, command.Scope, command.RecoveryEpoch, ct).ConfigureAwait(false));
+                    : Respond(await runner.StopRetiredAsync(launchId, command.Scope, command.RecoveryEpoch, ct));
             }, context));
 
         return group;
@@ -103,7 +103,7 @@ public static class TrustedWorkerRunnerEndpoints
 
         try
         {
-            return await operation(context, context.RequestAborted).ConfigureAwait(false);
+            return await operation(context, context.RequestAborted);
         }
         catch (JsonException)
         {

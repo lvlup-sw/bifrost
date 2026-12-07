@@ -2,10 +2,10 @@ using System.Collections.Immutable;
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Configuration;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Configuration;
 
-namespace Strategos.Ontology.Tests.Extensions;
+namespace Bifrost.Ontology.Tests.Extensions;
 
 /// <summary>
 /// DR-3 (Task 12): DI extension <c>OntologyOptions.AddSource&lt;T&gt;()</c>

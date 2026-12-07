@@ -5,13 +5,13 @@
 // =============================================================================
 
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Configuration;
-using Strategos.Agents.Exceptions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Configuration;
+using Bifrost.Agents.Exceptions;
+using Bifrost.Steps;
 
-namespace Strategos.Agents;
+namespace Bifrost.Agents;
 
 /// <summary>
 /// Fluent builder that configures and produces an <see cref="IAgentStep{TState, TResult}"/>.
@@ -141,8 +141,8 @@ public sealed class AgentStepBuilder<TState, TResult>
     /// Host-composition escape hatch (DR-6). The supplied configurator runs FIRST when
     /// the IChatClient pipeline is composed in <see cref="Build"/> — its added middleware
     /// (typically <c>UseLogging</c>, <c>UseOpenTelemetry</c>, <c>UseDistributedCache</c>)
-    /// wraps the Strategos-internal stages (<c>UseStrategosFunctions</c> →
-    /// <c>UseFunctionInvocation</c>), which Strategos always applies in fixed order.
+    /// wraps the Bifrost-internal stages (<c>UseBifrostFunctions</c> →
+    /// <c>UseFunctionInvocation</c>), which Bifrost always applies in fixed order.
     /// </summary>
     /// <param name="configurator">The host's <see cref="ChatClientBuilder"/> configurator.</param>
     public AgentStepBuilder<TState, TResult> ConfigureChatClient(Action<ChatClientBuilder> configurator)
@@ -157,7 +157,7 @@ public sealed class AgentStepBuilder<TState, TResult>
     /// </summary>
     /// <param name="chatClient">
     /// The MEAI chat client placed at the bottom of the composed pipeline. The builder
-    /// wraps it with <c>UseStrategosFunctions</c> (tool-list injection) and
+    /// wraps it with <c>UseBifrostFunctions</c> (tool-list injection) and
     /// <c>UseFunctionInvocation</c> (bounded tool-call loop) in that fixed order, then
     /// applies the optional host configurator outermost. Tool names registered via
     /// <see cref="WithTool"/> must be unique at this point — duplicate names cause
@@ -207,7 +207,7 @@ public sealed class AgentStepBuilder<TState, TResult>
 
     // 1. Host configurator runs FIRST so its middleware ends up OUTERMOST in the chain.
     //
-    // 2. Surface the Strategos-registered AIFunctions as an inspectable chain step.
+    // 2. Surface the Bifrost-registered AIFunctions as an inspectable chain step.
     //    Registered tool sources (if any) are resolved lazily on first request by the
     //    middleware itself — Build() stays sync (T-016 invariant).
     //
@@ -215,7 +215,7 @@ public sealed class AgentStepBuilder<TState, TResult>
 
     /// <summary>
     /// Composes the IChatClient pipeline in fixed order (DR-6):
-    /// host configurator → <c>UseStrategosFunctions</c> → <c>UseFunctionInvocation</c>.
+    /// host configurator → <c>UseBifrostFunctions</c> → <c>UseFunctionInvocation</c>.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -223,13 +223,13 @@ public sealed class AgentStepBuilder<TState, TResult>
     /// that the builder remains dependency-injection-agnostic (DR-6 escape hatch).
     /// The host supplies the outermost middleware via <see cref="ConfigureChatClient"/>
     /// and the <paramref name="innerClient"/> at the bottom via <see cref="Build"/>;
-    /// everything in between is Strategos-owned and applied here in a fixed sequence.
+    /// everything in between is Bifrost-owned and applied here in a fixed sequence.
     /// </para>
     /// <para>
     /// Pipeline order (outermost → innermost, matching call order on the builder):
     /// <list type="number">
     /// <item><description>Host configurator (logging, OTel, distributed cache, etc.).</description></item>
-    /// <item><description><c>UseStrategosFunctions</c> — injects the accumulated tool list and
+    /// <item><description><c>UseBifrostFunctions</c> — injects the accumulated tool list and
     /// resolves tool sources into <c>ChatOptions.Tools</c> on each request.</description></item>
     /// <item><description><c>UseFunctionInvocation</c> — runs the tool-call loop bounded by
     /// <c>MaxToolIterations</c> (default: <see cref="AgentStepBase{TState, TResult}.DefaultMaxToolIterations"/>).</description></item>
@@ -246,7 +246,7 @@ public sealed class AgentStepBuilder<TState, TResult>
 
         _chatClientConfigurator?.Invoke(builder);
 
-        builder.UseStrategosFunctions(tools, toolSources);
+        builder.UseBifrostFunctions(tools, toolSources);
 
         builder.UseFunctionInvocation(
             loggerFactory: null,

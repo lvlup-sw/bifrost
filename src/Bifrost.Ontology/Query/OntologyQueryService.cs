@@ -2,12 +2,12 @@ using System.Buffers;
 
 using Microsoft.Extensions.Logging;
 
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 internal sealed class OntologyQueryService : IOntologyQuery
 {

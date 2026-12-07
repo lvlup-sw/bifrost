@@ -4,5 +4,5 @@
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../../src/Bifrost/Strategos.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../../src/Bifrost/Bifrost.csproj" /></ItemGroup>
 </Project>

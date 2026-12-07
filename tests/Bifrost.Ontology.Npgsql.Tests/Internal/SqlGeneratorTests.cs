@@ -1,8 +1,8 @@
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests.Internal;
+namespace Bifrost.Ontology.Npgsql.Tests.Internal;
 
 public class SqlGeneratorTests
 {

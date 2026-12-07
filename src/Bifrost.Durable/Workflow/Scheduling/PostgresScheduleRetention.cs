@@ -2,11 +2,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution.Scheduling;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Workflow.Scheduling;
+namespace Bifrost.Durable.Workflow.Scheduling;
 
 /// <summary>Authorizes retention of hot delivered occurrence bodies within one exact schedule scope.</summary>
 /// <param name="Scope">The existing schedule scope authorized by the calling host.</param>
@@ -25,7 +25,7 @@ public static partial class PostgresScheduleRegistration
     /// <remarks>The caller authorizes each scope and upgrades all journal readers before enabling automatic archival.
     /// The journal requires its independent recovery session and keeps the original occurrence and work markers.</remarks>
     /// <returns>The same service collection.</returns>
-    public static IServiceCollection AddStrategosPostgresScheduleRetention(this IServiceCollection services,
+    public static IServiceCollection AddBifrostPostgresScheduleRetention(this IServiceCollection services,
         IEnumerable<PostgresScheduleRetentionPolicy> policies, TimeSpan sweepInterval, int batchSize = 32)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -86,7 +86,7 @@ public static partial class PostgresScheduleRegistration
                 {
                     try
                     {
-                        await journal.SweepRetentionAsync(policy, settings.BatchSize, stoppingToken).ConfigureAwait(false);
+                        await journal.SweepRetentionAsync(policy, settings.BatchSize, stoppingToken);
                     }
                     catch (Exception error) when (!stoppingToken.IsCancellationRequested)
                     {
@@ -94,7 +94,7 @@ public static partial class PostgresScheduleRegistration
                     }
                 }
             }
-            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
+            while (await timer.WaitForNextTickAsync(stoppingToken));
         }
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "The schedule retention sweep will retry after {ErrorType}")]

@@ -1,7 +1,7 @@
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Identity;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Identity;
 
-namespace Strategos.Ontology.Tests.Identity;
+namespace Bifrost.Ontology.Tests.Identity;
 
 public class ObjectIdentityProjectorTests
 {

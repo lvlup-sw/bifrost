@@ -1,7 +1,7 @@
 using Npgsql;
-using Strategos.Durable.Allocation;
+using Bifrost.Durable.Allocation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
@@ -160,9 +160,9 @@ public sealed partial class PostgresAllocatorTests
         var finalLeases = await InTransactionAsync(after, tx => LeaseAsync(tx, recovered));
         await InTransactionAsync(after, tx => FinishAsync(tx, finalLeases));
         await using var census = new NpgsqlCommand("""
-            SELECT (SELECT count(*) FROM strategos_allocation.outcome),
-                  (SELECT count(*) FROM strategos_allocation.bench_turn),
-                  (SELECT count(*) FROM strategos_allocation.workflow_pending)
+            SELECT (SELECT count(*) FROM bifrost_allocation.outcome),
+                  (SELECT count(*) FROM bifrost_allocation.bench_turn),
+                  (SELECT count(*) FROM bifrost_allocation.workflow_pending)
             """, after);
         await using var row = await census.ExecuteReaderAsync(ct);
         await row.ReadAsync(ct);

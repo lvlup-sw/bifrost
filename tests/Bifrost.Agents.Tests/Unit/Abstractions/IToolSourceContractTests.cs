@@ -6,15 +6,15 @@
 
 using System.Reflection;
 using Microsoft.Extensions.AI;
-using Strategos.Agents.Abstractions;
+using Bifrost.Agents.Abstractions;
 
-namespace Strategos.Agents.Tests.Unit.Abstractions;
+namespace Bifrost.Agents.Tests.Unit.Abstractions;
 
 /// <summary>
 /// T-004 (DR-6): the generalized <see cref="IToolSource"/> port replaces the old
 /// MCP-specific <c>IMcpToolSource</c>. It exposes a single
 /// <c>GetToolsAsync(CancellationToken)</c> method and the
-/// <c>Strategos.Agents</c> assembly carrying it must stay free of any
+/// <c>Bifrost.Agents</c> assembly carrying it must stay free of any
 /// <c>ModelContextProtocol</c> dependency (INV-3 separation).
 /// </summary>
 [Property("Category", "Unit")]
@@ -22,7 +22,7 @@ public sealed class IToolSourceContractTests
 {
     // Port shape: single method GetToolsAsync(CancellationToken) → Task<IReadOnlyList<AIFunction>>
     //
-    // Assembly-level invariant: Strategos.Agents must not reference ModelContextProtocol.*
+    // Assembly-level invariant: Bifrost.Agents must not reference ModelContextProtocol.*
     [Test]
     public async Task IToolSource_IsMcpFreePortWithSingleGetToolsAsync()
     {
@@ -53,7 +53,7 @@ public sealed class IToolSourceContractTests
     public async Task IMcpToolSource_DoesNotExist()
     {
         var agentsAssembly = typeof(IToolSource).Assembly;
-        var legacy = agentsAssembly.GetType("Strategos.Agents.Abstractions.IMcpToolSource", throwOnError: false);
+        var legacy = agentsAssembly.GetType("Bifrost.Agents.Abstractions.IMcpToolSource", throwOnError: false);
         await Assert.That(legacy).IsNull();
     }
 }

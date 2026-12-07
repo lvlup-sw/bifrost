@@ -3,9 +3,9 @@ using System.Text.Json;
 using NJsonSchema;
 using NJsonSchema.Validation;
 
-using Strategos.Ontology.MCP;
+using Bifrost.Ontology.MCP;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 /// <summary>
 /// Task 022 (DR-16 parity half, EVENT side, #152) — the MECHANICAL cross-check that
@@ -28,7 +28,7 @@ namespace Strategos.Ontology.MCP.Hosting.Tests;
 /// constant or the schema is red.</item>
 /// </list>
 /// The schema is loaded as a FILE; neither the ontology core nor hosting takes a
-/// Strategos.Contracts dependency (asserted below).
+/// Bifrost.Contracts dependency (asserted below).
 /// </remarks>
 public sealed class AbstainedPayloadConformanceTests
 {
@@ -110,7 +110,7 @@ public sealed class AbstainedPayloadConformanceTests
     // ---- Dependency posture: NJsonSchema/Contracts stay in the TEST project ----
 
     /// <summary>
-    /// Validating against the emitted schema FILE must NOT leak Strategos.Contracts (or
+    /// Validating against the emitted schema FILE must NOT leak Bifrost.Contracts (or
     /// NJsonSchema) into the ontology CORE assembly that owns
     /// <see cref="OntologyAbstainedRecord"/> — the record mirrors the schema by counts,
     /// not by a shared type. The core dependency set is unchanged.
@@ -123,8 +123,8 @@ public sealed class AbstainedPayloadConformanceTests
         foreach (var referenced in core.GetReferencedAssemblies())
         {
             var name = referenced.Name ?? string.Empty;
-            await Assert.That(name.Contains("Strategos.Contracts", StringComparison.OrdinalIgnoreCase)).IsFalse()
-                .Because("the ontology core must not reference Strategos.Contracts (DR-16/DR-17 independence).");
+            await Assert.That(name.Contains("Bifrost.Contracts", StringComparison.OrdinalIgnoreCase)).IsFalse()
+                .Because("the ontology core must not reference Bifrost.Contracts (DR-16/DR-17 independence).");
             await Assert.That(name.Contains("NJsonSchema", StringComparison.OrdinalIgnoreCase)).IsFalse()
                 .Because("NJsonSchema belongs to the TEST project, never the ontology core.");
         }

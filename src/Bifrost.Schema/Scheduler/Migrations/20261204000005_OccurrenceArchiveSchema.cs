@@ -10,13 +10,13 @@ internal sealed class OccurrenceArchiveSchema : Microsoft.EntityFrameworkCore.Mi
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.AddColumn<bool>(
-            name: "archived", schema: "strategos_schedule", table: "occurrence",
+            name: "archived", schema: "bifrost_schedule", table: "occurrence",
             type: "boolean", nullable: false, defaultValueSql: "false");
 
-        migrationBuilder.AddCheckConstraint(name: "occurrence_archive_marker", schema: "strategos_schedule", table: "occurrence", sql: "((NOT archived) OR ((disposition = 1) AND (work_id IS NOT NULL) AND (body = '{}'::jsonb)))");
+        migrationBuilder.AddCheckConstraint(name: "occurrence_archive_marker", schema: "bifrost_schedule", table: "occurrence", sql: "((NOT archived) OR ((disposition = 1) AND (work_id IS NOT NULL) AND (body = '{}'::jsonb)))");
 
         migrationBuilder.CreateTable(
-            name: "archived_occurrence", schema: "strategos_schedule",
+            name: "archived_occurrence", schema: "bifrost_schedule",
             columns: table => new
             {
                 id = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -28,11 +28,11 @@ internal sealed class OccurrenceArchiveSchema : Microsoft.EntityFrameworkCore.Mi
                 table.ForeignKey(
                     name: "archived_occurrence_id_fkey",
                     columns: x => x.id,
-                    principalSchema: "strategos_schedule", principalTable: "occurrence",
+                    principalSchema: "bifrost_schedule", principalTable: "occurrence",
                     principalColumns: ["id"]);
             });
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 5, schema: "strategos_schedule");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 5, schema: "bifrost_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

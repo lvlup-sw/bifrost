@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// Unit tests for <see cref="ApprovalExtractor"/> class.
@@ -42,8 +42,8 @@ public class ApprovalExtractorTests
     public async Task Extract_NoAwaitApproval_ReturnsEmptyList()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -77,8 +77,8 @@ public class CompleteStep : IWorkflowStep<TestState> { }
     public async Task Extract_WithSingleAwaitApproval_ReturnsOne()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -116,8 +116,8 @@ public class ManagerApprover { }
     public async Task Extract_WithMultipleAwaitApprovals_ReturnsAll()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -161,8 +161,8 @@ public class DirectorApprover { }
     public async Task Extract_CapturesApproverTypeName()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -202,8 +202,8 @@ public class ManagerApprover { }
     public async Task Extract_IdentifiesPrecedingStepName()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -239,8 +239,8 @@ public class ManagerApprover { }
     public async Task Extract_AfterThen_IdentifiesCorrectPrecedingStep()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -282,8 +282,8 @@ public class ManagerApprover { }
     public async Task Extract_GeneratesApprovalPointName()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -319,8 +319,8 @@ public class ManagerApprover { }
     public async Task Extract_PhaseNameHasAwaitApprovalPrefix()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -376,8 +376,8 @@ public class ManagerApprover { }
     public async Task Extract_WithOnRejection_CapturesRejectionSteps()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -420,8 +420,8 @@ public class ManagerApprover { }
     public async Task Extract_WithMultipleRejectionSteps_CapturesAllStepsInOrder()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -464,8 +464,8 @@ public class ManagerApprover { }
     public async Task Extract_WithOnRejectionTerminal_SetsIsRejectionTerminalTrue()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -505,8 +505,8 @@ public class ManagerApprover { }
     public async Task Extract_WithOnRejectionNonTerminal_SetsIsRejectionTerminalFalse()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -548,8 +548,8 @@ public class ManagerApprover { }
     public async Task Extract_WithOnTimeout_CapturesEscalationSteps()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -592,8 +592,8 @@ public class ManagerApprover { }
     public async Task Extract_WithEscalateTo_CapturesNestedApproval()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -635,8 +635,8 @@ public class DirectorApprover { }
     public async Task Extract_WithEscalationTerminal_SetsIsEscalationTerminalTrue()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -684,8 +684,8 @@ public class ManagerApprover { }
     public async Task Extract_WithBothOnTimeoutAndOnRejection_CapturesBoth()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -743,10 +743,10 @@ public class DirectorApprover { }
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Strategos.Abstractions;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Steps;
 
 public class MyWorkflow
 {
@@ -825,10 +825,10 @@ public class ManagerApprover { }
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Strategos.Abstractions;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Steps;
 
 public class MyWorkflow
 {
@@ -900,8 +900,8 @@ public class DirectorApprover { }
     public async Task Extract_WithNestedApprovalAndSteps_CapturesBothInEscalation()
     {
         var source = @"
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 public class MyWorkflow
 {
@@ -957,9 +957,9 @@ public class DirectorApprover { }
     public async Task Extract_WithApprovalInsideBranch_FindsApproval()
     {
         var source = @"
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
 
 [Workflow(""test-workflow"")]
 public static partial class TestWorkflowDefinition

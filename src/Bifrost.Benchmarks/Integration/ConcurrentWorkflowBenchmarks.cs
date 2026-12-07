@@ -4,14 +4,14 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Steps.Declarations;
-using Strategos.Definitions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Steps.Declarations;
+using Bifrost.Definitions;
+using Bifrost.Steps;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Integration;
+namespace Bifrost.Benchmarks.Integration;
 
 /// <summary>
 /// Benchmarks for concurrent workflow execution throughput.

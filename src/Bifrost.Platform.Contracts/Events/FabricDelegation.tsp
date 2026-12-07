@@ -3,7 +3,7 @@ import "./Enums.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 // ─── Fabric query audit (ADR §4.2) ───────────────────────────────────────────
 

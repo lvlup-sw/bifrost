@@ -12,12 +12,12 @@ using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine.Runtime.Handlers;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// Runtime proof that a generated saga's persistence write is concurrency-guarded.

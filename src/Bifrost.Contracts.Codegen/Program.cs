@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Contracts.Codegen;
+using Bifrost.Contracts.Codegen;
 
 // Usage: ContractsCodegen <schemas-dir> <output-dir> [ontology-output-dir]
 // Reads every *.json JSON Schema in <schemas-dir> and emits one sealed record

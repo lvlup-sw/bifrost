@@ -13,15 +13,15 @@ using Microsoft.Extensions.Hosting;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -119,7 +119,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(page.Items.Single().State).IsEqualTo(state);
         }
 
-        await fixture.ExecuteEffectFixtureSqlAsync("UPDATE strategos_allocation.intent SET supervisor_waiting = NULL WHERE work_id = $1", claim.WorkId);
+        await fixture.ExecuteEffectFixtureSqlAsync("UPDATE bifrost_allocation.intent SET supervisor_waiting = NULL WHERE work_id = $1", claim.WorkId);
         await Assert.That((await CountsAsync()).Unclassified).IsEqualTo(1L);
         await FindAsync(JobStateV1.Unclassified);
         var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
@@ -412,8 +412,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedLaunchParksOnlyOnAnObservationFromItsIssuedEpoch()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"observation-{Guid.NewGuid():N}");
         var artifacts = new SupervisorArtifactAuthority(keyAvailable: true);
@@ -448,8 +448,8 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(false)]
     public async Task ProtectedPollingRequiresIndependentWorkerArtifactRegistration(bool keyAvailable)
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"supervisor-{Guid.NewGuid():N}");
         var session = new RecoveryRuntimeSession(gate, epoch);
@@ -469,7 +469,7 @@ public sealed partial class WorkflowCoordinatorTests
         await fixture.WaitForAsync("scoped launch and callback permits", async () =>
         {
             await using var query = control.CreateCommand("""
-                SELECT count(*) = 2 FROM strategos_recovery_control.permit
+                SELECT count(*) = 2 FROM bifrost_recovery_control.permit
                 WHERE installation = $1 AND epoch = $2 AND tenant = $3 AND scope = $4
                     AND operation_id = $5 AND mutation IN (3,4) AND disposition = 1
                 """);
@@ -491,7 +491,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(receipt.Reference.Version).IsEqualTo("version-one");
             await Assert.That(receipt.Reference.KeyVersion).IsEqualTo("fixture-offsite-key");
             await Assert.That(receipt.Reference.Sha256).IsEqualTo(Digest("27"));
-            await using var lookup = control.CreateCommand("SELECT EXISTS (SELECT 1 FROM strategos_recovery.artifact_registration WHERE id = $1)");
+            await using var lookup = control.CreateCommand("SELECT EXISTS (SELECT 1 FROM bifrost_recovery.artifact_registration WHERE id = $1)");
             lookup.Parameters.AddWithValue(receipt.Id);
             await Assert.That(await lookup.ExecuteScalarAsync()).IsEqualTo(true);
             var artifact = runner.VerifiedArtifact!;
@@ -521,8 +521,8 @@ public sealed partial class WorkflowCoordinatorTests
     [NotInParallel]
     public async Task ProtectedSupervisorRechecksKeyRetentionWhenResumingAClosedLaunch()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"supervisor-retention-{Guid.NewGuid():N}");
         var authority = new SupervisorArtifactAuthority(keyAvailable: true);
@@ -565,8 +565,8 @@ public sealed partial class WorkflowCoordinatorTests
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedSupervisorRefusesStartupWithoutAnIndependentArtifactRegistrar()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"no-registrar-{Guid.NewGuid():N}");
         var runner = new SupervisorRunner { ExpectedRecoveryEpoch = epoch };
@@ -583,7 +583,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ProtectedSupervisorStartupChecksTheResolvedSupervisorEpoch()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"overridden-supervisor-{Guid.NewGuid():N}");
         var runner = new SupervisorRunner { ExpectedRecoveryEpoch = epoch };
@@ -608,7 +608,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ProtectedSupervisorChecksTheRunnerAndCatalogBeforeListeners(string scenario, string? failure)
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"listener-{Guid.NewGuid():N}");
         var authority = new SupervisorArtifactAuthority(keyAvailable: true);

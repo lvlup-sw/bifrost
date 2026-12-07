@@ -1,8 +1,8 @@
 using System.Security.Claims;
 
-using Strategos.Ontology.MCP.Hosting;
+using Bifrost.Ontology.MCP.Hosting;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 /// <summary>
 /// Verifies fail-closed claims binding for ontology action principals.

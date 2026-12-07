@@ -11,16 +11,16 @@ using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine;
 using Wolverine.Marten;
 using Wolverine.Tracking;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
-/// Reusable runtime host fixture that compiles a Strategos workflow (the
+/// Reusable runtime host fixture that compiles a Bifrost workflow (the
 /// source generator emits its Wolverine+Marten saga) and RUNS it end-to-end
 /// against a real PostgreSQL container.
 /// </summary>
