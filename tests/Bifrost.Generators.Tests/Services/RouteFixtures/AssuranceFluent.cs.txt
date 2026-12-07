@@ -1,0 +1,38 @@
+using System;
+using Strategos.Services;
+
+[Service("pr-assurance")]
+internal static partial class Assurance
+{
+    public static void Define(ServiceBuilder service)
+    {
+        var reviews = service.Pool("reviews").PerTenantConcurrency(1).PendingCapacity(16, 1, 64);
+        var repairs = service.Pool("repairs").PerTenantConcurrency(1).PendingCapacity(8, 1, 32);
+        var review = service.Job("static-review", 1, new Schema<ReviewRequest>("assurance.review-request.v1"),
+            new Schema<Report>("assurance.evidence-artifact.v1"))
+            .In(reviews).Handler("assurance.static-review").Recovery(JobRecovery.Idempotent);
+        var repair = service.Job("prepare-patch", 1, new Schema<RepairRequest>("assurance.repair-request.v1"),
+            new Schema<Patch>("assurance.patch.v1")).In(repairs).Handler("assurance.repair.run");
+
+        service.Workflow("review-generation", 1, new Schema<ReviewState>("assurance.evaluation.v1"))
+            .Dispatch("review", review, d => d
+                .Request("assurance.request", Bindings.ReviewRequest)
+                .Operation("assurance.operation", Bindings.ReviewKey)
+                .Deadline("assurance.deadline", Bindings.ReviewDeadline)
+                .OnSuccess("assurance.select-evidence", Bindings.AttachReport, "done"))
+            .End("done");
+
+        service.Workflow("repair-finding", 1, new Schema<RepairState>("assurance.repair-state.v1"))
+            .Approval("authorize-repair", "assurance.repair.spend", "prepare-patch", "closed-without-change",
+                p => p.Timeout(TimeSpan.FromHours(24)))
+            .Dispatch("prepare-patch", repair, d => d
+                .Request("repair.request", Bindings.RepairRequest)
+                .Operation("repair.operation", Bindings.RepairKey)
+                .Deadline("repair.deadline", Bindings.RepairDeadline)
+                .OnSuccess("repair.attach-patch", Bindings.AttachPatch, "approve-patch"))
+            .Approval("approve-patch", "assurance.repair.apply", "publication-authorized", "closed-without-change",
+                p => p.Timeout(TimeSpan.FromHours(24)))
+            .End("publication-authorized")
+            .End("closed-without-change");
+    }
+}

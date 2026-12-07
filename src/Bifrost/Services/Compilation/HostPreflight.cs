@@ -79,6 +79,11 @@ public static partial class HostPreflight
             diagnostics.Add(new("BF200", "execution", "The host must explicitly register the required execution mode."));
         }
 
+        if (registration.Mode == HostExecutionMode.Local && requirements.Header.Role == ServiceRole.Coordinator && requirements.Header.RoleSchemaVersion == 2)
+        {
+            diagnostics.Add(new("BF204", $"capabilities/{TerminalEmission.Capability}", "Terminal emission requires durable PostgreSQL execution."));
+        }
+
         var bindings = Items(registration.Bindings).ToLookup(binding => binding.Id, StringComparer.Ordinal);
         foreach (var required in requirements.Bindings)
         {

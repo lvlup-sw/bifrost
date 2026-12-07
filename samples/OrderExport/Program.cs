@@ -2,7 +2,7 @@ using Strategos.Samples.OrderExport;
 
 if (args is ["--print-definition"])
 {
-    Console.WriteLine(OrderExportDefinition.Compile().PortableJson);
+    Console.WriteLine(OrderExportDefinition.CompiledService.PortableJson);
     return 0;
 }
 

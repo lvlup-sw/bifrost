@@ -37,6 +37,61 @@ internal static partial class RecoveryPostgresSnapshot
             .ThenBy(value => value.Component, StringComparer.Ordinal).ThenBy(value => value.Sha256, StringComparer.Ordinal)];
     }
 
+    internal static async Task ReadTerminalSchemasAsync(NpgsqlTransaction snapshot, string documentSchema,
+        ImmutableArray<RecoveryComponentRequirement> definitions, ImmutableHashSet<string>.Builder schemas, CancellationToken ct)
+    {
+        const string diagnostic = "terminal-receipt-uncovered";
+        var schema = Identifier().IsMatch(documentSchema) ? QuoteIdentifier(documentSchema) : throw new RecoveryAssemblyFailure(diagnostic);
+        using var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL");
+        exists.Parameters.AddWithValue($"{schema}.mt_doc_workflowemissionreceipt");
+        if (await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
+        {
+            if (definitions.Any(d => d.Kind == RecoveryReferenceKind.SchemaReader &&
+                d.Component.EndsWith(":coordinatorReaders:" + Services.TerminalEmission.ReceiptSchema, StringComparison.Ordinal)))
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            return;
+        }
+
+        var readers = definitions.Where(d => d.Kind == RecoveryReferenceKind.SchemaReader)
+            .Select(d => (d.Scope, d.Component, d.Sha256)).ToHashSet();
+        using var command = Command(snapshot, $"SELECT id, data::text FROM {schema}.mt_doc_workflowemissionreceipt");
+        await using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await rows.ReadAsync(ct).ConfigureAwait(false))
+        {
+            WorkflowEmissionReceipt? receipt;
+            try
+            {
+                receipt = JsonSerializer.Deserialize<WorkflowEmissionReceipt>(rows.GetString(1), JsonSerializerOptions.Web);
+            }
+            catch (Exception error) when (error is JsonException or ArgumentException)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            if (receipt?.Completion is not { } completion || completion.Workflow is null || !RecoveryReference.IsSha256(completion.ActivationId) ||
+                !RecoveryReference.IsSha256(completion.GraphDigest) || string.IsNullOrWhiteSpace(completion.Tenant) ||
+                string.IsNullOrWhiteSpace(completion.Scope) || completion.Generation <= 0 ||
+                string.IsNullOrEmpty(completion.End) || completion.Revision <= 0 || completion.EmissionId != receipt.Id ||
+                receipt.MessageVersion < 1 || receipt.Id != rows.GetGuid(0) || receipt.Payload is null || Digest(receipt.Payload) != receipt.PayloadDigest ||
+                !readers.Contains((completion.Tenant, $"{completion.ActivationId}:coordinatorReaders:{receipt.Schema}", receipt.CodecDigest)))
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            var run = new WorkflowRunIdentity(completion.Tenant, completion.Scope, completion.Generation, completion.Workflow, completion.GraphDigest)
+                { ActivationId = completion.ActivationId };
+            if (WorkflowRunDocument.Key(run) != completion.RunId || WorkflowEmissionReceipt.Key(run, completion.Revision, completion.End) != receipt.Id)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic);
+            }
+
+            schemas.Add(receipt.Schema);
+        }
+    }
+
     private sealed record PinnedResult(DispatchAddress Address, string ActivationId, string ResultSchema);
 
     private static async Task<Dictionary<(string Tenant, Guid WorkId), PinnedResult>> ReadPinnedVisitsAsync(NpgsqlTransaction tx, string schema,

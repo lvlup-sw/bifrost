@@ -1,0 +1,85 @@
+using System;
+using System.Collections.Immutable;
+using Strategos.Services;
+using Strategos.Services.Routes;
+using Routes = Strategos.Services.Routes;
+
+[Service("workflow-policies")]
+[IncludesWorkflow(typeof(Process))]
+internal static partial class Policies
+{
+    public static ServiceOptions Options { get; } = new() { NormalizationVersion = 2 };
+
+    public static Pool Counts { get; } = new("counts");
+
+    public static Job<int, int> Count { get; } = new("count", 1, "count.v1", "count.v1")
+    {
+        Pool = Counts,
+        HandlerKey = "count.handle",
+    };
+}
+
+[Routes.Workflow("process", 1, "count.v1")]
+internal sealed class Process : Routes.WorkflowDefinition<int>
+{
+    public override void Define(WorkflowRoute<int> flow)
+    {
+        flow.StartWith(Fork).ForkTo(Right, Left);
+        flow.From(Right).Then(Join);
+        flow.From(Left).Then(Join);
+        flow.From(Join).WaitFor(Right, Left).Then(Dispatch);
+        flow.From(Dispatch)
+            .IfFailed(Terminal)
+            .IfCancelled(null)
+            .IfSuperseded(Dispatch)
+            .IfReviewRequired(Reconcile)
+            .Then(Decision);
+        flow.From(Reconcile).IfRejectedOrTimedOut(null).Then(Dispatch);
+        flow.From(Decision)
+            .When("nonnegative", Bindings.Nonnegative, Terminal)
+            .When("positive", Bindings.Positive, FinalStep)
+            .Otherwise(Reconcile);
+        flow.From(FinalStep).Complete();
+    }
+
+    [Node("fork")]
+    public Fork Fork { get; } = new();
+
+    [Node("right")]
+    public Step<int> Right { get; } = new() { Run = Bindings.Copy };
+
+    [Node("left")]
+    public Step<int> Left { get; } = new() { Run = Bindings.Copy };
+
+    [Node("join")]
+    public Join<int> Join { get; } = new() { Merge = Bindings.Merge };
+
+    [Node("dispatch")]
+    public Dispatch<int, int, int> Dispatch { get; } = new()
+    {
+        Job = Policies.Count,
+        Request = Bindings.Request,
+        AdmissionDeadline = Bindings.Deadline,
+        OnSuccess = Bindings.Add,
+        OnFailure = Bindings.Fail,
+        OnCancelled = Bindings.Cancel,
+        OnSuperseded = Bindings.Supersede,
+        OnReviewRequired = Bindings.Review,
+        Retry = new(3, TimeSpan.FromSeconds(4)),
+        Timeout = TimeSpan.FromMinutes(2),
+        Context = "count.context",
+        Diagnostic = "count.diagnostic",
+    };
+
+    [Node("reconcile")]
+    public Approval Reconcile { get; } = new() { RequiredGrant = "count.approve" };
+
+    [Node("decision")]
+    public Branch Decision { get; } = new();
+
+    [Node("final-step")]
+    public Step<int> FinalStep { get; } = new() { Run = Bindings.Copy };
+
+    [Node("terminal")]
+    public End<int> Terminal { get; } = new();
+}

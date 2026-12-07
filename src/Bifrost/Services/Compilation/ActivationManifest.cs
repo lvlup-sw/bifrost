@@ -116,7 +116,7 @@ public sealed class ActivationManifest
         var graph = coordinator.Header.GraphDigest;
         RequireDigest(coordinatorArtifact);
         RequireDigest(graph);
-        if (RoleArtifacts.CheckCompatibility(coordinator.Header, ServiceRole.Coordinator, ServiceCompiler.FormatVersion, graph) is not null ||
+        if (!RoleArtifacts.SupportsCoordinator(coordinator) || RoleArtifacts.CheckCompatibility(coordinator.Header, ServiceRole.Coordinator, coordinator.Header.RoleSchemaVersion, graph) is not null ||
             RoleArtifacts.CheckCompatibility(worker.Header, ServiceRole.Worker, ServiceCompiler.FormatVersion, graph) is not null ||
             !StringComparer.Ordinal.Equals(coordinator.Header.ServiceKey, worker.Header.ServiceKey))
         {

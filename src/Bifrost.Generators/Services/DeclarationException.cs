@@ -8,7 +8,9 @@ using Strategos.Generators.ServiceModel.Compilation;
 
 namespace Strategos.Generators.Services;
 
-internal sealed class DeclarationException(CompilerDiagnostic diagnostic) : Exception(diagnostic.Message)
+internal sealed class DeclarationException(CompilerDiagnostic diagnostic, Location? location = null) : Exception(diagnostic.Message)
 {
+    internal Location? Location { get; } = location;
+
     internal CompilerDiagnostic Diagnostic { get; } = diagnostic;
 }

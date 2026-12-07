@@ -65,6 +65,9 @@ public sealed record WorkflowVisitDocument(
     bool PendingReserved = false,
     bool PendingOverloaded = false)
 {
+    /// <summary>Another pool wake may serve this visit before its capacity retry timer fires.</summary>
+    public bool CapacityRetry { get; init; }
+
     /// <summary>The fairness key computed once from this visit's original compiled input.</summary>
     public string? FairnessKey { get; init; }
 
@@ -179,6 +182,7 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowChildCallDocument>();
         options.Schema.For<WorkflowChildTerminalDocument>();
         options.Schema.For<WorkflowApprovalDocument>();
+        options.Schema.For<WorkflowEmissionReceipt>();
         options.Schema.For<WorkflowCompensationDocument>();
         options.Schema.For<WorkflowCompensationDecisionDocument>();
         options.Schema.For<WorkflowSupervisorLaunch>().Index(launch => launch.WorkId);

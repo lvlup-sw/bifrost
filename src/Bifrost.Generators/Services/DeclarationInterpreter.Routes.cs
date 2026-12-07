@@ -1,0 +1,157 @@
+// =============================================================================
+// <copyright file="DeclarationInterpreter.Routes.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Microsoft.CodeAnalysis.Operations;
+using Strategos.Generators.ServiceModel;
+using Strategos.Generators.ServiceModel.Compilation;
+
+namespace Strategos.Generators.Services;
+
+internal sealed partial class DeclarationInterpreter
+{
+    private const string Routes = "Strategos.Services.Routes.";
+    private readonly Dictionary<ISymbol, JobBuilder<object, object>> routeJobs = new(SymbolEqualityComparer.Default);
+
+    internal ServiceCompilation CompileRoutes(INamedTypeSymbol catalog, AttributeData[] inclusions,
+        IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules)
+    {
+        var key = this.Attribute(catalog, "Strategos.Services.ServiceAttribute", 1).ConstructorArguments[0];
+        var service = new ServiceBuilder((string)key.Value!);
+        if (!catalog.IsStatic || catalog.Arity != 0 || catalog.ContainingType is not null ||
+            !catalog.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is ClassDeclarationSyntax c && c.Modifiers.Any(SyntaxKind.PartialKeyword)) ||
+            catalog.GetMembers("Define").Length != 0 || catalog.GetMembers().OfType<IMethodSymbol>().Any(m =>
+                m.GetAttributes().Any(a => a.AttributeClass is { } attr && this.IsType(attr, "Strategos.Services.ServiceAttribute"))))
+        {
+            throw Invalid(catalog, "Use a top-level static partial catalog and choose one service declaration syntax.");
+        }
+
+        RequireInitializerOnly(catalog);
+        this.DeclareCatalog(service, catalog);
+
+        var workflows = new List<INamedTypeSymbol>();
+        foreach (var include in inclusions)
+        {
+            if (include.ConstructorArguments.FirstOrDefault().Value is not INamedTypeSymbol type ||
+                !SemanticDeclarationBinder.Is(type.ContainingAssembly, catalog.ContainingAssembly))
+            {
+                throw Invalid(catalog, "Include a workflow declared in this compilation.");
+            }
+
+            workflows.Add(type);
+        }
+
+        this.WorkflowRoutes(service, workflows);
+        return ServiceCompiler.Compile(service.Build(), modules);
+    }
+
+    private string RouteBinding(IOperation value, ServiceRole role = ServiceRole.Coordinator)
+    {
+        var method = this.Value<IMethodSymbol>(value);
+        var id = (string)this.Attribute(method, Routes + "BindingAttribute", 1).ConstructorArguments[0].Value!;
+        return this.RegisterBinding(id, method, role, value);
+    }
+
+    private static void RequireInitializerOnly(INamedTypeSymbol type)
+    {
+        var constructor = type.Constructors.FirstOrDefault(ctor => !ctor.IsImplicitlyDeclared);
+        if (constructor is not null)
+        {
+            throw Invalid(constructor, "Declare pools, jobs and nodes in their property initializers; constructors may not replace them.");
+        }
+    }
+
+    private static void RequireDescriptorProperties(INamedTypeSymbol type, Func<ITypeSymbol, bool> isDescriptor)
+    {
+        foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
+        {
+            if (!field.IsImplicitlyDeclared && isDescriptor(field.Type))
+            {
+                throw Invalid(field, "Declare this descriptor as a get-only property with a direct initializer.");
+            }
+        }
+    }
+
+    private AttributeData Attribute(ISymbol owner, string metadataName, int argumentCount)
+    {
+        var attribute = owner.GetAttributes().FirstOrDefault(a => a.AttributeClass is { } type && this.IsType(type, metadataName));
+        if (attribute is null || attribute.AttributeConstructor is null || attribute.ConstructorArguments.Length != argumentCount ||
+            attribute.ConstructorArguments.Any(arg => arg.Kind == TypedConstantKind.Error || arg.IsNull))
+        {
+            throw Invalid(owner, $"Declare the stable identity with valid arguments to {metadataName}.");
+        }
+
+        return attribute;
+    }
+
+    private IObjectCreationOperation Initializer(IPropertySymbol property, bool isStatic)
+    {
+        if (property.IsStatic != isStatic || property.SetMethod is not null ||
+            property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not PropertyDeclarationSyntax
+                { Initializer.Value: { } value, AccessorList: { } accessors } ||
+            accessors.Accessors.Count != 1 || accessors.Accessors[0] is not { Body: null, ExpressionBody: null } ||
+            this.Operation(value) is not IObjectCreationOperation creation ||
+            !SemanticDeclarationBinder.Is(creation.Type, property.Type))
+        {
+            throw Invalid(property, "Use a get-only auto-property with an object initializer of the declared type.");
+        }
+
+        this.lastInvocation = property.Locations[0];
+        return creation;
+    }
+
+    private IOperation? Operation(SyntaxNode syntax)
+    {
+        var model = this.compilation.GetSemanticModel(syntax.SyntaxTree);
+        if (model.GetDiagnostics(syntax.Span, this.cancellationToken).FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error) is { } error)
+        {
+            throw new DeclarationException(new("BF002", "declaration", error.GetMessage()) { Source = Source(error.Location) }, error.Location);
+        }
+
+        return model.GetOperation(syntax, this.cancellationToken);
+    }
+
+    private static Dictionary<string, IOperation> Members(IObjectCreationOperation creation)
+    {
+        var values = new Dictionary<string, IOperation>(StringComparer.Ordinal);
+        foreach (var entry in creation.Initializer?.Initializers ?? [])
+        {
+            if (entry is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation target } assignment)
+            {
+                throw Unsupported(entry, "Use named property assignments.");
+            }
+
+            values.Add(target.Property.Name, assignment.Value);
+        }
+
+        return values;
+    }
+
+    private bool HasType(ITypeSymbol type, string name) =>
+        type is INamedTypeSymbol named && this.IsType(named.OriginalDefinition, Routes + name);
+
+    private T ConstructorArg<T>(IObjectCreationOperation creation, int ordinal) =>
+        this.Value<T>(creation.Arguments.Single(a => a.Parameter?.Ordinal == ordinal).Value);
+
+    private T Value<T>(IOperation operation) => this.Evaluate(operation) is T value
+        ? value : throw Unsupported(operation, "Supply a constant or a named static binding of the required type.");
+
+    private static IOperation Unwrap(IOperation value)
+    {
+        while (value is IConversionOperation { OperatorMethod: null, IsImplicit: true } conversion)
+        {
+            value = conversion.Operand;
+        }
+
+        return value;
+    }
+
+    private static T Reference<T>(IOperation value, Dictionary<ISymbol, T> symbols) =>
+        value is IPropertyReferenceOperation { Instance: null } reference && symbols.TryGetValue(reference.Property, out var result)
+            ? result : throw Unsupported(value, "Reference a property declared on this service catalog.");
+
+    private static DeclarationException Invalid(ISymbol symbol, string message) =>
+        new(new("BF002", symbol.Name, message) { Source = Source(symbol.Locations[0]) }, symbol.Locations[0]);
+}

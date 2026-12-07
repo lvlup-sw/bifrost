@@ -100,6 +100,11 @@ public static class RoleArtifacts
     {
         var manifest = JsonSerializer.Deserialize(json, CompilerJsonContext.Default.CoordinatorManifest);
         RequireRole(manifest?.Header, ServiceRole.Coordinator, roleSchemaVersion, graphDigest);
+        if (!SupportsCoordinator(manifest!))
+        {
+            throw new JsonException("The coordinator schema must match its terminal descriptors.");
+        }
+
         return manifest!;
     }
 
@@ -131,12 +136,49 @@ public static class RoleArtifacts
         RoleManifestHeader header, ServiceRole expectedRole, int expectedRoleSchema, string expectedDigest)
     {
         PortablePlatform.ThrowIfNull(header, nameof(header));
-        return header.FormatVersion == ServiceCompiler.FormatVersion &&
+        return SupportsHeader(header) &&
             header.Role == expectedRole &&
             header.RoleSchemaVersion == expectedRoleSchema &&
             StringComparer.Ordinal.Equals(header.GraphDigest, expectedDigest)
             ? null
             : new("BF102", "role", "The manifest must match the host role, supported schema version, and graph digest.");
+    }
+
+    internal static bool SupportsHeader(RoleManifestHeader header) =>
+        header.FormatVersion == header.RoleSchemaVersion &&
+        (header.FormatVersion == 1 || (header.FormatVersion == 2 && header.Role == ServiceRole.Coordinator &&
+            !header.RequiredCapabilities.IsDefault && header.RequiredCapabilities.Contains(TerminalEmission.Capability, StringComparer.Ordinal)));
+
+    internal static bool SupportsCoordinator(CoordinatorManifest manifest)
+    {
+        if (manifest.Workflows.IsDefault || manifest.Bindings.IsDefault || manifest.Workflows.Any(flow => flow is null || flow.Nodes.IsDefault))
+        {
+            return false;
+        }
+
+        bool emits = false;
+        foreach (var flow in manifest.Workflows)
+        {
+            foreach (var node in flow.Nodes)
+            {
+                if (node?.Emit is not { } emission)
+                {
+                    continue;
+                }
+
+                emits = true;
+                var projection = emission.Projection;
+                if (node.Kind != NodeKind.End || emission.MessageVersion <= 0 || projection is null || projection.InputSchemas.IsDefault ||
+                    !projection.InputSchemas.SequenceEqual(new[] { flow.StateSchema, TerminalEmission.ReceiptSchema }, StringComparer.Ordinal) ||
+                    !manifest.Bindings.Any(binding => binding.Id == projection.Id && binding.OutputSchema == projection.OutputSchema &&
+                        !binding.InputSchemas.IsDefault && binding.InputSchemas.SequenceEqual(projection.InputSchemas, StringComparer.Ordinal)))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return emits == (manifest.Header.RoleSchemaVersion == 2);
     }
 
     private static void RequireRole(RoleManifestHeader? header, ServiceRole role, int version, string digest)
@@ -177,7 +219,7 @@ public static class RoleArtifacts
         BindingReference?[] bindings =
         [
             node.Function, node.Dispatch?.Request, node.Dispatch?.Operation, node.Dispatch?.Deadline,
-            node.Subworkflow?.Input, node.Subworkflow?.Completion, node.Compensation?.Function,
+            node.Subworkflow?.Input, node.Subworkflow?.Completion, node.Compensation?.Function, node.Emit?.Projection,
         ];
         return bindings.Concat(node.Edges.Select(edge => edge.Function))
             .OfType<BindingReference>();
@@ -204,7 +246,8 @@ public static class RoleArtifacts
     private static RoleManifestHeader Header(ServiceDefinition graph, string digest, ServiceRole role)
     {
         var contract = graph.RoleContracts.FirstOrDefault(contract => contract.Role == role);
-        return new(ServiceCompiler.FormatVersion, contract?.SchemaVersion ?? ServiceCompiler.FormatVersion, role,
+        var schema = contract?.SchemaVersion ?? ServiceCompiler.FormatVersion;
+        return new(schema, schema, role,
             graph.ServiceKey, digest,
             [.. graph.RequiredCapabilities.Concat(contract?.RequiredCapabilities ?? []).Distinct(StringComparer.Ordinal).OrderBy(static item => item, StringComparer.Ordinal)],
             graph.Imports);

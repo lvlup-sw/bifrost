@@ -1,0 +1,225 @@
+{
+  "serviceKey": "portable-catalog",
+  "formatVersion": 1,
+  "normalizationVersion": 2,
+  "requiredCapabilities": [
+    "shared"
+  ],
+  "roleContracts": [
+    {
+      "role": "Coordinator",
+      "schemaVersion": 1,
+      "requiredCapabilities": [
+        "coord"
+      ]
+    },
+    {
+      "role": "Dispatcher",
+      "schemaVersion": 1,
+      "requiredCapabilities": [
+        "dispatch"
+      ]
+    },
+    {
+      "role": "Worker",
+      "schemaVersion": 1,
+      "requiredCapabilities": [
+        "worker"
+      ]
+    }
+  ],
+  "imports": [
+    {
+      "key": {
+        "name": "catalog-shared",
+        "version": 7
+      },
+      "digest": "4e58197c05482eee93320f025403189b8ae5e1891c91f0702bde9a0cbf57276c"
+    }
+  ],
+  "pools": [
+    {
+      "key": "work",
+      "ordering": "TenantRotationRelaxedPriority",
+      "capacity": 12,
+      "perTenantConcurrency": 4,
+      "minimumCapacity": 2,
+      "maximumCapacity": 32,
+      "tenant": {
+        "id": "catalog.tenant",
+        "inputSchemas": [
+          "catalog.request"
+        ],
+        "outputSchema": "bifrost.tenant.v1"
+      },
+      "fairnessKey": {
+        "id": "catalog.group",
+        "inputSchemas": [
+          "catalog.scope"
+        ],
+        "outputSchema": "bifrost.fairness-key.v1"
+      }
+    },
+    {
+      "key": "fifo",
+      "ordering": "FirstInFirstOut",
+      "capacity": 64,
+      "perTenantConcurrency": 1,
+      "minimumCapacity": 1,
+      "maximumCapacity": 64
+    },
+    {
+      "key": "priority",
+      "ordering": "PoolWidePriority",
+      "capacity": 64,
+      "perTenantConcurrency": 1,
+      "minimumCapacity": 1,
+      "maximumCapacity": 64
+    }
+  ],
+  "jobs": [
+    {
+      "key": {
+        "name": "send",
+        "version": 3
+      },
+      "pool": "work",
+      "inputSchema": "catalog.request",
+      "resultSchema": "catalog.result",
+      "recovery": "Idempotent",
+      "dependency": "upstream",
+      "receiptRetention": "5.00:00:00",
+      "handler": {
+        "id": "catalog.send",
+        "inputSchemas": [
+          "catalog.request"
+        ],
+        "outputSchema": "catalog.result"
+      },
+      "standaloneRetry": {
+        "maxAttempts": 4,
+        "delay": "00:00:03"
+      }
+    }
+  ],
+  "workflows": [],
+  "schedules": [
+    {
+      "key": "calendar",
+      "generation": 1,
+      "job": {
+        "name": "send",
+        "version": 3
+      },
+      "cadence": {
+        "kind": "Cron",
+        "cron": "30 2 * * *"
+      },
+      "timeZone": "America/Los_Angeles",
+      "missed": "Replay",
+      "replayLimit": 12,
+      "input": {
+        "id": "catalog.input",
+        "inputSchemas": [
+          "bifrost.occurrence.v1"
+        ],
+        "outputSchema": "catalog.request"
+      }
+    },
+    {
+      "key": "fixed",
+      "generation": 9007199254740991,
+      "job": {
+        "name": "send",
+        "version": 3
+      },
+      "cadence": {
+        "kind": "OneShot",
+        "at": "1970-01-01T00:00:00.0000001+00:00"
+      },
+      "timeZone": "UTC",
+      "missed": "Skip",
+      "input": {
+        "id": "catalog.input",
+        "inputSchemas": [
+          "bifrost.occurrence.v1"
+        ],
+        "outputSchema": "catalog.request"
+      }
+    },
+    {
+      "key": "interval",
+      "generation": 2,
+      "job": {
+        "name": "send",
+        "version": 3
+      },
+      "cadence": {
+        "kind": "Interval",
+        "interval": "00:00:20"
+      },
+      "timeZone": "UTC",
+      "missed": "Coalesce",
+      "input": {
+        "id": "catalog.input",
+        "inputSchemas": [
+          "bifrost.occurrence.v1"
+        ],
+        "outputSchema": "catalog.request"
+      }
+    },
+    {
+      "key": "interval",
+      "generation": 3,
+      "job": {
+        "name": "send",
+        "version": 3
+      },
+      "cadence": {
+        "kind": "Interval",
+        "interval": "00:00:30",
+        "jitter": {
+          "fraction": 0.25,
+          "minimumSpacing": "00:00:12"
+        }
+      },
+      "timeZone": "UTC",
+      "missed": "Skip",
+      "input": {
+        "id": "catalog.input",
+        "inputSchemas": [
+          "bifrost.occurrence.v1"
+        ],
+        "outputSchema": "catalog.request"
+      }
+    },
+    {
+      "key": "custom",
+      "generation": 4,
+      "job": {
+        "name": "send",
+        "version": 3
+      },
+      "cadence": {
+        "kind": "Custom",
+        "registration": {
+          "key": {
+            "name": "business-days",
+            "version": 2
+          },
+          "payloadJson": "{\"region\":\"us\"}",
+          "minimumSpacing": "02:00:00"
+        }
+      },
+      "timeZone": "UTC",
+      "missed": "Skip",
+      "input": {
+        "id": "catalog.input",
+        "inputSchemas": [
+          "bifrost.occurrence.v1"
+        ],
+        "outputSchema": "catalog.request"
+      }
+    }
+  ]
+}

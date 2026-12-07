@@ -63,10 +63,10 @@ public sealed class NodePolicyBuilder<TState>
 
     internal NodeDefinition Apply(NodeDefinition node) => node with
     {
-        Retry = this.retry,
-        Timeout = this.timeout,
-        Compensation = this.compensation,
-        Context = this.context,
-        Diagnostic = this.diagnostic,
+        Retry = this.retry ?? node.Retry,
+        Timeout = this.timeout ?? node.Timeout,
+        Compensation = this.compensation ?? node.Compensation,
+        Context = this.context ?? node.Context,
+        Diagnostic = this.diagnostic ?? node.Diagnostic,
     };
 }

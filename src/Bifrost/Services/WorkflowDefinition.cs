@@ -32,6 +32,9 @@ public sealed record NodeDefinition(
     string? Context = null,
     string? Diagnostic = null)
 {
+    /// <summary>The optional application message projected at this explicit End.</summary>
+    public TerminalEmission? Emit { get; init; }
+
     /// <summary>The join inputs, empty for nodes that do not use joins.</summary>
     public ImmutableArray<string> JoinSources { get; init; } = JoinSources.IsDefault ? [] : JoinSources;
 }
@@ -70,6 +73,9 @@ public enum NodeKind
 /// <summary>Labels a transition and optionally associates it with a named function.</summary>
 /// <remarks>A null target terminates the selected path unless it represents a suspended review.</remarks>
 public sealed record EdgeDefinition(EdgeKind Kind, string Label, string? Target = null, BindingReference? Function = null);
+
+/// <summary>A fork arm whose stable label can differ from its entry node.</summary>
+public sealed record ForkArm(string Label, string Target);
 
 /// <summary>Portable dispatch results, control-flow edges, and approval dispositions.</summary>
 public enum EdgeKind

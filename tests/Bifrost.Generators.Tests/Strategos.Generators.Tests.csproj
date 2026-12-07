@@ -35,6 +35,10 @@
          output dir so LinearWorkflowOutputRegressionTests reads it at runtime. Read the
          provenance note before touching the baseline: re-capturing it to make a failing
          comparison pass destroys the only "before" the guard has. -->
+    <Content Include="../../samples/Bifrost.PrAssurance/assurance-v1.bifrost.json" Link="Services/RouteFixtures/assurance.service.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../samples/Bifrost.PrAssurance/assurance.bifrost.json" Link="Services/RouteFixtures/emitting.service.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../Bifrost.Services.Tests/OrderExportDeclaration.cs" Link="Services/RouteFixtures/OrderExportFluent.cs.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Services/RouteFixtures/*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Baselines\*.txt"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />

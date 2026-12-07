@@ -1,0 +1,94 @@
+using System;
+using Strategos.Services;
+using Strategos.Services.Routes;
+using Routes = Strategos.Services.Routes;
+
+[Service("pr-assurance")]
+[IncludesWorkflow(typeof(ReviewGeneration))]
+[IncludesWorkflow(typeof(RepairFinding))]
+internal static partial class Assurance
+{
+    public static Pool Reviews { get; } = new("reviews")
+    {
+        PerTenantConcurrency = 1,
+        PendingCapacity = new(16, 1, 64),
+    };
+
+    public static Pool Repairs { get; } = new("repairs")
+    {
+        PerTenantConcurrency = 1,
+        PendingCapacity = new(8, 1, 32),
+    };
+
+    public static Job<ReviewRequest, Report> Review { get; } =
+        new("static-review", 1, "assurance.review-request.v1", "assurance.evidence-artifact.v1")
+        { Pool = Reviews, HandlerKey = "assurance.static-review", Recovery = JobRecovery.Idempotent };
+
+    public static Job<RepairRequest, Patch> Repair { get; } =
+        new("prepare-patch", 1, "assurance.repair-request.v1", "assurance.patch.v1")
+        { Pool = Repairs, HandlerKey = "assurance.repair.run" };
+}
+
+[Routes.Workflow("review-generation", 1, "assurance.evaluation.v1")]
+internal sealed class ReviewGeneration : Routes.WorkflowDefinition<ReviewState>
+{
+    public override void Define(WorkflowRoute<ReviewState> flow) =>
+        flow.StartWith(ReviewHead).FinishWith(Assessed);
+
+    [Node("review")]
+    public Dispatch<ReviewState, ReviewRequest, Report> ReviewHead { get; } = new()
+    {
+        Job = Assurance.Review,
+        Request = Bindings.ReviewRequest,
+        OperationKey = Bindings.ReviewKey,
+        AdmissionDeadline = Bindings.ReviewDeadline,
+        OnSuccess = Bindings.AttachReport,
+    };
+
+    [Node("done")]
+    public End<ReviewState> Assessed { get; } = new();
+}
+
+[Routes.Workflow("repair-finding", 1, "assurance.repair-state.v1")]
+internal sealed class RepairFinding : Routes.WorkflowDefinition<RepairState>
+{
+    public override void Define(WorkflowRoute<RepairState> flow)
+    {
+        flow.StartWith(AuthorizeSpend)
+            .IfRejectedOrTimedOut(Closed)
+            .Then(BuildCandidate)
+            .Then(ApprovePatch)
+            .IfRejectedOrTimedOut(Closed)
+            .FinishWith(Authorized);
+    }
+
+    [Node("authorize-repair")]
+    public Approval AuthorizeSpend { get; } = new()
+    {
+        RequiredGrant = "assurance.repair.spend",
+        Timeout = TimeSpan.FromHours(24),
+    };
+
+    [Node("prepare-patch")]
+    public Dispatch<RepairState, RepairRequest, Patch> BuildCandidate { get; } = new()
+    {
+        Job = Assurance.Repair,
+        Request = Bindings.RepairRequest,
+        OperationKey = Bindings.RepairKey,
+        AdmissionDeadline = Bindings.RepairDeadline,
+        OnSuccess = Bindings.AttachPatch,
+    };
+
+    [Node("approve-patch")]
+    public Approval ApprovePatch { get; } = new()
+    {
+        RequiredGrant = "assurance.repair.apply",
+        Timeout = TimeSpan.FromHours(24),
+    };
+
+    [Node("publication-authorized")]
+    public End<RepairState> Authorized { get; } = new();
+
+    [Node("closed-without-change")]
+    public End<RepairState> Closed { get; } = new();
+}

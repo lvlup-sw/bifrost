@@ -22,7 +22,7 @@ using Wolverine;
 
 namespace Strategos.Samples.OrderExport;
 
-internal static class ExportVerification
+internal static partial class ExportVerification
 {
     private const string Tenant = "example-orders";
     private const string Scope = "warehouse-west";
@@ -44,13 +44,12 @@ internal static class ExportVerification
 
     private static async Task VerifyAsync(CompiledService graph, string connection, string scratch, int slots, CancellationToken ct)
     {
-        var worker = graph.Worker.Jobs.Single();
         var requirements = RoleArtifacts.Requirements(graph.Coordinator);
         string artifactDigest = LocalExportWorker.Digest(await File.ReadAllBytesAsync(typeof(ExportVerification).Assembly.Location, ct));
         var bindings = new ExportBindings(requirements, artifactDigest);
         var activation = ActivationManifest.Create(graph.Coordinator, graph.Worker, artifactDigest,
             bindings.Bindings, bindings.Readers,
-            [new(worker.Key, worker.Handler.Id, artifactDigest, artifactDigest, artifactDigest, artifactDigest)],
+            graph.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id, artifactDigest, artifactDigest, artifactDigest, artifactDigest)),
             JsonSerializer.SerializeToElement(new { environment = "source-verification" }));
         var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, graph.Coordinator, bindings));
         var runSuffix = Guid.NewGuid().ToString("N");
@@ -62,17 +61,21 @@ internal static class ExportVerification
         var destination = new ExportFileDestination(destinationPath, "order-export-fixture", fault.AfterWriteAsync);
         await using var source = NpgsqlDataSource.Create(connection);
         var fence = new ExportGenerationFence(source);
-        var runner = new LocalExportWorker(candidates, activation, fence);
+        var artifacts = new ExportArtifacts(Path.Combine(scratch, "rendered"));
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
         {
             options.Services.AddSingleton(catalog);
             ExportProducer.Register(options.Services);
             options.Services.AddSingleton<IDurableResultReader>(new ExportResultReader(artifactDigest));
-            options.Services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], [new(graph.Digest, worker.Key, pool, new(slots, slots))]));
-            options.Services.AddSingleton<IIsolatedWorkerLauncher>(runner);
-            options.Services.AddSingleton<IWorkerArtifactVerifier>(runner);
-            options.Services.AddSingleton<IWorkerEffectReconciler>(runner);
-            options.Services.AddSingleton(new SupervisorLimits(pool, slots, slots, 8, 2, 1,
+            ExportWorkers.Register(options.Services, graph.Worker, activation, artifacts);
+            options.Services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], graph.Dispatcher.Jobs.Select(
+                job => new DurableJobRoute(graph.Digest, job.Key, pool, new(slots, slots)))));
+            options.Services.AddSingleton(services => new LocalExportWorker(candidates, activation, fence, artifacts,
+                services.GetRequiredService<DurableWorkerHandlers>()));
+            options.Services.AddSingleton<IIsolatedWorkerLauncher>(services => services.GetRequiredService<LocalExportWorker>());
+            options.Services.AddSingleton<IWorkerArtifactVerifier>(services => services.GetRequiredService<LocalExportWorker>());
+            options.Services.AddSingleton<IWorkerEffectReconciler>(services => services.GetRequiredService<LocalExportWorker>());
+            options.Services.AddSingleton(new SupervisorLimits(pool, slots, slots, spendLimit: 12, launchSpend: 2, waitSlots: 1,
                 TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(2)));
             options.UseStrategosDurableWorkflow(connection, schema + "docs", schema + "messages", schema + "queues",
                 Check(requirements), Check(RoleArtifacts.Requirements(graph.Dispatcher)));
@@ -88,6 +91,7 @@ internal static class ExportVerification
             var services = scope.ServiceProvider;
             var documents = services.GetRequiredService<IDocumentStore>();
             var supervisor = services.GetRequiredService<AttemptSupervisor>();
+            var runner = services.GetRequiredService<LocalExportWorker>();
             runner.Supervisor = supervisor;
             var effects = services.GetRequiredService<WorkflowEffectJournal>();
             var publisher = new ExportPublication(fence, documents, candidates, destination, effects, services.GetRequiredService<IServiceScopeFactory>());
@@ -100,6 +104,8 @@ internal static class ExportVerification
 
             await VerifyFlowAsync(graph, runSuffix, supervisor, runner, publisher, documents,
                 host.Services, sourcePath, destination, destinationPath, effects, fault, ct);
+            await VerifyPreparationPathsAsync(graph, runSuffix, services.GetRequiredService<DurableCoordinator>(), supervisor, runner,
+                publisher, documents, sourcePath, candidates, destinationPath, ct);
             await VerifyCandidateFenceAsync(graph, runSuffix, supervisor, runner, publisher, documents,
                 sourcePath, candidates, ct);
         }
@@ -320,7 +326,12 @@ internal static class ExportVerification
         DispatchIntent replacement;
         try
         {
-            launchId = await staged.Task.WaitAsync(ct);
+            if (await Task.WhenAny(staged.Task, pending).WaitAsync(ct) == pending)
+            {
+                throw new InvalidOperationException($"The supervisor returned {(await pending).Disposition} before staging the candidate.");
+            }
+
+            launchId = await staged.Task;
             path = LocalExportWorker.FilePath(candidates, $"{Tenant}/{launchId:N}.csv");
             directory = Path.GetDirectoryName(path)!;
             temporaryPattern = Path.GetFileName(path) + ".*.tmp";
@@ -496,7 +507,7 @@ internal static class ExportVerification
     private sealed class ExportResultReader(string artifactDigest) : IDurableResultReader
     {
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
-            schema == OrderExportDefinition.ResultSchema && readerDigest == artifactDigest &&
+            schema is OrderExportDefinition.ResultSchema or OrderExportDefinition.PreviewSchema && readerDigest == artifactDigest &&
             result.Deserialize(ExportJson.Default.ExportResult) is { EffectId: var effect, Source: { } source } &&
             effect != Guid.Empty && source.IsPinned();
     }

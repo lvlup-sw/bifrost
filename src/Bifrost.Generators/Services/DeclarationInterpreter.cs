@@ -198,6 +198,17 @@ internal sealed partial class DeclarationInterpreter
             return new DateTimeOffset(args.Int(0), args.Int(1), args.Int(2), args.Int(3), args.Int(4), args.Int(5), args.At<TimeSpan>(6));
         }
 
+        if (this.IsType(ctor.ContainingType, "System.DateTimeOffset") && creation.Initializer is null &&
+            ctor.Parameters.Length == 2 && ctor.Parameters[0].Type.SpecialType == SpecialType.System_Int64)
+        {
+            return new DateTimeOffset(args.Integer(0), args.At<TimeSpan>(1));
+        }
+
+        if (this.IsType(ctor.ContainingType, "Strategos.Services.ForkArm") && creation.Initializer is null)
+        {
+            return new ForkArm(args.At<string>(0), args.At<string>(1));
+        }
+
         throw Unsupported(creation, "The declaration cannot construct application objects.");
     }
 
@@ -258,17 +269,18 @@ internal sealed partial class DeclarationInterpreter
     }
 
     private string Named(Arguments args, int idIndex, int methodIndex, ServiceRole role = ServiceRole.Coordinator)
+        => this.RegisterBinding(args.At<string>(idIndex), args.At<IMethodSymbol>(methodIndex), role, args.Operation);
+
+    private string RegisterBinding(string id, IMethodSymbol method, ServiceRole role, IOperation operation)
     {
-        var method = args.At<IMethodSymbol>(methodIndex);
-        var id = args.At<string>(idIndex);
         var key = (role, id);
         if (this.bindings.TryGetValue(key, out var existing) && !SemanticDeclarationBinder.Is(existing, method))
         {
-            throw Unsupported(args.Operation, "A repeated binding id must refer to the same static method throughout this role.");
+            throw Unsupported(operation, "A repeated binding id must refer to the same static method throughout this role.");
         }
 
         this.bindings[key] = method;
-        this.locations[$"bindings/{role.ToString().ToLowerInvariant()}/{id}"] = InvocationLocation(args.Operation);
+        this.locations[$"bindings/{role.ToString().ToLowerInvariant()}/{id}"] = InvocationLocation(operation);
         return id;
     }
 
@@ -285,7 +297,7 @@ internal sealed partial class DeclarationInterpreter
         return new(new CompilerDiagnostic("BF002", "declaration", message)
         {
             Source = Source(InvocationLocation(operation)),
-        });
+        }, InvocationLocation(operation));
     }
 
     private sealed record Arguments(Dictionary<int, object?> Values, IOperation Operation)

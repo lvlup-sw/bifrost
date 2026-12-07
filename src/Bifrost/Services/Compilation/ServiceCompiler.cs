@@ -22,7 +22,7 @@ namespace Strategos.Services.Compilation;
 /// <summary>Validates both declaration formats and emits a deterministic service and role contracts.</summary>
 public static class ServiceCompiler
 {
-    /// <summary>The supported compiler graph and role manifest version.</summary>
+    /// <summary>The original graph format and the dispatcher and worker role schema.</summary>
     public const int FormatVersion = 1;
 
     /// <summary>The latest canonical normalization contract for a service graph.</summary>

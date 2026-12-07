@@ -136,7 +136,7 @@ public static partial class HostPreflight
                 "The role artifact must match the deployment role."));
         }
 
-        if (header.FormatVersion != ServiceCompiler.FormatVersion || header.RoleSchemaVersion != activation.RoleSchemaVersion)
+        if (!RoleArtifacts.SupportsHeader(header) || header.RoleSchemaVersion != activation.RoleSchemaVersion)
         {
             configuration.Add(Failure(activation, "BF209", "role/schema", "incompatible schema", "/roleSchemaVersion",
                 "The role artifact requires a supported format and matching role schema."));

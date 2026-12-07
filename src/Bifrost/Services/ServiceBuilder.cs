@@ -109,19 +109,31 @@ public sealed class ServiceBuilder
     }
 
     /// <summary>Copies declarations into an immutable snapshot for compilation.</summary>
-    public ServiceDefinition Build() => new(
-        this.ServiceKey,
-        1,
-        [.. this.pools.Select(pool => pool.Build()).OrderBy(pool => pool.Key, StringComparer.Ordinal)],
-        [.. this.jobs.Select(build => build()).OrderBy(job => job.Key.Name, StringComparer.Ordinal).ThenBy(job => job.Key.Version)],
-        [.. this.workflows.Select(build => build()).OrderBy(workflow => workflow.Key.Name, StringComparer.Ordinal).ThenBy(workflow => workflow.Key.Version)],
-        [.. this.schedules.Select(build => build()).OrderBy(schedule => schedule.Key, StringComparer.Ordinal).ThenBy(schedule => schedule.Generation)],
-        [.. this.capabilities.OrderBy(static item => item, StringComparer.Ordinal)],
-        [.. this.roles.OrderBy(role => role.Role).ThenBy(role => role.SchemaVersion)],
-        [.. this.imports.OrderBy(module => module.Key.Name, StringComparer.Ordinal).ThenBy(module => module.Key.Version)])
+    public ServiceDefinition Build()
     {
-        NormalizationVersion = this.NormalizationVersion,
-    };
+        var workflows = this.workflows.Select(build => build()).OrderBy(flow => flow.Key.Name, StringComparer.Ordinal)
+            .ThenBy(flow => flow.Key.Version).ToImmutableArray();
+        bool emits = workflows.Any(flow => flow.Nodes.Any(node => node.Emit is not null));
+        var roles = this.roles.AsEnumerable();
+        if (emits && !this.roles.Any(role => role.Role == ServiceRole.Coordinator))
+        {
+            roles = roles.Append(new RoleContractDefinition(ServiceRole.Coordinator, 2, [TerminalEmission.Capability]));
+        }
+
+        return new(
+            this.ServiceKey,
+            emits ? 2 : 1,
+            [.. this.pools.Select(pool => pool.Build()).OrderBy(pool => pool.Key, StringComparer.Ordinal)],
+            [.. this.jobs.Select(build => build()).OrderBy(job => job.Key.Name, StringComparer.Ordinal).ThenBy(job => job.Key.Version)],
+            workflows,
+            [.. this.schedules.Select(build => build()).OrderBy(schedule => schedule.Key, StringComparer.Ordinal).ThenBy(schedule => schedule.Generation)],
+            [.. this.capabilities.OrderBy(static item => item, StringComparer.Ordinal)],
+            [.. roles.OrderBy(role => role.Role).ThenBy(role => role.SchemaVersion)],
+            [.. this.imports.OrderBy(module => module.Key.Name, StringComparer.Ordinal).ThenBy(module => module.Key.Version)])
+        {
+            NormalizationVersion = this.NormalizationVersion,
+        };
+    }
 
     internal void RequireOwn(ServiceBuilder other)
     {

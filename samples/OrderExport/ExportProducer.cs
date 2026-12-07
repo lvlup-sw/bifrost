@@ -28,7 +28,7 @@ internal sealed class ExportProducer : IDurableWorkflowStartPolicy
 
     internal void AuthorizeRun(WorkflowRunIdentity requested)
     {
-        if (this.run is not null || requested.Workflow != OrderExportDefinition.Workflow || requested.Generation < 1)
+        if (this.run is not null || (requested.Workflow != OrderExportDefinition.Workflow && requested.Workflow != OrderExportDefinition.Preparation) || requested.Generation < 1)
         {
             throw new InvalidOperationException("Select one declared export generation per producer scope.");
         }
@@ -39,10 +39,16 @@ internal sealed class ExportProducer : IDurableWorkflowStartPolicy
     public ValueTask<DurableWorkflowStartGrant> AuthorizeAsync(RemoteJobPrincipal principal, string service, VersionedKey workflow,
         string stateSchema, JsonElement state, string delivery, CancellationToken cancellationToken)
     {
-        var handle = OrderExportDefinition.Workflows.ExportBatchV2;
-        if (principal != this.Principal || service != handle.Service || workflow != this.Run.Workflow ||
-            stateSchema != handle.StateSchema || delivery != this.Delivery ||
-            state.Deserialize(ExportJson.Default.ExportState) is not { } export || export.Generation != this.Run.Generation)
+        var prepares = workflow == OrderExportDefinition.Preparation;
+        var expectedSchema = prepares ? PrepareExport.StateSchema : OrderExportDefinition.StateSchema;
+        if (principal != this.Principal || service != OrderExportDefinition.Service || workflow != this.Run.Workflow ||
+            stateSchema != expectedSchema || delivery != this.Delivery)
+        {
+            return ValueTask.FromResult(new DurableWorkflowStartGrant(JobStartAccess.Forbidden));
+        }
+
+        var export = prepares ? InitialExport(state) : state.Deserialize(ExportJson.Default.ExportState);
+        if (export is not { Result: null } || export.Generation != this.Run.Generation || !ExportSourceSnapshot.Matches(export.Source, export.Rows))
         {
             return ValueTask.FromResult(new DurableWorkflowStartGrant(JobStartAccess.Forbidden));
         }
@@ -51,4 +57,8 @@ internal sealed class ExportProducer : IDurableWorkflowStartPolicy
         return ValueTask.FromResult(new DurableWorkflowStartGrant(JobStartAccess.Allowed, empty.RootElement.Clone(),
             this.Run.Scope, this.Run.Generation));
     }
+
+    private static ExportState? InitialExport(JsonElement state) =>
+        state.Deserialize(ExportJson.Default.PrepareExportState) is
+            { RowCount: 0, TotalQuantity: 0, CheckedRows: 0, GroupCount: 0, Preview: null } initial ? initial.Export : null;
 }

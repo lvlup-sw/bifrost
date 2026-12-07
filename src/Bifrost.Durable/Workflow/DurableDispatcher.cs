@@ -19,6 +19,9 @@ public sealed class DurableDispatcher(
         DurableAdmissionMessage message, Envelope? incoming = null, CancellationToken cancellationToken = default) =>
         this.DispatchAsync(message, incoming, null, cancellationToken);
 
+    internal Task<AdmissionResult> DispatchNextAsync(DurableAdmissionMessage message, Envelope? incoming, CancellationToken cancellationToken) =>
+        this.DispatchAsync(message, incoming, null, cancellationToken, grantNext: true);
+
     /// <summary>Defers a current admission while the host has paused new allocations.</summary>
     /// <remarks>Retained receipts can still be linked. Expired intents enter reconciliation.</remarks>
     public Task<AdmissionResult> DeferAdmissionAsync(
@@ -29,20 +32,21 @@ public sealed class DurableDispatcher(
     }
 
     private Task<AdmissionResult> DispatchAsync(
-        DurableAdmissionMessage message, Envelope? incoming, TimeSpan? pausedRetry, CancellationToken cancellationToken)
+        DurableAdmissionMessage message, Envelope? incoming, TimeSpan? pausedRetry, CancellationToken cancellationToken,
+        bool grantNext = false)
     {
         ArgumentNullException.ThrowIfNull(message);
         var address = message.Address;
         ArgumentNullException.ThrowIfNull(address);
         return DurableExecutionTelemetry.ObserveAdmissionAsync(() => transactions.ExecuteScopedAsync(
             ExecutionTransaction.Admit, address.InvocationId, incoming, new RecoveryScope(address.Tenant, address.Scope),
-            (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct), cancellationToken));
+            (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct, grantNext: grantNext), cancellationToken));
     }
 
     // A pending scheduled visit may only be admitted together with settlement of its live occurrence claim.
     internal async Task<AdmissionResult> AdmitCoreAsync(
         WorkflowTransactionContext context, DurableAdmissionMessage message, TimeSpan? pausedRetry, CancellationToken cancellationToken,
-        WorkflowVisitDocument? staged = null)
+        WorkflowVisitDocument? staged = null, bool grantNext = false)
     {
         var address = message.Address;
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId,
@@ -98,8 +102,73 @@ public sealed class DurableDispatcher(
             }
         }
 
-        var result = await allocator.AdmitWorkflowAsync(context.Transaction, request,
-            document.Route.Limits, cancellationToken, allowNewAllocation: !pausedRetry.HasValue).ConfigureAwait(false);
+        AdmissionResult? selectedResult = null;
+        if (grantNext && observed.ActiveGeneration == address.Generation && IsReserved(document))
+        {
+            selectedResult = await this.GrantNextAsync(context, document, cancellationToken).ConfigureAwait(false);
+        }
+
+        var result = selectedResult ?? await allocator.AdmitWorkflowAsync(context.Transaction, request, document.Route.Limits,
+            cancellationToken, allowNewAllocation: !grantNext && !pausedRetry.HasValue).ConfigureAwait(false);
+        return await this.SettleAsync(context, document, message, result, pausedRetry, cancellationToken, capacityRetry: grantNext).ConfigureAwait(false);
+    }
+
+    private static bool IsReserved(WorkflowVisitDocument document) =>
+        document is { PendingReserved: true, PendingOverloaded: false, Visit.Phase: DispatchPhase.AwaitingAdmission, Visit.WorkId: null }
+        && document.Origin?.Schedule is null;
+
+    private async Task<AdmissionResult?> GrantNextAsync(WorkflowTransactionContext context, WorkflowVisitDocument source,
+        CancellationToken cancellationToken)
+    {
+        var address = source.Visit.Intent.Address;
+        WorkflowVisitDocument? owner = null;
+        IRecoveryMutationPermit? ownerPermit = null;
+        var next = await allocator.GrantAuthorizedWorkflowAsync(context.Transaction, source.Route.Pool, source.Route.Limits,
+            AuthorizeAsync, cancellationToken).ConfigureAwait(false);
+        if (next.Result.Status is AdmissionStatus.Full or AdmissionStatus.ReplayWindowTooLong)
+        {
+            await context.ReleaseRolledBackChildScopeAsync(ownerPermit).ConfigureAwait(false);
+        }
+
+        if (next.Address == address && next.Result.Status != AdmissionStatus.Full) return next.Result;
+        if (owner is not null && next.Result.Status is AdmissionStatus.Accepted or AdmissionStatus.InvalidPolicy or AdmissionStatus.Expired)
+        {
+            await this.SettleAsync(context, owner, new(owner.Visit.Intent.Address, owner.WakeAt, owner.WakeToken),
+                next.Result, null, cancellationToken).ConfigureAwait(false);
+        }
+
+        return null;
+
+        async ValueTask<WorkflowGrantAuthorization?> AuthorizeAsync(DispatchAddress selected, CancellationToken ct)
+        {
+            owner = selected == address ? source :
+                await context.Documents.LoadAsync<WorkflowVisitDocument>(selected.InvocationId, ct).ConfigureAwait(false);
+            if (owner is null || owner.Visit.Intent.Address != selected || !IsReserved(owner) ||
+                owner.Route.Pool != source.Route.Pool || (selected != address && owner.WakeAt.HasValue && !owner.CapacityRetry)) return null;
+
+            var request = DurableDispatchRoutes.Request(owner);
+            if (!await PostgresAllocator.MatchesPendingRequestAsync(context.Transaction, request, ct).ConfigureAwait(false)) return null;
+            if (selected != address)
+            {
+                try
+                {
+                    ownerPermit = await context.EnlistChildScopeAsync(new(selected.Tenant, selected.Scope), selected.InvocationId, ct, RecoveryMutation.Claim)
+                        .ConfigureAwait(false);
+                }
+                catch (RecoveryGateException exception) when (exception.ScopeQuarantined)
+                {
+                    return null;
+                }
+            }
+
+            return new(owner.Route.Limits, request.LatestExternalAdmission);
+        }
+    }
+
+    private async Task<AdmissionResult> SettleAsync(WorkflowTransactionContext context, WorkflowVisitDocument document,
+        DurableAdmissionMessage message, AdmissionResult result, TimeSpan? pausedRetry, CancellationToken cancellationToken, bool capacityRetry = false)
+    {
+        var address = message.Address;
         if (result.Receipt is { } receipt)
         {
             if (document.Visit.WorkId is { } linked && linked != receipt.WorkId)
@@ -109,7 +178,7 @@ public sealed class DurableDispatcher(
 
             if (document.Visit.Phase == DispatchPhase.AwaitingAdmission)
             {
-                context.Documents.Store(document.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null });
+                context.Documents.Store(document.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null, CapacityRetry = false });
                 await context.ObserveWriteAsync("workflow-link", cancellationToken).ConfigureAwait(false);
             }
 
@@ -125,7 +194,7 @@ public sealed class DurableDispatcher(
 
         if (result.Status == AdmissionStatus.Full)
         {
-            await this.DeferAsync(context, document, message, pausedRetry ?? Deferral, cancellationToken).ConfigureAwait(false);
+            await this.DeferAsync(context, document, message, pausedRetry ?? Deferral, cancellationToken, capacityRetry).ConfigureAwait(false);
         }
         else
         {
@@ -135,6 +204,7 @@ public sealed class DurableDispatcher(
                 Visit = document.Visit with { Phase = superseded ? DispatchPhase.Superseded : DispatchPhase.AwaitingReview },
                 WakeAt = null,
                 WakeToken = null,
+                CapacityRetry = false,
             });
             if (!superseded)
             {
@@ -148,13 +218,13 @@ public sealed class DurableDispatcher(
 
     private async Task DeferAsync(
         WorkflowTransactionContext context, WorkflowVisitDocument document, DurableAdmissionMessage message, TimeSpan retryDelay,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool capacityRetry = false)
     {
         var now = this.clock.GetUtcNow();
         var deadline = document.Visit.Intent.AdmissionDeadline;
         var due = retryDelay < deadline - now ? now.Add(retryDelay) : deadline;
         var token = Guid.NewGuid();
-        context.Documents.Store(document with { WakeAt = due, WakeToken = token });
+        context.Documents.Store(document with { WakeAt = due, WakeToken = token, CapacityRetry = capacityRetry });
         await context.Outbox.ScheduleAsync(message with { WakeAt = due, WakeToken = token }, due).ConfigureAwait(false);
         await context.ObserveWriteAsync("admission-retry", cancellationToken).ConfigureAwait(false);
     }

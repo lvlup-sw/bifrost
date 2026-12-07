@@ -180,16 +180,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, bool workflow, CancellationToken cancellationToken,
         bool allowNewAllocation = true)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.Pool);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.PerTenant);
-        if (limits.ReceiptRetention is { } retention)
-        {
-            ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
-        }
-
-        if (limits.MaximumAdmissionWindow is { } window)
-            ArgumentOutOfRangeException.ThrowIfLessThan(window, TimeSpan.FromMicroseconds(1));
-
+        ValidateLimits(limits);
         var fingerprint = Fingerprint(request);
         var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken)
             .ConfigureAwait(false);
@@ -229,6 +220,42 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         long lastPosition = await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, limits.OrderingIdentity, cancellationToken)
             .ConfigureAwait(false);
+        return await this.GrantUnderLocksAsync(transaction, new GrantTarget(request), limits,
+            workflow ? AdmissionTurn.NamedWorkflow : AdmissionTurn.Direct, allowNewAllocation, topology, lastPosition, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void ValidateLimits(AllocationLimits limits)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.Pool);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.PerTenant);
+        if (limits.ReceiptRetention is { } retention)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
+        }
+
+        if (limits.MaximumAdmissionWindow is { } window)
+            ArgumentOutOfRangeException.ThrowIfLessThan(window, TimeSpan.FromMicroseconds(1));
+    }
+
+    // Grant and rotation only need identity, admission deadlines and key. Keep payloads on the server.
+    private readonly record struct GrantTarget(string Tenant, Guid InvocationId, string Pool, string? FairnessKey,
+        DateTimeOffset Deadline, DateTimeOffset LatestExternalAdmission)
+    {
+        internal GrantTarget(AllocationRequest request) : this(request.Tenant, request.InvocationId, request.Pool,
+            request.FairnessKey, request.Deadline, request.LatestExternalAdmission) { }
+    }
+
+    private enum AdmissionTurn
+    {
+        Direct,
+        NamedWorkflow,
+        SelectedWorkflow,
+    }
+
+    private async Task<AdmissionResult> GrantUnderLocksAsync(NpgsqlTransaction transaction, GrantTarget request,
+        AllocationLimits limits, AdmissionTurn turn, bool allowNewAllocation, RelaxedDispatchTopology? topology, long lastPosition,
+        CancellationToken cancellationToken)
+    {
         await using var capacity = Command(
             transaction,
             """
@@ -261,7 +288,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         if (expired || invalidPolicy)
         {
-            if (workflow)
+            if (turn != AdmissionTurn.Direct)
             {
                 await ReleaseWorkflowPendingAsync(transaction, request, null, cancellationToken).ConfigureAwait(false);
             }
@@ -270,7 +297,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         }
 
         if (!allowNewAllocation || !available ||
-            (workflow && !await IsNextWorkflowAsync(transaction, request, limits, topology, lastPosition, cancellationToken).ConfigureAwait(false)))
+            (turn == AdmissionTurn.NamedWorkflow && (await SelectNextWorkflowAsync(transaction, request.Pool, limits, topology,
+                lastPosition, cancellationToken, request).ConfigureAwait(false))?.InvocationId != request.InvocationId))
         {
             return new(AdmissionStatus.Full);
         }
@@ -298,7 +326,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         if (admissionTime is not { } admittedAt)
         {
-            if (workflow)
+            if (turn != AdmissionTurn.Direct)
             {
                 await ReleaseWorkflowPendingAsync(transaction, request, null, cancellationToken).ConfigureAwait(false);
             }
@@ -306,7 +334,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(invalidPolicy ? AdmissionStatus.InvalidPolicy : AdmissionStatus.Expired);
         }
 
-        if (workflow)
+        if (turn != AdmissionTurn.Direct)
         {
             await ReleaseWorkflowPendingAsync(transaction, request, limits, cancellationToken).ConfigureAwait(false);
         }

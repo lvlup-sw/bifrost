@@ -161,7 +161,7 @@ public sealed partial class DurableCoordinator(
         };
         context.Documents.Insert(started);
         await context.ObserveWriteAsync("workflow-run", cancellationToken).ConfigureAwait(false);
-        await this.StageTerminalAsync(context, entry, started, cancellationToken).ConfigureAwait(false);
+        await this.StageTerminalAsync(context, execution, entry, started, cancellationToken).ConfigureAwait(false);
 
         foreach (var retired in advance.Superseded)
         {
@@ -331,7 +331,7 @@ public sealed partial class DurableCoordinator(
         context.Documents.Store(advanced);
         await StoreTerminalChildAsync(context, advanced, recordedAt, cancellationToken).ConfigureAwait(false);
         await context.ObserveWriteAsync("workflow-continuation", cancellationToken).ConfigureAwait(false);
-        await this.StageTerminalAsync(context, entry, advanced, cancellationToken,
+        await this.StageTerminalAsync(context, execution, entry, advanced, cancellationToken,
             dispatch: outcome.Notification).ConfigureAwait(false);
 
         return mutation with
