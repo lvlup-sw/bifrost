@@ -65,6 +65,7 @@ internal sealed class ExportBindings(RoleRequirements requirements, string artif
             "orders.prepare.preview-operation" => JsonSerializer.SerializeToElement(ExportPreparation.PreviewOperation(state).Value, json.String),
             "orders.prepare.write-operation" => JsonSerializer.SerializeToElement(ExportPreparation.WriteOperation(state).Value, json.String),
             "orders.prepare.deadline" => JsonSerializer.SerializeToElement(ExportPreparation.Deadline(state), json.DateTimeOffset),
+            "orders.prepare.write-deadline" => JsonSerializer.SerializeToElement(ExportPreparation.WriteDeadline(state), json.DateTimeOffset),
             "orders.prepare.attach-preview" => Element(ExportPreparation.AttachPreview(state, Read<ExportResult>(arguments[1]))),
             "orders.prepare.release-preview" => Element(ExportPreparation.ReleasePreview(state, Read<CompensationContext>(arguments[1]))),
             "orders.prepare.attach-file" => Element(ExportPreparation.AttachFile(state, Read<ExportResult>(arguments[1]))),

@@ -121,7 +121,7 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS btree_gist'
 
   if [[ "$mode" == source-with-coverage ]]; then
-    bash scripts/ci/coverage.sh --full-solution --build-only
+    bash scripts/ci/coverage.sh --validation --build-only
   else
     echo "--- Building the full solution"
     dotnet build bifrost.slnx --configuration Release
