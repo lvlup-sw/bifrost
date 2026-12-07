@@ -1,10 +1,14 @@
 <Project>
+  <!-- Packaged libraries (src/, contracts/) target net10.0 and, with a .NET 11 SDK, net11.0 for runtime-async.
+       Test, sample, benchmark and eng projects stay single-target so dotnet run works on them without naming a framework. -->
   <PropertyGroup>
     <Title>Bifrost</Title>
     <LangVersion>latest</LangVersion>
     <HasNet11Sdk Condition="'$(NETCoreSdkVersion)' != '' And $([MSBuild]::VersionGreaterThanOrEquals($([System.String]::Copy('$(NETCoreSdkVersion)').Split('-')[0]), '11.0.100'))">true</HasNet11Sdk>
-    <TargetFrameworks Condition="'$(HasNet11Sdk)' == 'true'">net10.0;net11.0</TargetFrameworks>
-    <TargetFrameworks Condition="'$(HasNet11Sdk)' != 'true'">net10.0</TargetFrameworks>
+    <_BifrostProjectPath>$([System.String]::Copy('$(MSBuildProjectDirectory)').Replace('\', '/'))/</_BifrostProjectPath>
+    <BifrostMultiTarget Condition="'$(BifrostMultiTarget)' == '' And '$(HasNet11Sdk)' == 'true' And ($(_BifrostProjectPath.Contains('/src/')) Or $(_BifrostProjectPath.Contains('/contracts/'))) And '$(MSBuildProjectName)' != 'Bifrost.Benchmarks'">true</BifrostMultiTarget>
+    <TargetFrameworks Condition="'$(BifrostMultiTarget)' == 'true'">net10.0;net11.0</TargetFrameworks>
+    <TargetFramework Condition="'$(BifrostMultiTarget)' != 'true'">net10.0</TargetFramework>
     <Features Condition="'$(TargetFramework)' == 'net11.0'">runtime-async=on</Features>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -60,9 +64,11 @@
           Condition="'$(HasNet11Sdk)' != 'true' And '$(ContinuousIntegrationBuild)' == 'true'">
     <Error Text="ContinuousIntegrationBuild requires .NET 11 SDK (11.0.100+) so lib/net11.0 (runtime-async=on) is built. Current NETCoreSdkVersion='$(NETCoreSdkVersion)'." />
   </Target>
+  <!-- PR validation packs throwaway probe feeds; scripts/ci/lib.sh sets BifrostAllowNet10OnlyPack so
+       those probes run on an SDK 10 image. Release packs (eng/release) never set it. -->
   <Target Name="EnforceNet11SdkForPack"
           BeforeTargets="_IntermediatePack;GenerateNuspec;Pack"
-          Condition="'$(HasNet11Sdk)' != 'true'">
+          Condition="'$(HasNet11Sdk)' != 'true' And '$(BifrostAllowNet10OnlyPack)' != 'true'">
     <Error Text="dotnet pack requires .NET 11 SDK (11.0.100+) so packages include lib/net11.0 (runtime-async=on). Current NETCoreSdkVersion='$(NETCoreSdkVersion)'." />
   </Target>
 </Project>

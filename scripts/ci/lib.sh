@@ -12,6 +12,10 @@ cd "$(git rev-parse --show-toplevel)"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1
 
+# PR checks pack local probe feeds only. Allow those packs on an SDK 10 image;
+# release packing (eng/release) keeps the .NET 11 SDK requirement.
+export BifrostAllowNet10OnlyPack=true
+
 # Step outputs go here; .buildkite/pipeline.yml uploads them as artifacts.
 OUT="$PWD/ci-out"
 
