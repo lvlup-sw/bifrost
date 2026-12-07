@@ -69,16 +69,20 @@ public sealed class RuntimeAsyncContextPropagationTests
         var signal = new ResettableWakeSignal();
         long ticket = signal.PrepareWait();
 
+        // Suspend the waiter first, so the pulse must resume a parked continuation.
+        var wait = signal.WaitAsync(ticket);
+        await Assert.That(wait.IsCompleted).IsFalse();
+
         // Pulse from a thread-pool work item with an intentionally different ExecutionContext.
-        _ = Task.Run(async () =>
+        var signaler = Task.Run(() =>
         {
-            await Task.Delay(15);
             local.Value = "signaler-context-must-not-bleed";
             using var signalerActivity = Source.StartActivity("signaler-op");
             signal.Pulse();
         });
 
-        await signal.WaitAsync(ticket);
+        await wait;
+        await signaler;
 
         await Assert.That(local.Value).IsEqualTo("waiter-context");
         await Assert.That(Activity.Current).IsEqualTo(waiterActivity);
