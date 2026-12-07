@@ -29,6 +29,8 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
     private int activeScopeCount;
     private bool standaloneListenerRequested;
     private bool listenerStartedForCurrentGeneration;
+    private volatile bool listening;
+    private volatile bool listenerDisabled;
     private bool disposed;
     private long notificationCount;
     private long sentNotifyCommandCount;
@@ -48,6 +50,13 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
 
     /// <summary>Total number of PostgreSQL <c>NOTIFY</c> payloads received by this multiplexer.</summary>
     public long NotificationCount => Interlocked.Read(ref this.notificationCount);
+
+    /// <summary>Whether a listener was started for this notifier, so that its connection state is meaningful.</summary>
+    /// <remarks>A data source with a pool of two or fewer connections never listens and relies on polling.</remarks>
+    public bool ListenerStarted => this.listenerTask is not null && !this.listenerDisabled;
+
+    /// <summary>Whether the listener session currently holds <c>LISTEN</c> on the wake channel.</summary>
+    public bool IsListening => this.listening;
 
     /// <summary>Total number of coalesced <c>pg_notify</c> SQL commands executed by this notifier.</summary>
     public long SentNotifyCommandCount => Interlocked.Read(ref this.sentNotifyCommandCount);
@@ -414,6 +423,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
         var csBuilder = new NpgsqlConnectionStringBuilder(this.dataSource.ConnectionString);
         if (csBuilder.Pooling && csBuilder.MaxPoolSize is > 0 and <= 2)
         {
+            this.listenerDisabled = true;
             return;
         }
 
@@ -432,6 +442,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                         await listen.ExecuteNonQueryAsync(listenerCt);
                     }
 
+                    this.listening = true;
                     this.PulseAllPools();
                     while (!listenerCt.IsCancellationRequested)
                     {
@@ -440,6 +451,7 @@ public sealed class PostgresWakeNotifier : IPoolWakeNotifier
                 }
                 finally
                 {
+                    this.listening = false;
                     connection.Notification -= this.OnNotification;
                 }
             }

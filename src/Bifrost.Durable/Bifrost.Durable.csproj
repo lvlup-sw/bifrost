@@ -10,6 +10,7 @@
     <ProjectReference Include="../Bifrost.Schema/Bifrost.Schema.csproj" />
     <PackageReference Include="CommunityToolkit.HighPerformance" />
     <PackageReference Include="Marten" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="WolverineFx.Postgresql" />
     <PackageReference Include="WolverineFx.RuntimeCompilation" />

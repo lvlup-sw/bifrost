@@ -107,6 +107,27 @@ Enable `SupervisorLimits.IncludeHandlerProgress` after every runner serving that
 
 The workflow storage migration owner provisions the dependency transition journal before supervisors start. The authenticated `dependency-history` route returns receipt-scoped current ownership and stored transitions in revision order. Old work reports whether recording covered its first launch.
 
+### Minimum topology with supervision
+
+`UseBifrostWorkflowSupervisor` refuses a host that also registers the worker role. The supervisor holds launch and stop authority over isolated workers, and step code running in the same process could reach it. The smallest supervised deployment is two replica sets built from one image, selected by configuration:
+
+| Replica set | Roles | Replicas |
+|---|---|---|
+| Dispatcher | Dispatcher (durable) with `UseBifrostWorkflowSupervisor`, plus the coordinator and schedule roles if wanted | 1 or more |
+| Worker | Worker | 1 or more |
+
+Both sets use the same PostgreSQL connection and run `MigrateBifrostWorkflowStorageAsync` from one of them, or from a separate migration job, before either set starts listeners. Without isolated supervision a single host may run every role.
+
+### Health checks
+
+`AddBifrostDurableHealth` on an `IHealthChecksBuilder` registers one check named `bifrost.durable` by default. It opens a read-only transaction and reports:
+
+- `storage`: `reachable`, or `unavailable` with status Unhealthy when PostgreSQL cannot be reached or a store schema is not recognized.
+- `store.<name>`: the migration state of each store the host requires. Any state other than `current` is Unhealthy, because the host refuses to start until an operator migrates.
+- `listener`: `listening`, `reconnecting` (Degraded: dispatchers fall back to polling until it returns), or `not-started`.
+
+The check never writes and takes only shared advisory locks. While an operator migration holds a store lock, the check waits and reports Unhealthy when its timeout (5 seconds by default) elapses.
+
 ### Isolated worker launchers
 
 A launcher reports `IsolatedWorkerObservation.ExternalReference` (at most 512 UTF-8 bytes) from `StartAsync` or a lookup when its provider assigns its own job ID. The supervisor stores the first reference with the launch and passes it to every later `LookupAsync`, `StopAsync` and `StopRetiredAsync` through the overloads that take `externalReference`, including after a dispatcher takeover. Their default implementations ignore it, so existing launchers keep working and a launcher no longer needs its own launch-to-job table.

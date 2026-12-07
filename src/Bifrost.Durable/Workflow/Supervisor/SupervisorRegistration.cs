@@ -17,6 +17,11 @@ namespace Bifrost.Durable.Workflow.Supervisor;
 public static class SupervisorRegistration
 {
     /// <summary>Enables supervision for an existing durable dispatcher and validates its adapters before listeners start.</summary>
+    /// <remarks>
+    /// A supervisor host never also runs the worker role, because the supervisor holds launch authority that untrusted step
+    /// code must not reach. The smallest deployment is therefore two replica sets built from one image: a dispatcher with
+    /// supervision, and a worker.
+    /// </remarks>
     public static WolverineOptions UseBifrostWorkflowSupervisor(this WolverineOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
