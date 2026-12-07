@@ -53,6 +53,57 @@ public sealed partial class Repeat<TState>
     }
 }
 
+public sealed partial class GuardSwitch<TState>
+{
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
+    {
+        if (path.Kind != StepPathKind.Workflow)
+        {
+            throw UnsupportedScope(path);
+        }
+
+        if (Cases.IsDefault)
+        {
+            throw new InvalidOperationException("Supply the ordered predicate cases.");
+        }
+
+        if (Cases.Length == 0)
+        {
+            throw new ArgumentException("At least one predicate case is required.");
+        }
+
+        var paths = new List<BranchPathDefinition>();
+        for (var index = 0; index < Cases.Length; index++)
+        {
+            var guardCase = Cases[index];
+            if (guardCase is null || guardCase.Steps.IsDefault)
+            {
+                throw new InvalidOperationException("Supply a path for every predicate case.");
+            }
+
+            ArgumentNullException.ThrowIfNull(guardCase.Guard);
+            var branch = compiler.Path(guardCase.Steps, StepPathKind.Branch);
+            var description = string.IsNullOrWhiteSpace(guardCase.Label)
+                ? $"When guard {index}"
+                : $"When {guardCase.Label}";
+            paths.Add(BranchPathDefinition.Create(description, branch.Steps, branch.IsTerminal, branch.Reviews.LastOrDefault()));
+        }
+
+        if (!Otherwise.IsDefault)
+        {
+            if (Otherwise.Length == 0)
+            {
+                throw new InvalidOperationException("Supply at least one step in the otherwise path.");
+            }
+
+            var fallback = compiler.Path(Otherwise, StepPathKind.Branch);
+            paths.Add(BranchPathDefinition.Create("Otherwise", fallback.Steps, fallback.IsTerminal, fallback.Reviews.LastOrDefault()));
+        }
+
+        compiler.Graph.Branch(paths);
+    }
+}
+
 public sealed partial class Choose<TState, TValue>
 {
     internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)

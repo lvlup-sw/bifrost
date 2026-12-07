@@ -5,6 +5,7 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
 {
     private const string CoreAssembly = "Bifrost";
     private const string Declarations = "Bifrost.Steps.Declarations";
+    private const string WorkflowsNamespace = "Bifrost.Workflows";
     private readonly HashSet<ISymbol> reassigned = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ISymbol> expanding = new(SymbolEqualityComparer.Default);
 
@@ -15,12 +16,12 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
 
     internal static bool IsSagaWorkflow(INamedTypeSymbol? symbol) =>
         symbol?.BaseType is INamedTypeSymbol { MetadataName: "SagaWorkflow`1" } baseType &&
-        baseType.ContainingNamespace.ToDisplayString() == Declarations &&
+        baseType.ContainingNamespace.ToDisplayString() == WorkflowsNamespace &&
         baseType.ContainingAssembly.Identity.Name == CoreAssembly;
 
     private static bool IsSagaFactoryContainer(INamedTypeSymbol? type) =>
         type is { MetadataName: "SagaWorkflow`1" } &&
-        type.ContainingNamespace.ToDisplayString() == Declarations &&
+        type.ContainingNamespace.ToDisplayString() == WorkflowsNamespace &&
         type.ContainingAssembly.Identity.Name == CoreAssembly;
 
     internal string Lower(IPropertySymbol property, string workflowName)
@@ -276,6 +277,11 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
             case "Repeat":
                 var max = settings.TryGetValue("MaxIterations", out var limit) ? ", " + Text(limit) : "";
                 return ".RepeatUntil(" + Text(settings["Until"]) + ", " + Text(settings["Name"]) + ", " + Path(settings["Body"], "loop") + max + ")";
+            case "GuardSwitch":
+                return LowerGuardSwitch(
+                    type.TypeArguments[0],
+                    settings["Cases"],
+                    settings.TryGetValue("Otherwise", out var guardOtherwise) ? guardOtherwise : null);
             case "Choose":
                 var cases = Items(settings["Cases"]).Select(item =>
                 {
@@ -396,27 +402,42 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
             }
 
             case "Inline":
-                return ".Then(" + Text(args["name"]) + ", " + Text(args["run"]) + ")";
+                return ".Then(" + Text(args["key"]) + ", " + Text(args["run"]) + ")";
 
             case "Approve":
                 return SagaReview(method.TypeArguments[0], args, path == "escalation" ? "EscalateTo" : "AwaitApproval");
 
             case "Parallel":
             {
-                var joinConfig = args.TryGetValue("options", out var joinOptions)
-                    ? StepConfiguration(joinOptions)
-                    : (SagaStepConfiguration(args) ?? string.Empty);
+                var joinConfig = SagaStepConfiguration(args) ?? string.Empty;
                 return ".Fork(" + string.Join(", ", Items(args["paths"]).Select(arm => Path(arm, "arm"))) +
                     ").Join<" + TypeName(method.TypeArguments[0]) + ">(" + joinConfig + ")";
             }
 
-            case "Repeat":
-                return ".RepeatUntil(" + Text(args["until"]) + ", " + Text(args["name"]) + ", " +
+            case "RepeatWhile":
+            {
+                var stateType = TypeName(method.ContainingType.TypeArguments[0]);
+                var loopParam = Parameter("loopState");
+                var negated = $"{loopParam} => !((global::System.Func<{stateType}, bool>)({Text(args["condition"])}))({loopParam})";
+                return ".RepeatUntil(" + negated + ", " + Text(args["key"]) + ", " +
+                    Path(args["body"], "loop") + ", " + Text(args["maxIterations"]) + ")";
+            }
+
+            case "RepeatUntil":
+                return ".RepeatUntil(" + Text(args["until"]) + ", " + Text(args["key"]) + ", " +
                     Path(args["body"], "loop") + ", " + Text(args["maxIterations"]) + ")";
 
             case "Switch":
             {
                 var stateType = method.ContainingType.TypeArguments[0];
+                if (method.TypeArguments.Length == 0)
+                {
+                    return LowerGuardSwitch(
+                        stateType,
+                        args["cases"],
+                        args.TryGetValue("otherwise", out var otherwise) ? otherwise : null);
+                }
+
                 var valueType = method.TypeArguments[0];
                 var factoryPrefix = "global::BifrostStepAnalysis.BranchCase<" + TypeName(stateType) + ", " + TypeName(valueType) + ">.";
                 var cases = Items(args["cases"]).Select(item => SagaSwitchCase(item, factoryPrefix));

@@ -4,26 +4,82 @@ internal sealed partial class StepPlanLowerer
 {
     private string? SagaStepConfiguration(Dictionary<string, ExpressionSyntax> args)
     {
-        if (args.TryGetValue("options", out var explicitOptions))
-        {
-            return StepConfiguration(explicitOptions);
-        }
-
+        var hasExplicitOptions = args.TryGetValue("options", out var explicitOptions);
         var hasInlineOptions = args.ContainsKey("action")
             || args.ContainsKey("confidence")
             || args.ContainsKey("onLowConfidence")
             || args.ContainsKey("compensate")
             || args.ContainsKey("retryCount")
+            || args.ContainsKey("retryDelay")
             || args.ContainsKey("timeout")
             || args.ContainsKey("validate")
+            || args.ContainsKey("validationError")
             || args.ContainsKey("context");
-        if (!hasInlineOptions)
+
+        if (!hasExplicitOptions && !hasInlineOptions)
         {
             return null;
         }
 
+        if (hasExplicitOptions && !hasInlineOptions)
+        {
+            return StepConfiguration(explicitOptions!);
+        }
+
+        Dictionary<string, ExpressionSyntax>? baseProperties = null;
+        if (hasExplicitOptions)
+        {
+            (_, baseProperties) = New(explicitOptions!);
+        }
+
+        var overridden = new HashSet<string>(StringComparer.Ordinal);
+        if (args.ContainsKey("action"))
+        {
+            overridden.Add("Action");
+        }
+
+        if (args.ContainsKey("confidence"))
+        {
+            overridden.Add("RequiredConfidence");
+        }
+
+        if (args.ContainsKey("onLowConfidence"))
+        {
+            overridden.Add("OnLowConfidence");
+        }
+
+        if (args.ContainsKey("compensate"))
+        {
+            overridden.Add("Compensation");
+        }
+
+        if (args.ContainsKey("retryCount") || args.ContainsKey("retryDelay"))
+        {
+            overridden.Add("Retry");
+        }
+
+        if (args.ContainsKey("timeout"))
+        {
+            overridden.Add("Timeout");
+        }
+
+        if (args.ContainsKey("validate") || args.ContainsKey("validationError"))
+        {
+            overridden.Add("Validation");
+        }
+
+        if (args.ContainsKey("context"))
+        {
+            overridden.Add("Context");
+        }
+
         var name = Parameter("configure");
         var chain = new StringBuilder(name);
+        if (baseProperties is not null)
+        {
+            AppendStepOptionProperties(chain, baseProperties, overridden);
+        }
+
         if (args.TryGetValue("action", out var action))
         {
             chain.Append($".Performs({Text(action)})");
@@ -46,8 +102,28 @@ internal sealed partial class StepPlanLowerer
 
         if (args.TryGetValue("retryCount", out var retryCount))
         {
-            var delay = args.TryGetValue("retryDelay", out var retryDelay) ? ", " + Text(retryDelay) : string.Empty;
+            string delay = string.Empty;
+            if (args.TryGetValue("retryDelay", out var retryDelay))
+            {
+                delay = ", " + Text(retryDelay);
+            }
+            else if (baseProperties is not null && baseProperties.TryGetValue("Retry", out var baseRetryExpr))
+            {
+                var (_, baseRetryProps) = New(baseRetryExpr);
+                if (baseRetryProps.TryGetValue("InitialDelay", out var baseDelay))
+                {
+                    delay = ", " + Text(baseDelay);
+                }
+            }
+
             chain.Append($".WithRetry({Text(retryCount)}{delay})");
+        }
+        else if (args.TryGetValue("retryDelay", out var retryDelayOnly) &&
+            baseProperties is not null &&
+            baseProperties.TryGetValue("Retry", out var baseRetryOnly))
+        {
+            var (_, baseRetryProps) = New(baseRetryOnly);
+            chain.Append($".WithRetry({Text(baseRetryProps["MaxAttempts"])}, {Text(retryDelayOnly)})");
         }
 
         if (args.TryGetValue("timeout", out var timeout))
@@ -57,10 +133,28 @@ internal sealed partial class StepPlanLowerer
 
         if (args.TryGetValue("validate", out var validate))
         {
-            var message = args.TryGetValue("validationError", out var validationError)
-                ? Text(validationError)
-                : "\"Validation failed.\"";
+            string message = "\"Validation failed.\"";
+            if (args.TryGetValue("validationError", out var validationError))
+            {
+                message = Text(validationError);
+            }
+            else if (baseProperties is not null && baseProperties.TryGetValue("Validation", out var baseValExpr))
+            {
+                var (_, baseValProps) = New(baseValExpr);
+                if (baseValProps.TryGetValue("ErrorMessage", out var baseMsg))
+                {
+                    message = Text(baseMsg);
+                }
+            }
+
             chain.Append($".ValidateState({Text(validate)}, {message})");
+        }
+        else if (args.TryGetValue("validationError", out var validationErrorOnly) &&
+            baseProperties is not null &&
+            baseProperties.TryGetValue("Validation", out var baseValOnly))
+        {
+            var (_, baseValProps) = New(baseValOnly);
+            chain.Append($".ValidateState({Text(baseValProps["Predicate"])}, {Text(validationErrorOnly)})");
         }
 
         if (args.TryGetValue("context", out var context))
@@ -69,6 +163,147 @@ internal sealed partial class StepPlanLowerer
         }
 
         return Callback(name, chain);
+    }
+
+    private string LowerGuardSwitch(
+        ITypeSymbol stateType,
+        ExpressionSyntax casesCollection,
+        ExpressionSyntax? otherwiseCollection)
+    {
+        var caseItems = Items(casesCollection).ToArray();
+        if (caseItems.Length == 0)
+        {
+            throw new InvalidOperationException("At least one predicate case is required.");
+        }
+
+        if (caseItems.Length == 1)
+        {
+            var boolFactoryPrefix = "global::BifrostStepAnalysis.BranchCase<" + TypeName(stateType) + ", bool>.";
+            var (singleGuard, singleSteps) = SagaGuardCase(caseItems[0]);
+            var singleSb = new StringBuilder(".Branch(")
+                .Append(Text(singleGuard))
+                .Append(", ")
+                .Append(boolFactoryPrefix)
+                .Append("When(true, ")
+                .Append(Path(singleSteps, "branch"))
+                .Append(')');
+            if (otherwiseCollection is not null)
+            {
+                singleSb.Append(", ")
+                    .Append(boolFactoryPrefix)
+                    .Append("Otherwise(")
+                    .Append(Path(otherwiseCollection, "branch"))
+                    .Append(')');
+            }
+
+            return singleSb.Append(')').ToString();
+        }
+
+        var parsedCases = caseItems.Select(SagaGuardCase).ToArray();
+        var guardParam = Parameter("guardState");
+        var discriminator = new StringBuilder(guardParam).Append(" => ");
+        for (var i = 0; i < parsedCases.Length; i++)
+        {
+            discriminator.Append('(')
+                .Append(InlineGuardCondition(parsedCases[i].Guard, guardParam))
+                .Append(" ? ")
+                .Append(i.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                .Append(" : ");
+        }
+
+        discriminator.Append("-1").Append(')', parsedCases.Length);
+
+        var intFactoryPrefix = "global::BifrostStepAnalysis.BranchCase<" + TypeName(stateType) + ", int>.";
+        var sb = new StringBuilder(".Branch(").Append(discriminator);
+        for (var i = 0; i < parsedCases.Length; i++)
+        {
+            sb.Append(", ")
+                .Append(intFactoryPrefix)
+                .Append("When(")
+                .Append(i.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                .Append(", ")
+                .Append(Path(parsedCases[i].Steps, "branch"))
+                .Append(')');
+        }
+
+        if (otherwiseCollection is not null)
+        {
+            sb.Append(", ")
+                .Append(intFactoryPrefix)
+                .Append("Otherwise(")
+                .Append(Path(otherwiseCollection, "branch"))
+                .Append(')');
+        }
+
+        return sb.Append(')').ToString();
+    }
+
+    private static string InlineGuardCondition(ExpressionSyntax guard, string targetParameterName)
+    {
+        string? lambdaParam = guard switch
+        {
+            SimpleLambdaExpressionSyntax simple => simple.Parameter.Identifier.ValueText,
+            ParenthesizedLambdaExpressionSyntax { ParameterList.Parameters.Count: 1 } parens =>
+                parens.ParameterList.Parameters[0].Identifier.ValueText,
+            _ => null,
+        };
+
+        ExpressionSyntax? body = guard switch
+        {
+            SimpleLambdaExpressionSyntax simple => simple.Body as ExpressionSyntax,
+            ParenthesizedLambdaExpressionSyntax parens => parens.Body as ExpressionSyntax,
+            _ => null,
+        };
+
+        if (lambdaParam is not null && body is not null)
+        {
+            var rewritten = (new ParameterRenameRewriter(lambdaParam, targetParameterName).Visit(body) as ExpressionSyntax) ?? body;
+            return "(" + Text(rewritten) + ")";
+        }
+
+        return "(" + Text(guard) + "(" + targetParameterName + "))";
+    }
+
+    private sealed class ParameterRenameRewriter(string fromName, string toName) : CSharpSyntaxRewriter
+    {
+        public override SyntaxNode? VisitIdentifierName(IdentifierNameSyntax node)
+        {
+            if (!string.Equals(node.Identifier.ValueText, fromName, StringComparison.Ordinal))
+            {
+                return base.VisitIdentifierName(node);
+            }
+
+            if (node.Parent is MemberAccessExpressionSyntax memberAccess && memberAccess.Name == node)
+            {
+                return node;
+            }
+
+            if (node.Parent is NameColonSyntax or NameEqualsSyntax)
+            {
+                return node;
+            }
+
+            if (node.Parent is AssignmentExpressionSyntax assignment &&
+                assignment.Left == node &&
+                assignment.Parent is InitializerExpressionSyntax)
+            {
+                return node;
+            }
+
+            return SyntaxFactory.IdentifierName(toName).WithTriviaFrom(node);
+        }
+    }
+
+    private (ExpressionSyntax Guard, ExpressionSyntax Steps) SagaGuardCase(ExpressionSyntax item)
+    {
+        if (TryGetSagaFactoryCall(item, out var whenInvocation, out var whenMethod) && whenMethod.Name == "When")
+        {
+            var whenArgs = SagaArguments(whenInvocation, whenMethod);
+            return (whenArgs["guard"], whenArgs["steps"]);
+        }
+
+        var guardCase = New(item).Settings;
+        return (guardCase["Guard"], guardCase["Steps"]);
     }
 
     private string SagaSwitchCase(ExpressionSyntax item, string factoryPrefix)
@@ -194,8 +429,22 @@ internal sealed partial class StepPlanLowerer
         var (_, properties) = New(value);
         var name = Parameter("configure");
         var chain = new StringBuilder(name);
+        AppendStepOptionProperties(chain, properties, overridden: null);
+        return Callback(name, chain);
+    }
+
+    private void AppendStepOptionProperties(
+        StringBuilder chain,
+        Dictionary<string, ExpressionSyntax> properties,
+        HashSet<string>? overridden)
+    {
         foreach (var property in properties)
         {
+            if (overridden is not null && overridden.Contains(property.Key))
+            {
+                continue;
+            }
+
             var setting = property.Value;
             var call = property.Key switch
             {
@@ -211,8 +460,6 @@ internal sealed partial class StepPlanLowerer
             };
             chain.Append(call);
         }
-
-        return Callback(name, chain);
     }
 
     private string Compensation(ExpressionSyntax value)

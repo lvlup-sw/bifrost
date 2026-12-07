@@ -155,6 +155,12 @@ internal sealed record BranchModel(
     public bool HasUnresolvedCases { get; init; }
 
     /// <summary>
+    /// Gets the optional C# expression evaluated against <c>State</c> when the branch uses a general
+    /// predicate or qualified static method discriminator rather than a direct state property path.
+    /// </summary>
+    public string? DiscriminatorExpression { get; init; }
+
+    /// <summary>
     /// Gets the method name for the branch routing handler.
     /// </summary>
     /// <remarks>
@@ -263,6 +269,7 @@ internal sealed record BranchModel(
             && IsEnumDiscriminator == other.IsEnumDiscriminator
             && IsMethodDiscriminator == other.IsMethodDiscriminator
             && HasUnresolvedCases == other.HasUnresolvedCases
+            && string.Equals(DiscriminatorExpression, other.DiscriminatorExpression, StringComparison.Ordinal)
             && string.Equals(RejoinStepName, other.RejoinStepName, StringComparison.Ordinal)
             && string.Equals(LoopPrefix, other.LoopPrefix, StringComparison.Ordinal)
             && Equals(NextConsecutiveBranch, other.NextConsecutiveBranch)
@@ -281,6 +288,7 @@ internal sealed record BranchModel(
             hash = (hash * 31) + (IsEnumDiscriminator ? 1 : 0);
             hash = (hash * 31) + (IsMethodDiscriminator ? 1 : 0);
             hash = (hash * 31) + (HasUnresolvedCases ? 1 : 0);
+            hash = (hash * 31) + (DiscriminatorExpression is null ? 0 : StringComparer.Ordinal.GetHashCode(DiscriminatorExpression));
             hash = (hash * 31) + (RejoinStepName is null ? 0 : StringComparer.Ordinal.GetHashCode(RejoinStepName));
             hash = (hash * 31) + (LoopPrefix is null ? 0 : StringComparer.Ordinal.GetHashCode(LoopPrefix));
             hash = (hash * 31) + (NextConsecutiveBranch?.GetHashCode() ?? 0);

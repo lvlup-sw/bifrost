@@ -56,13 +56,9 @@ internal sealed partial class DeclarationInterpreter
 
         foreach (var helper in helperProperties)
         {
-            if (this.HasServiceType(helper.Type, "ServiceTerminalTarget`1") ||
-                this.HasServiceType(helper.Type, "ServiceFlowItem`1"))
+            if (this.IsServiceFlowItemType(helper.Type) && !ctx.LoweredProperties.ContainsKey(helper))
             {
-                if (!ctx.LoweredProperties.ContainsKey(helper))
-                {
-                    this.LowerServicePropertyReference(helper, continuation: null, ctx, helper.Locations[0]);
-                }
+                this.LowerServicePropertyReference(helper, continuation: null, ctx, helper.Locations[0]);
             }
         }
 
@@ -70,6 +66,19 @@ internal sealed partial class DeclarationInterpreter
         {
             flow.Add(lowered);
         }
+    }
+
+    private bool IsServiceFlowItemType(ITypeSymbol? type)
+    {
+        for (var current = type as INamedTypeSymbol; current is not null; current = current.BaseType)
+        {
+            if (this.HasServiceType(current, "ServiceFlowItem`1"))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool IsServiceFlowDescriptor(ITypeSymbol type)
@@ -80,8 +89,8 @@ internal sealed partial class DeclarationInterpreter
         }
 
         return this.HasServiceType(named, "ServicePlan`1")
-            || this.HasServiceType(named, "ServiceFlowItem`1")
-            || this.HasServiceType(named, "ServiceTerminalTarget`1")
+            || this.IsServiceFlowItemType(named)
+            || this.HasServiceType(named, "VisitPolicy`1")
             || this.HasServiceType(named, "ServiceFlowBranch`1")
             || this.HasServiceType(named, "ServiceFlowArm`1")
             || this.HasServiceType(named, "ServiceSwitchCase`1")
@@ -135,7 +144,7 @@ internal sealed partial class DeclarationInterpreter
                 when creation.Type is { } createdType
                     && (this.HasServiceType(createdType, "ServicePlan`1") || this.HasServiceType(createdType, "ServiceFlowBranch`1")) =>
                 this.ServicePlanElements(creation.Arguments[0].Value),
-            IInvocationOperation { TargetMethod.Name: "Create" or "CreateBranch", Arguments.Length: 1 } builderCall
+            IInvocationOperation { TargetMethod.Name: "Create" or "CreateBranch" or "CreateArm", Arguments.Length: 1 } builderCall
                 when this.IsType(builderCall.TargetMethod.ContainingType, "Bifrost.Services.ServicePlanCollection") =>
                 this.ServicePlanElements(builderCall.Arguments[0].Value),
             _ => throw Unsupported(value, "Declare flow items in a collection expression."),
@@ -253,7 +262,7 @@ internal sealed partial class DeclarationInterpreter
                 var nextLabel = this.OptionalServiceString(call, "nextLabel") ?? "next";
                 var run = this.RouteFunction(this.RequiredServiceArg(call, "run"), state, state);
                 var node = new NodeDefinition(key, NodeKind.Step, [new(EdgeKind.Next, nextLabel, continuation)], Function: run);
-                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.WorkflowType, state));
                 return key;
             }
 
@@ -282,7 +291,7 @@ internal sealed partial class DeclarationInterpreter
                         new(EdgeKind.Rejected, rejectedLabel, rejectedTarget),
                     ],
                     ApprovalGrant: grant);
-                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.WorkflowType, state));
                 return key;
             }
 
@@ -292,14 +301,14 @@ internal sealed partial class DeclarationInterpreter
                 return key;
             }
 
-            case "Repeat":
+            case "RepeatWhile":
             {
                 var maxIterations = this.Value<int>(this.RequiredServiceArg(call, "maxIterations"));
-                var condition = this.RouteFunction(this.RequiredServiceArg(call, "while"), PlatformSchemas.Boolean, state);
+                var condition = this.RouteFunction(this.RequiredServiceArg(call, "condition"), PlatformSchemas.Boolean, state);
                 var bodyElements = this.ServicePlanElements(this.RequiredServiceArg(call, "body"));
                 if (bodyElements.Length == 0)
                 {
-                    throw Unsupported(call, "Declare at least one item in the Repeat body.");
+                    throw Unsupported(call, "Declare at least one item in the RepeatWhile body.");
                 }
 
                 var bodyEntry = this.LowerServiceSequence(bodyElements, continuation: key, ctx);
@@ -313,7 +322,7 @@ internal sealed partial class DeclarationInterpreter
                         new(EdgeKind.Exit, exitLabel, continuation),
                     ],
                     MaxIterations: maxIterations);
-                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.WorkflowType, state));
                 return key;
             }
 
@@ -341,14 +350,14 @@ internal sealed partial class DeclarationInterpreter
                     NodeKind.Subworkflow,
                     [new(EdgeKind.Next, nextLabel, continuation)],
                     Subworkflow: subworkflow);
-                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.WorkflowType, state));
                 return key;
             }
 
             case "Finish":
             {
                 var node = new NodeDefinition(key, NodeKind.End, []);
-                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.WorkflowType, state));
                 return key;
             }
 
@@ -360,7 +369,7 @@ internal sealed partial class DeclarationInterpreter
                 {
                     Emit = new(projection, messageVersion),
                 };
-                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, ctx.WorkflowType, state));
                 return key;
             }
 
@@ -411,7 +420,7 @@ internal sealed partial class DeclarationInterpreter
         }).ToImmutableArray();
 
         var node = new NodeDefinition(key, NodeKind.Dispatch, allEdges, Dispatch: dispatch);
-        return this.ApplyServicePolicies(node, call, state);
+        return this.ApplyServicePolicies(node, call, ctx.WorkflowType, state);
     }
 
     private void AppendDispatchOutcomeEdge(
@@ -461,21 +470,7 @@ internal sealed partial class DeclarationInterpreter
 
     private string? ResolveApprovalRejectionTarget(IInvocationOperation call, ServiceFlowContext ctx)
     {
-        var shared = ServiceArgByName(call, "onRejectedOrTimedOut");
-        var rejected = ServiceArgByName(call, "onRejected");
-        var timedOut = ServiceArgByName(call, "onTimedOut");
-        var count = (shared is not null ? 1 : 0) + (rejected is not null ? 1 : 0) + (timedOut is not null ? 1 : 0);
-        if (count > 1)
-        {
-            throw Unsupported(call, "Declare at most one non-approved destination on a portable service approval gate.");
-        }
-
-        if (shared is not null)
-        {
-            return this.LowerServiceTerminalTarget(shared, ctx);
-        }
-
-        var branch = rejected ?? timedOut;
+        var branch = ServiceArgByName(call, "onRejectedOrTimedOut");
         if (branch is null)
         {
             return null;
@@ -539,16 +534,15 @@ internal sealed partial class DeclarationInterpreter
 
         foreach (var armElement in armElements)
         {
-            var armCall = this.ResolveArmCall(armElement, ctx);
-            var armPlan = this.ServicePlanElements(this.RequiredServiceArg(armCall, "flow"));
+            var (explicitLabel, armPlan, armLocation) = this.ResolveServiceArm(armElement, ctx);
             if (armPlan.Length == 0)
             {
-                throw Unsupported(armCall, "Declare at least one item in each Parallel arm.");
+                throw UnsupportedFromLocation(armLocation, "Declare at least one item in each Parallel arm.");
             }
 
             var beforeCount = ctx.Nodes.Count;
             var armEntry = this.LowerServiceSequence(armPlan, continuation: joinKey, ctx);
-            var armLabel = this.OptionalServiceString(armCall, "label") ?? armEntry;
+            var armLabel = explicitLabel ?? armEntry;
             forkEdges.Add(new(EdgeKind.Next, armLabel, armEntry));
 
             for (var index = beforeCount; index < ctx.Nodes.Count; index++)
@@ -564,7 +558,7 @@ internal sealed partial class DeclarationInterpreter
 
         var forkNode = new NodeDefinition(forkKey, NodeKind.Fork, [.. forkEdges]);
         this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{forkKey}"] = forkLocation;
-        ctx.Nodes.Add(this.ApplyServicePolicies(forkNode, call, state));
+        ctx.Nodes.Add(this.ApplyServicePolicies(forkNode, call, ctx.WorkflowType, state));
 
         var merge = ServiceArgByName(call, "merge") is { } mergeOp
             ? this.RouteFunction(mergeOp, state, state, PlatformSchemas.JoinArms)
@@ -575,18 +569,13 @@ internal sealed partial class DeclarationInterpreter
             NodeKind.Join,
             [new(EdgeKind.Next, joinNextLabel, continuation)],
             Function: merge,
-            JoinSources: [.. joinSources])
-        {
-            Retry = ServiceArgByName(call, "joinRetry") is { } jr ? this.RouteRetry(jr) : null,
-            Timeout = ServiceArgByName(call, "joinTimeout") is { } jt ? this.Value<TimeSpan>(jt) : null,
-            Compensation = ServiceArgByName(call, "joinCompensation") is { } jc ? this.RouteCompensation(jc, state) : null,
-            Context = this.OptionalServiceString(call, "joinContext"),
-            Diagnostic = this.OptionalServiceString(call, "joinDiagnostic"),
-        };
-        ctx.Nodes.Add(joinNode);
+            JoinSources: [.. joinSources]);
+        ctx.Nodes.Add(this.ApplyVisitPolicy(joinNode, ServiceArgByName(call, "joinPolicy"), ctx.WorkflowType, state));
     }
 
-    private IInvocationOperation ResolveArmCall(IOperation operation, ServiceFlowContext ctx)
+    private (string? Label, ImmutableArray<IOperation> Elements, Location Location) ResolveServiceArm(
+        IOperation operation,
+        ServiceFlowContext ctx)
     {
         var current = UnwrapServiceConversion(operation);
         if (TryGetWorkflowProperty(current, ctx.WorkflowType, out var prop))
@@ -594,13 +583,27 @@ internal sealed partial class DeclarationInterpreter
             current = UnwrapServiceConversion(this.ServicePropertyOperation(prop, allowStatic: true));
         }
 
+        if (current is ICollectionExpressionOperation collection)
+        {
+            return (null, collection.Elements, collection.Syntax.GetLocation());
+        }
+
+        if (current is IInvocationOperation { TargetMethod.Name: "CreateArm", Arguments.Length: 1 } builderCall &&
+            this.IsType(builderCall.TargetMethod.ContainingType, "Bifrost.Services.ServicePlanCollection"))
+        {
+            return (null, this.ServicePlanElements(builderCall.Arguments[0].Value), builderCall.Syntax.GetLocation());
+        }
+
         var call = this.RequireServiceFactoryCall(current, ctx.WorkflowType);
         if (call.TargetMethod.Name != "Arm")
         {
-            throw Unsupported(call, "Use Arm(...) to declare each Parallel branch.");
+            throw Unsupported(call, "Declare each Parallel branch as a collection expression [...] or Arm(label, [...]).");
         }
 
-        return call;
+        return (
+            this.OptionalServiceString(call, "label"),
+            this.ServicePlanElements(this.RequiredServiceArg(call, "flow")),
+            call.Syntax.GetLocation());
     }
 
     private void LowerServiceSwitchCall(string branchKey, IInvocationOperation call, string? continuation, ServiceFlowContext ctx)
@@ -641,7 +644,7 @@ internal sealed partial class DeclarationInterpreter
         branchEdges.Add(new(EdgeKind.Otherwise, otherwiseLabel, otherwiseTarget));
 
         var branchNode = new NodeDefinition(branchKey, NodeKind.Branch, [.. branchEdges]);
-        ctx.Nodes.Add(this.ApplyServicePolicies(branchNode, call, state));
+        ctx.Nodes.Add(this.ApplyServicePolicies(branchNode, call, ctx.WorkflowType, state));
     }
 
     private IInvocationOperation ResolveWhenCall(IOperation operation, ServiceFlowContext ctx)
@@ -663,15 +666,9 @@ internal sealed partial class DeclarationInterpreter
 
     private (string Schema, int Version) ResolveServiceEmitContract(IInvocationOperation call)
     {
-        if (ServiceArgByName(call, "contract") is { } contractOp)
-        {
-            var creation = this.ResolveMessageContractCreation(contractOp);
-            return (this.ConstructorArg<string>(creation, 0), this.ConstructorArg<int>(creation, 1));
-        }
-
-        var schema = this.Value<string>(this.RequiredServiceArg(call, "schema"));
-        var version = this.Value<int>(this.RequiredServiceArg(call, "messageVersion"));
-        return (schema, version);
+        var contractOp = this.RequiredServiceArg(call, "contract");
+        var creation = this.ResolveMessageContractCreation(contractOp);
+        return (this.ConstructorArg<string>(creation, 0), this.ConstructorArg<int>(creation, 1));
     }
 
     private IObjectCreationOperation ResolveMessageContractCreation(IOperation value)
@@ -715,15 +712,129 @@ internal sealed partial class DeclarationInterpreter
         this.ReadApprovalReviewValue(ctx.ServiceKey, ctx.Flow.Key, nodeKey, grant, current);
     }
 
-    private NodeDefinition ApplyServicePolicies(NodeDefinition node, IInvocationOperation call, string state) =>
-        node with
+    private NodeDefinition ApplyServicePolicies(
+        NodeDefinition node,
+        IInvocationOperation call,
+        INamedTypeSymbol workflowType,
+        string state)
+    {
+        var result = this.ApplyVisitPolicy(node, ServiceArgByName(call, "policy"), workflowType, state);
+        if (ServiceArgByName(call, "timeout") is { } directTimeout)
         {
-            Retry = ServiceArgByName(call, "retry") is { } retry ? this.RouteRetry(retry) : null,
-            Timeout = ServiceArgByName(call, "timeout") is { } timeout ? this.Value<TimeSpan>(timeout) : null,
-            Compensation = ServiceArgByName(call, "compensation") is { } compensation ? this.RouteCompensation(compensation, state) : null,
-            Context = this.OptionalServiceString(call, "context"),
-            Diagnostic = this.OptionalServiceString(call, "diagnostic"),
+            result = result with { Timeout = this.Value<TimeSpan>(directTimeout) };
+        }
+
+        return result;
+    }
+
+    private NodeDefinition ApplyVisitPolicy(
+        NodeDefinition node,
+        IOperation? policyOp,
+        INamedTypeSymbol workflowType,
+        string state)
+    {
+        if (policyOp is null)
+        {
+            return node;
+        }
+
+        var current = Unwrap(policyOp);
+        if (TryGetWorkflowProperty(current, workflowType, out var workflowProp))
+        {
+            current = Unwrap(this.ServicePropertyOperation(workflowProp, allowStatic: true));
+        }
+        else if (current is IPropertyReferenceOperation { Instance: null } staticProp)
+        {
+            if (staticProp.Property.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared))
+            {
+                throw Invalid(staticProp.Property, "Declare the visit policy in its initializer; a static constructor may replace it.");
+            }
+
+            current = Unwrap(this.Initializer(staticProp.Property, isStatic: true));
+        }
+
+        if (current is not IObjectCreationOperation creation ||
+            creation.Type is not { } createdType ||
+            !this.HasServiceType(createdType, "VisitPolicy`1"))
+        {
+            throw Unsupported(policyOp, "Supply a VisitPolicy<TState> literal or a get-only VisitPolicy<TState> property.");
+        }
+
+        IOperation? retryOp = null;
+        IOperation? timeoutOp = null;
+        IOperation? compensationOp = null;
+        IOperation? contextOp = null;
+        IOperation? diagnosticOp = null;
+
+        foreach (var arg in creation.Arguments)
+        {
+            if (arg.ArgumentKind == ArgumentKind.DefaultValue || IsServiceArgAbsent(arg.Value))
+            {
+                continue;
+            }
+
+            var val = Unwrap(arg.Value);
+            switch (arg.Parameter?.Name)
+            {
+                case "Retry":
+                    retryOp = val;
+                    break;
+                case "Timeout":
+                    timeoutOp = val;
+                    break;
+                case "Compensation":
+                    compensationOp = val;
+                    break;
+                case "Context":
+                    contextOp = val;
+                    break;
+                case "Diagnostic":
+                    diagnosticOp = val;
+                    break;
+            }
+        }
+
+        if (creation.Initializer is { } initializer)
+        {
+            foreach (var init in initializer.Initializers)
+            {
+                if (init is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation propRef } assignment ||
+                    IsServiceArgAbsent(assignment.Value))
+                {
+                    continue;
+                }
+
+                var val = Unwrap(assignment.Value);
+                switch (propRef.Property.Name)
+                {
+                    case "Retry":
+                        retryOp = val;
+                        break;
+                    case "Timeout":
+                        timeoutOp = val;
+                        break;
+                    case "Compensation":
+                        compensationOp = val;
+                        break;
+                    case "Context":
+                        contextOp = val;
+                        break;
+                    case "Diagnostic":
+                        diagnosticOp = val;
+                        break;
+                }
+            }
+        }
+
+        return node with
+        {
+            Retry = retryOp is not null ? this.RouteRetry(retryOp) : node.Retry,
+            Timeout = timeoutOp is not null ? this.Value<TimeSpan>(timeoutOp) : node.Timeout,
+            Compensation = compensationOp is not null ? this.RouteCompensation(compensationOp, state) : node.Compensation,
+            Context = contextOp is not null ? this.Value<string>(contextOp) : node.Context,
+            Diagnostic = diagnosticOp is not null ? this.Value<string>(diagnosticOp) : node.Diagnostic,
         };
+    }
 
     private string? OptionalServiceString(IInvocationOperation call, string parameterName) =>
         ServiceArgByName(call, parameterName) is { } arg ? this.Value<string>(arg) : null;

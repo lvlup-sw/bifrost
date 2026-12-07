@@ -21,7 +21,7 @@ internal sealed partial class DeclarationInterpreter
             }
 
             RequireInitializerOnly(type);
-            var args = this.WorkflowIdentityArguments(type);
+            var args = this.WorkflowIdentityArguments(type, isServiceFlow);
             var flow = service.Workflow((string)args[0].Value!, (int)args[1].Value!, new Schema<object>((string)args[2].Value!));
             this.routeWorkflows[type] = flow;
             this.HandleTypes[("Workflow", flow.Key)] = parent.TypeArguments;
@@ -41,7 +41,7 @@ internal sealed partial class DeclarationInterpreter
         }
     }
 
-    private ImmutableArray<TypedConstant> WorkflowIdentityArguments(INamedTypeSymbol type)
+    private ImmutableArray<TypedConstant> WorkflowIdentityArguments(INamedTypeSymbol type, bool isServiceFlow)
     {
         var routeAttr = type.GetAttributes().FirstOrDefault(a => a.AttributeClass is { } attr && this.IsType(attr, Routes + "WorkflowAttribute"));
         var serviceAttr = type.GetAttributes().FirstOrDefault(a => a.AttributeClass is { } attr && this.IsType(attr, "Bifrost.Services.ServiceWorkflowAttribute"));
@@ -50,8 +50,22 @@ internal sealed partial class DeclarationInterpreter
             throw Invalid(type, "Declare a single workflow identity attribute.");
         }
 
-        var metadataName = serviceAttr is not null ? "Bifrost.Services.ServiceWorkflowAttribute" : Routes + "WorkflowAttribute";
-        return this.Attribute(type, metadataName, 3).ConstructorArguments;
+        if (isServiceFlow)
+        {
+            if (routeAttr is not null)
+            {
+                throw Invalid(type, "Annotate ServiceWorkflow<TState> declarations with [ServiceWorkflow(key, version, stateSchema)].");
+            }
+
+            return this.Attribute(type, "Bifrost.Services.ServiceWorkflowAttribute", 3).ConstructorArguments;
+        }
+
+        if (serviceAttr is not null)
+        {
+            throw Invalid(type, "Annotate WorkflowDefinition<TState> declarations with [Workflow(key, version, stateSchema)].");
+        }
+
+        return this.Attribute(type, Routes + "WorkflowAttribute", 3).ConstructorArguments;
     }
 
     private void ReadWorkflowRoute(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)

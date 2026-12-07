@@ -104,9 +104,7 @@ internal sealed class BranchHandlerEmitter
         CompensationOccurrence? compensationOccurrence = null;
         _ = topology?.TryResolve(stepName, pathKey: null, out compensationOccurrence!);
 
-        var discriminatorAccess = branch.IsMethodDiscriminator
-            ? $"{branch.DiscriminatorPropertyPath}(State)"
-            : $"State.{branch.DiscriminatorPropertyPath}";
+        var discriminatorAccess = ResolveDiscriminatorAccess(branch);
 
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Handles the {eventName} event - routes to appropriate branch path.");
@@ -155,7 +153,8 @@ internal sealed class BranchHandlerEmitter
             EmitReducedFailureGuard(sb, model, compensationOccurrence, stepName);
         }
 
-        if (branch.IsMethodDiscriminator)
+        var cacheDiscriminator = branch.IsMethodDiscriminator || !string.IsNullOrEmpty(branch.DiscriminatorExpression);
+        if (cacheDiscriminator)
         {
             sb.AppendLine($"        var branchDiscriminator = {discriminatorAccess};");
             discriminatorAccess = "branchDiscriminator";
@@ -172,7 +171,7 @@ internal sealed class BranchHandlerEmitter
 
         sb.AppendLine($"        // Branch routing based on {branch.DiscriminatorPropertyPath}");
         sb.Append(needsReducedFailureRouting ? "        yield return " : "        return ");
-        EmitSwitchExpression(sb, branch, "        ", branch.IsMethodDiscriminator ? discriminatorAccess : null);
+        EmitSwitchExpression(sb, branch, "        ", cacheDiscriminator ? discriminatorAccess : null);
         sb.AppendLine(";");
         if (needsReducedFailureRouting)
         {
@@ -180,6 +179,18 @@ internal sealed class BranchHandlerEmitter
         }
 
         sb.AppendLine("    }");
+    }
+
+    internal static string ResolveDiscriminatorAccess(BranchModel branch)
+    {
+        if (!string.IsNullOrEmpty(branch.DiscriminatorExpression))
+        {
+            return branch.DiscriminatorExpression!;
+        }
+
+        return branch.IsMethodDiscriminator
+            ? $"{branch.DiscriminatorPropertyPath}(State)"
+            : $"State.{branch.DiscriminatorPropertyPath}";
     }
 
     // Method discriminators are called with State as argument; property discriminators are accessed on State
@@ -237,9 +248,7 @@ internal sealed class BranchHandlerEmitter
         string baseIndent,
         string? discriminatorOverride = null)
     {
-        var discriminatorAccess = discriminatorOverride ?? (branch.IsMethodDiscriminator
-            ? $"{branch.DiscriminatorPropertyPath}(State)"
-            : $"State.{branch.DiscriminatorPropertyPath}");
+        var discriminatorAccess = discriminatorOverride ?? ResolveDiscriminatorAccess(branch);
 
         sb.AppendLine($"{discriminatorAccess} switch");
         sb.AppendLine($"{baseIndent}{{");
@@ -867,9 +876,7 @@ internal sealed class BranchHandlerEmitter
         bool usesDerivedRuntime)
     {
         var branch = occurrences[0].Branch;
-        var discriminatorAccess = branch.IsMethodDiscriminator
-            ? $"{branch.DiscriminatorPropertyPath}(State)"
-            : $"State.{branch.DiscriminatorPropertyPath}";
+        var discriminatorAccess = ResolveDiscriminatorAccess(branch);
         if (distinctPhases || !usesDerivedRuntime)
         {
             return discriminatorAccess;

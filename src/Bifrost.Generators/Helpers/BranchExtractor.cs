@@ -217,7 +217,15 @@ internal static class BranchExtractor
         }
 
         var discriminatorArg = arguments[0];
-        if (!TryExtractDiscriminatorInfo(discriminatorArg, semanticModel, out var propertyPath, out var typeName, out var isEnum, out var isMethod))
+        if (!TryExtractDiscriminatorInfo(
+            discriminatorArg,
+            semanticModel,
+            branchIndex,
+            out var propertyPath,
+            out var typeName,
+            out var isEnum,
+            out var isMethod,
+            out var discriminatorExpression))
         {
             return false;
         }
@@ -251,26 +259,27 @@ internal static class BranchExtractor
             LoopPrefix: loopPrefix)
         {
             HasUnresolvedCases = cases.Count != arguments.Count - 1,
+            DiscriminatorExpression = discriminatorExpression,
         };
 
         return true;
     }
 
-    // Try to extract lambda: state => state.Property or state => state.Method()
-    //
-    // Try to extract method reference: DetermineOutcome (IdentifierNameSyntax)
-    private static bool TryExtractDiscriminatorInfo(
+    internal static bool TryExtractDiscriminatorInfo(
         ArgumentSyntax discriminatorArg,
         SemanticModel semanticModel,
+        int branchIndex,
         out string propertyPath,
         out string typeName,
         out bool isEnum,
-        out bool isMethod)
+        out bool isMethod,
+        out string? discriminatorExpression)
     {
         propertyPath = string.Empty;
         typeName = string.Empty;
         isEnum = false;
         isMethod = false;
+        discriminatorExpression = null;
 
         var lambda = discriminatorArg.Expression switch
         {
@@ -281,7 +290,15 @@ internal static class BranchExtractor
 
         if (lambda is not null)
         {
-            return TryExtractLambdaDiscriminator(lambda, semanticModel, out propertyPath, out typeName, out isEnum, out isMethod);
+            return TryExtractLambdaDiscriminator(
+                lambda,
+                semanticModel,
+                branchIndex,
+                out propertyPath,
+                out typeName,
+                out isEnum,
+                out isMethod,
+                out discriminatorExpression);
         }
 
         if (discriminatorArg.Expression is IdentifierNameSyntax identifier)
@@ -289,50 +306,130 @@ internal static class BranchExtractor
             return TryExtractMethodReferenceDiscriminator(identifier, semanticModel, out propertyPath, out typeName, out isEnum, out isMethod);
         }
 
+        if (discriminatorArg.Expression is MemberAccessExpressionSyntax qualifiedMethod &&
+            semanticModel.GetSymbolInfo(qualifiedMethod).Symbol is IMethodSymbol methodSymbol)
+        {
+            propertyPath = methodSymbol.Name;
+            typeName = methodSymbol.ReturnType is INamedTypeSymbol namedReturn ? namedReturn.Name : methodSymbol.ReturnType.Name;
+            isEnum = methodSymbol.ReturnType.TypeKind == TypeKind.Enum;
+            discriminatorExpression = $"{qualifiedMethod.WithoutTrivia().NormalizeWhitespace().ToFullString()}(State)";
+            return !string.IsNullOrEmpty(propertyPath);
+        }
+
         return false;
     }
 
-    // Handle property access: state => state.GateRequiresHitl
-    //
-    // Handle method invocation on state: state => state.IsInCrisisMode()
-
     /// <summary>
     /// Extracts discriminator info from a lambda expression.
-    /// Handles both property access (state => state.Prop) and method invocation (state => state.Method()).
+    /// Handles property access (<c>state =&gt; state.Prop</c>), parameterless state methods (<c>state =&gt; state.Method()</c>),
+    /// and general expressions (<c>state =&gt; state.Amount &gt; 100</c>).
     /// </summary>
     private static bool TryExtractLambdaDiscriminator(
         LambdaExpressionSyntax lambda,
         SemanticModel semanticModel,
+        int branchIndex,
         out string propertyPath,
         out string typeName,
         out bool isEnum,
-        out bool isMethod)
+        out bool isMethod,
+        out string? discriminatorExpression)
     {
         propertyPath = string.Empty;
         typeName = string.Empty;
         isEnum = false;
         isMethod = false;
+        discriminatorExpression = null;
+
+        var parameterName = lambda switch
+        {
+            SimpleLambdaExpressionSyntax simple => simple.Parameter.Identifier.ValueText,
+            ParenthesizedLambdaExpressionSyntax { ParameterList.Parameters.Count: 1 } parens =>
+                parens.ParameterList.Parameters[0].Identifier.ValueText,
+            _ => null,
+        };
 
         var body = lambda switch
         {
-            SimpleLambdaExpressionSyntax simple => simple.Body,
-            ParenthesizedLambdaExpressionSyntax parens => parens.Body,
-            _ => null
+            SimpleLambdaExpressionSyntax simple => simple.Body as ExpressionSyntax,
+            ParenthesizedLambdaExpressionSyntax parens => parens.Body as ExpressionSyntax,
+            _ => null,
         };
 
-        if (body is MemberAccessExpressionSyntax memberAccess)
+        if (body is null || string.IsNullOrEmpty(parameterName))
+        {
+            return false;
+        }
+
+        if (body is MemberAccessExpressionSyntax memberAccess &&
+            IsRootedAtParameter(memberAccess, parameterName!))
         {
             return TryExtractPropertyDiscriminator(memberAccess, semanticModel, out propertyPath, out typeName, out isEnum);
         }
 
         if (body is InvocationExpressionSyntax invocationBody &&
-            invocationBody.Expression is MemberAccessExpressionSyntax invokedMember)
+            invocationBody.ArgumentList.Arguments.Count == 0 &&
+            invocationBody.Expression is MemberAccessExpressionSyntax invokedMember &&
+            IsRootedAtParameter(invokedMember, parameterName!))
         {
             isMethod = true;
             return TryExtractMethodInvocationDiscriminator(invocationBody, invokedMember, semanticModel, out propertyPath, out typeName, out isEnum);
         }
 
-        return false;
+        var typeInfo = semanticModel.GetTypeInfo(body);
+        var resolvedType = typeInfo.Type ?? typeInfo.ConvertedType;
+        if (resolvedType is null || resolvedType.TypeKind == TypeKind.Error)
+        {
+            return false;
+        }
+
+        typeName = resolvedType is INamedTypeSymbol namedType ? namedType.Name : resolvedType.Name;
+        isEnum = resolvedType.TypeKind == TypeKind.Enum;
+        propertyPath = $"Guard{branchIndex}";
+        var rewritten = new LambdaParameterToStateRewriter(parameterName!).Visit(body) ?? body;
+        discriminatorExpression = $"({rewritten.WithoutTrivia().NormalizeWhitespace().ToFullString()})";
+        return true;
+    }
+
+    private static bool IsRootedAtParameter(MemberAccessExpressionSyntax memberAccess, string parameterName)
+    {
+        ExpressionSyntax current = memberAccess;
+        while (current is MemberAccessExpressionSyntax nested)
+        {
+            current = nested.Expression;
+        }
+
+        return current is IdentifierNameSyntax id &&
+            string.Equals(id.Identifier.ValueText, parameterName, StringComparison.Ordinal);
+    }
+
+    private sealed class LambdaParameterToStateRewriter(string parameterName) : CSharpSyntaxRewriter
+    {
+        public override SyntaxNode? VisitIdentifierName(IdentifierNameSyntax node)
+        {
+            if (!string.Equals(node.Identifier.ValueText, parameterName, StringComparison.Ordinal))
+            {
+                return base.VisitIdentifierName(node);
+            }
+
+            if (node.Parent is MemberAccessExpressionSyntax memberAccess && memberAccess.Name == node)
+            {
+                return node;
+            }
+
+            if (node.Parent is NameColonSyntax or NameEqualsSyntax)
+            {
+                return node;
+            }
+
+            if (node.Parent is AssignmentExpressionSyntax assignment &&
+                assignment.Left == node &&
+                assignment.Parent is InitializerExpressionSyntax)
+            {
+                return node;
+            }
+
+            return SyntaxFactory.IdentifierName("State").WithTriviaFrom(node);
+        }
     }
 
     /// <summary>
