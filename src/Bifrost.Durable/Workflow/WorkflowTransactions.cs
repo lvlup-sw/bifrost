@@ -225,6 +225,13 @@ public sealed partial class WorkflowTransactions
             stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
         }
 
+        await this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes);
+        return result;
+    }
+
+    private async Task CompleteCommittedAsync(ExecutionTransaction step, Guid invocationId, MessageContext outbox,
+        List<AdmissionResult>? stagedAdmissions, HashSet<string>? stagedPoolWakes, List<OutcomeNotification>? stagedOutcomeResumes)
+    {
         try
         {
             await outbox.FlushOutgoingMessagesAsync();
@@ -262,8 +269,6 @@ public sealed partial class WorkflowTransactions
         {
             await eagerBridge.ResumeOutcomesAsync(stagedOutcomeResumes);
         }
-
-        return result;
     }
 
     [LoggerMessage(EventId = 1201, Level = LogLevel.Warning,

@@ -473,6 +473,13 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobAdmission TypedAdmission(JobKeyV1 job) => scope.ServiceProvider.GetRequiredKeyedService<IRemoteJobAdmission>(job);
 
+        public IPostgresRemoteJobAdmission CallerTransactionAdmission => scope.ServiceProvider.GetRequiredService<IPostgresRemoteJobAdmission>();
+
+        public IPostgresRemoteJobAdmission TypedCallerTransactionAdmission(JobKeyV1 job) =>
+            scope.ServiceProvider.GetRequiredKeyedService<IPostgresRemoteJobAdmission>(job);
+
+        public NpgsqlDataSource Database => inspector;
+
         public IRemoteJobStatus RemoteStatus => scope.ServiceProvider.GetRequiredService<IRemoteJobStatus>();
 
         public IRemoteJobStatusByWorkId RemoteStatusByWorkId => scope.ServiceProvider.GetRequiredService<IRemoteJobStatusByWorkId>();

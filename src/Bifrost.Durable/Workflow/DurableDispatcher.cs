@@ -35,6 +35,23 @@ public sealed class DurableDispatcher(
         DurableAdmissionMessage message, Envelope? incoming = null, CancellationToken cancellationToken = default) =>
         this.DispatchAsync(message, incoming, null, cancellationToken);
 
+    internal async Task<(AdmissionResult Result, CallerTransactionCommit Commit)> AdmitInTransactionAsync(
+        NpgsqlTransaction transaction, DurableAdmissionMessage message, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        var address = message.Address;
+        ArgumentNullException.ThrowIfNull(address);
+        CallerTransactionCommit? commit = null;
+        var result = await DurableTracing.TraceAdmissionAsync(address, async () =>
+        {
+            var staged = await transactions.ExecuteInCallerTransactionAsync(ExecutionTransaction.Admit, address.InvocationId, transaction,
+                (context, ct) => this.AdmitCoreAsync(context, message, null, ct), cancellationToken);
+            commit = staged.Commit;
+            return staged.Result;
+        });
+        return (result, commit!.Then(() => DurableExecutionTelemetry.RecordAdmission(result)));
+    }
+
     internal Task<AdmissionResult> DispatchNextAsync(DurableAdmissionMessage message, Envelope? incoming, CancellationToken cancellationToken) =>
         this.DispatchAsync(message, incoming, null, cancellationToken, grantNext: true);
 

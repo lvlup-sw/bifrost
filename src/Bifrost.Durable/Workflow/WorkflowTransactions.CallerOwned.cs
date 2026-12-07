@@ -1,0 +1,113 @@
+using System.Data;
+
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Marten;
+using Marten.Services;
+using Npgsql;
+using Wolverine.RDBMS;
+using Wolverine.Runtime;
+
+namespace Bifrost.Durable.Workflow;
+
+/// <summary>Post-commit delivery for work staged in a PostgreSQL transaction that the caller owns.</summary>
+/// <remarks>
+/// Call <see cref="AfterCommitAsync"/> once the caller's commit succeeds. Durable messages are already in the outbox, so a
+/// skipped call or a rollback only delays delivery: Wolverine recovers committed envelopes, and a rollback removes them.
+/// </remarks>
+public sealed class CallerTransactionCommit
+{
+    private readonly Func<Task>? complete;
+    private int completed;
+
+    internal CallerTransactionCommit(Func<Task>? complete) => this.complete = complete;
+
+    internal static CallerTransactionCommit None { get; } = new(null);
+
+    internal CallerTransactionCommit Then(Action committed) => new(async () =>
+    {
+        await this.AfterCommitAsync();
+        committed();
+    });
+
+    /// <summary>Flushes durable messages and wakes waiting dispatchers after the caller's commit. Later calls do nothing.</summary>
+    /// <returns>A task that completes when local delivery has been attempted.</returns>
+    public Task AfterCommitAsync() =>
+        this.complete is null || Interlocked.Exchange(ref this.completed, 1) == 1 ? Task.CompletedTask : this.complete();
+}
+
+public sealed partial class WorkflowTransactions
+{
+    // Recovery-protected hosts record workload receipts after their own commit, so they keep owning the transaction.
+    internal async Task<(T Result, CallerTransactionCommit Commit)> ExecuteInCallerTransactionAsync<T>(
+        ExecutionTransaction step,
+        Guid invocationId,
+        NpgsqlTransaction transaction,
+        Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(invocationId, Guid.Empty);
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(work);
+        if (this.recovery is not null)
+        {
+            throw new InvalidOperationException(
+                "A host protected by an independent recovery session cannot admit work in a caller-owned transaction.");
+        }
+
+        if (this.runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
+        {
+            throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
+        }
+
+        ValidateCallerTransaction(transaction);
+        if (this.observer is not null)
+        {
+            await this.observer.ReachAsync(new TransactionCheckpoint(
+                step, TransactionMoment.BeforeBegin, invocationId.ToString("N")), cancellationToken);
+        }
+
+        T result;
+        MessageContext outbox = new(this.runtime);
+        List<AdmissionResult>? stagedAdmissions;
+        HashSet<string>? stagedPoolWakes;
+        List<OutcomeNotification>? stagedOutcomeResumes;
+        await using (var session = this.documents.LightweightSession(
+            SessionOptions.ForTransaction(transaction, shouldAutoCommit: false)))
+        {
+            await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction));
+            await using var context = new WorkflowTransactionContext(
+                transaction, session, outbox, step, invocationId, this.observer, null, this.recordHistory);
+
+            result = await work(context, cancellationToken);
+            await context.WriteHistoryAsync(cancellationToken);
+            await session.SaveChangesAsync(cancellationToken);
+            await context.ObserveWriteAsync("documents", cancellationToken);
+            await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken);
+            stagedAdmissions = context.TakeStagedAdmissions();
+            stagedPoolWakes = context.TakeStagedPoolWakes();
+            stagedOutcomeResumes = context.TakeStagedOutcomeResumes();
+        }
+
+        return (result, new CallerTransactionCommit(
+            () => this.CompleteCommittedAsync(step, invocationId, outbox, stagedAdmissions, stagedPoolWakes, stagedOutcomeResumes)));
+    }
+
+    private void ValidateCallerTransaction(NpgsqlTransaction transaction)
+    {
+        var connection = transaction.Connection
+            ?? throw new InvalidOperationException("The caller's transaction has already completed.");
+        if (transaction.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.Unspecified))
+        {
+            throw new InvalidOperationException("Caller-owned admission requires a read-committed transaction.");
+        }
+
+        var owned = new NpgsqlConnectionStringBuilder(this.dataSource.ConnectionString);
+        if (!string.Equals(owned.Database ?? owned.Username, connection.Database, StringComparison.Ordinal) ||
+            !string.Equals(owned.Host, connection.Host, StringComparison.OrdinalIgnoreCase) || owned.Port != connection.Port)
+        {
+            throw new InvalidOperationException("The caller's transaction must use the same PostgreSQL database as the durable store.");
+        }
+    }
+}

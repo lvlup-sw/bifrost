@@ -5,6 +5,7 @@ using System.Text;
 using Bifrost.Contracts;
 
 using Marten;
+using Marten.Services;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -24,6 +25,26 @@ public interface IRemoteWorkflowVisitAccess
     ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken cancellationToken);
 }
 
+/// <summary>Admits an authorized typed request inside a PostgreSQL transaction that the caller owns.</summary>
+/// <remarks>
+/// Bifrost uses the caller's connection and transaction for every read and write and never commits, rolls back or disposes
+/// them. The transaction must be read-committed and on the durable store's database. A rollback leaves no receipt, so a
+/// retry with the same request is admitted again under the same work identity rules. After the caller commits, call
+/// <see cref="CallerTransactionCommit.AfterCommitAsync"/> on the result to deliver messages and wake dispatchers promptly.
+/// Hosts protected by an independent recovery session reject this path.
+/// </remarks>
+public interface IPostgresRemoteJobAdmission
+{
+    /// <summary>Admits a new job or returns an exact retained admission, staged in the caller's transaction.</summary>
+    ValueTask<PostgresRemoteJobAdmission> SubmitAsync(NpgsqlTransaction transaction, RemoteJobPrincipal principal, JobRequestV1 request,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>The admission decision staged in a caller-owned transaction and its post-commit delivery.</summary>
+/// <param name="Admission">The disposition and receipt. The receipt becomes durable only when the caller commits.</param>
+/// <param name="Commit">Delivery to run after the caller's commit succeeds.</param>
+public sealed record PostgresRemoteJobAdmission(RemoteJobAdmission Admission, CallerTransactionCommit Commit);
+
 /// <summary>Registers remote dispatch for requests issued by the same durable workflow store.</summary>
 public static partial class DurableRemoteJobRegistration
 {
@@ -38,6 +59,7 @@ public static partial class DurableRemoteJobRegistration
             provider.GetRequiredService<DurableDispatcher>(), provider.GetRequiredService<IRemoteWorkflowVisitAccess>(),
             provider.GetService<IRemoteWorkflowSearchAccess>(), provider.GetService<IRemoteWorkflowPoolSearchAccess>()));
         services.TryAddScoped<IRemoteJobAdmission>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
+        services.TryAddScoped<IPostgresRemoteJobAdmission>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatus>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatusByWorkId>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobOutcomeHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
@@ -74,7 +96,7 @@ public static partial class DurableRemoteJobRegistration
 internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
     WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access,
     IRemoteWorkflowSearchAccess? searchAccess, IRemoteWorkflowPoolSearchAccess? poolSearchAccess)
-    : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId,
+    : IRemoteJobAdmission, IPostgresRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId,
         IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory, IRemoteJobAttemptHistoryV2, IRemoteWorkflowWorkSearch, IRemoteWorkflowPoolWorkSearch
 {
     public ValueTask<RemoteJobAdmission> SubmitAsync(
@@ -84,6 +106,14 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
     public ValueTask<RemoteJobAdmission> FindReceiptAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default) =>
         this.HandleAsync(principal, request, submit: false, cancellationToken);
+
+    public async ValueTask<PostgresRemoteJobAdmission> SubmitAsync(
+        NpgsqlTransaction transaction, RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        var (admission, commit) = await this.HandleCoreAsync(principal, request, submit: true, transaction, cancellationToken);
+        return new(admission, commit);
+    }
 
     public async ValueTask<JobStatusV1?> FindStatusAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default)
@@ -242,39 +272,50 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
     }
 
     private async ValueTask<RemoteJobAdmission> HandleAsync(
-        RemoteJobPrincipal principal, JobRequestV1 request, bool submit, CancellationToken ct)
+        RemoteJobPrincipal principal, JobRequestV1 request, bool submit, CancellationToken ct) =>
+        (await this.HandleCoreAsync(principal, request, submit, null, ct)).Admission;
+
+    private async ValueTask<(RemoteJobAdmission Admission, CallerTransactionCommit Commit)> HandleCoreAsync(
+        RemoteJobPrincipal principal, JobRequestV1 request, bool submit, NpgsqlTransaction? caller, CancellationToken ct)
     {
-        var visit = await this.ResolveVisitAsync(principal, request, submit, ct);
+        var none = CallerTransactionCommit.None;
+        var visit = await this.ResolveVisitAsync(principal, request, submit, ct, caller);
         if (visit is null)
         {
-            return new(RemoteJobAdmissionDisposition.NotFound);
+            return (new(RemoteJobAdmissionDisposition.NotFound), none);
         }
 
         var intent = visit.Visit.Intent;
         if (!Matches(intent, request))
         {
-            return new(RemoteJobAdmissionDisposition.Conflict);
+            return (new(RemoteJobAdmissionDisposition.Conflict), none);
         }
 
-        var (receipt, eligible) = await this.ReadAsync(visit, ct);
+        var (receipt, eligible) = await this.ReadAsync(visit, ct, caller);
         if (receipt is not null)
         {
-            return Result(RemoteJobAdmissionDisposition.Existing, request, receipt);
+            return (Result(RemoteJobAdmissionDisposition.Existing, request, receipt), none);
         }
 
         if (!submit)
         {
-            return new(RemoteJobAdmissionDisposition.NotFound);
+            return (new(RemoteJobAdmissionDisposition.NotFound), none);
         }
 
         if (!eligible)
         {
-            return new(RemoteJobAdmissionDisposition.Full);
+            return (new(RemoteJobAdmissionDisposition.Full), none);
         }
 
-        var decision = await dispatcher.AdmitAsync(new DurableAdmissionMessage(intent.Address, visit.WakeAt, visit.WakeToken),
-            cancellationToken: ct);
-        return decision.Status switch
+        var message = new DurableAdmissionMessage(intent.Address, visit.WakeAt, visit.WakeToken);
+        var (decision, commit) = caller is null
+            ? (await dispatcher.AdmitAsync(message, cancellationToken: ct), none)
+            : await dispatcher.AdmitInTransactionAsync(caller, message, ct);
+        return (Map(decision, request), commit);
+    }
+
+    private static RemoteJobAdmission Map(AdmissionResult decision, JobRequestV1 request) =>
+        decision.Status switch
         {
             AdmissionStatus.Accepted => Result(RemoteJobAdmissionDisposition.Admitted, request, decision.Receipt!),
             AdmissionStatus.Duplicate => Result(RemoteJobAdmissionDisposition.Existing, request, decision.Receipt!),
@@ -284,10 +325,9 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
             AdmissionStatus.Full or AdmissionStatus.PendingOverloaded => new(RemoteJobAdmissionDisposition.Full),
             _ => new(RemoteJobAdmissionDisposition.NotFound),
         };
-    }
 
     private async Task<WorkflowVisitDocument?> ResolveVisitAsync(
-        RemoteJobPrincipal principal, JobRequestV1 request, bool submit, CancellationToken ct)
+        RemoteJobPrincipal principal, JobRequestV1 request, bool submit, CancellationToken ct, NpgsqlTransaction? caller = null)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(request);
@@ -297,7 +337,7 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
             return null;
         }
 
-        var visit = await this.LoadVisitAsync(invocationId, ct);
+        var visit = await this.LoadVisitAsync(invocationId, ct, caller);
         return visit is { Origin: null, Visit.Intent: var intent } && await this.AllowsVisitAsync(principal, intent, submit, ct)
             ? visit : null;
     }
@@ -305,9 +345,9 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
     private async ValueTask<bool> AllowsVisitAsync(RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken ct) =>
         intent.Run.Tenant == principal.TenantId && await access.AllowsAsync(principal, intent, submit, ct);
 
-    private async Task<WorkflowVisitDocument?> LoadVisitAsync(Guid invocationId, CancellationToken ct)
+    private async Task<WorkflowVisitDocument?> LoadVisitAsync(Guid invocationId, CancellationToken ct, NpgsqlTransaction? caller = null)
     {
-        await using var session = documents.QuerySession();
+        await using var session = caller is null ? documents.QuerySession() : documents.QuerySession(SessionOptions.ForTransaction(caller));
         return await session.LoadAsync<WorkflowVisitDocument>(invocationId, ct);
     }
 
@@ -332,11 +372,24 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         request.Input.ValueKind != JsonValueKind.Undefined &&
         intent.InputBytes.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(request.Input.GetRawText()));
 
-    private async Task<(AllocationReceipt? Receipt, bool Eligible)> ReadAsync(WorkflowVisitDocument visit, CancellationToken ct)
+    private async Task<(AllocationReceipt? Receipt, bool Eligible)> ReadAsync(WorkflowVisitDocument visit, CancellationToken ct,
+        NpgsqlTransaction? caller = null)
     {
-        var intent = visit.Visit.Intent;
+        if (caller is not null)
+        {
+            return await this.ReadAsync(visit, caller, ct);
+        }
+
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        return await this.ReadAsync(visit, transaction, ct);
+    }
+
+    private async Task<(AllocationReceipt? Receipt, bool Eligible)> ReadAsync(WorkflowVisitDocument visit, NpgsqlTransaction transaction,
+        CancellationToken ct)
+    {
+        var intent = visit.Visit.Intent;
+        var connection = transaction.Connection!;
         var receipt = await allocator.FindReceiptAsync(transaction, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool,
             intent.OperationKey, ct);
         if (receipt is not null && receipt.InvocationId != intent.InvocationId)
