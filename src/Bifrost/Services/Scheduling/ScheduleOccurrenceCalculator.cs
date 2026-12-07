@@ -270,12 +270,11 @@ public static class ScheduleOccurrenceCalculator
 
         if (period.Ticks == TimeSpan.TicksPerMinute)
         {
-            long elapsed = ((lateBefore - firstLate).Ticks - 1) / TimeSpan.TicksPerMinute + 1;
-            int skipped = (int)Math.Min(elapsed, ScanLimit - scanned);
-            var last = firstLate.AddTicks((skipped - 1L) * TimeSpan.TicksPerMinute);
+            long skipped = ((lateBefore - firstLate).Ticks - 1) / TimeSpan.TicksPerMinute + 1;
+            var last = firstLate.AddTicks((skipped - 1) * TimeSpan.TicksPerMinute);
             latestLate = last;
             lateCount += skipped;
-            scanned += skipped;
+            scanned += (int)Math.Min(skipped, ScanLimit - scanned);
             next = CalendarMath.Add(last, TimeSpan.FromMinutes(1));
             return;
         }
@@ -299,21 +298,23 @@ public static class ScheduleOccurrenceCalculator
 
             if (probe is { } reached && reached >= bound && perPeriod > 0)
             {
-                long fullPeriods = Math.Min((lateBefore - firstLate).Ticks / period.Ticks, budget / perPeriod);
+                long fullPeriods = (lateBefore - firstLate).Ticks / period.Ticks;
                 long skipped = fullPeriods * perPeriod;
                 lateCount += skipped;
-                scanned += (int)skipped;
                 latestLate = lastInPeriod.AddTicks((fullPeriods - 1) * period.Ticks);
                 next = firstLate.AddTicks(fullPeriods * period.Ticks);
 
-                while (scanned < ScanLimit && next is { } tail && tail < lateBefore)
+                int tailBudget = budget - probeSteps;
+                while (tailBudget > 0 && next is { } tail && tail < lateBefore)
                 {
                     latestLate = tail;
                     lateCount++;
-                    scanned++;
+                    skipped++;
+                    tailBudget--;
                     next = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, tail, preserveCronosTransitions: schedule.PortableCronTransitions);
                 }
 
+                scanned += (int)Math.Min(skipped, ScanLimit - scanned);
                 return;
             }
 
