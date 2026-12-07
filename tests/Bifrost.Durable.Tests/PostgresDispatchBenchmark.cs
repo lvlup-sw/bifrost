@@ -11,6 +11,9 @@ namespace Strategos.Durable.Tests;
 
 public sealed class PostgresDispatchBenchmark
 {
+    private const int Jobs = 64;
+    private const int Workers = 4;
+
     private enum Policy
     {
         Fifo,
@@ -20,6 +23,8 @@ public sealed class PostgresDispatchBenchmark
         KeyedExact,
         KeyedRelaxed,
     }
+
+    private sealed record Burst(double[] Latency, double[] Completed, ClientTime[] Clients);
 
     private sealed class ClientTime
     {
