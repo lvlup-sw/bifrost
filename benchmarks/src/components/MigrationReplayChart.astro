@@ -256,10 +256,10 @@ const initialAct = replay.acts[replay.acts.length - 1];
     }
     if (metric === 'commits') {
       return (
-        '<strong>Fsync Commit Amortization (N = 20,000):</strong> ' +
+        '<strong>Commit Amortization (N = 20,000):</strong> ' +
         'Single-CTE 128-job batch handoff keeps Bifrost at <strong>0.0082–0.0168 commits/job</strong> ' +
-        '(1 synchronous <code>XLogFlush</code> per 60–122 jobs) vs <strong>0.1524</strong> in Restate <code>keyed-rules</code> (9× more), ' +
-        '<strong>6.28</strong> in TickerQ 4w (376× more), and <strong>21.10</strong> in Hangfire 32w (1,256× more).'
+        '(one measured commit per 60–122 jobs). Restate <code>keyed-rules</code> records <strong>0.1524</strong> WAL fsyncs per job, ' +
+        'PostgreSQL records <strong>6.28</strong> commits per job in TickerQ 4w (376× more), and <strong>21.10</strong> in Hangfire 32w (1,256× more).'
       );
     }
     return (
@@ -620,7 +620,7 @@ const initialAct = replay.acts[replay.acts.length - 1];
 
       const metricTitle =
         activeMetric === 'commits'
-          ? 'Commits / Fsyncs per Job (lower is better)'
+          ? 'PostgreSQL Commits or Restate WAL Fsyncs per Job'
           : activeMetric === 'wal'
             ? 'WAL KB per Job (lower is better)'
             : `Persisted Drain Completions / sec at N = ${Number(activeDepth).toLocaleString()} (higher is better)`;

@@ -15,4 +15,4 @@ Starter solution demonstrating Bifrost's compiled `[Service]` declarations, `Key
 dotnet run --project BifrostStarter.AppHost
 ```
 
-Click the **Workflows & Pools** pill on `order-api` in the Aspire Dashboard (or trigger **Trigger Bifrost burst probe** from the resource actions menu, or `POST /demo/simulate-burst`) to watch interactive `tenant-b` turns leapfrog `tenant-a`'s 25-job batch and approve the parked high-value order at `approve-high-value`.
+Click the **Workflows & Pools** pill on `order-api` in the Aspire Dashboard (or trigger **Trigger Bifrost burst probe** from the resource actions menu, or `POST /demo/simulate-burst`) to watch interactive `tenant-b` turns leapfrog `tenant-a`'s 25-job batch and inspect the parked high-value order at `approve-high-value`. To enable approval decisions, configure host authentication and issue an `orders.approve-high-value` grant to the operator.

@@ -13,6 +13,7 @@ var validateJob = OrderFulfillmentCatalog.ValidateAndPrice.ToTypedJob();
 var fulfillWorkflow = new VersionedKey(FulfillOrder.WorkflowId, 1);
 
 builder.Services.AddScoped<ValidateAndPriceHandler>();
+builder.Services.AddSingleton<ConcurrentDictionary<Guid, byte>>();
 builder.Services.AddBifrostHostProfile(HostProfile.Development);
 
 IServiceScopeFactory? hostScopes = null;
@@ -22,6 +23,7 @@ var boundWorker = new WorkerBindings(compiled.Worker, compiled.Digest)
         var factory = hostScopes ?? throw new InvalidOperationException("Host service scope factory is not initialized.");
         await using var scope = factory.CreateAsyncScope();
         var state = scope.ServiceProvider.GetRequiredService<InMemoryInspectorStateProvider>();
+        scope.ServiceProvider.GetRequiredService<ConcurrentDictionary<Guid, byte>>().TryRemove(ctx.InvocationId, out _);
         state.RecordJobStarted(
             OrderFulfillmentCatalog.KeyedRelaxed.Key,
             ctx.Tenant,
@@ -84,11 +86,16 @@ hostScopes = app.Services.GetRequiredService<IServiceScopeFactory>();
 app.MapGet("/", () => Results.Redirect("/bifrost"));
 app.MapBifrostInspector("/bifrost");
 
-app.MapPost("/demo/simulate-burst", async (IServiceProvider services, CancellationToken ct) =>
+if (app.Environment.IsDevelopment())
 {
-    var outcome = await RunBurstSimulationAsync(services, validateJob, fulfillWorkflow, ct);
-    return Results.Ok(outcome);
-});
+    app.MapPost("/demo/simulate-burst", async (IServiceProvider services, CancellationToken ct) =>
+    {
+        var outcome = await RunBurstSimulationAsync(services, validateJob, fulfillWorkflow, ct);
+        return outcome.AdmissionFailure is null
+            ? Results.Ok(outcome)
+            : Results.Problem(outcome.Summary, statusCode: StatusCodes.Status503ServiceUnavailable);
+    });
+}
 
 await app.RunAsync();
 
@@ -104,80 +111,93 @@ static async Task<BurstSimulationOutcome> RunBurstSimulationAsync(
     var tasks = new List<Task>(30);
     var deadline = DateTimeOffset.UtcNow.AddMinutes(2);
 
-    // 1. Enqueue a 25-job batch backlog for tenant-a across 3 fairness keys.
+    var queued = services.GetRequiredService<ConcurrentDictionary<Guid, byte>>();
+    var poolKey = OrderFulfillmentCatalog.KeyedRelaxed.Key;
+
+    (LocalAdmissionOutcome Outcome, Task<PricedOrder>? Completion) Dispatch(
+        string tenant, OrderRequest request, PoolWorkClass workClass, string keyPrefix)
+    {
+        var invocation = Guid.NewGuid();
+        queued.TryAdd(invocation, 0);
+        inspector.RecordJobQueued(poolKey, tenant, request.CustomerKey, workClass);
+
+        void RemoveBeforeStart()
+        {
+            if (queued.TryRemove(invocation, out _))
+            {
+                inspector.RecordJobRemovedBeforeStart(poolKey, tenant, request.CustomerKey);
+            }
+        }
+
+        async Task<PricedOrder> ObserveAsync(Task<PricedOrder> completion)
+        {
+            try
+            {
+                return await completion;
+            }
+            finally
+            {
+                RemoveBeforeStart();
+            }
+        }
+
+        try
+        {
+            var admission = dispatcher.TryDispatch(
+                job,
+                new LocalDispatchRequest<OrderRequest>(
+                    tenant, invocation, new OperationKey($"{keyPrefix}-{invocation:N}"), deadline, request, workClass),
+                ct);
+            if (admission.Ticket is { } ticket)
+            {
+                return (admission.Outcome, ObserveAsync(ticket.Completion));
+            }
+
+            RemoveBeforeStart();
+            return (admission.Outcome, null);
+        }
+        catch
+        {
+            RemoveBeforeStart();
+            throw;
+        }
+    }
+
     for (int i = 1; i <= 25; i++)
     {
         string customerKey = $"cust-batch-{(i % 3) + 1}";
         var req = new OrderRequest($"ord-a-{i:00}", customerKey, 120m + i, ItemCount: 25);
-        inspector.RecordJobQueued(OrderFulfillmentCatalog.KeyedRelaxed.Key, "tenant-a", customerKey, PoolWorkClass.Batch);
-
-        var invocation = Guid.NewGuid();
-        var admission = dispatcher.TryDispatch(
-            job,
-            new LocalDispatchRequest<OrderRequest>(
-                "tenant-a",
-                invocation,
-                new OperationKey($"batch-{invocation:N}"),
-                deadline,
-                req,
-                PoolWorkClass.Batch),
-            ct);
-
-        if (admission.Ticket is { } ticket)
+        if (Dispatch("tenant-a", req, PoolWorkClass.Batch, "batch").Completion is { } completion)
         {
-            tasks.Add(ContinueRecordingAsync(ticket.Completion, $"tenant-a:{req.OrderId}", completionOrder));
+            tasks.Add(ContinueRecordingAsync(completion, $"tenant-a:{req.OrderId}", completionOrder));
         }
     }
 
-    // 2. Submit interactive tenant-b turns that leapfrog tenant-a's queued batch backlog!
     for (int i = 1; i <= 3; i++)
     {
         string customerKey = $"cust-vip-{i}";
         var req = new OrderRequest($"ord-b-vip-{i}", customerKey, 340m * i, ItemCount: 2);
-        inspector.RecordJobQueued(OrderFulfillmentCatalog.KeyedRelaxed.Key, "tenant-b", customerKey, PoolWorkClass.Interactive);
-
-        var invocation = Guid.NewGuid();
-        var admission = dispatcher.TryDispatch(
-            job,
-            new LocalDispatchRequest<OrderRequest>(
-                "tenant-b",
-                invocation,
-                new OperationKey($"vip-{invocation:N}"),
-                deadline,
-                req,
-                PoolWorkClass.Interactive),
-            ct);
-
-        if (admission.Ticket is { } ticket)
+        if (Dispatch("tenant-b", req, PoolWorkClass.Interactive, "vip").Completion is { } completion)
         {
-            tasks.Add(ContinueRecordingAsync(ticket.Completion, $"tenant-b:{req.OrderId}", completionOrder));
+            tasks.Add(ContinueRecordingAsync(completion, $"tenant-b:{req.OrderId}", completionOrder));
         }
     }
 
-    // 3. Price and park a high-value enterprise order at the ApproveHighValue workflow gate!
-    string runId = $"run-hv-{Guid.NewGuid().ToString("N")[..8]}";
+    string runId = $"run-hv-{Guid.NewGuid():N}";
     var highValueReq = new OrderRequest($"ord-hv-{runId[^4..]}", "cust-enterprise", 11_500m, ItemCount: 4);
-    inspector.RecordWorkflowVisit(runId, workflow, "tenant-b", highValueReq.OrderId, "validate-and-price");
-    inspector.RecordJobQueued(OrderFulfillmentCatalog.KeyedRelaxed.Key, "tenant-b", highValueReq.CustomerKey, PoolWorkClass.Interactive);
-
-    var hvInvocation = Guid.NewGuid();
-    var hvAdmission = dispatcher.TryDispatch(
-        job,
-        new LocalDispatchRequest<OrderRequest>(
-            "tenant-b",
-            hvInvocation,
-            new OperationKey($"hv-{hvInvocation:N}"),
-            deadline,
-            highValueReq,
-            PoolWorkClass.Interactive),
-        ct);
-
-    PricedOrder? pricedHighValue = null;
-    if (hvAdmission.Ticket is { } hvTicket)
+    var (outcome, pricing) = Dispatch("tenant-b", highValueReq, PoolWorkClass.Interactive, "hv");
+    if (pricing is null)
     {
-        pricedHighValue = await hvTicket.Completion.WaitAsync(ct);
+        await Task.WhenAll(tasks);
+        return new BurstSimulationOutcome(
+            $"The high-value order was not admitted ({outcome}).",
+            null, null, -1, completionOrder.ToArray(), outcome.ToString());
     }
 
+    tasks.Add(pricing);
+    await Task.WhenAll(tasks);
+    var pricedHighValue = await pricing;
+    inspector.RecordWorkflowVisit(runId, workflow, "tenant-b", highValueReq.OrderId, "validate-and-price");
     inspector.RecordWorkflowVisit(runId, workflow, "tenant-b", highValueReq.OrderId, "route-by-value");
     var parked = inspector.ParkForApproval(
         runId: runId,
@@ -185,9 +205,8 @@ static async Task<BurstSimulationOutcome> RunBurstSimulationAsync(
         nodeKey: "approve-high-value",
         tenant: "tenant-b",
         scope: highValueReq.OrderId,
-        summary: $"Order {highValueReq.OrderId} priced at {pricedHighValue?.Total ?? 12_448.75m:C} exceeds the $5,000.00 executive threshold.");
+        summary: $"Order {highValueReq.OrderId} priced at {pricedHighValue.Total:C} exceeds the $5,000.00 executive threshold.");
 
-    await Task.WhenAll(tasks);
     var ordered = completionOrder.ToArray();
     int firstTenantBIndex = Array.FindIndex(ordered, item => item.StartsWith("tenant-b:", StringComparison.Ordinal));
 
@@ -214,7 +233,8 @@ static async Task ContinueRecordingAsync(
 /// <summary>Structured summary returned by <c>POST /demo/simulate-burst</c>.</summary>
 public sealed record BurstSimulationOutcome(
     string Summary,
-    string ParkedApprovalId,
-    string ParkedRunId,
+    string? ParkedApprovalId,
+    string? ParkedRunId,
     int FirstTenantBCompletionIndex,
-    IReadOnlyList<string> CompletionOrder);
+    IReadOnlyList<string> CompletionOrder,
+    string? AdmissionFailure = null);

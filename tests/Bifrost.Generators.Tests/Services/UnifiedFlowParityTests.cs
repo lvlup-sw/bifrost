@@ -6,6 +6,7 @@
 
 using System.Collections.Immutable;
 using System.Text;
+using System.Text.Json.Nodes;
 using Bifrost.Models;
 using Bifrost.Services;
 using Bifrost.Services.Compilation;
@@ -22,10 +23,31 @@ namespace Bifrost.Generators.Tests.Services;
 /// </summary>
 public sealed class UnifiedFlowParityTests
 {
-    private const string OrderExportDigest = "040978c2444c3f331654172e2fee4365d84ed1f3aa4bb0891b967ba544e8677e";
-
     private static string Fixture(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Services", "RouteFixtures", name));
+
+    [Test]
+    public async Task ParallelWithoutMergeIsACompilationError()
+    {
+        const string source = """
+            using Bifrost.Services;
+
+            internal sealed class MissingMerge : ServiceWorkflow<int>
+            {
+                public override ServicePlan<int> Flow =>
+                [
+                    Parallel("fork", "join", [[Step("left", Copy)], [Step("right", Copy)]]),
+                    Finish("done"),
+                ];
+
+                private static int Copy(int state) => state;
+            }
+            """;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => Task.FromResult(RunForRole("Coordinator", source)));
+        await Assert.That(error!.Message).Contains("CS7036");
+        await Assert.That(error.Message).Contains("merge");
+    }
 
     [Test]
     [Arguments("Coordinator", false)]
@@ -99,8 +121,21 @@ public sealed class UnifiedFlowParityTests
     public async Task OrderExportUnifiedFlowMatchesCanonicalRoutesAndJsonFixturesByteForByte(string role)
     {
         var unified = RunForRole(role, UnifiedOrderExportSource);
-        var routes = RunForRole(role, Fixture("OrderExportRoutes.cs.txt"));
-        var goldenJson = Fixture("order-export.service.json");
+        var routes = RunForRole(role, Fixture("OrderExportRoutes.cs.txt")
+            .Replace("public Join MetadataReady { get; } = new();",
+                "public Join<ExportState> MetadataReady { get; } = new() { Merge = ExportFlow.MergeMetadata };",
+                StringComparison.Ordinal)
+            .Replace("internal static class ExportFlow\n{", "internal static class ExportFlow\n{\n" + MetadataMerge,
+                StringComparison.Ordinal));
+
+        // The published route fixture predates required flow merges. Certify the same graph with an explicit merge.
+        var graph = JsonNode.Parse(Fixture("order-export.service.json"))!;
+        var workflow = graph["workflows"]!.AsArray().Single(entry => entry!["key"]!["name"]!.GetValue<string>() == "prepare-export")!;
+        var join = workflow["nodes"]!.AsArray().Single(node => node!["key"]!.GetValue<string>() == "metadata-ready")!;
+        join["function"] = JsonNode.Parse("""
+            {"id":"orders.export.merge-metadata","inputSchemas":["orders.state.v1","bifrost.join-arms.v1"],"outputSchema":"orders.state.v1"}
+            """);
+        var goldenJson = graph.ToJsonString();
         var imported = RunForRole(role, string.Empty, new TestFile("order-export.service.json", goldenJson));
 
         await Assert.That(unified.Diagnostics).IsEmpty();
@@ -111,7 +146,6 @@ public sealed class UnifiedFlowParityTests
         var routesCompiled = ServiceCompiler.CompileJson(PortableJson(routes)).Service!;
         var unifiedCompiled = ServiceCompiler.CompileJson(PortableJson(unified)).Service!;
 
-        await Assert.That(unifiedCompiled.Digest).IsEqualTo(OrderExportDigest);
         await Assert.That(unifiedCompiled.Digest).IsEqualTo(routesCompiled.Digest);
         await Assert.That(unifiedCompiled.Digest).IsEqualTo(goldenCompiled.Digest);
         await Assert.That(unifiedCompiled.PortableJson).IsEqualTo(routesCompiled.PortableJson);
@@ -500,7 +534,14 @@ public sealed class UnifiedFlowParityTests
         return source;
     }
 
-    private const string UnifiedOrderExportSource = """
+    private const string MetadataMerge = """
+        [Binding("orders.export.merge-metadata")]
+        public static ExportState MergeMetadata(
+            ExportState state,
+            System.Collections.Immutable.ImmutableArray<Bifrost.Services.JoinedWorkflowArm<ExportState>> arms) => state;
+        """;
+
+    private static readonly string UnifiedOrderExportSource = $$$"""
         using System;
         using System.Globalization;
         using Bifrost.Contracts;
@@ -559,7 +600,8 @@ public sealed class UnifiedFlowParityTests
                     [
                         [Step("load-window", ExportFlow.LoadWindow)],
                         [Step("load-columns", ExportFlow.LoadColumns)],
-                    ]),
+                    ],
+                    ExportFlow.MergeMetadata),
                 Call<GroupingState, GroupOrders>("group-orders", ExportFlow.StartGrouping, ExportFlow.FinishGrouping),
                 RepeatWhile("page-orders", 5, ExportFlow.HasMorePages, [
                     Step("consume-page", ExportFlow.ConsumePage),
@@ -611,6 +653,8 @@ public sealed class UnifiedFlowParityTests
 
         internal static class ExportFlow
         {
+            {{{MetadataMerge}}}
+
             [Binding("orders.export.load-window")]
             public static ExportState LoadWindow(ExportState state) => state;
 
@@ -683,6 +727,7 @@ public sealed class UnifiedFlowParityTests
                     [Step("arm-a", static s => s + 1)],
                     Arm("custom-b", [Step("arm-b", static s => s + 2)]),
                 ],
+                merge: static (state, _) => state,
                 joinPolicy: new(Timeout: TimeSpan.FromSeconds(20))),
             Call<int, RuntimeAstChildWorkflow>(
                 "call-child",

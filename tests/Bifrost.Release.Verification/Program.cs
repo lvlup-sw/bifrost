@@ -242,7 +242,7 @@ internal static class Program
 
     private static ((string Type, string Value) License, (string EntryName, string Content)? Embedded) DefaultLicenseFor(string id)
     {
-        if (id is "LevelUp.Bifrost.Contracts" or "LevelUp.Bifrost.Client")
+        if (id is "LevelUp.Bifrost.Contracts" or "LevelUp.Bifrost.Client" or "LevelUp.Bifrost.Aspire")
         {
             return (("expression", "Apache-2.0"), null);
         }

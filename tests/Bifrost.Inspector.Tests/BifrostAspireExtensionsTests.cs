@@ -28,7 +28,7 @@ public sealed class BifrostAspireExtensionsTests
 
         var urls = new List<ResourceUrlAnnotation>
         {
-            new() { Url = "http://localhost:5080" },
+            new() { Url = "http://localhost:5080", Endpoint = resource.GetEndpoint("http"), DisplayText = "Service root" },
         };
         var context = new ResourceUrlsCallbackContext(
             new DistributedApplicationExecutionContext(DistributedApplicationOperation.Run),
@@ -40,6 +40,8 @@ public sealed class BifrostAspireExtensionsTests
             await callback.Callback(context);
         }
 
+        await Assert.That(urls[0].DisplayText).IsEqualTo("Service root");
+        await Assert.That(urls[0].Url).IsEqualTo("http://localhost:5080");
         await Assert.That(urls.Any(u => u.DisplayText == "Workflows & Pools" && u.Url.EndsWith("/bifrost", StringComparison.Ordinal)))
             .IsTrue();
     }

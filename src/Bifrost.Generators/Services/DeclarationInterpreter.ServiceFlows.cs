@@ -386,15 +386,14 @@ internal sealed partial class DeclarationInterpreter
         var operationKey = ServiceArgByName(call, "operationKey") is { } op
             ? this.RouteFunction(op, PlatformSchemas.OperationKey, state)
             : null;
-        var deadline = ServiceArgByName(call, "admissionDeadline") is { } dl
-            ? this.RouteFunction(dl, PlatformSchemas.Instant, state)
-            : null;
+        var deadline = this.RouteFunction(this.RequiredServiceArg(call, "admissionDeadline"), PlatformSchemas.Instant, state);
+        var success = this.RouteFunction(this.RequiredServiceArg(call, "onSuccess"), state, state, job.Result.Id);
         var dispatch = new DispatchDefinition(job.Key, request, operationKey, deadline);
 
         var successLabel = this.OptionalServiceString(call, "successLabel") ?? "success";
         var explicitEdges = new List<EdgeDefinition>
         {
-            new(EdgeKind.Success, successLabel, continuation),
+            new(EdgeKind.Success, successLabel, continuation, Function: success),
         };
 
         this.AppendDispatchOutcomeEdge(explicitEdges, call, "ifFailed", EdgeKind.Failure, "failure", ctx);
@@ -404,9 +403,13 @@ internal sealed partial class DeclarationInterpreter
 
         var allEdges = DispatchOutcomeDefaults.Fill(explicitEdges).Select(edge =>
         {
+            if (edge.Kind == EdgeKind.Success)
+            {
+                return edge;
+            }
+
             var (argName, inputSchema) = edge.Kind switch
             {
-                EdgeKind.Success => ("onSuccess", job.Result.Id),
                 EdgeKind.Failure => ("onFailure", PlatformSchemas.Failure),
                 EdgeKind.Cancelled => ("onCancelled", PlatformSchemas.Cancellation),
                 EdgeKind.Superseded => ("onSuperseded", PlatformSchemas.Supersession),
@@ -560,9 +563,7 @@ internal sealed partial class DeclarationInterpreter
         this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{forkKey}"] = forkLocation;
         ctx.Nodes.Add(this.ApplyServicePolicies(forkNode, call, ctx.WorkflowType, state));
 
-        var merge = ServiceArgByName(call, "merge") is { } mergeOp
-            ? this.RouteFunction(mergeOp, state, state, PlatformSchemas.JoinArms)
-            : null;
+        var merge = this.RouteFunction(this.RequiredServiceArg(call, "merge"), state, state, PlatformSchemas.JoinArms);
         var joinNextLabel = this.OptionalServiceString(call, "joinNextLabel") ?? "next";
         var joinNode = new NodeDefinition(
             joinKey,

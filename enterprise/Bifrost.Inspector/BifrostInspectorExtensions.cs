@@ -7,6 +7,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Execution;
+using Bifrost.Services;
 using Bifrost.Services.Compilation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -144,7 +145,7 @@ public static class BifrostInspectorExtensions
                             : node.Edges.Select(e => new InspectorEdgeResponse(
                                 Kind: e.Kind.ToString(),
                                 Label: e.Label,
-                                Target: e.Target ?? "(completed)",
+                                Target: e.Target ?? (e.Kind == EdgeKind.ReviewRequired ? "(suspended)" : "(completed)"),
                                 Guard: e.Function?.Id)).ToArray();
 
                         return new InspectorNodeResponse(
@@ -260,7 +261,12 @@ public static class BifrostInspectorExtensions
                 return WriteProblem(StatusCodes.Status400BadRequest, "Decision body is required.", null);
             }
 
-            var outcome = await state.DecideApprovalAsync(approvalId, request, ct);
+            if (!http.User.Identities.Any(identity => identity.IsAuthenticated))
+            {
+                return WriteProblem(StatusCodes.Status401Unauthorized, "An authenticated operator is required.", null);
+            }
+
+            var outcome = await state.DecideApprovalAsync(approvalId, request with { Actor = null }, http.User, ct);
             return outcome.Disposition switch
             {
                 InspectorApprovalDisposition.Committed => Results.Json(
@@ -269,6 +275,10 @@ public static class BifrostInspectorExtensions
                 InspectorApprovalDisposition.NotFound => WriteProblem(
                     StatusCodes.Status404NotFound,
                     "Approval not found.",
+                    outcome.ErrorMessage),
+                InspectorApprovalDisposition.Forbidden => WriteProblem(
+                    StatusCodes.Status403Forbidden,
+                    "The operator is not authorized for this approval.",
                     outcome.ErrorMessage),
                 InspectorApprovalDisposition.Conflict => WriteProblem(
                     StatusCodes.Status409Conflict,
@@ -283,7 +293,6 @@ public static class BifrostInspectorExtensions
 
         group.MapPost("/api/commands/burst-probe", async (
             HttpContext http,
-            IBifrostInspectorStateProvider state,
             CancellationToken ct) =>
         {
             if (options.BurstProbeHandler is { } handler)
@@ -294,19 +303,7 @@ public static class BifrostInspectorExtensions
                     InspectorJsonContext.Default.InspectorCommandResponse);
             }
 
-            if (state is InMemoryInspectorStateProvider inMemory
-                && catalog.Service.Dispatcher.Pools.FirstOrDefault() is { } firstPool)
-            {
-                inMemory.RecordJobQueued(firstPool.Key, "probe-tenant", "probe-key", PoolWorkClass.Interactive);
-                inMemory.RecordJobStarted(firstPool.Key, "probe-tenant", "probe-key", PoolWorkClass.Interactive);
-                inMemory.RecordJobCompleted(firstPool.Key, "probe-tenant", "probe-key", succeeded: true);
-            }
-
-            return Results.Json(
-                new InspectorCommandResponse(
-                    "Executed",
-                    $"Completed diagnostic probe for service '{catalog.Service.Graph.ServiceKey}'."),
-                InspectorJsonContext.Default.InspectorCommandResponse);
+            return WriteProblem(StatusCodes.Status501NotImplemented, "No burst probe handler is configured.", null);
         });
 
         group.MapMethods("/api/commands/refresh-health", ["GET", "POST"], async (

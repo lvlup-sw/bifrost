@@ -6,6 +6,7 @@
 
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Security.Claims;
 using System.Threading.Channels;
 using Bifrost.Execution;
 using Bifrost.Services;
@@ -16,9 +17,15 @@ namespace Bifrost.Inspector;
 /// <summary>
 /// Thread-safe in-process <see cref="IBifrostInspectorStateProvider"/> backed by <see cref="LocalDispatcher"/>
 /// and an in-memory workflow run, keyed fairness slice, and approval gate tracker.
+/// The tracker keeps the last 256 terminal runs and up to 256 visits per run.
+/// Manual receipts can be replayed while their approval is among the last 256 resolved approvals.
 /// </summary>
 public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvider
 {
+    private const int CompletedRunCapacity = 256;
+    private const int VisitsPerRun = 256;
+    private const int ResolvedApprovalCapacity = 256;
+
     private readonly Lock gate = new();
     private readonly CompiledService service;
     private readonly LocalDispatcher? dispatcher;
@@ -26,7 +33,8 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
     private readonly Dictionary<string, MutableRun> runs = new(StringComparer.Ordinal);
     private readonly Dictionary<(VersionedKey Workflow, string Node), long> visits = [];
     private readonly Dictionary<string, MutableApproval> approvals = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, InspectorApprovalDecisionReceipt> receipts = new(StringComparer.Ordinal);
+    private readonly LinkedList<string> completedRuns = [];
+    private readonly Queue<string> resolvedApprovals = new();
     private readonly Dictionary<(string Pool, string Tenant, string Key), MutableSlice> slices = [];
     private readonly List<Channel<long>> subscribers = [];
     private long revision;
@@ -74,6 +82,23 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
             slice.Pending++;
             slice.LastWorkClass = workClass.ToString();
             this.BumpRevisionLocked();
+        }
+    }
+
+    /// <summary>Removes a queued attempt that ended before its handler started.</summary>
+    /// <param name="poolKey">The compiled pool key.</param>
+    /// <param name="tenant">The tenant identifier.</param>
+    /// <param name="fairnessKey">The sub-tenant fairness key.</param>
+    public void RecordJobRemovedBeforeStart(string poolKey, string tenant, string fairnessKey)
+    {
+        var normalizedKey = string.IsNullOrWhiteSpace(fairnessKey) ? "(unkeyed)" : fairnessKey;
+        lock (this.gate)
+        {
+            if (this.slices.TryGetValue((poolKey, tenant, normalizedKey), out var slice) && slice.Pending > 0)
+            {
+                slice.Pending--;
+                this.BumpRevisionLocked();
+            }
         }
     }
 
@@ -188,19 +213,21 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
 
         lock (this.gate)
         {
-            if (!this.runs.TryGetValue(runId, out var run))
+            var run = this.FindRunForUpdate(runId, workflow, tenant, scope, generation);
+            if (run is null)
             {
                 run = new MutableRun(runId, workflow, tenant, scope, generation, currentNode, effectiveStatus, now);
-                this.runs.Add(runId, run);
+                this.runs[runId] = run;
             }
             else
             {
                 run.CurrentNode = currentNode;
                 run.Status = effectiveStatus;
                 run.UpdatedAt = now;
-                run.Visited.Add(currentNode);
+                run.AddVisit(currentNode);
             }
 
+            this.UpdateCompletedHistory(run);
             this.visits[(workflow, currentNode)] = this.visits.GetValueOrDefault((workflow, currentNode)) + 1;
             this.BumpRevisionLocked();
             return run.ToSnapshot();
@@ -216,7 +243,7 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
     /// <param name="tenant">Tenant owning the run.</param>
     /// <param name="scope">Application workflow scope.</param>
     /// <param name="summary">Operator-readable context shown in the Pending Approvals drawer.</param>
-    /// <param name="approvalId">Optional explicit approval identifier; generated if omitted.</param>
+    /// <param name="approvalId">Optional globally unique approval identifier; generated if omitted. Only reuse it to retry the same park operation.</param>
     /// <param name="generation">Positive workflow generation.</param>
     /// <returns>The created pending approval item.</returns>
     public InspectorApprovalItem ParkForApproval(
@@ -243,39 +270,50 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
             throw new ArgumentException($"Node '{nodeKey}' is not an Approval gate in workflow '{workflow.Name}@{workflow.Version}'.", nameof(nodeKey));
         }
 
-        var id = string.IsNullOrWhiteSpace(approvalId) ? $"apr-{Guid.NewGuid():N}"[..16] : approvalId.Trim();
+        var id = string.IsNullOrWhiteSpace(approvalId) ? $"apr-{Guid.NewGuid():N}" : approvalId.Trim();
         var now = this.clock.GetUtcNow();
         var grant = node.ApprovalGrant ?? "bifrost.approval";
 
         lock (this.gate)
         {
-            if (!this.runs.TryGetValue(runId, out var run))
+            if (this.approvals.TryGetValue(id, out var existing))
             {
-                run = new MutableRun(runId, workflow, tenant, scope, generation, nodeKey, "WaitingApproval", now);
-                if (!StringComparer.Ordinal.Equals(table.Entry, nodeKey))
+                if (existing.RunId == runId && existing.Generation == generation && existing.Workflow == workflow
+                    && existing.NodeKey == nodeKey && existing.Tenant == tenant && existing.Scope == scope
+                    && existing.Summary == summary)
                 {
-                    run.Visited.Insert(0, table.Entry);
+                    return existing.ToSnapshot();
+                }
+
+                throw new InvalidOperationException($"Approval ID '{id}' is already used by another park operation.");
+            }
+
+            var run = this.FindRunForUpdate(runId, workflow, tenant, scope, generation);
+            if (run is null)
+            {
+                run = new MutableRun(runId, workflow, tenant, scope, generation, table.Entry, "WaitingApproval", now);
+                this.runs[runId] = run;
+                if (table.Entry != nodeKey)
+                {
                     this.visits[(workflow, table.Entry)] = this.visits.GetValueOrDefault((workflow, table.Entry)) + 1;
                 }
-
-                this.runs.Add(runId, run);
             }
-            else
+
+            run.CurrentNode = nodeKey;
+            run.Status = "WaitingApproval";
+            run.UpdatedAt = now;
+            if (run.Visited[^1] != nodeKey)
             {
-                run.CurrentNode = nodeKey;
-                run.Status = "WaitingApproval";
-                run.UpdatedAt = now;
-                if (run.Visited.Count == 0 || !StringComparer.Ordinal.Equals(run.Visited[^1], nodeKey))
-                {
-                    run.Visited.Add(nodeKey);
-                }
+                run.AddVisit(nodeKey);
             }
 
+            this.UpdateCompletedHistory(run);
             this.visits[(workflow, nodeKey)] = this.visits.GetValueOrDefault((workflow, nodeKey)) + 1;
 
             var item = new MutableApproval(
                 id,
                 runId,
+                generation,
                 workflow,
                 nodeKey,
                 grant,
@@ -284,7 +322,8 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
                 summary,
                 now,
                 node.Timeout);
-            this.approvals[id] = item;
+            this.approvals.Add(id, item);
+            run.CurrentApprovalId = id;
             this.BumpRevisionLocked();
             return item.ToSnapshot();
         }
@@ -301,6 +340,7 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
 
         lock (this.gate)
         {
+            this.ResolveExpiredApprovals();
             var matchingRuns = this.runs.Values
                 .Where(run => run.Workflow == workflow)
                 .OrderByDescending(run => run.UpdatedAt)
@@ -375,10 +415,10 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
                 int trackedPending = poolSlices.Sum(s => s.Pending);
 
                 bool accepting = health?.Accepting ?? true;
-                int activeWorkers = health is { } h ? Math.Max(h.Concurrency.Active, trackedActive) : trackedActive;
+                int activeWorkers = health?.Concurrency.Active ?? trackedActive;
                 int targetConcurrency = health?.Concurrency.Target ?? Math.Max(1, pool.PerTenantConcurrency);
                 int ceiling = health?.Concurrency.Ceiling ?? Math.Max(targetConcurrency, pool.PerTenantConcurrency);
-                int totalPending = health is { } hp ? Math.Max(hp.Pending, trackedPending) : trackedPending;
+                int totalPending = health?.Pending ?? trackedPending;
                 int pendingCapacity = health?.PendingCapacity ?? pool.Capacity;
 
                 results.Add(new InspectorPoolSnapshot(
@@ -413,6 +453,7 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
 
         lock (this.gate)
         {
+            this.ResolveExpiredApprovals();
             var items = this.approvals.Values
                 .Where(item => includeResolved || StringComparer.Ordinal.Equals(item.Status, "Pending"))
                 .OrderByDescending(item => StringComparer.Ordinal.Equals(item.Status, "Pending"))
@@ -429,10 +470,12 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
     public ValueTask<InspectorApprovalDecisionResult> DecideApprovalAsync(
         string approvalId,
         InspectorApprovalDecisionRequest request,
+        ClaimsPrincipal principal,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(approvalId);
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(principal);
         cancellationToken.ThrowIfCancellationRequested();
 
         if (!TryParseDecision(request.Decision, out var edgeKind, out var normalizedOutcome))
@@ -442,7 +485,6 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
                 ErrorMessage: "Decision must be 'Approved' or 'Rejected'."));
         }
 
-        string actor = string.IsNullOrWhiteSpace(request.Actor) ? "aspire-operator" : request.Actor.Trim();
         string? reason = string.IsNullOrWhiteSpace(request.Reason) ? null : request.Reason.Trim();
 
         lock (this.gate)
@@ -454,70 +496,164 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
                     ErrorMessage: $"Approval '{approvalId}' was not found."));
             }
 
-            if (!StringComparer.Ordinal.Equals(item.Status, "Pending"))
+            var actor = principal.Identities.Where(identity =>
+                    identity.IsAuthenticated && identity.HasClaim("grant", item.RequiredGrant))
+                .Select(identity => identity.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                    ?? identity.FindFirst("sub")?.Value ?? identity.Name)
+                .FirstOrDefault(name => !string.IsNullOrWhiteSpace(name));
+            if (actor is null)
             {
-                if (StringComparer.Ordinal.Equals(item.Status, normalizedOutcome)
-                    && this.receipts.TryGetValue(approvalId, out var existingReceipt))
-                {
-                    return ValueTask.FromResult(new InspectorApprovalDecisionResult(
-                        InspectorApprovalDisposition.Committed,
-                        existingReceipt));
-                }
-
                 return ValueTask.FromResult(new InspectorApprovalDecisionResult(
-                    InspectorApprovalDisposition.Conflict,
-                    ErrorMessage: $"Approval '{approvalId}' was already resolved as '{item.Status}'."));
+                    InspectorApprovalDisposition.Forbidden,
+                    ErrorMessage: "An authenticated operator with the required grant must decide this approval."));
             }
 
-            var table = this.RequireWorkflow(item.Workflow);
-            var edge = table.FindEdge(item.NodeKey, edgeKind);
-            var nextNode = edge?.Target ?? "(completed)";
             var now = this.clock.GetUtcNow();
-
-            item.Status = normalizedOutcome;
-            item.DecidedBy = actor;
-            item.DecidedAt = now;
-            item.Reason = reason;
-
-            if (this.runs.TryGetValue(item.RunId, out var run))
+            if (item.Status == "Pending" && this.TryGetCurrentRun(item, out var run))
             {
-                run.UpdatedAt = now;
-                if (edge?.Target is { } targetKey && table.Nodes.TryGetValue(targetKey, out var targetNode))
+                if (!item.HasExpired(now))
                 {
-                    run.CurrentNode = targetKey;
-                    run.Visited.Add(targetKey);
-                    this.visits[(item.Workflow, targetKey)] = this.visits.GetValueOrDefault((item.Workflow, targetKey)) + 1;
-                    run.Status = targetNode.Kind == NodeKind.End ? "Completed" : "Running";
+                    var receipt = this.ResolveApproval(item, run, edgeKind, normalizedOutcome, actor, reason, now);
+                    return ValueTask.FromResult(new InspectorApprovalDecisionResult(InspectorApprovalDisposition.Committed, receipt));
                 }
-                else
-                {
-                    run.Status = "Completed";
-                }
+
+                this.ResolveApproval(item, run, EdgeKind.Rejected, "TimedOut", actor: null, reason: null, now);
             }
 
-            var receiptId = string.Create(
-                CultureInfo.InvariantCulture,
-                $"rcpt-{approvalId}-{now.ToUnixTimeMilliseconds()}");
-            var receipt = new InspectorApprovalDecisionReceipt(
-                ReceiptId: receiptId,
-                ApprovalId: item.ApprovalId,
-                RunId: item.RunId,
-                WorkflowName: item.Workflow.Name,
-                WorkflowVersion: item.Workflow.Version,
-                NodeKey: item.NodeKey,
-                RequiredGrant: item.RequiredGrant,
-                Outcome: normalizedOutcome,
-                NextNode: nextNode,
-                Actor: actor,
-                Reason: reason,
-                DecidedAt: now);
+            if (item.Status == normalizedOutcome && item.Receipt is { } existingReceipt)
+            {
+                return ValueTask.FromResult(new InspectorApprovalDecisionResult(
+                    InspectorApprovalDisposition.Committed,
+                    existingReceipt));
+            }
 
-            this.receipts[approvalId] = receipt;
-            this.BumpRevisionLocked();
             return ValueTask.FromResult(new InspectorApprovalDecisionResult(
-                InspectorApprovalDisposition.Committed,
-                receipt));
+                InspectorApprovalDisposition.Conflict,
+                ErrorMessage: $"Approval '{approvalId}' is no longer actionable ({item.Status})."));
         }
+    }
+
+    private MutableRun? FindRunForUpdate(string runId, VersionedKey workflow, string tenant, string scope, long generation)
+    {
+        if (!this.runs.TryGetValue(runId, out var run))
+        {
+            return null;
+        }
+
+        if (run.Workflow != workflow || run.Tenant != tenant || run.Scope != scope || run.Generation > generation)
+        {
+            throw new InvalidOperationException($"The workflow event does not match the current run '{runId}'.");
+        }
+
+        if (run.CurrentApprovalId is { } approvalId)
+        {
+            var approval = this.approvals[approvalId];
+            approval.Status = "Superseded";
+            approval.DecidedAt = this.clock.GetUtcNow();
+            run.CurrentApprovalId = null;
+            this.RetainResolvedApproval(approvalId);
+        }
+
+        if (run.Generation == generation)
+        {
+            return run;
+        }
+
+        if (run.CompletedHistoryNode is { } completed)
+        {
+            this.completedRuns.Remove(completed);
+        }
+
+        return null;
+    }
+
+    private void UpdateCompletedHistory(MutableRun run)
+    {
+        if (run.CompletedHistoryNode is { } existing)
+        {
+            this.completedRuns.Remove(existing);
+            run.CompletedHistoryNode = null;
+        }
+
+        if (run.Status is "Completed" or "Failed" or "Cancelled" or "Superseded")
+        {
+            run.CompletedHistoryNode = this.completedRuns.AddLast(run.RunId);
+            if (this.completedRuns.Count > CompletedRunCapacity)
+            {
+                this.runs.Remove(this.completedRuns.First!.Value);
+                this.completedRuns.RemoveFirst();
+            }
+        }
+    }
+
+    private void RetainResolvedApproval(string approvalId)
+    {
+        this.resolvedApprovals.Enqueue(approvalId);
+        if (this.resolvedApprovals.Count > ResolvedApprovalCapacity)
+        {
+            this.approvals.Remove(this.resolvedApprovals.Dequeue());
+        }
+    }
+
+    private bool TryGetCurrentRun(MutableApproval item, out MutableRun run) =>
+        this.runs.TryGetValue(item.RunId, out run!)
+        && run.CurrentApprovalId == item.ApprovalId && run.Generation == item.Generation;
+
+    private void ResolveExpiredApprovals()
+    {
+        var now = this.clock.GetUtcNow();
+        foreach (var item in this.approvals.Values.Where(item => item.Status == "Pending" && item.HasExpired(now)).ToArray())
+        {
+            if (this.TryGetCurrentRun(item, out var run))
+            {
+                this.ResolveApproval(item, run, EdgeKind.Rejected, "TimedOut", actor: null, reason: null, now);
+            }
+        }
+    }
+
+    private InspectorApprovalDecisionReceipt? ResolveApproval(
+        MutableApproval item, MutableRun run, EdgeKind edgeKind, string outcome, string? actor, string? reason, DateTimeOffset now)
+    {
+        var table = this.RequireWorkflow(item.Workflow);
+        var target = table.FindEdge(item.NodeKey, edgeKind)?.Target;
+
+        item.Status = outcome;
+        item.DecidedBy = actor;
+        item.DecidedAt = now;
+        item.Reason = reason;
+
+        run.CurrentApprovalId = null;
+        run.UpdatedAt = now;
+        run.Status = "Completed";
+        if (target is not null && table.Nodes.TryGetValue(target, out var targetNode))
+        {
+            run.CurrentNode = target;
+            run.AddVisit(target);
+            this.visits[(item.Workflow, target)] = this.visits.GetValueOrDefault((item.Workflow, target)) + 1;
+            run.Status = targetNode.Kind == NodeKind.End ? "Completed" : "Running";
+        }
+
+        if (actor is not null)
+        {
+            item.Receipt = new InspectorApprovalDecisionReceipt(
+                string.Create(CultureInfo.InvariantCulture, $"rcpt-{item.ApprovalId}-{now.ToUnixTimeMilliseconds()}"),
+                item.ApprovalId,
+                item.RunId,
+                item.Workflow.Name,
+                item.Workflow.Version,
+                item.NodeKey,
+                item.RequiredGrant,
+                outcome,
+                target ?? "(completed)",
+                actor,
+                reason,
+                now);
+        }
+
+        this.UpdateCompletedHistory(run);
+        this.RetainResolvedApproval(item.ApprovalId);
+        this.BumpRevisionLocked();
+        return item.Receipt;
     }
 
     /// <summary>
@@ -663,6 +799,20 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
 
         public List<string> Visited { get; } = [currentNode];
 
+        public string? CurrentApprovalId { get; set; }
+
+        public LinkedListNode<string>? CompletedHistoryNode { get; set; }
+
+        public void AddVisit(string nodeKey)
+        {
+            if (this.Visited.Count == VisitsPerRun)
+            {
+                this.Visited.RemoveAt(0);
+            }
+
+            this.Visited.Add(nodeKey);
+        }
+
         public InspectorWorkflowRunSnapshot ToSnapshot() => new(
             this.RunId,
             this.Workflow.Name,
@@ -680,6 +830,7 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
     private sealed class MutableApproval(
         string approvalId,
         string runId,
+        long generation,
         VersionedKey workflow,
         string nodeKey,
         string requiredGrant,
@@ -690,6 +841,13 @@ public sealed class InMemoryInspectorStateProvider : IBifrostInspectorStateProvi
         TimeSpan? timeout)
     {
         public string ApprovalId { get; } = approvalId;
+
+        public long Generation { get; } = generation;
+
+        public InspectorApprovalDecisionReceipt? Receipt { get; set; }
+
+        public bool HasExpired(DateTimeOffset now) =>
+            this.Timeout is { } duration && now - this.RequestedAt >= duration;
 
         public string RunId { get; } = runId;
 

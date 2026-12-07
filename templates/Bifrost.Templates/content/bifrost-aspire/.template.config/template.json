@@ -21,8 +21,8 @@
     "BifrostVersion": {
       "type": "parameter",
       "datatype": "string",
-      "defaultValue": "3.0.0",
-      "replaces": "3.0.0",
+      "defaultValue": "4.0.1",
+      "replaces": "4.0.1",
       "description": "The LevelUp.Bifrost package version to reference."
     }
   }

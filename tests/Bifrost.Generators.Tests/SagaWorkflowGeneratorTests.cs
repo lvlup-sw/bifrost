@@ -24,6 +24,20 @@ public sealed class SagaWorkflowGeneratorTests
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Parity", "StepMigration.cs.txt"));
 
     [Test]
+    [Arguments("@event")]
+    [Arguments("services")]
+    public async Task InstanceSelectorAndEscapedDeclarationCompile(string declarationName)
+    {
+        var source = SagaMigrationSource
+            .Replace("partial class ClaimReview", $"partial class {declarationName}", StringComparison.Ordinal)
+            .Replace("public override StepPlan<ClaimState> Flow", "private string BuildPrompt(ClaimState state) => state.Amount.ToString();\n    public override StepPlan<ClaimState> Flow", StringComparison.Ordinal)
+            .Replace("promptFrom: state => $\"Review {state.Amount}\"", "promptFrom: BuildPrompt", StringComparison.Ordinal);
+
+        var generated = GeneratedByHint(source);
+        await Assert.That(generated["ClaimReviewExtensions.g.cs"]).Contains($"global::StepMigration.{declarationName}.Definition");
+    }
+
+    [Test]
     public async Task SagaWorkflowProducesIdenticalSagasPhasesHandlersCommandsEventsAndDiagramsAsStepPlan()
     {
         var expected = GeneratedByHint(StepMigrationFixture);
@@ -41,7 +55,7 @@ public sealed class SagaWorkflowGeneratorTests
             await Assert.That(actual.Keys).Contains(workflow + "Extensions.g.cs");
             await Assert.That(actual[$"StepMigration.{workflow}.StepPlan.g.cs"].Contains("Bifrost.Builders", StringComparison.Ordinal)).IsFalse();
             await Assert.That(actual[$"StepMigration.{workflow}.StepPlan.g.cs"].Contains("BifrostStepAnalysis", StringComparison.Ordinal)).IsFalse();
-            await Assert.That(actual[workflow + "Extensions.g.cs"]).Contains($"_ = {workflow}.Definition;");
+            await Assert.That(actual[workflow + "Extensions.g.cs"]).Contains($"_ = global::StepMigration.{workflow}.Definition;");
         }
     }
 
@@ -225,6 +239,10 @@ public sealed class SagaWorkflowGeneratorTests
         await Assert.That(sagaGenerated["TicketTriageSaga.g.cs"]).Contains("0.85");
         await Assert.That(sagaGenerated["TicketTriageSaga.g.cs"]).Contains("StartManualEscalationCommand");
         await Assert.That(sagaGenerated["TicketTriageAssemblers.g.cs"]).Contains("ClassifyTicketContextAssembler");
+
+        var zeroByDefault = GeneratedByHint(sagaSource.Replace("minRelevance: 0.75m", "minRelevance: default(decimal)", StringComparison.Ordinal));
+        var zeroByLiteral = GeneratedByHint(sagaSource.Replace("minRelevance: 0.75m", "minRelevance: 0m", StringComparison.Ordinal));
+        await Assert.That(zeroByDefault["TicketTriageAssemblers.g.cs"]).IsEqualTo(zeroByLiteral["TicketTriageAssemblers.g.cs"]);
     }
 
     [Test]

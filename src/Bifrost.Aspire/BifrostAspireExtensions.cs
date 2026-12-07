@@ -72,7 +72,20 @@ public static class BifrostAspireExtensions
                 });
         }
 
-        return builder.WithUrl(normalizedPath, displayText);
+        return builder.WithUrls(context =>
+        {
+            var url = context.Urls.FirstOrDefault(url => url.Endpoint?.Scheme == "https")
+                ?? context.Urls.FirstOrDefault(url => url.Endpoint?.Scheme == "http");
+            if (url is not null)
+            {
+                context.Urls.Add(new ResourceUrlAnnotation
+                {
+                    Url = new Uri(new Uri(url.Url), normalizedPath).AbsoluteUri,
+                    DisplayText = displayText,
+                    Endpoint = url.Endpoint,
+                });
+            }
+        });
     }
 
     /// <summary>
@@ -101,21 +114,27 @@ public static class BifrostAspireExtensions
     /// <typeparam name="T">The resource type exposing HTTP endpoints.</typeparam>
     /// <param name="builder">The target resource builder.</param>
     /// <param name="basePath">The base path where Bifrost Inspector is mapped.</param>
+    /// <param name="endpointName">The HTTP endpoint that serves the Inspector.</param>
     /// <returns>The same resource builder for chaining.</returns>
     public static IResourceBuilder<T> WithBifrostOperatorCommands<T>(
         this IResourceBuilder<T> builder,
-        string basePath = "/bifrost")
+        string basePath = "/bifrost",
+        string? endpointName = null)
         where T : IResourceWithEndpoints
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(basePath);
 
         var normalizedBase = NormalizeBasePath(basePath);
+        endpointName = string.IsNullOrWhiteSpace(endpointName)
+            ? builder.Resource.Annotations.OfType<BifrostInspectorAnnotation>().LastOrDefault()?.EndpointName
+            : endpointName.Trim();
 
         return builder
             .WithHttpCommand(
                 path: $"{normalizedBase}/api/commands/burst-probe",
                 displayName: "Trigger Bifrost burst probe",
+                endpointName: endpointName,
                 commandName: BurstProbeCommandName,
                 commandOptions: new HttpCommandOptions
                 {
@@ -128,6 +147,7 @@ public static class BifrostAspireExtensions
             .WithHttpCommand(
                 path: $"{normalizedBase}/api/commands/refresh-health",
                 displayName: "Refresh Bifrost pool & schedule health",
+                endpointName: endpointName,
                 commandName: RefreshHealthCommandName,
                 commandOptions: new HttpCommandOptions
                 {

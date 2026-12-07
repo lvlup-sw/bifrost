@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const basePath = (document.body.dataset.basePath || "/bifrost").replace(/\/$/, "");
+  const basePath = (document.body.dataset.basePath ?? "/bifrost").replace(/\/$/, "");
   const state = {
     workflows: [],
     selectedWorkflow: null,
@@ -48,13 +48,46 @@
     return node;
   }
 
-  async function refreshAll() {
-    const [overview, workflows, pools, approvals] = await Promise.all([
+  let refreshInFlight;
+  let refreshPending = false;
+  let graphRequest = 0;
+
+  function refreshAll() {
+    refreshPending = true;
+    refreshInFlight ??= drainRefreshes();
+    return refreshInFlight;
+  }
+
+  async function drainRefreshes() {
+    try {
+      while (refreshPending) {
+        refreshPending = false;
+        try {
+          await refreshDashboard();
+        } catch (error) {
+          if (!refreshPending) {
+            throw error;
+          }
+        }
+      }
+    } finally {
+      refreshInFlight = undefined;
+    }
+  }
+
+  async function refreshDashboard() {
+    const results = await Promise.allSettled([
       fetchJson("/api/overview"),
       fetchJson("/api/workflows"),
       fetchJson("/api/pools"),
       fetchJson("/api/approvals"),
     ]);
+    const [overview, workflows, pools, approvals] = results.map((result) => {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+      return result.value;
+    });
 
     el("bf-title").textContent = overview.title || "Bifrost Inspector";
     el("bf-env-badge").textContent = overview.environment || "Development";
@@ -75,9 +108,9 @@
     state.approvals = approvals;
 
     renderWorkflowSelector();
-    await renderSelectedWorkflowGraph();
     renderPools();
     renderApprovals();
+    await renderSelectedWorkflowGraph();
   }
 
   function renderWorkflowSelector() {
@@ -103,6 +136,7 @@
   }
 
   async function renderSelectedWorkflowGraph() {
+    const request = ++graphRequest;
     const stage = el("bf-svg-stage");
     const wf = state.workflows.find((w) => `${w.name}@${w.version}` === state.selectedWorkflow);
     if (!wf) {
@@ -117,10 +151,23 @@
     const response = await fetch(
       `${basePath}/api/workflows/${encodeURIComponent(wf.name)}/svg?version=${wf.version}`
     );
+    if (request !== graphRequest) {
+      return;
+    }
+    if (!response.ok) {
+      throw new Error(`Workflow graph request failed (HTTP ${response.status}).`);
+    }
     const svgText = await response.text();
+    if (request !== graphRequest) {
+      return;
+    }
     const parser = new DOMParser();
     const doc = parser.parseFromString(svgText, "image/svg+xml");
     const svgRoot = doc.documentElement;
+    if (svgRoot.localName !== "svg" || svgRoot.namespaceURI !== "http://www.w3.org/2000/svg" ||
+        doc.getElementsByTagName("parsererror").length > 0) {
+      throw new Error("The workflow graph response is not valid SVG.");
+    }
 
     clearChildren(stage);
     stage.appendChild(document.importNode(svgRoot, true));
@@ -287,6 +334,11 @@
 
   function renderApprovals() {
     const list = el("bf-approvals-list");
+    const existingInputs = new Map(
+      Array.from(list.querySelectorAll("input[data-approval-id]"), (input) => [input.dataset.approvalId, input])
+    );
+    const focused = document.activeElement;
+    const restoreFocus = list.contains(focused);
     clearChildren(list);
 
     if (state.approvals.length === 0) {
@@ -305,7 +357,8 @@
       card.appendChild(make("div", "bf-mono bf-muted", `Run: ${item.runId} · Tenant: ${item.tenant} · Scope: ${item.scope}`));
 
       const actions = make("div", "bf-approval-actions");
-      const reasonInput = make("input", "bf-input");
+      const reasonInput = existingInputs.get(item.approvalId) ?? make("input", "bf-input");
+      reasonInput.dataset.approvalId = item.approvalId;
       reasonInput.type = "text";
       reasonInput.placeholder = "Optional operator note…";
 
@@ -323,6 +376,10 @@
       card.appendChild(actions);
       list.appendChild(card);
     }
+
+    if (restoreFocus && list.contains(focused)) {
+      focused.focus({ preventScroll: true });
+    }
   }
 
   async function submitDecision(approvalId, decision, reason) {
@@ -330,7 +387,7 @@
       const receipt = await fetchJson(`/api/approvals/${encodeURIComponent(approvalId)}/decide`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, actor: "aspire-console", reason }),
+        body: JSON.stringify({ decision, reason }),
       });
 
       const banner = el("bf-receipt-banner");
@@ -351,6 +408,11 @@
     source.addEventListener("revision", () => {
       refreshAll().catch(() => {});
     });
+    window.setInterval(() => {
+      if (state.approvals.some((item) => item.timeout)) {
+        refreshAll().catch(() => {});
+      }
+    }, 30000);
   }
 
   el("bf-workflow-select").addEventListener("change", (ev) => {

@@ -452,7 +452,7 @@ public static class WorkflowSvgGraphLayout
             sb.Append(Fmt(
                 $"<g class=\"bf-edge-group {kindClass}{loopClass}\" data-source=\"{Escape(edge.Source)}\" data-target=\"{Escape(edge.Target)}\" data-edge-kind=\"{edge.Kind}\" data-back-edge=\"{(edge.IsBackEdge ? "true" : "false")}\">"));
             sb.Append(Fmt(
-                $"<path class=\"bf-edge-path\" d=\"{edge.SvgPath}\" fill=\"none\" marker-end=\"{marker}\" />"));
+                $"<path class=\"bf-edge-path\" stroke=\"#475569\" stroke-width=\"1.5\" d=\"{edge.SvgPath}\" fill=\"none\" marker-end=\"{marker}\" />"));
 
             if (!string.IsNullOrWhiteSpace(edge.Label))
             {
@@ -462,7 +462,7 @@ public static class WorkflowSvgGraphLayout
                 double pillY = edge.LabelY - 10.0;
 
                 sb.Append(Fmt(
-                    $"<rect class=\"bf-edge-pill\" x=\"{pillX:0.##}\" y=\"{pillY:0.##}\" width=\"{pillWidth:0.##}\" height=\"18\" rx=\"9\" />"));
+                    $"<rect class=\"bf-edge-pill\" fill=\"#f8fafc\" x=\"{pillX:0.##}\" y=\"{pillY:0.##}\" width=\"{pillWidth:0.##}\" height=\"18\" rx=\"9\" />"));
                 sb.Append(Fmt(
                     $"<text class=\"bf-edge-label\" x=\"{edge.LabelX:0.##}\" y=\"{edge.LabelY + 3:0.##}\" text-anchor=\"middle\">{Escape(label)}</text>"));
             }
@@ -492,9 +492,9 @@ public static class WorkflowSvgGraphLayout
 
             double cornerRadius = node.Kind == NodeKind.End ? 22.0 : (node.Kind == NodeKind.Approval ? 12.0 : 9.0);
             sb.Append(Fmt(
-                $"<rect class=\"bf-node-card\" x=\"{node.X:0.##}\" y=\"{node.Y:0.##}\" width=\"{node.Width:0.##}\" height=\"{node.Height:0.##}\" rx=\"{cornerRadius:0.##}\" />"));
+                $"<rect class=\"bf-node-card\" fill=\"#f8fafc\" stroke=\"#64748b\" x=\"{node.X:0.##}\" y=\"{node.Y:0.##}\" width=\"{node.Width:0.##}\" height=\"{node.Height:0.##}\" rx=\"{cornerRadius:0.##}\" />"));
             sb.Append(Fmt(
-                $"<rect class=\"bf-node-accent\" x=\"{node.X:0.##}\" y=\"{node.Y:0.##}\" width=\"6\" height=\"{node.Height:0.##}\" rx=\"3\" />"));
+                $"<rect class=\"bf-node-accent\" fill=\"#64748b\" x=\"{node.X:0.##}\" y=\"{node.Y:0.##}\" width=\"6\" height=\"{node.Height:0.##}\" rx=\"3\" />"));
 
             // Kind glyph icon in top-left badge.
             sb.Append(RenderKindGlyph(node.Kind, node.X + 16.0, node.Y + 14.0));
@@ -516,21 +516,21 @@ public static class WorkflowSvgGraphLayout
             if (node.ParkedCount > 0)
             {
                 sb.Append(Fmt(
-                    $"<rect class=\"bf-badge-parked\" x=\"{node.X + node.Width - 68:0.##}\" y=\"{node.Y + 11:0.##}\" width=\"56\" height=\"18\" rx=\"9\" />"));
+                    $"<rect class=\"bf-badge-parked\" fill=\"#fde68a\" x=\"{node.X + node.Width - 68:0.##}\" y=\"{node.Y + 11:0.##}\" width=\"56\" height=\"18\" rx=\"9\" />"));
                 sb.Append(Fmt(
                     $"<text class=\"bf-badge-text\" x=\"{node.X + node.Width - 40:0.##}\" y=\"{node.Y + 23:0.##}\" text-anchor=\"middle\">WAIT {node.ParkedCount}</text>"));
             }
             else if (node.ActiveCount > 0)
             {
                 sb.Append(Fmt(
-                    $"<rect class=\"bf-badge-active\" x=\"{node.X + node.Width - 64:0.##}\" y=\"{node.Y + 11:0.##}\" width=\"52\" height=\"18\" rx=\"9\" />"));
+                    $"<rect class=\"bf-badge-active\" fill=\"#bbf7d0\" x=\"{node.X + node.Width - 64:0.##}\" y=\"{node.Y + 11:0.##}\" width=\"52\" height=\"18\" rx=\"9\" />"));
                 sb.Append(Fmt(
                     $"<text class=\"bf-badge-text\" x=\"{node.X + node.Width - 38:0.##}\" y=\"{node.Y + 23:0.##}\" text-anchor=\"middle\">RUN {node.ActiveCount}</text>"));
             }
             else if (node.VisitCount > 0)
             {
                 sb.Append(Fmt(
-                    $"<rect class=\"bf-badge-visit\" x=\"{node.X + node.Width - 54:0.##}\" y=\"{node.Y + 11:0.##}\" width=\"42\" height=\"18\" rx=\"9\" />"));
+                    $"<rect class=\"bf-badge-visit\" fill=\"#e2e8f0\" x=\"{node.X + node.Width - 54:0.##}\" y=\"{node.Y + 11:0.##}\" width=\"42\" height=\"18\" rx=\"9\" />"));
                 sb.Append(Fmt(
                     $"<text class=\"bf-badge-visit-text\" x=\"{node.X + node.Width - 33:0.##}\" y=\"{node.Y + 23:0.##}\" text-anchor=\"middle\">{node.VisitCount}x</text>"));
             }
@@ -546,20 +546,22 @@ public static class WorkflowSvgGraphLayout
     private static string RenderKindGlyph(NodeKind kind, double x, double y) =>
         kind switch
         {
-            NodeKind.Dispatch => Fmt($"<path class=\"bf-node-glyph\" d=\"M {x + 7:0.##} {y:0.##} L {x + 1:0.##} {y + 8:0.##} H {x + 6:0.##} L {x + 5:0.##} {y + 14:0.##} L {x + 12:0.##} {y + 6:0.##} H {x + 7:0.##} Z\" />"),
-            NodeKind.Approval => Fmt($"<path class=\"bf-node-glyph\" d=\"M {x + 6:0.##} {y:0.##} L {x + 12:0.##} {y + 3:0.##} V {y + 8:0.##} C {x + 12:0.##} {y + 11.5:0.##} {x + 9.5:0.##} {y + 13.5:0.##} {x + 6:0.##} {y + 14.5:0.##} C {x + 2.5:0.##} {y + 13.5:0.##} {x:0.##} {y + 11.5:0.##} {x:0.##} {y + 8:0.##} V {y + 3:0.##} Z\" />"),
-            NodeKind.Fork => Fmt($"<path class=\"bf-node-glyph\" d=\"M {x:0.##} {y + 7:0.##} H {x + 5:0.##} L {x + 11:0.##} {y + 2:0.##} M {x + 5:0.##} {y + 7:0.##} L {x + 11:0.##} {y + 12:0.##}\" fill=\"none\" stroke-width=\"2\" />"),
-            NodeKind.Join => Fmt($"<path class=\"bf-node-glyph\" d=\"M {x:0.##} {y + 2:0.##} L {x + 6:0.##} {y + 7:0.##} H {x + 12:0.##} M {x:0.##} {y + 12:0.##} L {x + 6:0.##} {y + 7:0.##}\" fill=\"none\" stroke-width=\"2\" />"),
-            NodeKind.Branch => Fmt($"<polygon class=\"bf-node-glyph\" points=\"{x + 6:0.##},{y:0.##} {x + 12:0.##},{y + 7:0.##} {x + 6:0.##},{y + 14:0.##} {x:0.##},{y + 7:0.##}\" />"),
-            NodeKind.Loop => Fmt($"<path class=\"bf-node-glyph\" d=\"M {x + 2:0.##} {y + 4:0.##} H {x + 10:0.##} V {y + 10:0.##} H {x + 2:0.##} Z\" fill=\"none\" stroke-width=\"2\" />"),
-            NodeKind.Subworkflow => Fmt($"<rect class=\"bf-node-glyph\" x=\"{x:0.##}\" y=\"{y + 2:0.##}\" width=\"12\" height=\"10\" rx=\"2\" fill=\"none\" stroke-width=\"2\" />"),
-            NodeKind.End => Fmt($"<circle class=\"bf-node-glyph\" cx=\"{x + 6:0.##}\" cy=\"{y + 7:0.##}\" r=\"5.5\" />"),
-            _ => Fmt($"<circle class=\"bf-node-glyph\" cx=\"{x + 6:0.##}\" cy=\"{y + 7:0.##}\" r=\"4.5\" fill=\"none\" stroke-width=\"2\" />"),
+            NodeKind.Dispatch => Fmt($"<path class=\"bf-node-glyph\" stroke=\"#475569\" d=\"M {x + 7:0.##} {y:0.##} L {x + 1:0.##} {y + 8:0.##} H {x + 6:0.##} L {x + 5:0.##} {y + 14:0.##} L {x + 12:0.##} {y + 6:0.##} H {x + 7:0.##} Z\" />"),
+            NodeKind.Approval => Fmt($"<path class=\"bf-node-glyph\" stroke=\"#475569\" d=\"M {x + 6:0.##} {y:0.##} L {x + 12:0.##} {y + 3:0.##} V {y + 8:0.##} C {x + 12:0.##} {y + 11.5:0.##} {x + 9.5:0.##} {y + 13.5:0.##} {x + 6:0.##} {y + 14.5:0.##} C {x + 2.5:0.##} {y + 13.5:0.##} {x:0.##} {y + 11.5:0.##} {x:0.##} {y + 8:0.##} V {y + 3:0.##} Z\" />"),
+            NodeKind.Fork => Fmt($"<path class=\"bf-node-glyph\" stroke=\"#475569\" d=\"M {x:0.##} {y + 7:0.##} H {x + 5:0.##} L {x + 11:0.##} {y + 2:0.##} M {x + 5:0.##} {y + 7:0.##} L {x + 11:0.##} {y + 12:0.##}\" fill=\"none\" stroke-width=\"2\" />"),
+            NodeKind.Join => Fmt($"<path class=\"bf-node-glyph\" stroke=\"#475569\" d=\"M {x:0.##} {y + 2:0.##} L {x + 6:0.##} {y + 7:0.##} H {x + 12:0.##} M {x:0.##} {y + 12:0.##} L {x + 6:0.##} {y + 7:0.##}\" fill=\"none\" stroke-width=\"2\" />"),
+            NodeKind.Branch => Fmt($"<polygon class=\"bf-node-glyph\" stroke=\"#475569\" points=\"{x + 6:0.##},{y:0.##} {x + 12:0.##},{y + 7:0.##} {x + 6:0.##},{y + 14:0.##} {x:0.##},{y + 7:0.##}\" />"),
+            NodeKind.Loop => Fmt($"<path class=\"bf-node-glyph\" stroke=\"#475569\" d=\"M {x + 2:0.##} {y + 4:0.##} H {x + 10:0.##} V {y + 10:0.##} H {x + 2:0.##} Z\" fill=\"none\" stroke-width=\"2\" />"),
+            NodeKind.Subworkflow => Fmt($"<rect class=\"bf-node-glyph\" stroke=\"#475569\" x=\"{x:0.##}\" y=\"{y + 2:0.##}\" width=\"12\" height=\"10\" rx=\"2\" fill=\"none\" stroke-width=\"2\" />"),
+            NodeKind.End => Fmt($"<circle class=\"bf-node-glyph\" stroke=\"#475569\" cx=\"{x + 6:0.##}\" cy=\"{y + 7:0.##}\" r=\"5.5\" />"),
+            _ => Fmt($"<circle class=\"bf-node-glyph\" stroke=\"#475569\" cx=\"{x + 6:0.##}\" cy=\"{y + 7:0.##}\" r=\"4.5\" fill=\"none\" stroke-width=\"2\" />"),
         };
 
     private static string FormatNodeDetail(NodeDefinition node) =>
         node.Kind switch
         {
+            NodeKind.Dispatch when node.Edges.Any(edge => edge.Kind == EdgeKind.ReviewRequired && edge.Target is null) =>
+                "review required: suspends",
             NodeKind.Dispatch when node.Dispatch is { } d => $"job: {d.Job.Name}@{d.Job.Version}",
             NodeKind.Approval when !string.IsNullOrWhiteSpace(node.ApprovalGrant) => $"grant: {node.ApprovalGrant}",
             NodeKind.Loop when node.MaxIterations is { } max => $"max iterations: {max}",

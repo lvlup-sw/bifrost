@@ -45,8 +45,9 @@ internal sealed record StepPlanSource(
         var state = ((INamedTypeSymbol)plan.Type).TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var signature = $"public static global::Bifrost.Definitions.WorkflowDefinition<{state}> Definition";
         var analysis = new StepPlanLowerer(authoringModel, owner, ct).Lower(plan, name);
-        var hint = symbol.ToDisplayString() + ".StepPlan.g.cs";
-        var analysisSource = Render(owner, $"{signature} => {analysis};", ct, analysis: true, isStatic: symbol.IsStatic);
+        var hint = symbol.ToDisplayString().Replace("@", string.Empty) + ".StepPlan.g.cs";
+        var analysisSignature = isSagaWorkflow ? signature.Replace("public static ", "private ") : signature;
+        var analysisSource = Render(owner, $"{analysisSignature} => {analysis};", ct, analysis: true, isStatic: symbol.IsStatic);
         var tree = StepAnalysisGrammar.Attach(CSharpSyntaxTree.ParseText(
             analysisSource,
             (CSharpParseOptions)owner.SyntaxTree.Options,

@@ -677,8 +677,8 @@ public abstract class ServiceWorkflow<TState> : IServiceWorkflow<TState>
     /// <param name="job">The catalog job reference.</param>
     /// <param name="request">The static request projection.</param>
     /// <param name="operationKey">The optional static operation key projection.</param>
-    /// <param name="admissionDeadline">The optional static admission deadline projection.</param>
-    /// <param name="onSuccess">The optional static success state reducer.</param>
+    /// <param name="admissionDeadline">The static admission deadline projection.</param>
+    /// <param name="onSuccess">The static success state reducer.</param>
     /// <param name="onFailure">The optional static failure state reducer.</param>
     /// <param name="onCancelled">The optional static cancellation state reducer.</param>
     /// <param name="onSuperseded">The optional static supersession state reducer.</param>
@@ -694,9 +694,9 @@ public abstract class ServiceWorkflow<TState> : IServiceWorkflow<TState>
         string key,
         Routes.Job<TRequest, TResult> job,
         Func<TState, TRequest> request,
-        Func<TState, OperationKey>? operationKey = null,
-        Func<TState, DateTimeOffset>? admissionDeadline = null,
-        Func<TState, TResult, TState>? onSuccess = null,
+        Func<TState, OperationKey>? operationKey,
+        Func<TState, DateTimeOffset> admissionDeadline,
+        Func<TState, TResult, TState> onSuccess,
         Func<TState, DispatchFailure, TState>? onFailure = null,
         Func<TState, DispatchCancellation, TState>? onCancelled = null,
         Func<TState, DispatchSupersession, TState>? onSuperseded = null,
@@ -710,6 +710,8 @@ public abstract class ServiceWorkflow<TState> : IServiceWorkflow<TState>
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(admissionDeadline);
+        ArgumentNullException.ThrowIfNull(onSuccess);
         return new(
             key,
             job,
@@ -730,6 +732,46 @@ public abstract class ServiceWorkflow<TState> : IServiceWorkflow<TState>
             policy);
     }
 
+    /// <summary>Dispatches a typed catalog job without an operation key selector.</summary>
+    /// <typeparam name="TRequest">The job request type.</typeparam>
+    /// <typeparam name="TResult">The job result type.</typeparam>
+    /// <param name="key">The stable portable dispatch key.</param>
+    /// <param name="job">The catalog job reference.</param>
+    /// <param name="request">The static request projection.</param>
+    /// <param name="admissionDeadline">The static admission deadline projection.</param>
+    /// <param name="onSuccess">The static success state reducer.</param>
+    /// <param name="onFailure">The optional static failure state reducer.</param>
+    /// <param name="onCancelled">The optional static cancellation state reducer.</param>
+    /// <param name="onSuperseded">The optional static supersession state reducer.</param>
+    /// <param name="onReviewRequired">The optional static reconciliation state reducer.</param>
+    /// <param name="ifFailed">The optional destination for a failed dispatch.</param>
+    /// <param name="ifCancelled">The optional destination for a cancelled dispatch.</param>
+    /// <param name="ifSuperseded">The optional destination for a superseded dispatch.</param>
+    /// <param name="ifReviewRequired">The optional approval destination when reconciliation is required.</param>
+    /// <param name="successLabel">The optional custom label for the success transition.</param>
+    /// <param name="policy">The optional visit execution, compensation, context, and diagnostic policy.</param>
+    /// <returns>The declared dispatch flow item.</returns>
+    protected static ServiceDispatchItem<TState, TRequest, TResult> Dispatch<TRequest, TResult>(
+        string key,
+        Routes.Job<TRequest, TResult> job,
+        Func<TState, TRequest> request,
+        Func<TState, DateTimeOffset> admissionDeadline,
+        Func<TState, TResult, TState> onSuccess,
+        Func<TState, DispatchFailure, TState>? onFailure = null,
+        Func<TState, DispatchCancellation, TState>? onCancelled = null,
+        Func<TState, DispatchSupersession, TState>? onSuperseded = null,
+        Func<TState, DispatchReviewRequired, TState>? onReviewRequired = null,
+        ServiceOutcomeTarget<TState>? ifFailed = null,
+        ServiceOutcomeTarget<TState>? ifCancelled = null,
+        ServiceOutcomeTarget<TState>? ifSuperseded = null,
+        ServiceOutcomeTarget<TState>? ifReviewRequired = null,
+        string? successLabel = null,
+        VisitPolicy<TState>? policy = null) =>
+        Dispatch(
+            key, job, request, operationKey: (Func<TState, OperationKey>?)null, admissionDeadline, onSuccess,
+            onFailure, onCancelled, onSuperseded, onReviewRequired, ifFailed, ifCancelled, ifSuperseded,
+            ifReviewRequired, successLabel, policy);
+
     /// <summary>Dispatches a typed catalog job using a string operation key selector.</summary>
     /// <typeparam name="TRequest">The job request type.</typeparam>
     /// <typeparam name="TResult">The job result type.</typeparam>
@@ -737,8 +779,8 @@ public abstract class ServiceWorkflow<TState> : IServiceWorkflow<TState>
     /// <param name="job">The catalog job reference.</param>
     /// <param name="request">The static request projection.</param>
     /// <param name="operationKey">The static string operation key projection.</param>
-    /// <param name="admissionDeadline">The optional static admission deadline projection.</param>
-    /// <param name="onSuccess">The optional static success state reducer.</param>
+    /// <param name="admissionDeadline">The static admission deadline projection.</param>
+    /// <param name="onSuccess">The static success state reducer.</param>
     /// <param name="onFailure">The optional static failure state reducer.</param>
     /// <param name="onCancelled">The optional static cancellation state reducer.</param>
     /// <param name="onSuperseded">The optional static supersession state reducer.</param>
@@ -755,8 +797,8 @@ public abstract class ServiceWorkflow<TState> : IServiceWorkflow<TState>
         Routes.Job<TRequest, TResult> job,
         Func<TState, TRequest> request,
         Func<TState, string> operationKey,
-        Func<TState, DateTimeOffset>? admissionDeadline = null,
-        Func<TState, TResult, TState>? onSuccess = null,
+        Func<TState, DateTimeOffset> admissionDeadline,
+        Func<TState, TResult, TState> onSuccess,
         Func<TState, DispatchFailure, TState>? onFailure = null,
         Func<TState, DispatchCancellation, TState>? onCancelled = null,
         Func<TState, DispatchSupersession, TState>? onSuperseded = null,
@@ -770,6 +812,8 @@ public abstract class ServiceWorkflow<TState> : IServiceWorkflow<TState>
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(admissionDeadline);
+        ArgumentNullException.ThrowIfNull(onSuccess);
         ArgumentNullException.ThrowIfNull(operationKey);
         return new(
             key,
@@ -837,7 +881,7 @@ public abstract class ServiceWorkflow<TState> : IServiceWorkflow<TState>
     /// <param name="key">The stable portable fork key.</param>
     /// <param name="joinKey">The stable portable join key.</param>
     /// <param name="arms">The ordered parallel arms.</param>
-    /// <param name="merge">The optional all-terminal merge reducer executed at the join.</param>
+    /// <param name="merge">The all-terminal merge reducer executed at the join.</param>
     /// <param name="joinNextLabel">The optional custom label for the join's outgoing transition.</param>
     /// <param name="policy">The optional visit policy applied to the fork node.</param>
     /// <param name="joinPolicy">The optional visit policy applied to the join node.</param>
@@ -846,11 +890,11 @@ public abstract class ServiceWorkflow<TState> : IServiceWorkflow<TState>
         string key,
         string joinKey,
         ImmutableArray<ServiceFlowArm<TState>> arms,
-        Func<TState, ImmutableArray<JoinedWorkflowArm<TState>>, TState>? merge = null,
+        Func<TState, ImmutableArray<JoinedWorkflowArm<TState>>, TState> merge,
         string? joinNextLabel = null,
         VisitPolicy<TState>? policy = null,
         VisitPolicy<TState>? joinPolicy = null) =>
-        new(key, joinKey, arms, merge, joinNextLabel, policy, joinPolicy);
+        new(key, joinKey, arms, merge ?? throw new ArgumentNullException(nameof(merge)), joinNextLabel, policy, joinPolicy);
 
     /// <summary>Declares an explicitly labeled parallel arm.</summary>
     /// <param name="label">The portable arm label.</param>

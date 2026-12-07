@@ -818,7 +818,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             var workflow = rawModel;
             if (workflow is not null && planSource.IsInstancePlan)
             {
-                workflow = workflow with { DefinitionTypeName = symbol!.Name };
+                workflow = workflow with { DefinitionTypeName = symbol!.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) };
             }
 
             if (workflow?.Forks is { Count: > 0 } forks)

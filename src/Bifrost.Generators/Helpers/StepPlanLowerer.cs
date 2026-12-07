@@ -330,7 +330,7 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
         return false;
     }
 
-    private static Dictionary<string, ExpressionSyntax> SagaArguments(
+    private Dictionary<string, ExpressionSyntax> SagaArguments(
         InvocationExpressionSyntax invocation,
         IMethodSymbol method,
         bool preserveNullLiteral = false)
@@ -354,7 +354,7 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
                 throw new InvalidOperationException("Unresolved argument in saga workflow declaration.");
             }
 
-            if (!preserveNullLiteral && IsNullOrDefaultSyntax(arg.Expression))
+            if (!preserveNullLiteral && IsNullOrDefaultArgument(arg.Expression))
             {
                 continue;
             }
@@ -365,10 +365,10 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
         return arguments;
     }
 
-    private static bool IsNullOrDefaultSyntax(ExpressionSyntax expression) =>
-        expression is DefaultExpressionSyntax
-        || (expression is LiteralExpressionSyntax literal
-            && (literal.IsKind(SyntaxKind.NullLiteralExpression) || literal.IsKind(SyntaxKind.DefaultLiteralExpression)));
+    private bool IsNullOrDefaultArgument(ExpressionSyntax expression) =>
+        expression.IsKind(SyntaxKind.NullLiteralExpression)
+        || ((expression is DefaultExpressionSyntax || expression.IsKind(SyntaxKind.DefaultLiteralExpression))
+            && model.Compilation.GetSemanticModel(expression.SyntaxTree).GetTypeInfo(expression, cancellation).Type is not { IsValueType: true, OriginalDefinition.SpecialType: not SpecialType.System_Nullable_T });
 
     private string SagaFactoryNode(
         InvocationExpressionSyntax invocation,

@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Security.Claims;
 using Bifrost.Services;
 
 namespace Bifrost.Inspector;
@@ -47,10 +48,12 @@ public interface IBifrostInspectorStateProvider
     /// <param name="approvalId">The target approval item identifier.</param>
     /// <param name="request">The operator decision payload.</param>
     /// <param name="cancellationToken">Cancels the asynchronous operation.</param>
-    /// <returns>The committed decision outcome, or <see langword="null"/> when no approval matches <paramref name="approvalId"/>.</returns>
+    /// <param name="principal">The authenticated host principal. Verify its grant against the approval and derive the receipt actor from this principal before committing.</param>
+    /// <returns>A decision result, including <see cref="InspectorApprovalDisposition.NotFound"/> for an unknown approval.</returns>
     ValueTask<InspectorApprovalDecisionResult> DecideApprovalAsync(
         string approvalId,
         InspectorApprovalDecisionRequest request,
+        ClaimsPrincipal principal,
         CancellationToken cancellationToken = default);
 }
 
@@ -197,7 +200,7 @@ public sealed record InspectorApprovalItem(
 /// Request body submitted to resolve a pending approval gate.
 /// </summary>
 /// <param name="Decision">Either <c>Approved</c> or <c>Rejected</c>.</param>
-/// <param name="Actor">Optional operator display identity.</param>
+/// <param name="Actor">Legacy field ignored for HTTP decisions.</param>
 /// <param name="Reason">Optional decision justification.</param>
 public sealed record InspectorApprovalDecisionRequest(
     string Decision,
@@ -249,6 +252,9 @@ public enum InspectorApprovalDisposition
 
     /// <summary>The approval was already resolved with a conflicting outcome.</summary>
     Conflict,
+
+    /// <summary>The authenticated operator lacks the required grant or actor identity.</summary>
+    Forbidden,
 }
 
 /// <summary>

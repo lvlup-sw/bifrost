@@ -16,6 +16,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Bifrost.Inspector.Tests;
 
@@ -26,7 +27,7 @@ public sealed class BifrostInspectorEndpointTests
     [Test]
     public async Task DevelopmentAutoEnablesUiSvgPoolsAndApprovalDecisionLifecycle()
     {
-        await using var host = await StartHostAsync(Environments.Development);
+        await using var host = await StartHostAsync(Environments.Development, enableTestAuth: true);
         using var client = new HttpClient { BaseAddress = host.BaseAddress };
 
         // 1. HTML + strict CSP header + static assets.
@@ -109,6 +110,16 @@ public sealed class BifrostInspectorEndpointTests
         await Assert.That(pending![0].ApprovalId).IsEqualTo("apr-hv-1");
         await Assert.That(pending[0].RequiredGrant).IsEqualTo(OrderFulfillmentCatalog.HighValueGrant);
 
+        var anonymous = await client.PostAsJsonAsync(
+            "/bifrost/api/approvals/apr-hv-1/decide", new InspectorApprovalDecisionRequest("Approved"), Json);
+        await Assert.That(anonymous.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test", "operator");
+        var withoutGrant = await client.PostAsJsonAsync(
+            "/bifrost/api/approvals/apr-hv-1/decide", new InspectorApprovalDecisionRequest("Approved"), Json);
+        await Assert.That(withoutGrant.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test", "approver");
         // 4. Invalid decision returns 400; unknown approval returns 404.
         var badDecision = await client.PostAsJsonAsync(
             "/bifrost/api/approvals/apr-hv-1/decide",
@@ -132,7 +143,7 @@ public sealed class BifrostInspectorEndpointTests
         await Assert.That(receipt).IsNotNull();
         await Assert.That(receipt!.Outcome).IsEqualTo("Approved");
         await Assert.That(receipt.NextNode).IsEqualTo("fulfilled");
-        await Assert.That(receipt.Actor).IsEqualTo("alice@acme.test");
+        await Assert.That(receipt.Actor).IsEqualTo("approver");
 
         var replayResponse = await client.PostAsJsonAsync(
             "/bifrost/api/approvals/apr-hv-1/decide",
@@ -227,8 +238,11 @@ public sealed class BifrostInspectorEndpointTests
     public async Task OperatorCommandsAndBurstLeapfrogAndRejectionTransitionWorkEndToEnd()
     {
         var completionOrder = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var releaseBatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var host = await StartHostAsync(
             Environments.Development,
+            enableTestAuth: true,
+            beforeBatchWork: releaseBatch.Task,
             configureInspector: options =>
             {
                 options.BurstProbeHandler = async (services, ct) =>
@@ -265,6 +279,7 @@ public sealed class BifrostInspectorEndpointTests
                         tasks.Add(RecordOrderAsync(ticket.Completion, $"tenant-b:{req.OrderId}", completionOrder, ct));
                     }
 
+                    releaseBatch.TrySetResult();
                     inspector.ParkForApproval(
                         runId: "run-burst-hv",
                         workflow: new VersionedKey(FulfillOrder.WorkflowId, 1),
@@ -295,6 +310,7 @@ public sealed class BifrostInspectorEndpointTests
         var healthJson = await healthResponse.Content.ReadAsStringAsync();
         await Assert.That(healthJson).Contains("\"pendingApprovals\":1");
 
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test", "approver");
         var rejectResponse = await client.PostAsJsonAsync(
             "/bifrost/api/approvals/apr-burst-hv/decide",
             new InspectorApprovalDecisionRequest("Rejected", "risk-ops", "Flagged for manual credit check"),
@@ -303,6 +319,38 @@ public sealed class BifrostInspectorEndpointTests
         var receipt = await rejectResponse.Content.ReadFromJsonAsync<InspectorApprovalDecisionReceipt>(Json);
         await Assert.That(receipt!.Outcome).IsEqualTo("Rejected");
         await Assert.That(receipt.NextNode).IsEqualTo("rejected");
+    }
+
+    [Test]
+    public async Task OnlyTheCurrentGenerationCanDecideAndAnExpiredApprovalTakesTheRejectedPath()
+    {
+        var clock = new FakeTimeProvider();
+        var state = new InMemoryInspectorStateProvider(OrderFulfillmentCatalog.CompiledService, clock: clock);
+        var flow = new VersionedKey(FulfillOrder.WorkflowId, 1);
+        var actor = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.Name, "approver"), new Claim("grant", OrderFulfillmentCatalog.HighValueGrant)],
+            "Test"));
+
+        var previous = state.ParkForApproval("run", flow, "approve-high-value", "tenant", "order", "First", "first");
+        var current = state.ParkForApproval("run", flow, "approve-high-value", "tenant", "order", "Second", "second", generation: 2);
+        var retry = state.ParkForApproval("run", flow, "approve-high-value", "tenant", "order", "Second", "second", generation: 2);
+        await Assert.That(retry).IsEqualTo(current);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Task.FromResult(
+            state.ParkForApproval("other", flow, "approve-high-value", "tenant", "other", "Duplicate", "second")));
+
+        var old = await state.DecideApprovalAsync(previous.ApprovalId, new("Approved"), actor);
+        await Assert.That(old.Disposition).IsEqualTo(InspectorApprovalDisposition.Conflict);
+        var snapshot = await state.GetWorkflowRuntimeAsync(flow);
+        await Assert.That(snapshot.ActiveRuns.Single().Generation).IsEqualTo(2);
+
+        clock.Advance(TimeSpan.FromHours(4));
+        var late = await state.DecideApprovalAsync(current.ApprovalId, new("Approved"), actor);
+        await Assert.That(late.Disposition).IsEqualTo(InspectorApprovalDisposition.Conflict);
+        await Assert.That(await state.GetApprovalsAsync()).IsEmpty();
+        var resolved = await state.GetApprovalsAsync(includeResolved: true);
+        await Assert.That(resolved.Single(item => item.ApprovalId == current.ApprovalId).Status).IsEqualTo("TimedOut");
+        snapshot = await state.GetWorkflowRuntimeAsync(flow);
+        await Assert.That(snapshot.ActiveRuns.Single().CurrentNode).IsEqualTo("rejected");
     }
 
     private static async Task RecordOrderAsync(
@@ -318,7 +366,8 @@ public sealed class BifrostInspectorEndpointTests
     private static async Task<RunningInspectorHost> StartHostAsync(
         string environmentName,
         Action<BifrostInspectorOptions>? configureInspector = null,
-        bool enableTestAuth = false)
+        bool enableTestAuth = false,
+        Task? beforeBatchWork = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
@@ -341,6 +390,11 @@ public sealed class BifrostInspectorEndpointTests
                 await using var scope = scopes.CreateAsyncScope();
                 var state = scope.ServiceProvider.GetRequiredService<InMemoryInspectorStateProvider>();
                 state.RecordJobStarted("keyed-relaxed", ctx.Tenant, req.CustomerKey, PoolWorkClass.Batch);
+                if (beforeBatchWork is not null && req.ItemCount > 10)
+                {
+                    await beforeBatchWork.WaitAsync(ct);
+                }
+
                 var handler = scope.ServiceProvider.GetRequiredService<ValidateAndPriceHandler>();
                 var output = await handler.HandleAsync(req, ctx, ct);
                 state.RecordJobCompleted("keyed-relaxed", ctx.Tenant, req.CustomerKey, succeeded: true);
@@ -423,11 +477,16 @@ public sealed class BifrostInspectorEndpointTests
             }
 
             var role = header["Test ".Length..].Trim();
-            var claims = new[]
+            var claims = new List<Claim>
             {
-                new Claim(ClaimTypes.Name, role),
-                new Claim(ClaimTypes.Role, role),
+                new(ClaimTypes.Name, role),
+                new(ClaimTypes.Role, role),
             };
+            if (role == "approver")
+            {
+                claims.Add(new Claim("grant", OrderFulfillmentCatalog.HighValueGrant));
+            }
+
             var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, "Test"));
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, "Test")));
         }
