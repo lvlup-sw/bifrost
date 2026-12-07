@@ -950,6 +950,210 @@ public sealed class IncrementalCachingRegressionTests
         await Assert.That(forkDiag2.Location.GetLineSpan().StartLinePosition.Line).IsEqualTo(initialForkLine + 3);
     }
 
+    /// <summary>
+    /// Verifies that when <c>DomainOntology.Define</c> references a cross-tree <c>ObjectType&lt;T&gt;</c>
+    /// specification in an unattributed static class without a base list or <c>BoundToWorkflow</c> call,
+    /// stamp-preserving line-shift edits and helper method-body edits in <c>Spec.cs</c> (followed by
+    /// workflow edits) invalidate the cached <c>OntologyActionCatalog</c>, never throw
+    /// <see cref="ArgumentException"/> in <c>GeneratorDriver.FilterDiagnostics</c>, and report
+    /// <c>AGWF044</c> against the live <c>Spec.cs</c> <see cref="SyntaxTree"/> with updated line spans.
+    /// </summary>
+    [Test]
+    public async Task ProofGate_CrossTreeObjectTypeSpecLineShiftAndMethodEdit_ReportsLiveAgwf044WithoutException()
+    {
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+        var refs = LoadManagedReferences();
+
+        const string ontologySource = """
+            using Strategos.Ontology;
+            using Strategos.Ontology.Builder;
+
+            namespace CrossTreeSpecSuite;
+
+            public sealed class OrderAggregate
+            {
+                public int Stage { get; init; }
+            }
+
+            public sealed class OrdersOntology : DomainOntology
+            {
+                public override string DomainName => "orders";
+
+                protected override void Define(IOntologyBuilder builder)
+                {
+                    builder.Object<OrderAggregate>("Order", obj =>
+                    {
+                        obj.Action("fulfill")
+                            .Requires(order => order.Stage == 0)
+                            .Ensures(order => order.Stage == 2)
+                            .Modifies(order => order.Stage)
+                            .BoundToWorkflow("cross-tree-spec-flow");
+                    });
+
+                    builder.Object<OrderAggregate>("Order", ExternalSpec.Orders.Configure);
+                }
+            }
+            """;
+
+        const string specSourceV1 = """
+            using Strategos.Ontology.Builder;
+
+            namespace CrossTreeSpecSuite;
+
+            public static class ExternalSpec
+            {
+                public static ObjectType<OrderAggregate> Orders { get; } = new(obj =>
+                {
+                    obj.Action("receive")
+                        .Requires(order => order.Stage == 0)
+                        .Ensures(order => order.Stage == 1)
+                        .Modifies(order => order.Stage);
+
+                    obj.Action("bad-undo")
+                        .Requires(order => order.Stage == 9)
+                        .Ensures(order => order.Stage == 0)
+                        .Modifies(order => order.Stage);
+
+                    obj.Action("complete")
+                        .Requires(order => order.Stage == 1)
+                        .Ensures(order => order.Stage == 2)
+                        .Modifies(order => order.Stage);
+                });
+
+                public static int Helper(int value) => value + 1;
+            }
+            """;
+
+        var specSourceV2LineShifted = "\n\n\n\n" + specSourceV1;
+        var specSourceV3MethodBodyEdited = specSourceV2LineShifted.Replace(
+            "value + 1;",
+            "(value * 13) + 7;");
+
+        const string workflowSourceV1 = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Strategos.Abstractions;
+            using Strategos.Attributes;
+            using Strategos.Definitions;
+            using Strategos.Steps;
+            using Strategos.Steps.Declarations;
+
+            namespace CrossTreeSpecSuite;
+
+            [WorkflowState]
+            public sealed partial record SpecFlowState : IWorkflowState
+            {
+                public Guid WorkflowId { get; init; }
+                public int Stage { get; init; }
+            }
+
+            public sealed class ReceiveSpecStep : IWorkflowStep<SpecFlowState>
+            {
+                public Task<StepResult<SpecFlowState>> ExecuteAsync(
+                    SpecFlowState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<SpecFlowState>.FromState(state));
+            }
+
+            public sealed class UndoReceiveSpecStep : IWorkflowStep<SpecFlowState>
+            {
+                public Task<StepResult<SpecFlowState>> ExecuteAsync(
+                    SpecFlowState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<SpecFlowState>.FromState(state));
+            }
+
+            public sealed class CompleteSpecStep : IWorkflowStep<SpecFlowState>
+            {
+                public Task<StepResult<SpecFlowState>> ExecuteAsync(
+                    SpecFlowState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<SpecFlowState>.FromState(state));
+            }
+
+            [Workflow("cross-tree-spec-flow", 1)]
+            public static partial class CrossTreeSpecWorkflow
+            {
+                public static StepPlan<SpecFlowState> Plan { get; } = new()
+                {
+                    Steps =
+                    [
+                        new RunStep<SpecFlowState, ReceiveSpecStep>
+                        {
+                            Options = new()
+                            {
+                                Action = new WorkflowActionReference("orders", "Order", "receive"),
+                                Compensation = new StepCompensation<SpecFlowState, UndoReceiveSpecStep>
+                                {
+                                    InverseAction = new WorkflowActionReference("orders", "Order", "bad-undo"),
+                                },
+                            },
+                        },
+                        new RunStep<SpecFlowState, CompleteSpecStep>
+                        {
+                            Options = new()
+                            {
+                                Action = new WorkflowActionReference("orders", "Order", "complete"),
+                            },
+                        },
+                    ],
+                };
+            }
+            """;
+
+        var workflowSourceV2 = workflowSourceV1.Replace(
+            "[Workflow(\"cross-tree-spec-flow\", 1)]",
+            "[Workflow(\"cross-tree-spec-flow\", 2)]");
+
+        var ontTree = CSharpSyntaxTree.ParseText(ontologySource, parseOptions, path: "Ont.cs");
+        var specTree1 = CSharpSyntaxTree.ParseText(specSourceV1, parseOptions, path: "Spec.cs");
+        var specTree2 = CSharpSyntaxTree.ParseText(specSourceV2LineShifted, parseOptions, path: "Spec.cs");
+        var specTree3 = CSharpSyntaxTree.ParseText(specSourceV3MethodBodyEdited, parseOptions, path: "Spec.cs");
+        var wfTree1 = CSharpSyntaxTree.ParseText(workflowSourceV1, parseOptions, path: "Workflow.cs");
+        var wfTree2 = CSharpSyntaxTree.ParseText(workflowSourceV2, parseOptions, path: "Workflow.cs");
+
+        var compilation1 = CSharpCompilation.Create(
+            assemblyName: "CrossTreeObjectSpecSuite",
+            syntaxTrees: [ontTree, specTree1, wfTree1],
+            references: refs,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators:
+            [
+                new WorkflowIncrementalGenerator().AsSourceGenerator(),
+                new StateReducerIncrementalGenerator().AsSourceGenerator(),
+            ],
+            parseOptions: parseOptions);
+
+        driver = driver.RunGenerators(compilation1);
+        var diag1 = driver.GetRunResult().Diagnostics.Single(static d => d.Id == "AGWF044");
+        var line1 = diag1.Location.GetLineSpan().StartLinePosition.Line;
+        await Assert.That(ReferenceEquals(diag1.Location.SourceTree, specTree1)).IsTrue();
+
+        var compilation2 = compilation1.ReplaceSyntaxTree(specTree1, specTree2);
+        driver = driver.RunGenerators(compilation2);
+        var diag2 = driver.GetRunResult().Diagnostics.Single(static d => d.Id == "AGWF044");
+        await Assert.That(ReferenceEquals(diag2.Location.SourceTree, specTree2)).IsTrue();
+        await Assert.That(diag2.Location.GetLineSpan().StartLinePosition.Line).IsEqualTo(line1 + 4);
+
+        var compilation3 = compilation2.ReplaceSyntaxTree(specTree2, specTree3);
+        driver = driver.RunGenerators(compilation3);
+        var diag3 = driver.GetRunResult().Diagnostics.Single(static d => d.Id == "AGWF044");
+        await Assert.That(ReferenceEquals(diag3.Location.SourceTree, specTree3)).IsTrue();
+        await Assert.That(diag3.Location.GetLineSpan().StartLinePosition.Line).IsEqualTo(line1 + 4);
+
+        var compilation4 = compilation3.ReplaceSyntaxTree(wfTree1, wfTree2);
+        driver = driver.RunGenerators(compilation4);
+        var diag4 = driver.GetRunResult().Diagnostics.Single(static d => d.Id == "AGWF044");
+        await Assert.That(ReferenceEquals(diag4.Location.SourceTree, specTree3)).IsTrue();
+        await Assert.That(diag4.Location.GetLineSpan().StartLinePosition.Line).IsEqualTo(line1 + 4);
+    }
+
     private static MetadataReference EmitMetadataReference(
         string assemblyName,
         string source,

@@ -202,7 +202,8 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
         {
             if (s_lastLocalCatalog is { } entry
                 && entry.Stamp.Equals(stamp)
-                && TreeArraysReferenceEqual(entry.OntologyTrees, normalizedTrees))
+                && TreeArraysReferenceEqual(entry.OntologyTrees, normalizedTrees)
+                && AllActionSourceTreesLive(compilation, entry.Catalog))
             {
                 return entry.Catalog;
             }
@@ -252,6 +253,21 @@ internal sealed class EquatableOntologyProofInputs : IEquatable<EquatableOntolog
         }
 
         return builder.ToImmutable();
+    }
+
+    private static bool AllActionSourceTreesLive(Compilation compilation, OntologyActionCatalog catalog)
+    {
+        var actions = catalog.Actions;
+        for (var i = 0; i < actions.Length; i++)
+        {
+            if (actions[i].Location.SourceTree is { } sourceTree
+                && !compilation.ContainsSyntaxTree(sourceTree))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool TreeArraysReferenceEqual(ImmutableArray<SyntaxTree> left, ImmutableArray<SyntaxTree> right)
