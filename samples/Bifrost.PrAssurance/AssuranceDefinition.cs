@@ -284,9 +284,11 @@ public sealed record ReviewSnapshot(string Tenant, long Installation, string Rep
     internal string IdentityDigest() => AssuranceIdentity.Digest(this.Scope,
         this.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture), this.Head, this.Base, this.Policy);
 
-    internal string Scope => "pr." + AssuranceIdentity.Digest(this.Tenant,
-        this.Installation.ToString(System.Globalization.CultureInfo.InvariantCulture), this.Repository,
-        this.Pull.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    internal string Scope => ScopeFor(this.Tenant, this.Installation, this.Repository, this.Pull);
+
+    internal static string ScopeFor(string tenant, long installation, string repository, int pull) => "pr." +
+        AssuranceIdentity.Digest(tenant, installation.ToString(System.Globalization.CultureInfo.InvariantCulture), repository,
+            pull.ToString(System.Globalization.CultureInfo.InvariantCulture));
 }
 
 internal sealed record ReviewState(ReviewSnapshot Snapshot, string Summary, DateTimeOffset Deadline, ArtifactRefV1? Evidence = null)

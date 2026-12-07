@@ -98,6 +98,16 @@ public sealed record LoopDefinition
         };
     }
 
+    internal static LoopDefinition CreateWithBoundBody(
+        string name,
+        string from,
+        int maxIterations,
+        IReadOnlyList<StepDefinition> body)
+    {
+        var loop = Create(name, from, maxIterations, body);
+        return loop with { BodySteps = body.Select(step => step with { ParentLoopId = loop.LoopId }).ToList() };
+    }
+
     /// <summary>
     /// Creates a new loop definition with the specified continuation step.
     /// </summary>

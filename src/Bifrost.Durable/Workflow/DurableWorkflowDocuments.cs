@@ -173,6 +173,7 @@ public static class DurableWorkflowDocuments
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Schema.For<WorkflowRunDocument>();
+        options.Schema.For<WorkflowHistoryDocument>().UniqueIndex(Marten.Schema.UniqueIndexType.Computed, row => row.RunId, row => row.Entry.Sequence);
         options.Schema.For<WorkflowDeliveryDocument>();
         options.Schema.For<WorkflowVisitDocument>();
         options.Schema.For<WorkflowResultDocument>();

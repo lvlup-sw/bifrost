@@ -19,8 +19,8 @@ internal sealed record StepPlanSource(string Hint, SourceText Source, SyntaxTree
         var signature = $"public static global::Strategos.Definitions.WorkflowDefinition<{state}> Definition";
         var analysis = new StepPlanLowerer(authoringModel, owner, ct).Lower(plan, name);
         var hint = symbol.ToDisplayString() + ".StepPlan.g.cs";
-        var tree = CSharpSyntaxTree.ParseText(Render(owner, $"{signature} => {analysis};", ct),
-            (CSharpParseOptions)owner.SyntaxTree.Options, hint, cancellationToken: ct);
+        var tree = StepAnalysisGrammar.Attach(CSharpSyntaxTree.ParseText(Render(owner, $"{signature} => {analysis};", ct, analysis: true),
+            (CSharpParseOptions)owner.SyntaxTree.Options, hint, cancellationToken: ct));
         var model = compilation.AddSyntaxTrees(tree).GetSemanticModel(tree);
         var error = model.GetDiagnostics(cancellationToken: ct).FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error);
         if (error != null)
@@ -32,14 +32,14 @@ internal sealed record StepPlanSource(string Hint, SourceText Source, SyntaxTree
         var key = SymbolDisplay.FormatLiteral(name, true);
         var body = $"{signature} => {declaringType}.{property.Identifier.Text}.Compile({key});";
         return new(hint, Render(owner, body, ct), tree,
-            tree.GetRoot(ct).DescendantNodes().OfType<ClassDeclarationSyntax>().Single(), model);
+            tree.GetRoot(ct).DescendantNodes().OfType<ClassDeclarationSyntax>().First(), model);
     }
 
     // Copy active imports, excluding preprocessor directives owned by the original file.
     private static SyntaxList<T> Imports<T>(IEnumerable<T> items) where T : SyntaxNode =>
         SyntaxFactory.List(items.Select(item => item.WithoutTrivia()));
 
-    private static SourceText Render(ClassDeclarationSyntax owner, string member, CancellationToken ct)
+    private static SourceText Render(ClassDeclarationSyntax owner, string member, CancellationToken ct, bool analysis = false)
     {
         MemberDeclarationSyntax container = SyntaxFactory.ClassDeclaration(owner.Identifier.WithoutTrivia())
             .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.StaticKeyword), SyntaxFactory.Token(SyntaxKind.PartialKeyword)))
@@ -53,9 +53,10 @@ internal sealed record StepPlanSource(string Hint, SourceText Source, SyntaxTree
 
         var original = owner.SyntaxTree.GetCompilationUnitRoot(ct);
         var usings = Imports(original.Usings.Where(u => u.GlobalKeyword.IsKind(SyntaxKind.None)));
-        if (!usings.Any(u => u.Name?.ToString() == "Strategos.Builders" && u.Alias == null))
+        if (analysis)
         {
-            usings = usings.Add(SyntaxFactory.UsingDirective(SyntaxFactory.ParseName("Strategos.Builders")));
+            usings = usings.Add(SyntaxFactory.UsingDirective(SyntaxFactory.ParseName("global::BifrostStepAnalysis.DiagnosticForkWorkflowBuilderExtensions"))
+                .WithStaticKeyword(SyntaxFactory.Token(SyntaxKind.StaticKeyword)));
         }
 
         var unit = SyntaxFactory.CompilationUnit().WithExterns(Imports(original.Externs))

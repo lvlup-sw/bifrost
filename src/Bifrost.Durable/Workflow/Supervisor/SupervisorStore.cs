@@ -687,6 +687,25 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         command.Parameters.AddWithValue(launch.Number);
         command.Parameters.AddWithValue(launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome == AllocationOutcomeKind.Failed);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        if (context.RecordHistory && launch.Request.SubmittedWork is null)
+        {
+            var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(launch.Request.Address.InvocationId, cancellationToken).ConfigureAwait(false);
+            if (visit is null || visit.Visit.Intent.Address != launch.Request.Address || visit.Visit.WorkId != launch.WorkId)
+            {
+                throw new InvalidOperationException("The launch history must belong to its durable visit.");
+            }
+
+            var kind = launch.Phase switch
+            {
+                SupervisorLaunchPhase.Reserved => "WorkerReserved",
+                SupervisorLaunchPhase.ExternalWait => "WorkerWaiting",
+                SupervisorLaunchPhase.Closed => "WorkerClosed",
+                _ => throw new InvalidOperationException("Unknown supervisor launch phase."),
+            };
+            context.Record(visit.Visit.Intent.Run, kind, visit.Visit.Intent.Node, at, launch.Id, launch.Number,
+                launch.Outcome?.ToString() ?? (launch.Phase == SupervisorLaunchPhase.Closed ? "Retired" : null));
+        }
+
         context.Documents.Insert(transition);
         return launch with { DependencyRevision = revision };
     }

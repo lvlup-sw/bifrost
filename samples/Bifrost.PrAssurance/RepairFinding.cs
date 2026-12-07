@@ -49,13 +49,13 @@ internal sealed class RepairFinding : Routes.WorkflowDefinition<RepairState>
     };
 
     [Node("publication-authorized")]
-    public End<RepairState, PatchAuthorized> Authorized { get; } = new(AssuranceCaseHandler.Authorized, 1)
+    public End<RepairState, PatchAuthorized> Authorized { get; } = new(AssuranceMessages.Authorized)
     {
         Emit = AuthorizePatch,
     };
 
     [Node("closed-without-change")]
-    public End<RepairState, RepairClosed> Closed { get; } = new(AssuranceCaseHandler.Closed, 1)
+    public End<RepairState, RepairClosed> Closed { get; } = new(AssuranceMessages.Closed)
     {
         Emit = Close,
     };

@@ -59,3 +59,6 @@ Strategos.Ontology.Actions.IScopedOntologyActionDispatcher.DispatchAsync(Strateg
 const Strategos.Ontology.Embeddings.EmbeddingInput.MaxCharacters = 4096 -> int
 Strategos.Ontology.Embeddings.EmbeddingInput
 static Strategos.Ontology.Embeddings.EmbeddingInput.ThrowIfTooLong(string! text, string? paramName = null) -> void
+Strategos.Ontology.Builder.ObjectType<T>
+Strategos.Ontology.Builder.ObjectType<T>.ObjectType(System.Action<Strategos.Ontology.Builder.IObjectTypeBuilder<T!>!>! configure) -> void
+Strategos.Ontology.Builder.ObjectType<T>.Configure.get -> System.Action<Strategos.Ontology.Builder.IObjectTypeBuilder<T!>!>!

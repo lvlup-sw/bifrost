@@ -5,7 +5,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <!-- NuGet Package Configuration -->
     <PackageId>LevelUp.Bifrost</PackageId>
-    <Description>Fluent DSL for building durable agentic workflows with Wolverine sagas and Marten event sourcing. Supports Thompson Sampling agent selection, loop detection, budget enforcement, and fork/join parallelism.</Description>
+    <Description>Property-based C# declarations for durable agentic workflows with Wolverine sagas and Marten event sourcing. Supports Thompson Sampling agent selection, loop detection, budget enforcement, and fork/join parallelism.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 

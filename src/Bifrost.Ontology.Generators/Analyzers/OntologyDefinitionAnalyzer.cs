@@ -165,8 +165,7 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
     {
         if (context.Node is not InvocationExpressionSyntax invocation ||
             invocation.Expression is not MemberAccessExpressionSyntax memberAccess ||
-            memberAccess.Name is not GenericNameSyntax genericName ||
-            genericName.TypeArgumentList.Arguments.Count != 1)
+            memberAccess.Name.Identifier.ValueText is not ("Object" or "TraverseLink"))
         {
             return;
         }
@@ -183,7 +182,7 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         var typeArgName = typeArg.Name;
         var args = invocation.ArgumentList.Arguments;
 
-        switch (genericName.Identifier.Text)
+        switch (memberAccess.Name.Identifier.ValueText)
         {
             case "Object"
                 when IsOntologyBuilderType(symbol.ContainingType?.Name ?? string.Empty):
@@ -365,6 +364,7 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             (Dictionary<string, string> Coordinates, List<string> Implications, Location Location)>(
                 StringComparer.Ordinal);
         var requiredAuthorities = new List<(string Name, Location Location)>();
+        var externalObjectLambdas = new List<(LambdaExpressionSyntax Lambda, SemanticModel Model)>();
         var analysisIsReadable = true;
 
         foreach (var invocation in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
@@ -377,6 +377,26 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             }
 
             var receiverTypeName = symbol.ContainingType?.Name ?? string.Empty;
+            if (symbol.Name == "Object" && symbol.TypeArguments.Length == 1 && IsOntologyBuilderType(receiverTypeName))
+            {
+                var args = invocation.ArgumentList.Arguments;
+                var configure = (args.FirstOrDefault(argument => argument.NameColon?.Name.Identifier.ValueText == "configure")
+                    ?? args.LastOrDefault(argument => argument.NameColon is null))?.Expression;
+                if (configure is not LambdaExpressionSyntax)
+                {
+                    var resolved = Strategos.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(
+                        configure, context.SemanticModel, context.CancellationToken);
+                    if (resolved is not null)
+                    {
+#pragma warning disable RS1030
+                        var objectModel = resolved.SyntaxTree == context.SemanticModel.SyntaxTree
+                            ? context.SemanticModel
+                            : context.SemanticModel.Compilation.GetSemanticModel(resolved.SyntaxTree);
+#pragma warning restore RS1030
+                        externalObjectLambdas.Add((resolved, objectModel));
+                    }
+                }
+            }
             if (symbol.Name == "AuthorityAxis" && IsOntologyBuilderType(receiverTypeName))
             {
                 var name = ExtractStringArg(invocation, 0);
@@ -501,6 +521,46 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
             else
             {
                 requiredAuthorities.Add((required, assignment.GetLocation()));
+            }
+        }
+
+        foreach (var (externalLambda, externalModel) in externalObjectLambdas)
+        {
+            foreach (var invocation in externalLambda.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            {
+                var symbol = externalModel
+                    .GetSymbolInfo(invocation, context.CancellationToken).Symbol as IMethodSymbol;
+                if (symbol?.Name == "RequiresAuthority")
+                {
+                    var required = ExtractStringArg(invocation, 0);
+                    if (required is not null)
+                    {
+                        requiredAuthorities.Add((required, invocation.GetLocation()));
+                    }
+                    else
+                    {
+                        analysisIsReadable = false;
+                    }
+                }
+            }
+
+            foreach (var assignment in externalLambda.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+            {
+                if (assignment.Left is not IdentifierNameSyntax identifier
+                    || identifier.Identifier.Text != "RequiredAuthority")
+                {
+                    continue;
+                }
+
+                var required = ExtractStringLiteral(assignment.Right);
+                if (required is null)
+                {
+                    analysisIsReadable = false;
+                }
+                else
+                {
+                    requiredAuthorities.Add((required, assignment.GetLocation()));
+                }
             }
         }
 
@@ -899,7 +959,8 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
     // descriptor name. With a custom descriptor name the two diverge,
     // and a link by CLR type would otherwise lose the registration.
     //
-    // Parse the configure lambda for interface actions
+    // Parse the configure lambda for interface actions. Named object declarations can
+    // live in another partial class file and need that file's semantic model.
     private static void CollectDomainInfo(SyntaxNode body, SemanticModel model, DomainAnalysisInfo info)
     {
         var invocations = body.DescendantNodes().OfType<InvocationExpressionSyntax>();
@@ -931,9 +992,16 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 }
 
                 var args = invocation.ArgumentList.Arguments;
-                if (args.Count > 0 && args[0].Expression is LambdaExpressionSyntax lambda)
+                var configure = (args.FirstOrDefault(argument => argument.NameColon?.Name.Identifier.ValueText == "configure")
+                    ?? args.LastOrDefault(argument => argument.NameColon is null))?.Expression;
+                var lambda = configure as LambdaExpressionSyntax
+                    ?? Strategos.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(configure, model, default);
+                if (lambda is not null)
                 {
-                    CollectObjectTypeInfo(lambda, model, objectInfo);
+#pragma warning disable RS1030
+                    var objectModel = lambda.SyntaxTree == model.SyntaxTree ? model : model.Compilation.GetSemanticModel(lambda.SyntaxTree);
+#pragma warning restore RS1030
+                    CollectObjectTypeInfo(lambda, objectModel, objectInfo);
                 }
             }
 

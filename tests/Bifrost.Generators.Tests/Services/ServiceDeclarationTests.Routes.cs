@@ -42,6 +42,25 @@ public sealed partial class ServiceDeclarationTests
     }
 
     [Test]
+    [Arguments("Coordinator")]
+    [Arguments("Dispatcher")]
+    [Arguments("Worker")]
+    public async Task SharedMessageContractPreservesAllArtifacts(string role)
+    {
+        var native = TerminalSource("AssuranceRoutes", true);
+        const string literal = "new(\"assurance.patch-authorized.v1\", 1)";
+        var typed = native.Replace(literal, "new(Contracts.Authorized)", StringComparison.Ordinal) +
+            "\ninternal static class Contracts { public static MessageContract<string> Authorized { get; } = " + literal + "; }";
+        var declared = RunForRole(role, typed);
+        await Assert.That(declared.Diagnostics).IsEmpty();
+        await Assert.That(Artifacts(declared)).IsEqualTo(Artifacts(RunForRole(role, native)));
+
+        var mutable = typed.Replace("static class Contracts {", "static class Contracts { static Contracts() { Authorized = new(\"other.v1\", 2); }", StringComparison.Ordinal);
+        var rejected = RunForRole(role, mutable);
+        await Assert.That(rejected.Diagnostics.Single().Id).IsEqualTo("BF002");
+    }
+
+    [Test]
     [Arguments("Coordinator", "2", true)]
     [Arguments("Coordinator", "1", false)]
     [Arguments("Worker", "1", true)]

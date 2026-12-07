@@ -116,14 +116,14 @@ def main():
             filters = ("ColdKeyJoinsAfterAnOpenGrantBatch|IndexedTurnSkipsExpiredKeyAndStripeHeads|GrantNextHonorsTenantAndKeyTurnsBusyFencesAndCapacity|"
                        "ConcurrentNextGrantsRespectEachActiveCap|DeferredOwnerAndExpiredExternalCutoffDoNotMintAReceipt")
             if args.refill:
-                filters += "|SqlBatchMatchesFairRotationAndFences|ConcurrentSqlBatchesHonorLimitsAndExpiredLeases"
+                filters += "|SqlBatchMatchesFairRotationAndFences|ConcurrentSqlBatchesHonorLimitsAndExpiredLeases|ConcurrentHandoffsReplaceOnlyAcceptedCompletions"
             with (out / "index-fairness.log").open("w") as log:
                 subprocess.run([dotnet, bifrost / TEST_DLL, "--maximum-parallel-tests", "1", "--treenode-filter",
                                 "/*/*/PostgresAllocatorTests/(" + filters + ")"], stdout=log, stderr=subprocess.STDOUT,
                                check=True, env={**env, "STRATEGOS_ALLOCATION_TEST_CONN": create("index_tests"),
                                "BIFROST_TEST_INDEXED_TURNS": "1", "BENCH_SCHEMA": str(HERE / "indexed.sql"),
                                "BIFROST_PG_DISPATCH_CSV": str(out / "index-test")})
-            require_passes(out / "index-fairness.log", 12 if args.refill else 8)
+            require_passes(out / "index-fairness.log", 14 if args.refill else 8)
             warp_arms = ("warp-dispatcher",) if args.refill else ("warp-dispatcher", "warp-single-worker", "warp-dispatcher-prefetch")
             for size in (64, 2048, 20000):
                 for arm in warp_arms:
@@ -143,12 +143,15 @@ def main():
                                        env={**env, "WARP_WORKER_TIMES": "1"}, stdout=log, stderr=subprocess.STDOUT, check=True)
             for size in ((64, 2048, 20000) if args.hosted_depths else (64,)):
                 name = f"hosted{size}"
-                with (out / (name + ".log")).open("w") as log:
-                    subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
-                                   stdout=log, stderr=subprocess.STDOUT, check=True, env={**env,
-                                   "STRATEGOS_ALLOCATION_TEST_CONN": create(name), "BENCH_JOBS": str(size),
-                                   "BIFROST_PG_DISPATCH_CSV": str(out / (name + ".csv"))})
-                require_passes(out / (name + ".log"), 1)
+                config = {**env, "STRATEGOS_ALLOCATION_TEST_CONN": create(name), "BENCH_JOBS": str(size),
+                          "BIFROST_PG_DISPATCH_CSV": str(out / (name + ".csv"))}
+                for stage in (("seed", "drain") if size > 64 else (None,)):
+                    log_path = out / (name + (".seed.log" if stage == "seed" else ".log"))
+                    with log_path.open("w") as log:
+                        subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
+                                       stdout=log, stderr=subprocess.STDOUT, check=True,
+                                       env={**config, "BENCH_HOST_STAGE": stage} if stage else config)
+                    require_passes(log_path, 1)
             if args.refill:
                 with (out / "hosted-gaps.csv").open("w") as log:
                     subprocess.run([sys.executable, HERE / "release_trace.py", out / "hosted64.csv"], stdout=log, check=True)

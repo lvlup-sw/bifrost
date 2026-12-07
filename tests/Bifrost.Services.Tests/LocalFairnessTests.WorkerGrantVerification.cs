@@ -168,4 +168,177 @@ public sealed partial class LocalFairnessTests
         Task<int> Submit(string tenant, string key, int id) => dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(),
             new($"job-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket!.Completion;
     }
+
+    // Two hot concurrent keys rotate through a multi-key window until a shallow cold key or a second
+    // tenant arrives. The arrival revokes the window. A new tenant claims the next turn. A cold key joins
+    // the tail of the key rotation, so it waits behind at most one turn of each eligible hot key.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ColdKeyOrTenantRevokesMultiKeyWindowAndPreservesActiveAccounting(bool newTenant)
+    {
+        const int stripes = 4;
+        const int hotKeys = 2;
+        const int perHotKey = 12;
+        const int totalHot = perHotKey * hotKeys;
+        using var timer = new CancellationTokenSource(Timeout);
+        var ct = timer.Token;
+        TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstEntered = Signal();
+        var secondEntered = Signal();
+        var thirdEntered = Signal();
+        var coldEntered = Signal();
+        var releaseFirst = Signal();
+        var releaseSecond = Signal();
+        var releaseThird = Signal();
+        var releaseCold = Signal();
+        var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority, totalHot + 2, 2);
+        var starts = new int[totalHot + 1];
+        int hotTurns = 0;
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "keyed.worker", async (_, turn, _) =>
+        {
+            Interlocked.Increment(ref starts[turn.Number]);
+            if (turn.Number == totalHot)
+            {
+                coldEntered.TrySetResult();
+                await releaseCold.Task.WaitAsync(ct);
+                return turn.Number;
+            }
+
+            switch (Interlocked.Increment(ref hotTurns))
+            {
+                case 1:
+                    firstEntered.TrySetResult();
+                    await releaseFirst.Task.WaitAsync(ct);
+                    break;
+                case 2:
+                    secondEntered.TrySetResult();
+                    await releaseSecond.Task.WaitAsync(ct);
+                    break;
+                case 3:
+                    thirdEntered.TrySetResult();
+                    await releaseThird.Task.WaitAsync(ct);
+                    break;
+            }
+
+            return turn.Number;
+        }).Build();
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            ["documents"] = new(totalHot + 2, totalHot + 1, 2, TimeSpan.Zero)
+            {
+                FairnessKey = new(perHotKey, 2), RelaxedStripeCount = stripes,
+            },
+        };
+        var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
+        dispatcher.SetPoolConcurrencyTarget("documents", 0);
+        var work = new List<Task<int>>(totalHot + 1);
+        for (int i = 0; i < totalHot; i++)
+        {
+            work.Add(Submit("A", i % 2 == 0 ? "hot-0" : "hot-1", i));
+        }
+
+        try
+        {
+            dispatcher.SetPoolConcurrencyTarget("documents", 2);
+            await Task.WhenAll(firstEntered.Task, secondEntered.Task).WaitAsync(ct);
+            releaseSecond.SetResult();
+            await thirdEntered.Task.WaitAsync(ct);
+            work.Add(Submit(newTenant ? "B" : "A", newTenant ? "hot-0" : "cold", totalHot));
+            releaseThird.SetResult();
+            await coldEntered.Task.WaitAsync(ct);
+            int hotAtCold = Volatile.Read(ref hotTurns);
+            await Assert.That(hotAtCold).IsGreaterThanOrEqualTo(3);
+            await Assert.That(hotAtCold).IsLessThanOrEqualTo(newTenant ? 3 : 3 + hotKeys);
+            dispatcher.SetPoolConcurrencyTarget("documents", 1);
+            releaseFirst.SetResult();
+            while (dispatcher.ReadPoolConcurrency("documents").Active > 1) await Task.Delay(1, ct);
+            await Assert.That(dispatcher.ReadTenantPending("documents", "A")).IsEqualTo(totalHot - hotAtCold);
+            await Assert.That(Volatile.Read(ref hotTurns)).IsEqualTo(hotAtCold);
+            releaseCold.SetResult();
+            await Task.WhenAll(work).WaitAsync(ct);
+            await Assert.That(starts.All(count => count == 1)).IsTrue();
+            await Assert.That(dispatcher.ReadTenantPending("documents", "A")).IsEqualTo(0);
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
+            await Assert.That(dispatcher.ReadPoolConcurrency("documents").Active).IsEqualTo(0);
+        }
+        finally
+        {
+            releaseFirst.TrySetResult();
+            releaseSecond.TrySetResult();
+            releaseThird.TrySetResult();
+            releaseCold.TrySetResult();
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
+        }
+
+        Task<int> Submit(string tenant, string key, int id) => dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(),
+            new($"job-{id}"), DateTimeOffset.UtcNow.AddMinutes(1), new Turn(key, id, false))).Ticket!.Completion;
+    }
+
+    // Exercise both mid-promotion branches: below half-mirrored (drops growing queue on drain) and at or
+    // above half-mirrored (completes promotion into the concurrent queue on dispatch).
+    [Test]
+    [Arguments(17)]
+    [Arguments(28)]
+    public async Task MidPromotionDrainWithSharedCallerCancellationSettlesEveryTicketOnce(int hotDepth)
+    {
+        const int stripes = 16;
+        int total = hotDepth + 4;
+        var (compiled, job, fairness) = Compile(PoolOrdering.TenantRotationRelaxedPriority, total, 4);
+        var starts = new int[total];
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "keyed.worker", (_, turn, _) =>
+        {
+            Interlocked.Increment(ref starts[turn.Number]);
+            return ValueTask.FromResult(turn.Number);
+        }).Build();
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            ["documents"] = new(total, total, 4, TimeSpan.Zero)
+            {
+                FairnessKey = new(total, 4), RelaxedStripeCount = stripes,
+            },
+        };
+        var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
+        try
+        {
+            dispatcher.SetPoolConcurrencyTarget("documents", 0);
+            using var cancelledCaller = new CancellationTokenSource();
+            using var survivingCaller = new CancellationTokenSource();
+            var cancelled = new List<Task<int>>();
+            var survivors = new List<(int Id, Task<int> Completion)>();
+            for (int i = 0; i < hotDepth; i++)
+            {
+                bool cancel = i % stripes == 0;
+                var task = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"hot-{i}"),
+                    DateTimeOffset.UtcNow.AddMinutes(1), new Turn("hot", i, false)),
+                    cancel ? cancelledCaller.Token : survivingCaller.Token).Ticket!.Completion;
+                if (cancel) cancelled.Add(task);
+                else survivors.Add((i, task));
+            }
+
+            for (int i = hotDepth; i < total; i++)
+            {
+                var task = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"cold-{i}"),
+                    DateTimeOffset.UtcNow.AddMinutes(1), new Turn("cold", i, false)), survivingCaller.Token).Ticket!.Completion;
+                survivors.Add((i, task));
+            }
+
+            await cancelledCaller.CancelAsync();
+            await Assert.That(cancelled.All(task => task.IsCanceled)).IsTrue();
+            dispatcher.SetPoolConcurrencyTarget("documents", 4);
+            foreach (var (id, completion) in survivors)
+            {
+                await Assert.That(await completion.WaitAsync(Timeout)).IsEqualTo(id);
+                await Assert.That(starts[id]).IsEqualTo(1);
+            }
+
+            await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(0);
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
+            await Assert.That(dispatcher.ReadPoolConcurrency("documents").Active).IsEqualTo(0);
+        }
+        finally
+        {
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
+        }
+    }
 }

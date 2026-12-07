@@ -149,6 +149,55 @@ public sealed partial class PostgresAllocatorTests
     }
 
     [Test]
+    [PostgresDispatchBenchmark.DispatchBenchmarkRequested]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ConcurrentHandoffsReplaceOnlyAcceptedCompletions(bool indexedFront)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var ct = timeout.Token;
+        await using var database = await this.StartAsync();
+        await using var setup = await database.OpenConnectionAsync(ct);
+        var template = NewRequest();
+        var limits = new AllocationLimits(4, 4) { FairnessKey = new(12, 1), RelaxedPriority = new(4, 4) };
+        await InTransactionAsync(setup, async tx =>
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                var request = template with { Scope = $"scope-{i}", FairnessKey = $"key-{i % 4}",
+                    OperationKey = $"operation-{i}", InvocationId = Guid.NewGuid() };
+                await this.allocator.SetGenerationAsync(tx, request.Tenant, request.Scope, 1, ct);
+                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, request, new(12, 12), 0, limits, ct))
+                    .IsEqualTo(IntentStatus.Recorded);
+            }
+
+            return true;
+        });
+        await InstallBatchAsync(setup, ct);
+        var first = await GrantBatchAsync(setup, null, 4, ct, template.Pool, indexedFront: indexedFront);
+        await Assert.That(first.Count).IsEqualTo(4);
+        var results = await Task.WhenAll(Enumerable.Range(0, first.Count).Select(async i =>
+        {
+            await using var client = await database.OpenConnectionAsync(ct);
+            var pair = new List<Slot> { first[i], first[(i + 1) % first.Count] };
+            return await HandoffAsync(client, null, pair, template.Tenant, template.Pool, ct, indexedFront);
+        }));
+        var released = results.SelectMany(r => r.Released).ToArray();
+        await Assert.That(released.Length).IsEqualTo(4);
+        await Assert.That(released.ToHashSet().SetEquals(first.Select(s => s.Work))).IsTrue();
+        await Assert.That(results.All(r => r.Successors.Count == r.Released.Count)).IsTrue();
+        var replacements = results.SelectMany(r => r.Successors).ToList();
+        await Assert.That(replacements.Select(s => s.Invocation).Distinct().Count()).IsEqualTo(4);
+        await Assert.That((await GrantBatchAsync(setup, null, 1, ct, template.Pool, indexedFront: indexedFront)).Count).IsEqualTo(0);
+        var replay = await HandoffAsync(setup, null, first, template.Tenant, template.Pool, ct, indexedFront);
+        await Assert.That(replay.Released.Count + replay.Successors.Count).IsEqualTo(0);
+        await Assert.That(await CompleteBatchAsync(setup, null, replacements, ct, template.Tenant)).IsEqualTo(4);
+        var last = await GrantBatchAsync(setup, null, 4, ct, template.Pool, indexedFront: indexedFront);
+        await Assert.That(await CompleteBatchAsync(setup, null, last, ct, template.Tenant)).IsEqualTo(4);
+        await Assert.That(await ExecuteAsync(setup, null, "SELECT count(*) FROM strategos_allocation.outcome")).IsEqualTo(12L);
+    }
+
+    [Test]
     [RequiresCrashDriver]
     public Task SqlBatchSurvivesDatabaseCrash() => this.VerifySqlBatchCrashAsync(false);
 

@@ -110,9 +110,24 @@ public class Approval : WorkflowNode
 /// <summary>Identifies a terminal node.</summary>
 public class End<TState> : WorkflowNode<TState>;
 
+/// <summary>Identifies the portable wire schema and version of an application message.</summary>
+public sealed class MessageContract<TMessage>(string schema, int version)
+{
+    /// <summary>Gets the stable schema identifier.</summary>
+    public string Schema { get; } = schema;
+    /// <summary>Gets the wire version.</summary>
+    public int Version { get; } = version;
+}
+
 /// <summary>Ends a route with a named application message projected from its final state and receipt.</summary>
 public sealed class End<TState, TMessage>(string messageSchema, int messageVersion) : End<TState>
 {
+    /// <summary>Ends a route using the contract shared with the application host.</summary>
+    public End(MessageContract<TMessage> contract)
+        : this((contract ?? throw new ArgumentNullException(nameof(contract))).Schema, contract.Version)
+    {
+    }
+
     /// <summary>Gets the portable output schema.</summary>
     public string MessageSchema { get; } = messageSchema;
     /// <summary>Gets the outgoing application contract version.</summary>

@@ -1919,14 +1919,7 @@ internal static class StepExtractor
     private static bool IsStepConfigurationMethod(IMethodSymbol? method) =>
         method?.ContainingType is { Arity: 1 } containingType
         && string.Equals(containingType.Name, "IStepConfiguration", StringComparison.Ordinal)
-        && string.Equals(
-            containingType.ContainingNamespace.ToDisplayString(),
-            "Strategos.Builders",
-            StringComparison.Ordinal)
-        && string.Equals(
-            containingType.ContainingAssembly.Name,
-            "Strategos",
-            StringComparison.Ordinal);
+        && StepAnalysisGrammar.IsOperationType(containingType, "Strategos.Builders");
 
     private static bool IsInvocationSyntaxRootedAtParameter(
         InvocationExpressionSyntax invocation,

@@ -21,6 +21,7 @@
     <Project Path="samples/Bifrost.RelaxedDispatch/Strategos.RelaxedDispatch.csproj" />
     <Project Path="samples/Bifrost.RuntimeParity/Strategos.RuntimeParity.csproj" />
     <Project Path="samples/Bifrost.Wolverine/Strategos.Wolverine.csproj" />
+    <Project Path="samples/Bifrost.PrAssurance.AppHost/PrAssurance.AppHost.csproj" />
     <Project Path="samples/Bifrost.PrAssurance/Strategos.PrAssurance.csproj" />
   </Folder>
   <Folder Name="/src/">

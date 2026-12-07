@@ -1,6 +1,6 @@
 namespace Strategos.Generators.Helpers;
 
-/// <summary>Translates a closed step declaration to the builder expression used by both runtime and saga generation.</summary>
+/// <summary>Translates a closed step declaration to the operation expression used only for static saga analysis.</summary>
 internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarationSyntax owner, CancellationToken cancellation)
 {
     private const string CoreAssembly = "Strategos";
@@ -24,7 +24,7 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
             throw new InvalidOperationException("Declare an entry and terminal typed step.");
         }
 
-        var result = new StringBuilder("global::Strategos.Builders.Workflow<").Append(state).Append(">.Create(")
+        var result = new StringBuilder("global::BifrostStepAnalysis.Workflow<").Append(state).Append(">.Create(")
             .Append(SymbolDisplay.FormatLiteral(workflowName, true)).Append(')');
         for (var index = 0; index < nodes.Length; index++)
         {
@@ -213,7 +213,7 @@ internal sealed partial class StepPlanLowerer(SemanticModel model, TypeDeclarati
                 var cases = Items(settings["Cases"]).Select(item =>
                 {
                     var choice = New(item).Settings;
-                    var factory = "global::Strategos.Definitions.BranchCase<" + string.Join(", ", type.TypeArguments.Select(TypeName)) + ">.";
+                    var factory = "global::BifrostStepAnalysis.BranchCase<" + string.Join(", ", type.TypeArguments.Select(TypeName)) + ">.";
                     return factory + (choice.TryGetValue("Value", out var match) ? "When(" + Text(match) + ", " : "Otherwise(") + Path(choice["Steps"], "branch") + ")";
                 });
                 return ".Branch(" + string.Join(", ", new[] { Text(settings["Select"]) }.Concat(cases)) + ")";

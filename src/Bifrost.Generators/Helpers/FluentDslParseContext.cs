@@ -253,11 +253,7 @@ internal sealed class FluentDslParseContext
                 method.ContainingType.OriginalDefinition.Name,
                 "IWorkflowBuilder",
                 StringComparison.Ordinal)
-            && string.Equals(
-                method.ContainingNamespace.ToDisplayString(),
-                "Strategos.Builders",
-                StringComparison.Ordinal)
-            && string.Equals(method.ContainingAssembly.Name, "Strategos", StringComparison.Ordinal);
+            && StepAnalysisGrammar.IsOperationType(method.ContainingType, "Strategos.Builders");
     }
 
     private static ExpressionSyntax StripTransparent(ExpressionSyntax expression) =>

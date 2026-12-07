@@ -26,15 +26,19 @@ public sealed class StepPlanContinuationCoverageTests
             var lowered = new StepPlanLowerer(model, owner, default).Lower(plan, "claims");
             return SyntaxFactory.ParseMemberDeclaration($"static WorkflowDefinition Build{plan.Name}() => {lowered};")!;
         }).ToArray();
-        var rewritten = tree.WithRootAndOptions(tree.GetRoot().ReplaceNode(owner, owner.AddMembers(loweredMembers)), tree.Options);
-        var bindings = compilation.ReplaceSyntaxTree(tree, rewritten).GetSemanticModel(rewritten);
+        var rewritten = StepAnalysisGrammar.Attach(tree.WithRootAndOptions(tree.GetRoot().ReplaceNode(owner, owner.AddMembers(loweredMembers)), tree.Options));
+        var bindings = compilation.ReplaceSyntaxTree(tree, rewritten)
+            .GetSemanticModel(rewritten);
         var errors = bindings.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
         if (errors.Length != 0) throw new InvalidOperationException(string.Join("\n", errors.Select(e => e.ToString())));
 
         var called = rewritten.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Where(m => m.Identifier.Text.StartsWith("Build", StringComparison.Ordinal))
             .SelectMany(m => m.DescendantNodes().OfType<InvocationExpressionSyntax>())
             .Select(call => (IMethodSymbol)bindings.GetSymbolInfo(call).Symbol!)
-            .Select(method => (method.ReducedFrom ?? method).OriginalDefinition.GetDocumentationCommentId()).ToHashSet();
+            .Where(method => method.ContainingNamespace.ToDisplayString() == "BifrostStepAnalysis")
+            .Select(method => (method.ReducedFrom ?? method).OriginalDefinition.GetDocumentationCommentId()!
+                .Replace("BifrostStepAnalysis.BranchCase", "Strategos.Definitions.BranchCase", StringComparison.Ordinal)
+                .Replace("BifrostStepAnalysis.", "Strategos.Builders.", StringComparison.Ordinal)).ToHashSet();
         var ns = compilation.GetTypeByMetadataName("Strategos.Builders.IWorkflowBuilder`1")!.ContainingNamespace;
         var expected = ns.GetTypeMembers()
             .Where(type => type.TypeKind == TypeKind.Interface || type.Name is "DiagnosticForkWorkflowBuilderExtensions" or "Workflow")
@@ -49,12 +53,27 @@ public sealed class StepPlanContinuationCoverageTests
         await Assert.That(missing).IsEmpty().Because(string.Join("\n", missing));
     }
 
+    [Test]
+    public async Task OnlyGeneratorOwnedOperationSymbolsAreTrusted()
+    {
+        var authored = CSharpSyntaxTree.ParseText("namespace BifrostStepAnalysis { file interface IWorkflowBuilder<T> {} }");
+        var analysis = StepAnalysisGrammar.Attach(CSharpSyntaxTree.ParseText(""));
+        var compilation = CSharpCompilation.Create("grammar", [authored, analysis], GeneratorTestHelper.GetCompileGraphReferences());
+
+        INamedTypeSymbol Operation(SyntaxTree tree) =>
+            compilation.GetSemanticModel(tree).GetDeclaredSymbol(tree.GetRoot().DescendantNodes()
+                .OfType<InterfaceDeclarationSyntax>().Single(type => type.Identifier.ValueText == "IWorkflowBuilder"))!;
+
+        await Assert.That(StepAnalysisGrammar.IsOperationType(Operation(authored), "Strategos.Builders")).IsFalse();
+        await Assert.That(StepAnalysisGrammar.IsOperationType(Operation(analysis), "Strategos.Builders")).IsTrue();
+    }
+
     private const string Declarations = """
         using System;
         using System.Threading;
         using System.Threading.Tasks;
         using Strategos.Abstractions;
-        using Strategos.Builders;
+        using static BifrostStepAnalysis.DiagnosticForkWorkflowBuilderExtensions;
         using Strategos.Contracts.Generated;
         using WorkflowDefinition = Strategos.Definitions.WorkflowDefinition<State>;
         using Strategos.Steps;

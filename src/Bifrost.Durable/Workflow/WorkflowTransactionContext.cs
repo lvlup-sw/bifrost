@@ -6,6 +6,7 @@
 
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
+using Strategos.Execution.Continuation;
 using Marten;
 using Npgsql;
 using Wolverine.Runtime;
@@ -15,6 +16,7 @@ namespace Strategos.Durable.Workflow;
 /// <summary>The enlisted database operations and observation hooks within one workflow transaction.</summary>
 public sealed class WorkflowTransactionContext : IAsyncDisposable
 {
+    private List<(Guid RunId, WorkflowHistoryEntry Entry)>? history;
     private readonly ExecutionTransaction step;
     private readonly string invocationId;
     private readonly ITransactionObserver? observer;
@@ -28,7 +30,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         ExecutionTransaction step,
         Guid invocationId,
         ITransactionObserver? observer,
-        RecoveryRuntimeSession? recovery)
+        RecoveryRuntimeSession? recovery, bool recordHistory = false)
     {
         this.Transaction = transaction;
         this.Documents = documents;
@@ -37,6 +39,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         this.invocationId = invocationId.ToString("N");
         this.observer = observer;
         this.recovery = recovery;
+        this.RecordHistory = recordHistory;
     }
 
     /// <summary>The active PostgreSQL transaction for immediate Strategos writes.</summary>
@@ -106,6 +109,20 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
             await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
         }
     }
+
+    internal bool RecordHistory { get; }
+
+    internal void Record(WorkflowRunIdentity run, string kind, string node, DateTimeOffset at, Guid occurrenceId,
+        int? attempt = null, string? detail = null)
+    {
+        if (this.RecordHistory)
+        {
+            (this.history ??= []).Add((WorkflowRunDocument.Key(run), new(0, kind, node, at, occurrenceId, attempt, detail)));
+        }
+    }
+
+    internal Task WriteHistoryAsync(CancellationToken ct) => this.history is null
+        ? Task.CompletedTask : WorkflowHistoryRecorder.WriteAsync(this, this.history, ct);
 
     internal ValueTask ObserveAsync(
         TransactionMoment moment, CancellationToken cancellationToken, string? write = null) =>
