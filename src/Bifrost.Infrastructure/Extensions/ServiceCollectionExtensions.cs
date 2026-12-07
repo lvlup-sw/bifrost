@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using Microsoft.Extensions.Caching.Hybrid;
+
 using Bifrost.Abstractions;
 using Bifrost.Configuration;
 using Bifrost.Infrastructure.ArtifactStores;
@@ -11,6 +13,7 @@ using Bifrost.Infrastructure.Budget;
 using Bifrost.Infrastructure.Configuration;
 using Bifrost.Infrastructure.ExecutionLedgers;
 using Bifrost.Infrastructure.LoopDetection;
+using Bifrost.Infrastructure.Selection;
 using Bifrost.Selection;
 
 namespace Bifrost.Infrastructure.Extensions;
@@ -128,7 +131,71 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IStepExecutionLedger>(sp =>
             new InMemoryStepExecutionLedger(
                 TimeProvider.System,
-                sp.GetRequiredService<ILogger<InMemoryStepExecutionLedger>>()));
+                sp.GetService<IOptions<StepExecutionLedgerOptions>>(),
+                sp.GetRequiredService<ILogger<InMemoryStepExecutionLedger>>(),
+                sp.GetService<HybridCache>()));
+        return services;
+    }
+
+    /// <summary>
+    /// Adds the <see cref="HybridCache"/>-backed step execution ledger implementation to the service collection.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="configure">Optional action to configure <see cref="StepExecutionLedgerOptions"/>.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddHybridStepExecutionLedger(
+        this IServiceCollection services,
+        Action<StepExecutionLedgerOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.AddOptions<StepExecutionLedgerOptions>();
+        if (configure is not null)
+        {
+            services.Configure(configure);
+        }
+
+        services.AddSingleton<IStepExecutionLedger, HybridStepExecutionLedger>();
+        return services;
+    }
+
+    /// <summary>
+    /// Adds the in-memory belief store implementation (with optional <see cref="HybridCache"/> L2 seam)
+    /// to the service collection.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="configure">Optional action to configure <see cref="InMemoryBeliefStoreOptions"/>.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddInMemoryBeliefStore(
+        this IServiceCollection services,
+        Action<InMemoryBeliefStoreOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.AddOptions<InMemoryBeliefStoreOptions>();
+        if (configure is not null)
+        {
+            services.Configure(configure);
+        }
+
+        services.AddSingleton<IBeliefStore>(sp =>
+            new InMemoryBeliefStore(
+                sp.GetRequiredService<ILogger<InMemoryBeliefStore>>(),
+                sp.GetService<IOptions<InMemoryBeliefStoreOptions>>(),
+                sp.GetService<HybridCache>()));
+        return services;
+    }
+
+    /// <summary>
+    /// Adds the <see cref="HybridCache"/>-backed belief store implementation to the service collection.
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <returns>The service collection for chaining.</returns>
+    public static IServiceCollection AddHybridBeliefStore(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.AddSingleton<IBeliefStore, HybridBeliefStore>();
         return services;
     }
 

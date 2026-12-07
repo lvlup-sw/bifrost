@@ -27,14 +27,14 @@ public sealed class StepExecutionLedgerOptionsTests
     // Act & Assert
 
     /// <summary>
-    /// Verifies that UseBitFasterCache defaults to false.
+    /// Verifies that UseBitFasterCache defaults to true.
     /// </summary>
     [Test]
-    public async Task UseBitFasterCache_DefaultValue_IsFalse()
+    public async Task UseBitFasterCache_DefaultValue_IsTrue()
     {
         var options = new StepExecutionLedgerOptions();
 
-        await Assert.That(options.UseBitFasterCache).IsFalse();
+        await Assert.That(options.UseBitFasterCache).IsTrue();
     }
 
     // Arrange
@@ -52,6 +52,21 @@ public sealed class StepExecutionLedgerOptionsTests
         await Assert.That(options.CacheCapacity).IsEqualTo(10000);
     }
 
+    // Arrange
+    //
+    // Act & Assert
+
+    /// <summary>
+    /// Verifies that ExpireAfterWrite defaults to 1 hour.
+    /// </summary>
+    [Test]
+    public async Task ExpireAfterWrite_DefaultValue_IsOneHour()
+    {
+        var options = new StepExecutionLedgerOptions();
+
+        await Assert.That(options.ExpireAfterWrite).IsEqualTo(TimeSpan.FromHours(1));
+    }
+
     // =========================================================================
     // B. Property Setter Tests
     // =========================================================================
@@ -63,16 +78,40 @@ public sealed class StepExecutionLedgerOptionsTests
     // Assert
 
     /// <summary>
-    /// Verifies that UseBitFasterCache can be set to true.
+    /// Verifies that UseBitFasterCache can be opted out to false.
     /// </summary>
     [Test]
-    public async Task UseBitFasterCache_SetToTrue_ReturnsTrue()
+    public async Task UseBitFasterCache_SetToFalse_ReturnsFalse()
     {
         var options = new StepExecutionLedgerOptions();
 
-        options.UseBitFasterCache = true;
+        options.UseBitFasterCache = false;
 
-        await Assert.That(options.UseBitFasterCache).IsTrue();
+        await Assert.That(options.UseBitFasterCache).IsFalse();
+    }
+
+    // Arrange
+    //
+    // Act
+    //
+    // Assert
+
+    /// <summary>
+    /// Verifies that ExpireAfterWrite can be set to null or positive durations.
+    /// </summary>
+    [Test]
+    public async Task ExpireAfterWrite_SetToNullOrPositive_ReturnsValue()
+    {
+        var options = new StepExecutionLedgerOptions
+        {
+            ExpireAfterWrite = TimeSpan.FromMinutes(15),
+        };
+
+        await Assert.That(options.ExpireAfterWrite).IsEqualTo(TimeSpan.FromMinutes(15));
+
+        options.ExpireAfterWrite = null;
+
+        await Assert.That(options.ExpireAfterWrite).IsNull();
     }
 
     // Arrange
@@ -137,6 +176,20 @@ public sealed class StepExecutionLedgerOptionsTests
             .Throws<ArgumentOutOfRangeException>();
     }
 
+    /// <summary>
+    /// Verifies that ExpireAfterWrite throws ArgumentOutOfRangeException for zero or negative durations.
+    /// </summary>
+    [Test]
+    [Arguments(0)]
+    [Arguments(-1)]
+    public async Task ExpireAfterWrite_SetToZeroOrNegative_ThrowsArgumentOutOfRangeException(int seconds)
+    {
+        var options = new StepExecutionLedgerOptions();
+
+        await Assert.That(() => options.ExpireAfterWrite = TimeSpan.FromSeconds(seconds))
+            .Throws<ArgumentOutOfRangeException>();
+    }
+
     // =========================================================================
     // D. Object Initializer Tests
     // =========================================================================
@@ -153,11 +206,13 @@ public sealed class StepExecutionLedgerOptionsTests
     {
         var options = new StepExecutionLedgerOptions
         {
-            UseBitFasterCache = true,
+            UseBitFasterCache = false,
             CacheCapacity = 5000,
+            ExpireAfterWrite = TimeSpan.FromMinutes(30),
         };
 
-        await Assert.That(options.UseBitFasterCache).IsTrue();
+        await Assert.That(options.UseBitFasterCache).IsFalse();
         await Assert.That(options.CacheCapacity).IsEqualTo(5000);
+        await Assert.That(options.ExpireAfterWrite).IsEqualTo(TimeSpan.FromMinutes(30));
     }
 }

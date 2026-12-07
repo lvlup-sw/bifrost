@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
+using System.Numerics.Tensors;
 using System.Runtime.CompilerServices;
 using Bifrost.Ontology.Descriptors;
 using Bifrost.Ontology.Embeddings;
@@ -602,6 +603,23 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             {
                 if (count <= 8)
                 {
+#if NET11_0_OR_GREATER
+                candidateLoop:
+                    for (var i = 0; i < count; i++)
+                    {
+                        var candidate = rows[i].Row;
+                        for (var j = 0; j < uniqueCount; j++)
+                        {
+                            if (rented[j].Row.Equals(candidate))
+                            {
+                                continue candidateLoop;
+                            }
+                        }
+
+                        rented[uniqueCount] = (candidate, uniqueCount);
+                        uniqueCount++;
+                    }
+#else
                     for (var i = 0; i < count; i++)
                     {
                         var candidate = rows[i].Row;
@@ -621,6 +639,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
                             uniqueCount++;
                         }
                     }
+#endif
                 }
                 else
                 {
@@ -885,8 +904,8 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             .Where(pair => pair.Score >= expression.MinRelevance)
             .OrderByDescending(pair => pair.Score);
 
-        if (requireVectors && _descriptorIndex![partitionKey] is { KeyProperty.PropertyType: var keyType } descriptor
-            && keyType == typeof(string))
+        if (requireVectors && _descriptorIndex!.TryGetValue(partitionKey, out var descriptor)
+            && descriptor.KeyProperty?.PropertyType == typeof(string))
         {
             ranked = ranked.ThenBy(pair => _idProjector.ProjectId(descriptor, pair.Item), StringComparer.Ordinal);
         }
@@ -1095,30 +1114,19 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         return Task.CompletedTask;
     }
 
-    private static double CosineSimilarity(float[] a, float[] b)
+    internal static double CosineSimilarity(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
     {
         if (a.Length == 0 || b.Length == 0 || a.Length != b.Length)
         {
             return 0.0;
         }
 
-        double dotProduct = 0;
-        double magnitudeA = 0;
-        double magnitudeB = 0;
-
-        for (var i = 0; i < a.Length; i++)
-        {
-            dotProduct += a[i] * b[i];
-            magnitudeA += a[i] * a[i];
-            magnitudeB += b[i] * b[i];
-        }
-
-        var denominator = Math.Sqrt(magnitudeA) * Math.Sqrt(magnitudeB);
-        if (denominator == 0)
+        var similarity = TensorPrimitives.CosineSimilarity(a, b);
+        if (float.IsNaN(similarity))
         {
             return 0.0;
         }
 
-        return dotProduct / denominator;
+        return Math.Clamp((double)similarity, -1.0, 1.0);
     }
 }

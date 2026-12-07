@@ -19,9 +19,14 @@
     <PackageReference Include="BitFaster.Caching" />
     <PackageReference Include="CommunityToolkit.HighPerformance" />
     <PackageReference Include="MemoryPack" />
+    <PackageReference Include="Microsoft.Extensions.Caching.Hybrid" />
     <PackageReference Include="Microsoft.Extensions.Caching.Memory" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/Compression/VersionedBlobCodec.cs" Link="Compression/VersionedBlobCodec.cs" />
   </ItemGroup>
 
   <ItemGroup>

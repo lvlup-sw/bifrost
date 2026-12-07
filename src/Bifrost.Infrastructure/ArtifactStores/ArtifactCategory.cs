@@ -43,9 +43,17 @@ internal static class ArtifactCategory
     /// </summary>
     /// <param name="category">The value to test.</param>
     /// <returns><see langword="true"/> when the value is a valid category.</returns>
-    public static bool IsValid(string? category)
+    public static bool IsValid(string? category) =>
+        category is not null && IsValid(category.AsSpan());
+
+    /// <summary>
+    /// Determines whether <paramref name="category"/> is a valid single-segment category.
+    /// </summary>
+    /// <param name="category">The value to test.</param>
+    /// <returns><see langword="true"/> when the value is a valid category.</returns>
+    public static bool IsValid(ReadOnlySpan<char> category)
     {
-        if (string.IsNullOrEmpty(category) || category is "." or "..")
+        if (category.IsEmpty || category is "." or "..")
         {
             return false;
         }
