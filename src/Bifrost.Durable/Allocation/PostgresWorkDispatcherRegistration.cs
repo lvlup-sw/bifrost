@@ -45,11 +45,16 @@ public static partial class PostgresWorkDispatcherRegistration
         {
             var dataSource = DurableWorkflowRegistration.TryGetDataSource(provider)
                 ?? provider.GetRequiredService<NpgsqlDataSource>();
+            var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
             return new PostgresWorkDispatcher(
                 dataSource,
                 pool,
                 limits,
-                (grant, ct) => handler(provider, grant, ct),
+                async (grant, ct) =>
+                {
+                    await using var scope = scopeFactory.CreateAsyncScope();
+                    return await handler(scope.ServiceProvider, grant, ct).ConfigureAwait(false);
+                },
                 resolved);
         });
         services.AddSingleton<IHostedService>(provider => new HostedPostgresWorkDispatcher(

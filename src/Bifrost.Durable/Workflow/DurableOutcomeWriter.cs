@@ -426,8 +426,10 @@ public sealed class DurableOutcomeWriter(
             throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(result));
         }
 
-        return Encoding.UTF8.GetString(rawUtf8);
+        return StrictUtf8.GetString(rawUtf8);
     }
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     internal static void EnsureUniqueElementProperties(JsonElement element, int depth = 1)
     {
@@ -505,6 +507,10 @@ public sealed class DurableOutcomeWriter(
             }
 
             seen[count++] = (offset, len);
+        }
+
+        foreach (var prop in obj.EnumerateObject())
+        {
             var val = prop.Value;
             if (val.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
             {

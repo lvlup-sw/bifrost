@@ -193,7 +193,7 @@ public static partial class RankFusion
 
         double low = mu - (3.0 * sigma);
         double high = mu + (3.0 * sigma);
-        double invSpanWeight = weight / (high - low);
+        double span = high - low;
 
 #if DEBUG
         var seen = new HashSet<string>(count, StringComparer.Ordinal);
@@ -207,7 +207,7 @@ public static partial class RankFusion
                 $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{listIndex}].");
 #endif
             ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
-            scoreRef += (c.Score - low) * invSpanWeight;
+            scoreRef += ((c.Score - low) / span) * weight;
         }
     }
 
@@ -242,7 +242,7 @@ public static partial class RankFusion
 
         double lowScaled = muScaled - (3.0 * sigmaScaled);
         double highScaled = muScaled + (3.0 * sigmaScaled);
-        double invSpanWeightScaled = weight / (highScaled - lowScaled);
+        double spanScaled = highScaled - lowScaled;
 
 #if DEBUG
         var seen = new HashSet<string>(count, StringComparer.Ordinal);
@@ -256,7 +256,7 @@ public static partial class RankFusion
                 $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{listIndex}].");
 #endif
             ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
-            scoreRef += ((c.Score / scale) - lowScaled) * invSpanWeightScaled;
+            scoreRef += (((c.Score / scale) - lowScaled) / spanScaled) * weight;
         }
     }
 
@@ -325,7 +325,7 @@ public static partial class RankFusion
 
         double low = mu - (3.0 * sigma);
         double high = mu + (3.0 * sigma);
-        double invSpanWeight = weight / (high - low);
+        double span = high - low;
 
 #if DEBUG
         var seen = new HashSet<string>(listSpan.Length, StringComparer.Ordinal);
@@ -339,7 +339,7 @@ public static partial class RankFusion
                 $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{listIndex}].");
 #endif
             ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
-            scoreRef += (c.Score - low) * invSpanWeight;
+            scoreRef += ((c.Score - low) / span) * weight;
         }
     }
 
@@ -373,7 +373,7 @@ public static partial class RankFusion
 
         double lowScaled = muScaled - (3.0 * sigmaScaled);
         double highScaled = muScaled + (3.0 * sigmaScaled);
-        double invSpanWeightScaled = weight / (highScaled - lowScaled);
+        double spanScaled = highScaled - lowScaled;
 
 #if DEBUG
         var seen = new HashSet<string>(listSpan.Length, StringComparer.Ordinal);
@@ -387,7 +387,7 @@ public static partial class RankFusion
                 $"Duplicate DocumentId '{c.DocumentId}' in scoredLists[{listIndex}].");
 #endif
             ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(fused, c.DocumentId, out _);
-            scoreRef += ((c.Score / scale) - lowScaled) * invSpanWeightScaled;
+            scoreRef += (((c.Score / scale) - lowScaled) / spanScaled) * weight;
         }
     }
 

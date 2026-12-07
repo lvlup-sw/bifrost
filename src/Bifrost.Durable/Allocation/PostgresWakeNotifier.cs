@@ -58,7 +58,28 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
     public static PostgresWakeNotifier SharedFor(NpgsqlDataSource dataSource)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
-        return SharedInstances.GetValue(dataSource, static ds => new PostgresWakeNotifier(ds));
+        lock (SharedInstances)
+        {
+            if (SharedInstances.TryGetValue(dataSource, out var existing) && !existing.IsDisposed)
+            {
+                return existing;
+            }
+
+            var created = new PostgresWakeNotifier(dataSource);
+            SharedInstances.AddOrUpdate(dataSource, created);
+            return created;
+        }
+    }
+
+    private bool IsDisposed
+    {
+        get
+        {
+            lock (this.lifecycleGate)
+            {
+                return this.disposed;
+            }
+        }
     }
 
     /// <summary>Stages a parameterized <c>pg_notify</c> wake for <paramref name="pool"/> inside an active read-committed transaction.</summary>
@@ -274,6 +295,13 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
 
         ctsToStop?.Dispose();
         this.disposeCts.Dispose();
+        lock (SharedInstances)
+        {
+            if (SharedInstances.TryGetValue(this.dataSource, out var current) && ReferenceEquals(current, this))
+            {
+                SharedInstances.Remove(this.dataSource);
+            }
+        }
     }
 
     internal ListenerScope AcquireScope()
@@ -380,6 +408,12 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
 
     private async Task RunListenerLoopAsync(CancellationToken listenerCt)
     {
+        var csBuilder = new NpgsqlConnectionStringBuilder(this.dataSource.ConnectionString);
+        if (csBuilder.Pooling && csBuilder.MaxPoolSize is > 0 and <= 2)
+        {
+            return;
+        }
+
         while (!listenerCt.IsCancellationRequested)
         {
             try
@@ -439,7 +473,10 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
             return;
         }
 
-        this.PulsePool(this.GetPoolState(args.Payload));
+        if (this.pools.TryGetValue(args.Payload, out var state))
+        {
+            this.PulsePool(state);
+        }
     }
 
     private async Task FlushNotifyBatchesAsync(string pool, PoolChannelState state)

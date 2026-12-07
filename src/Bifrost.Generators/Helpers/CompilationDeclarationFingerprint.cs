@@ -199,6 +199,16 @@ internal static class CompilationDeclarationFingerprint
         MixString(assemblyName, ref h1, ref h2);
         MixInt((int)compilation.Options.OutputKind, ref h1, ref h2);
         MixInt((int)compilation.Options.NullableContextOptions, ref h1, ref h2);
+        MixInt((int)compilation.Options.GeneralDiagnosticOption, ref h1, ref h2);
+        if (compilation.Options.SpecificDiagnosticOptions.Count > 0)
+        {
+            var diagOpts = compilation.Options.SpecificDiagnosticOptions.OrderBy(static kvp => kvp.Key, StringComparer.Ordinal);
+            foreach (var kvp in diagOpts)
+            {
+                MixString(kvp.Key, ref h1, ref h2);
+                MixInt((int)kvp.Value, ref h1, ref h2);
+            }
+        }
 
         var refH1 = FnvOffset1;
         var refH2 = Seed2;
@@ -247,82 +257,86 @@ internal static class CompilationDeclarationFingerprint
         ref ulong h1,
         ref ulong h2)
     {
-        MixInt(node.RawKind, ref h1, ref h2);
+        var stack = new Stack<(SyntaxNodeOrToken Item, bool InAttributedType, bool IsSentinel)>(64);
+        stack.Push((node, insideAttributedType, false));
 
-        if (node is TypeDeclarationSyntax typeDeclaration)
+        while (stack.Count > 0)
         {
-            var preserveBodies = insideAttributedType
-                || typeDeclaration.AttributeLists.Count > 0
-                || typeDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword);
-            foreach (var child in typeDeclaration.ChildNodesAndTokens())
+            var (item, inAttr, isSentinel) = stack.Pop();
+            if (isSentinel)
             {
-                if (child.IsToken)
-                {
-                    AppendToken(child.AsToken(), ref h1, ref h2);
-                }
-                else if (child.AsNode() is { } childNode)
-                {
-                    AppendNodeSkeleton(childNode, preserveBodies, ref h1, ref h2);
-                }
+                MixUInt64(ElidedBodySentinel, ref h1, ref h2);
+                continue;
             }
 
-            return;
-        }
-
-        if (!insideAttributedType
-            && node is MethodDeclarationSyntax method
-            && CanElideMethodBody(method))
-        {
-            foreach (var child in method.ChildNodesAndTokens())
+            if (item.IsToken)
             {
-                if (child.IsToken)
-                {
-                    AppendToken(child.AsToken(), ref h1, ref h2);
-                }
-                else if (child.AsNode() is { } childNode
-                    && childNode is not BlockSyntax
-                    && childNode is not ArrowExpressionClauseSyntax)
-                {
-                    AppendNodeSkeleton(childNode, insideAttributedType: false, ref h1, ref h2);
-                }
+                AppendToken(item.AsToken(), ref h1, ref h2);
+                continue;
             }
 
-            MixUInt64(ElidedBodySentinel, ref h1, ref h2);
-            return;
-        }
-
-        if (!insideAttributedType
-            && node is ConstructorDeclarationSyntax constructor
-            && CanElideConstructorBody(constructor))
-        {
-            foreach (var child in constructor.ChildNodesAndTokens())
+            var current = item.AsNode();
+            if (current is null)
             {
-                if (child.IsToken)
-                {
-                    AppendToken(child.AsToken(), ref h1, ref h2);
-                }
-                else if (child.AsNode() is { } childNode
-                    && childNode is not BlockSyntax
-                    && childNode is not ArrowExpressionClauseSyntax
-                    && childNode is not ConstructorInitializerSyntax)
-                {
-                    AppendNodeSkeleton(childNode, insideAttributedType: false, ref h1, ref h2);
-                }
+                continue;
             }
 
-            MixUInt64(ElidedBodySentinel, ref h1, ref h2);
-            return;
-        }
+            MixInt(current.RawKind, ref h1, ref h2);
 
-        foreach (var child in node.ChildNodesAndTokens())
-        {
-            if (child.IsToken)
+            if (current is TypeDeclarationSyntax typeDeclaration)
             {
-                AppendToken(child.AsToken(), ref h1, ref h2);
+                var preserveBodies = inAttr
+                    || typeDeclaration.AttributeLists.Count > 0
+                    || typeDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword);
+                var children = typeDeclaration.ChildNodesAndTokens();
+                for (int i = children.Count - 1; i >= 0; i--)
+                {
+                    stack.Push((children[i], preserveBodies, false));
+                }
+
+                continue;
             }
-            else if (child.AsNode() is { } childNode)
+
+            if (!inAttr
+                && current is MethodDeclarationSyntax method
+                && CanElideMethodBody(method))
             {
-                AppendNodeSkeleton(childNode, insideAttributedType, ref h1, ref h2);
+                stack.Push((default, false, true));
+                var children = method.ChildNodesAndTokens();
+                for (int i = children.Count - 1; i >= 0; i--)
+                {
+                    var child = children[i];
+                    if (child.IsToken || (child.AsNode() is { } cn && cn is not BlockSyntax && cn is not ArrowExpressionClauseSyntax))
+                    {
+                        stack.Push((child, false, false));
+                    }
+                }
+
+                continue;
+            }
+
+            if (!inAttr
+                && current is ConstructorDeclarationSyntax constructor
+                && CanElideConstructorBody(constructor))
+            {
+                stack.Push((default, false, true));
+                var children = constructor.ChildNodesAndTokens();
+                for (int i = children.Count - 1; i >= 0; i--)
+                {
+                    var child = children[i];
+                    if (child.IsToken || (child.AsNode() is { } cn && cn is not BlockSyntax && cn is not ArrowExpressionClauseSyntax && cn is not ConstructorInitializerSyntax))
+                    {
+                        stack.Push((child, false, false));
+                    }
+                }
+
+                continue;
+            }
+
+            var allChildren = current.ChildNodesAndTokens();
+            for (int i = allChildren.Count - 1; i >= 0; i--)
+            {
+                stack.Push((allChildren[i], inAttr, false));
             }
         }
     }

@@ -848,6 +848,7 @@ internal static partial class ActionCalculusProofKernel
                 subsetVarCache.Add(key, subVar);
                 var posSub = PosLit(subVar);
                 var negSub = NegLit(subVar);
+                budget.Charge(cellCount * 2L);
                 Span<int> channel = stackalloc int[2];
                 for (var c = 0; c < cellCount; c++)
                 {

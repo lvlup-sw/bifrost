@@ -88,6 +88,12 @@ public static partial class HostPreflight
             (diagnostics ??= []).Add(new("BF204", $"capabilities/{TerminalEmission.Capability}", "Terminal emission requires durable PostgreSQL execution."));
         }
 
+        if (requirements.Bindings.IsDefault || requirements.SchemaIds.IsDefault ||
+            requirements.Header.RequiredCapabilities.IsDefault || requirements.Resources.IsDefault)
+        {
+            throw new ArgumentException("Host requirements collections must be initialized.", nameof(requirements));
+        }
+
         CheckBindings(ref diagnostics, Items(requirements.Bindings), Items(registration.Bindings));
         AddMissing(ref diagnostics, Items(requirements.SchemaIds), Items(registration.SchemaIds), "schemas", "BF203");
         AddMissing(ref diagnostics, Items(requirements.Header.RequiredCapabilities), Items(registration.Capabilities), "capabilities", "BF204");

@@ -174,6 +174,14 @@ internal static class WireMonikerResolver
             var visiting = new HashSet<IAssemblySymbol>(SymbolEqualityComparer.Default);
             foreach (var referenced in compilation.SourceModule.ReferencedAssemblySymbols)
             {
+                var metadataRef = compilation.GetMetadataReference(referenced);
+                if (metadataRef is not null
+                    && !metadataRef.Properties.Aliases.IsDefaultOrEmpty
+                    && !metadataRef.Properties.Aliases.Contains("global", StringComparer.Ordinal))
+                {
+                    continue;
+                }
+
                 if (!MayContainWorkflowSteps(referenced, eligibility, visiting))
                 {
                     continue;

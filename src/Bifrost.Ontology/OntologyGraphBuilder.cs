@@ -162,7 +162,11 @@ public sealed class OntologyGraphBuilder
             var domainOntology = _domainOntologies[i];
             var ontologyBuilder = new OntologyBuilder(domainOntology.DomainName);
             domainOntology.Build(ontologyBuilder);
-            buildersByDomain[domainOntology.DomainName] = ontologyBuilder;
+            if (!buildersByDomain.TryAdd(domainOntology.DomainName, ontologyBuilder))
+            {
+                throw new ArgumentException($"Duplicate domain ontology registration: '{domainOntology.DomainName}'.");
+            }
+
             handDomainNames!.Add(domainOntology.DomainName);
         }
 

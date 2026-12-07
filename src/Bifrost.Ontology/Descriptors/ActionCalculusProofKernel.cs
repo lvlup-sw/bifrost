@@ -107,6 +107,8 @@ internal static partial class ActionCalculusProofKernel
         private readonly List<ResourceEntry> resources = new(8);
         private readonly Dictionary<ResourceSignatureKey, int> resourceIndexBySignature = new();
         private readonly Dictionary<string, int> firstResourceByKey = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<int>> propertyResourceIds = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<int>> linkResourceIds = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> propertyKeyByName = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> linkKeyByName = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> relationKeyByToken = new(StringComparer.Ordinal);
@@ -1524,6 +1526,28 @@ internal static partial class ActionCalculusProofKernel
 
             resources.Add(new ResourceEntry(key, scalarKind, isNullable, enumTypeName, propertyName, writableLinkName));
             resourceIndexBySignature.Add(sig, id);
+            if (propertyName is not null)
+            {
+                if (!propertyResourceIds.TryGetValue(propertyName, out var propList))
+                {
+                    propList = new List<int>(1);
+                    propertyResourceIds.Add(propertyName, propList);
+                }
+
+                propList.Add(id);
+            }
+
+            if (writableLinkName is not null)
+            {
+                if (!linkResourceIds.TryGetValue(writableLinkName, out var linkList))
+                {
+                    linkList = new List<int>(1);
+                    linkResourceIds.Add(writableLinkName, linkList);
+                }
+
+                linkList.Add(id);
+            }
+
             return id;
         }
 
@@ -1804,43 +1828,33 @@ internal static partial class ActionCalculusProofKernel
                 return;
             }
 
-            for (var r = 0; r < resources.Count; r++)
+            for (var t = 0; t < touchedResources.Count; t++)
             {
-                var entry = resources[r];
-                var isWritten = false;
-                for (var t = 0; t < touchedResources.Count; t++)
+                var touched = touchedResources[t];
+                List<int>? matching = touched.Kind switch
                 {
-                    var touched = touchedResources[t];
-                    if (touched.Kind == ActionResourceKind.Property
-                        && entry.PropertyName is not null
-                        && string.Equals(entry.PropertyName, touched.Name, StringComparison.Ordinal))
-                    {
-                        isWritten = true;
-                        break;
-                    }
+                    ActionResourceKind.Property when propertyResourceIds.TryGetValue(touched.Name, out var list) => list,
+                    ActionResourceKind.Link when linkResourceIds.TryGetValue(touched.Name, out var list) => list,
+                    _ => null,
+                };
 
-                    if (touched.Kind == ActionResourceKind.Link
-                        && entry.WritableLinkName is not null
-                        && string.Equals(entry.WritableLinkName, touched.Name, StringComparison.Ordinal))
-                    {
-                        isWritten = true;
-                        break;
-                    }
-                }
-
-                if (!isWritten)
+                if (matching is null)
                 {
                     continue;
                 }
 
-                if (r < 64)
+                for (var m = 0; m < matching.Count; m++)
                 {
-                    writtenMask64 |= 1UL << r;
-                }
-                else
-                {
-                    writtenOverflow ??= new HashSet<int>();
-                    writtenOverflow.Add(r);
+                    var r = matching[m];
+                    if (r < 64)
+                    {
+                        writtenMask64 |= 1UL << r;
+                    }
+                    else
+                    {
+                        writtenOverflow ??= new HashSet<int>();
+                        writtenOverflow.Add(r);
+                    }
                 }
             }
         }

@@ -194,6 +194,14 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
         {
             ct.ThrowIfCancellationRequested();
             var referenced = referencedAssemblies[refIndex];
+            var metadataRef = compilation.GetMetadataReference(referenced);
+            if (metadataRef is not null
+                && !metadataRef.Properties.Aliases.IsDefaultOrEmpty
+                && !metadataRef.Properties.Aliases.Contains("global", StringComparer.Ordinal))
+            {
+                continue;
+            }
+
             if (!MayContainWorkflowSteps(referenced, eligibility, visiting))
             {
                 continue;

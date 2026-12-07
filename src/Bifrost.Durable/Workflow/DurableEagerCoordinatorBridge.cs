@@ -23,6 +23,7 @@ internal sealed partial class DurableEagerCoordinatorBridge(
         this.resolvedOptions.EnableEagerAdmission
         && this.dispatchers.Length > 0
         && visit.Origin?.Schedule is null
+        && visit.Route.Limits.RelaxedPriority is null
         && DurableDispatcher.CanDispatch(this.dispatchers, visit);
 
     public bool CanEagerResume(WorkflowRunIdentity run)
@@ -52,26 +53,41 @@ internal sealed partial class DurableEagerCoordinatorBridge(
             return;
         }
 
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var coordinator = scope.ServiceProvider.GetService<DurableCoordinator>();
-        if (coordinator is null)
+        try
         {
-            return;
-        }
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var coordinator = scope.ServiceProvider.GetService<DurableCoordinator>();
+            if (coordinator is null)
+            {
+                return;
+            }
 
-        for (int i = 0; i < notices.Count; i++)
+            for (int i = 0; i < notices.Count; i++)
+            {
+                var notice = notices[i];
+                try
+                {
+                    await coordinator.ResumeAsync(notice, incoming: null, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    LogEagerResumeFailure(logger, notice.Address.InvocationId, notice.Revision, exception);
+                }
+            }
+        }
+        catch (Exception exception)
         {
-            var notice = notices[i];
-            try
-            {
-                await coordinator.ResumeAsync(notice, incoming: null, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                LogEagerResumeFailure(logger, notice.Address.InvocationId, notice.Revision, exception);
-            }
+            LogEagerResumeSetupFailure(logger, exception);
         }
     }
+
+    [LoggerMessage(
+        EventId = 1207,
+        Level = LogLevel.Debug,
+        Message = "Post-commit eager resume deferred to durable queue because coordinator scope initialization failed.")]
+    private static partial void LogEagerResumeSetupFailure(
+        ILogger logger,
+        Exception exception);
 
     [LoggerMessage(
         EventId = 1206,

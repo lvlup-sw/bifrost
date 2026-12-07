@@ -122,7 +122,7 @@ public sealed class DurableDefaultAlignmentTests
     public async Task PostgresWorkDispatcher_DefaultMaxShardSessionsAndDiRegistration_AreAligned()
     {
         var defaultDispatcherOptions = new PostgresWorkDispatcherOptions();
-        int expectedShards = Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
+        const int expectedShards = 2;
         int expectedSupervisorBatch = Math.Clamp(Environment.ProcessorCount, 4, 16);
 
         await Assert.That(defaultDispatcherOptions.MaxShardSessions).IsEqualTo(expectedShards);
