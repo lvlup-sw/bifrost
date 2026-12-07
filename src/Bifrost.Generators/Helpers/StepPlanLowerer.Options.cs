@@ -2,6 +2,193 @@ namespace Bifrost.Generators.Helpers;
 
 internal sealed partial class StepPlanLowerer
 {
+    private string? SagaStepConfiguration(Dictionary<string, ExpressionSyntax> args)
+    {
+        if (args.TryGetValue("options", out var explicitOptions))
+        {
+            return StepConfiguration(explicitOptions);
+        }
+
+        var hasInlineOptions = args.ContainsKey("action")
+            || args.ContainsKey("confidence")
+            || args.ContainsKey("onLowConfidence")
+            || args.ContainsKey("compensate")
+            || args.ContainsKey("retryCount")
+            || args.ContainsKey("timeout")
+            || args.ContainsKey("validate")
+            || args.ContainsKey("context");
+        if (!hasInlineOptions)
+        {
+            return null;
+        }
+
+        var name = Parameter("configure");
+        var chain = new StringBuilder(name);
+        if (args.TryGetValue("action", out var action))
+        {
+            chain.Append($".Performs({Text(action)})");
+        }
+
+        if (args.TryGetValue("confidence", out var confidence))
+        {
+            chain.Append($".RequireConfidence({Text(confidence)})");
+        }
+
+        if (args.TryGetValue("onLowConfidence", out var lowConfidence))
+        {
+            chain.Append($".OnLowConfidence({Path(lowConfidence, "lowConfidence")})");
+        }
+
+        if (args.TryGetValue("compensate", out var compensate))
+        {
+            chain.Append(Compensation(compensate));
+        }
+
+        if (args.TryGetValue("retryCount", out var retryCount))
+        {
+            var delay = args.TryGetValue("retryDelay", out var retryDelay) ? ", " + Text(retryDelay) : string.Empty;
+            chain.Append($".WithRetry({Text(retryCount)}{delay})");
+        }
+
+        if (args.TryGetValue("timeout", out var timeout))
+        {
+            chain.Append($".WithTimeout({Text(timeout)})");
+        }
+
+        if (args.TryGetValue("validate", out var validate))
+        {
+            var message = args.TryGetValue("validationError", out var validationError)
+                ? Text(validationError)
+                : "\"Validation failed.\"";
+            chain.Append($".ValidateState({Text(validate)}, {message})");
+        }
+
+        if (args.TryGetValue("context", out var context))
+        {
+            chain.Append($".WithContext({Context(context)})");
+        }
+
+        return Callback(name, chain);
+    }
+
+    private string SagaSwitchCase(ExpressionSyntax item, string factoryPrefix)
+    {
+        if (TryGetSagaFactoryCall(item, out var caseInvocation, out var caseMethod))
+        {
+            if (caseMethod.Name == "Case")
+            {
+                var caseArgs = SagaArguments(caseInvocation, caseMethod, preserveNullLiteral: true);
+                return factoryPrefix + "When(" + Text(caseArgs["value"]) + ", " + Path(caseArgs["steps"], "branch") + ")";
+            }
+
+            if (caseMethod.Name == "Default")
+            {
+                var defaultArgs = SagaArguments(caseInvocation, caseMethod);
+                return factoryPrefix + "Otherwise(" + Path(defaultArgs["steps"], "branch") + ")";
+            }
+        }
+
+        var choice = New(item).Settings;
+        return factoryPrefix + (choice.TryGetValue("Value", out var match) ? "When(" + Text(match) + ", " : "Otherwise(") +
+            Path(choice["Steps"], "branch") + ")";
+    }
+
+    private (ExpressionSyntax Trigger, ExpressionSyntax Evidence) SagaDiagnosticTrigger(ExpressionSyntax item)
+    {
+        if (TryGetSagaFactoryCall(item, out var triggerInvocation, out var triggerMethod) && triggerMethod.Name == "Trigger")
+        {
+            var triggerArgs = SagaArguments(triggerInvocation, triggerMethod);
+            return (triggerArgs["trigger"], triggerArgs["evidence"]);
+        }
+
+        var trigger = New(item).Settings;
+        return (trigger["Trigger"], trigger["Evidence"]);
+    }
+
+    private string SagaReview(ITypeSymbol approverType, Dictionary<string, ExpressionSyntax> args, string method)
+    {
+        var name = Parameter("review");
+        var chain = new StringBuilder(name);
+        if (args.TryGetValue("prompt", out var prompt))
+        {
+            chain.Append($".WithContext({Text(prompt)})");
+        }
+
+        if (args.TryGetValue("promptFrom", out var promptFrom))
+        {
+            chain.Append($".WithContextFrom({Text(promptFrom)})");
+        }
+
+        if (args.TryGetValue("timeout", out var timeout))
+        {
+            chain.Append($".WithTimeout({Text(timeout)})");
+        }
+
+        if (args.TryGetValue("options", out var options))
+        {
+            foreach (var option in Items(options))
+            {
+                if (TryGetSagaFactoryCall(option, out var optInvocation, out var optMethod) && optMethod.Name == "Option")
+                {
+                    var optArgs = SagaArguments(optInvocation, optMethod);
+                    var description = optArgs.TryGetValue("description", out var desc) ? Text(desc) : "\"\"";
+                    var isDefault = optArgs.TryGetValue("isDefault", out var flag) ? Text(flag) : "false";
+                    chain.Append($".WithOption({Text(optArgs["id"])}, {Text(optArgs["label"])}, {description}, {isDefault})");
+                }
+                else
+                {
+                    var (_, fields) = New(option);
+                    var isDefault = fields.TryGetValue("IsDefault", out var flag) ? Text(flag) : "false";
+                    chain.Append($".WithOption({Text(fields["Id"])}, {Text(fields["Label"])}, {Text(fields["Description"])}, {isDefault})");
+                }
+            }
+        }
+
+        if (args.TryGetValue("metadata", out var metadata))
+        {
+            foreach (var entry in Items(metadata))
+            {
+                if (TryGetSagaFactoryCall(entry, out var metaInvocation, out var metaMethod) &&
+                    metaMethod.Name is "Metadata" or "MetadataFrom")
+                {
+                    var metaArgs = SagaArguments(metaInvocation, metaMethod, preserveNullLiteral: true);
+                    if (metaMethod.Name == "MetadataFrom")
+                    {
+                        chain.Append($".WithMetadataFrom({Text(metaArgs["key"])}, {Text(metaArgs["valueFrom"])})");
+                    }
+                    else
+                    {
+                        chain.Append($".WithMetadata({Text(metaArgs["key"])}, {Text(metaArgs["value"])})");
+                    }
+                }
+                else
+                {
+                    var (_, fields) = New(entry);
+                    var dynamic = fields.TryGetValue("ValueFrom", out var factory);
+                    if (dynamic == fields.ContainsKey("Value"))
+                    {
+                        throw new InvalidOperationException("Review metadata requires one of Value or ValueFrom.");
+                    }
+
+                    var accessor = dynamic ? "WithMetadataFrom" : "WithMetadata";
+                    chain.Append($".{accessor}({Text(fields["Key"])}, {Text(dynamic ? factory! : fields["Value"])})");
+                }
+            }
+        }
+
+        if (args.TryGetValue("onTimeout", out var onTimeout))
+        {
+            chain.Append($".OnTimeout({Path(onTimeout, "escalation")})");
+        }
+
+        if (args.TryGetValue("onRejected", out var onRejected))
+        {
+            chain.Append($".OnRejection({Path(onRejected, "rejection")})");
+        }
+
+        return $".{method}<{TypeName(approverType)}>({Callback(name, chain)})";
+    }
+
     private string StepConfiguration(ExpressionSyntax value)
     {
         var (_, properties) = New(value);
@@ -30,6 +217,23 @@ internal sealed partial class StepPlanLowerer
 
     private string Compensation(ExpressionSyntax value)
     {
+        if (TryGetSagaFactoryCall(value, out var compInvocation, out var compMethod) && compMethod.Name == "Compensate")
+        {
+            var compArgs = SagaArguments(compInvocation, compMethod);
+            var compCallArgs = new List<string>();
+            if (compArgs.TryGetValue("inverseAction", out var compAction))
+            {
+                compCallArgs.Add(Text(compAction));
+            }
+
+            if (compArgs.TryGetValue("timeout", out var compTimeout))
+            {
+                compCallArgs.Add(Text(compTimeout));
+            }
+
+            return $".Compensate<{TypeName(compMethod.TypeArguments[0])}>({string.Join(", ", compCallArgs)})";
+        }
+
         var (type, properties) = New(value);
         var arguments = new List<string>();
         if (properties.TryGetValue("InverseAction", out var action))
@@ -64,6 +268,19 @@ internal sealed partial class StepPlanLowerer
         var chain = new StringBuilder(name);
         foreach (var element in Items(collection))
         {
+            if (TryGetSagaFactoryCall(element, out var ctxInvocation, out var ctxMethod))
+            {
+                var ctxArgs = SagaArguments(ctxInvocation, ctxMethod);
+                chain.Append(ctxMethod.Name switch
+                {
+                    "LiteralContext" => $".FromLiteral({Text(ctxArgs["text"])})",
+                    "StateContext" => $".FromState<{TypeName(ctxMethod.TypeArguments[0])}>({Text(ctxArgs["selector"])})",
+                    "Retrieve" => $".FromRetrieval<{TypeName(ctxMethod.TypeArguments[0])}>({SagaRetrieval(ctxArgs)})",
+                    _ => throw new InvalidOperationException($"Unsupported context source '{ctxMethod.Name}'."),
+                });
+                continue;
+            }
+
             var (type, properties) = New(element);
             chain.Append(type.Name switch
             {
@@ -72,6 +289,67 @@ internal sealed partial class StepPlanLowerer
                 "RetrievalContext" => $".FromRetrieval<{TypeName(type.TypeArguments[1])}>({Retrieval(element, properties)})",
                 _ => throw new InvalidOperationException($"Unsupported context source '{type.Name}'."),
             });
+        }
+
+        return Callback(name, chain);
+    }
+
+    private string SagaRetrieval(Dictionary<string, ExpressionSyntax> args)
+    {
+        if (args.ContainsKey("query") && args.ContainsKey("queryFrom"))
+        {
+            throw new InvalidOperationException("Use one of Query and QueryFrom for a retrieval source.");
+        }
+
+        var name = Parameter("retrieval");
+        var chain = new StringBuilder(name);
+        if (args.TryGetValue("query", out var query))
+        {
+            chain.Append($".Query({Text(query)})");
+        }
+        else if (args.TryGetValue("queryFrom", out var queryFrom))
+        {
+            chain.Append($".Query({Text(queryFrom)})");
+        }
+
+        if (args.TryGetValue("topK", out var topK))
+        {
+            chain.Append($".TopK({Text(topK)})");
+        }
+
+        if (args.TryGetValue("minRelevance", out var minRelevance))
+        {
+            chain.Append($".MinRelevance({Text(minRelevance)})");
+        }
+
+        if (args.TryGetValue("filters", out var filters))
+        {
+            foreach (var filter in Items(filters))
+            {
+                if (TryGetSagaFactoryCall(filter, out var filterInvocation, out var filterMethod) && filterMethod.Name == "Filter")
+                {
+                    var filterArgs = SagaArguments(filterInvocation, filterMethod);
+                    if (filterMethod.TypeArguments.Length == 1)
+                    {
+                        chain.Append($".Filter<{TypeName(filterMethod.TypeArguments[0])}>({Text(filterArgs["key"])}, {Text(filterArgs["selector"])})");
+                    }
+                    else
+                    {
+                        chain.Append($".Filter({Text(filterArgs["key"])}, {Text(filterArgs["value"])})");
+                    }
+                }
+                else
+                {
+                    var (type, settings) = New(filter);
+                    var key = Text(settings["Key"]);
+                    chain.Append(type.Name switch
+                    {
+                        "FixedFilter" => $".Filter({key}, {Text(settings["Value"])})",
+                        "StateFilter" => $".Filter<{TypeName(type.TypeArguments[1])}>({key}, {Text(settings["Selector"])})",
+                        _ => throw new InvalidOperationException($"Unsupported retrieval filter '{type.Name}'."),
+                    });
+                }
+            }
         }
 
         return Callback(name, chain);

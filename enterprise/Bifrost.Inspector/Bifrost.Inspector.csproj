@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.Inspector</PackageId>
+    <Description>Fluent v5 .NET Aspire-themed workflow state flow graph, keyed pool fairness matrix, and approval console for Bifrost services.</Description>
+    <PackageLicenseFile>LICENSE-ENTERPRISE.md</PackageLicenseFile>
+    <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <EmbeddedResource Include="Assets/inspector.html" LogicalName="Bifrost.Inspector.Assets.inspector.html" />
+    <EmbeddedResource Include="Assets/inspector.css" LogicalName="Bifrost.Inspector.Assets.inspector.css" />
+    <EmbeddedResource Include="Assets/inspector.js" LogicalName="Bifrost.Inspector.Assets.inspector.js" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+    <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
+    <InternalsVisibleTo Include="Bifrost.Inspector.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.Aspire</PackageId>
+    <Description>.NET Aspire resource builder extensions for Bifrost Inspector, OpenTelemetry instrumentation hints, and operator HTTP commands.</Description>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <PackageReference Include="Aspire.Hosting" />
+    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+  </ItemGroup>
+</Project>

@@ -189,7 +189,7 @@ internal static partial class Program
         return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(manifest, Canonical) + "\n");
     }
 
-    private static void CheckNuget(Stream input, string id, string kind, string version, string commit, Dictionary<string, string>? schemas)
+    internal static void CheckNuget(Stream input, string id, string kind, string version, string commit, Dictionary<string, string>? schemas)
     {
         using var archive = new ZipArchive(input);
         Require(archive.Entries.Count <= 4096 && archive.Entries.Select(e => e.FullName).Distinct(StringComparer.Ordinal).Count() == archive.Entries.Count,
@@ -205,8 +205,12 @@ internal static partial class Program
         var types = meta.Element(ns + "packageTypes")?.Elements(ns + "packageType").Select(t => (string?)t.Attribute("name")) ?? [];
         Require(types.SequenceEqual(["SymbolsPackage"]) == (kind == "symbols"), "Wrong package type.");
         Require((string?)meta.Element(ns + "id") == id && (string?)meta.Element(ns + "version") == version
-            && ((string?)meta.Element(ns + "license") == "Apache-2.0" || kind == "symbols")
             && ValidRepository((string?)repository?.Attribute("url")) && (string?)repository?.Attribute("commit") == commit, "Wrong embedded NuGet identity.");
+        if (kind != "symbols")
+        {
+            CheckNugetLicense(archive, meta.Element(ns + "license"), id);
+        }
+
         if (schemas is null)
         {
             return;
@@ -219,6 +223,36 @@ internal static partial class Program
             using var schema = entry.Open();
             schemas.Add(entry.FullName[prefix.Length..], Convert.ToHexString(SHA256.HashData(schema)));
         }
+    }
+
+    private static void CheckNugetLicense(ZipArchive archive, XElement? license, string id)
+    {
+        var type = (string?)license?.Attribute("type");
+        var value = (string?)license;
+        if (id is "LevelUp.Bifrost.Contracts" or "LevelUp.Bifrost.Client")
+        {
+            Require(type == "expression" && value == "Apache-2.0", $"Expected Apache-2.0 license expression for {id}.");
+            return;
+        }
+
+        if (id == "LevelUp.Bifrost.Inspector" || id.StartsWith("LevelUp.Bifrost.Enterprise", StringComparison.Ordinal))
+        {
+            CheckEmbeddedLicenseFile(archive, type, value, "LICENSE-ENTERPRISE.md", "Levelup Software Enterprise License", id);
+            return;
+        }
+
+        Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal), $"Unexpected NuGet package identity {id}.");
+        CheckEmbeddedLicenseFile(archive, type, value, "LICENSE.md", "Business Source License 1.1", id);
+    }
+
+    private static void CheckEmbeddedLicenseFile(ZipArchive archive, string? type, string? value, string expectedFile, string expectedMarker, string id)
+    {
+        Require(type == "file" && value == expectedFile, $"Expected license file {expectedFile} in nuspec for {id}.");
+        var entry = archive.Entries.SingleOrDefault(e => e.FullName == expectedFile);
+        Require(entry is not null && entry.Length is > 0 and <= MetadataLimit, $"Missing embedded {expectedFile} in {id}.");
+        using var stream = entry!.Open();
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        Require(reader.ReadToEnd().Contains(expectedMarker, StringComparison.Ordinal), $"Embedded {expectedFile} in {id} lacks '{expectedMarker}'.");
     }
 
     private static void CheckNpm(Stream input, string id, string version, Dictionary<string, string>? schemas)

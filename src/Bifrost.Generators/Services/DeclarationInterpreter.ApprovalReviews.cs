@@ -14,6 +14,11 @@ internal sealed partial class DeclarationInterpreter
             return;
         }
 
+        this.ReadApprovalReviewValue(service, workflow, node.Key, grant, value);
+    }
+
+    private void ReadApprovalReviewValue(string service, VersionedKey workflow, string nodeKey, string grant, IOperation value)
+    {
         if (Unwrap(value) is not IObjectCreationOperation { Type: { } type } creation || !this.HasType(type, "ApprovalReview`1"))
         {
             throw Unsupported(value, "Declare the typed approval review directly on the gate.");
@@ -34,7 +39,7 @@ internal sealed partial class DeclarationInterpreter
 
         try
         {
-            this.ApprovalReviews.Add(new(service, workflow, node.Key, grant, this.ConstructorArg<string>(creation, 0),
+            this.ApprovalReviews.Add(new(service, workflow, nodeKey, grant, this.ConstructorArg<string>(creation, 0),
                 this.Value<string>(prompt), options));
         }
         catch (ArgumentException invalid)

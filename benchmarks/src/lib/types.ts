@@ -145,3 +145,106 @@ export interface RunsCatalog {
   updatedAt: string;
   runs: RunSummary[];
 }
+
+/** Highlighted metric callout within a single migration replay act. */
+export interface MigrationActHighlight {
+  label: string;
+  value: string;
+  detail: string;
+}
+
+/** Per-policy or sub-mode throughput sample within a migration replay act. */
+export interface MigrationActRateSample {
+  label: string;
+  ratePerSec: number;
+  context: string;
+}
+
+/** Single chronological milestone in the Act 0 -> Act 5 PostgreSQL dispatch replay. */
+export interface MigrationAct {
+  act: number;
+  id: string;
+  shortLabel: string;
+  axisLabel: string;
+  title: string;
+  migration: string;
+  commitSha: string;
+  headlineRatePerSec: number;
+  headlineContext: string;
+  keyedRatePerSec: number;
+  keyedContext: string;
+  deltaVsAct0Label: string;
+  commitsPerJobLabel: string;
+  walLabel: string;
+  smokingGun: string;
+  architecturalMove: string;
+  keyPhysicsMetric: string;
+  samples: MigrationActRateSample[];
+  highlights: MigrationActHighlight[];
+}
+
+/** Reference line rendered across the Act 0 -> Act 5 progression chart. */
+export interface CompetitorReferenceLine {
+  id: string;
+  label: string;
+  ratePerSec: number;
+  engine: string;
+}
+
+/** Per-depth telemetry cell for an engine arm in the 5-engine shootout matrix. */
+export interface ShootoutDepthMetrics {
+  drainPerSec: number | null;
+  secondaryPerSec: number | null;
+  commitsPerJob: number | null;
+  stmtsPerJob: number | null;
+  walKbPerJob: number | null;
+  serverMsPerJob: number | null;
+}
+
+/** Engine or policy arm in the symmetric 2-vCPU / 4 GiB 5-engine shootout. */
+export interface ShootoutArm {
+  id: string;
+  label: string;
+  shortLabel: string;
+  engineFamily: 'Bifrost' | 'Restate' | 'Warp' | 'TickerQ' | 'Hangfire';
+  mode: string;
+  workersLabel: string;
+  featuredInChart: boolean;
+  depths: {
+    '64': ShootoutDepthMetrics;
+    '2048': ShootoutDepthMetrics;
+    '20000': ShootoutDepthMetrics;
+  };
+}
+
+/** Migration 21 -> Migration 22 WAL compaction before/after row at 20,000 jobs. */
+export interface WalCompactionRow {
+  policy: string;
+  mig21WalKbPerJob: number;
+  mig22WalKbPerJob: number;
+  walDeltaPct: number;
+  mig21StmtsPerJob: number;
+  mig22StmtsPerJob: number;
+  mig21DrainPerSec: number;
+  mig22DrainPerSec: number;
+  throughputDeltaPct: number;
+}
+
+/** Top-level verified dataset driving <MigrationReplayChart />. */
+export interface MigrationReplayDataset {
+  schemaVersion: number;
+  environment: {
+    cpu: string;
+    runtime: string;
+    containerSpec: string;
+    postgresVersion: string;
+    durabilityFlags: string;
+    restateVersion: string;
+    reproduceCommand: string;
+  };
+  acts: MigrationAct[];
+  referenceLines: CompetitorReferenceLine[];
+  shootoutArms: ShootoutArm[];
+  walCompaction: WalCompactionRow[];
+}
+

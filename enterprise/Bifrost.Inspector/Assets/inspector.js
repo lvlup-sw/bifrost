@@ -1,0 +1,393 @@
+(() => {
+  "use strict";
+
+  const basePath = (document.body.dataset.basePath || "/bifrost").replace(/\/$/, "");
+  const state = {
+    workflows: [],
+    selectedWorkflow: null,
+    selectedNodeKey: null,
+    pools: [],
+    approvals: [],
+  };
+
+  const el = (id) => document.getElementById(id);
+
+  async function fetchJson(path, options) {
+    const response = await fetch(`${basePath}${path}`, options);
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(text || `HTTP ${response.status}`);
+    }
+    return response.json();
+  }
+
+  function showToast(message) {
+    const toast = el("bf-toast");
+    toast.textContent = message;
+    toast.hidden = false;
+    window.clearTimeout(showToast.timer);
+    showToast.timer = window.setTimeout(() => {
+      toast.hidden = true;
+    }, 5000);
+  }
+
+  function clearChildren(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function make(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== undefined && text !== null) {
+      node.textContent = String(text);
+    }
+    return node;
+  }
+
+  async function refreshAll() {
+    const [overview, workflows, pools, approvals] = await Promise.all([
+      fetchJson("/api/overview"),
+      fetchJson("/api/workflows"),
+      fetchJson("/api/pools"),
+      fetchJson("/api/approvals"),
+    ]);
+
+    el("bf-title").textContent = overview.title || "Bifrost Inspector";
+    el("bf-env-badge").textContent = overview.environment || "Development";
+    el("bf-service-key").textContent = overview.serviceKey;
+    el("bf-digest").textContent = (overview.graphDigest || "").slice(0, 16);
+
+    const totalActive = pools.reduce((acc, p) => acc + p.activeWorkers, 0);
+    const totalPending = pools.reduce((acc, p) => acc + p.totalPending, 0);
+
+    el("bf-kpi-workflows").textContent = String(overview.workflowCount);
+    el("bf-kpi-pools").textContent = String(overview.poolCount);
+    el("bf-kpi-jobs").textContent = `${totalActive} / ${totalPending}`;
+    el("bf-kpi-approvals").textContent = String(approvals.length);
+    el("bf-approvals-badge").textContent = String(approvals.length);
+
+    state.workflows = workflows;
+    state.pools = pools;
+    state.approvals = approvals;
+
+    renderWorkflowSelector();
+    await renderSelectedWorkflowGraph();
+    renderPools();
+    renderApprovals();
+  }
+
+  function renderWorkflowSelector() {
+    const select = el("bf-workflow-select");
+    const current = state.selectedWorkflow;
+    clearChildren(select);
+
+    for (const wf of state.workflows) {
+      const key = `${wf.name}@${wf.version}`;
+      const opt = make("option", null, `${wf.name} (v${wf.version})`);
+      opt.value = key;
+      select.appendChild(opt);
+    }
+
+    if (state.workflows.length === 0) {
+      state.selectedWorkflow = null;
+      return;
+    }
+
+    const exists = state.workflows.some((w) => `${w.name}@${w.version}` === current);
+    state.selectedWorkflow = exists ? current : `${state.workflows[0].name}@${state.workflows[0].version}`;
+    select.value = state.selectedWorkflow;
+  }
+
+  async function renderSelectedWorkflowGraph() {
+    const stage = el("bf-svg-stage");
+    const wf = state.workflows.find((w) => `${w.name}@${w.version}` === state.selectedWorkflow);
+    if (!wf) {
+      clearChildren(stage);
+      stage.appendChild(make("div", "bf-empty", "No compiled workflows declared in this service."));
+      return;
+    }
+
+    el("bf-workflow-meta").textContent =
+      `Entry: ${wf.entry} · Schema: ${wf.stateSchema} · ${wf.nodeCount} nodes · ${wf.activeRuns.length} tracked runs`;
+
+    const response = await fetch(
+      `${basePath}/api/workflows/${encodeURIComponent(wf.name)}/svg?version=${wf.version}`
+    );
+    const svgText = await response.text();
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(svgText, "image/svg+xml");
+    const svgRoot = doc.documentElement;
+
+    clearChildren(stage);
+    stage.appendChild(document.importNode(svgRoot, true));
+
+    const nodes = stage.querySelectorAll(".bf-node");
+    nodes.forEach((nodeEl) => {
+      const key = nodeEl.getAttribute("data-node-key");
+      if (key === state.selectedNodeKey) {
+        nodeEl.classList.add("bf-node-selected");
+      }
+      nodeEl.addEventListener("click", () => selectNode(wf, key));
+      nodeEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          selectNode(wf, key);
+        }
+      });
+    });
+
+    if (!state.selectedNodeKey || !wf.nodes.some((n) => n.key === state.selectedNodeKey)) {
+      state.selectedNodeKey = wf.entry;
+    }
+    renderNodeInspector(wf, state.selectedNodeKey);
+  }
+
+  function selectNode(wf, nodeKey) {
+    state.selectedNodeKey = nodeKey;
+    const stage = el("bf-svg-stage");
+    stage.querySelectorAll(".bf-node").forEach((n) => {
+      n.classList.toggle("bf-node-selected", n.getAttribute("data-node-key") === nodeKey);
+    });
+    renderNodeInspector(wf, nodeKey);
+  }
+
+  function renderNodeInspector(wf, nodeKey) {
+    const pane = el("bf-node-details");
+    clearChildren(pane);
+    const node = wf.nodes.find((n) => n.key === nodeKey);
+    if (!node) {
+      pane.appendChild(make("div", "bf-empty", "Select a node to inspect its contract."));
+      return;
+    }
+
+    const dl = make("dl", "bf-kv-list");
+    const addRow = (label, value, mono) => {
+      if (value === null || value === undefined || value === "") {
+        return;
+      }
+      dl.appendChild(make("dt", null, label));
+      dl.appendChild(make("dd", mono ? "bf-mono" : null, value));
+    };
+
+    addRow("Node Key", node.key, true);
+    addRow("Kind", node.isEntry ? `${node.kind} (Entry)` : node.kind, false);
+    addRow("Topo Rank", `Layer ${node.rank}, Slot ${node.order}`, false);
+    addRow("State Schema", node.stateSchema, true);
+    addRow("Dispatch Job", node.dispatchJob, true);
+    addRow("Approval Grant", node.approvalGrant, true);
+    addRow("Subworkflow", node.subworkflow, true);
+    addRow("Max Iterations", node.maxIterations, false);
+    addRow("Timeout", node.timeoutSeconds ? `${node.timeoutSeconds}s` : null, false);
+    addRow("Compensation", node.compensation, true);
+    addRow("Emit Schema", node.emitSchema, true);
+    addRow("Live Counts", `Active ${node.activeCount} · Parked ${node.parkedCount} · Visits ${node.visitCount}`, false);
+    pane.appendChild(dl);
+
+    const edgesHeader = make("strong", null, "Outgoing Transitions");
+    pane.appendChild(edgesHeader);
+    if (!node.edges || node.edges.length === 0) {
+      pane.appendChild(make("div", "bf-muted", "Terminal node (no outgoing transitions)."));
+    } else {
+      const ul = make("ul", "bf-mini-list");
+      for (const edge of node.edges) {
+        const guardSuffix = edge.guard ? ` [guard: ${edge.guard}]` : "";
+        ul.appendChild(make("li", "bf-mono", `${edge.kind} (${edge.label}) -> ${edge.target}${guardSuffix}`));
+      }
+      pane.appendChild(ul);
+    }
+
+    const nodeRuns = (wf.activeRuns || []).filter((r) => r.currentNode === node.key);
+    if (nodeRuns.length > 0) {
+      pane.appendChild(make("strong", null, `Runs at ${node.key} (${nodeRuns.length})`));
+      const runList = make("ul", "bf-mini-list");
+      for (const r of nodeRuns) {
+        runList.appendChild(make("li", "bf-mono", `${r.runId} [${r.tenant}] · ${r.status}`));
+      }
+      pane.appendChild(runList);
+    }
+  }
+
+  function renderPools() {
+    const container = el("bf-pools-container");
+    clearChildren(container);
+
+    if (state.pools.length === 0) {
+      container.appendChild(make("div", "bf-empty", "No pools declared in dispatcher manifest."));
+      return;
+    }
+
+    for (const pool of state.pools) {
+      const block = make("div", "bf-pool-block");
+      const summary = make("div", "bf-pool-summary");
+
+      const left = make("div", "bf-brand-row");
+      left.appendChild(make("strong", "bf-mono", pool.poolKey));
+      left.appendChild(make("span", "bf-pill bf-pill-policy", pool.ordering));
+      if (pool.hasFairnessKey) {
+        left.appendChild(make("span", "bf-pill bf-pill-accent", `Keyed: ${pool.fairnessBindingId}`));
+      }
+      if (pool.relaxedStripes) {
+        left.appendChild(make("span", "bf-pill bf-pill-policy", `${pool.relaxedStripes} stripes`));
+      }
+
+      const metrics = make("div", "bf-pool-metrics");
+      metrics.appendChild(
+        make(
+          "span",
+          null,
+          `Workers: ${pool.activeWorkers}/${pool.targetConcurrency} (max ${pool.concurrencyCeiling})`
+        )
+      );
+      metrics.appendChild(make("span", null, `Pending: ${pool.totalPending}/${pool.pendingCapacity}`));
+      metrics.appendChild(make("span", null, `Per-Tenant Limit: ${pool.perTenantConcurrency}`));
+
+      summary.appendChild(left);
+      summary.appendChild(metrics);
+      block.appendChild(summary);
+
+      const table = make("table", "bf-table");
+      const thead = make("thead");
+      const headRow = make("tr");
+      ["Tenant", "Fairness Key", "Last Class", "Active", "Pending", "Completed", "Failed"].forEach((col) =>
+        headRow.appendChild(make("th", null, col))
+      );
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      const tbody = make("tbody");
+      if (!pool.slices || pool.slices.length === 0) {
+        const tr = make("tr");
+        const td = make("td", "bf-muted", "Idle — trigger a burst probe or submit work to observe tenant & fairness turns.");
+        td.colSpan = 7;
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      } else {
+        for (const slice of pool.slices) {
+          const tr = make("tr");
+          tr.appendChild(make("td", "bf-mono", slice.tenant));
+          tr.appendChild(make("td", "bf-mono", slice.fairnessKey));
+          tr.appendChild(make("td", null, slice.lastWorkClass));
+          tr.appendChild(make("td", null, slice.active));
+          tr.appendChild(make("td", null, slice.pending));
+          tr.appendChild(make("td", null, slice.completed));
+          tr.appendChild(make("td", null, slice.failed));
+          tbody.appendChild(tr);
+        }
+      }
+
+      table.appendChild(tbody);
+      block.appendChild(table);
+      container.appendChild(block);
+    }
+  }
+
+  function renderApprovals() {
+    const list = el("bf-approvals-list");
+    clearChildren(list);
+
+    if (state.approvals.length === 0) {
+      list.appendChild(make("div", "bf-empty", "No workflows are currently parked at an approval gate."));
+      return;
+    }
+
+    for (const item of state.approvals) {
+      const card = make("div", "bf-approval-card");
+      const top = make("div", "bf-brand-row");
+      top.appendChild(make("strong", "bf-mono", `${item.workflowName}@${item.workflowVersion} · ${item.nodeKey}`));
+      top.appendChild(make("span", "bf-pill bf-pill-accent", item.requiredGrant));
+      card.appendChild(top);
+
+      card.appendChild(make("div", null, item.summary));
+      card.appendChild(make("div", "bf-mono bf-muted", `Run: ${item.runId} · Tenant: ${item.tenant} · Scope: ${item.scope}`));
+
+      const actions = make("div", "bf-approval-actions");
+      const reasonInput = make("input", "bf-input");
+      reasonInput.type = "text";
+      reasonInput.placeholder = "Optional operator note…";
+
+      const approveBtn = make("button", "bf-btn bf-btn-approve", "Approve");
+      approveBtn.type = "button";
+      approveBtn.addEventListener("click", () => submitDecision(item.approvalId, "Approved", reasonInput.value));
+
+      const rejectBtn = make("button", "bf-btn bf-btn-reject", "Reject");
+      rejectBtn.type = "button";
+      rejectBtn.addEventListener("click", () => submitDecision(item.approvalId, "Rejected", reasonInput.value));
+
+      actions.appendChild(reasonInput);
+      actions.appendChild(approveBtn);
+      actions.appendChild(rejectBtn);
+      card.appendChild(actions);
+      list.appendChild(card);
+    }
+  }
+
+  async function submitDecision(approvalId, decision, reason) {
+    try {
+      const receipt = await fetchJson(`/api/approvals/${encodeURIComponent(approvalId)}/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision, actor: "aspire-console", reason }),
+      });
+
+      const banner = el("bf-receipt-banner");
+      banner.textContent =
+        `Receipt ${receipt.receiptId}: ${receipt.outcome} gate '${receipt.nodeKey}' -> advanced run '${receipt.runId}' to '${receipt.nextNode}'.`;
+      banner.hidden = false;
+      await refreshAll();
+    } catch (err) {
+      showToast(`Decision failed: ${err.message}`);
+    }
+  }
+
+  function connectEvents() {
+    if (typeof window.EventSource !== "function") {
+      return;
+    }
+    const source = new EventSource(`${basePath}/api/events`);
+    source.addEventListener("revision", () => {
+      refreshAll().catch(() => {});
+    });
+  }
+
+  el("bf-workflow-select").addEventListener("change", (ev) => {
+    state.selectedWorkflow = ev.target.value;
+    state.selectedNodeKey = null;
+    renderSelectedWorkflowGraph().catch((err) => showToast(err.message));
+  });
+
+  el("bf-refresh-btn").addEventListener("click", () => {
+    refreshAll().catch((err) => showToast(err.message));
+  });
+
+  el("bf-theme-btn").addEventListener("click", () => {
+    const root = document.documentElement;
+    root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light";
+  });
+
+  el("bf-approvals-toggle").addEventListener("click", () => {
+    const drawer = el("bf-approvals-drawer");
+    drawer.hidden = !drawer.hidden;
+  });
+
+  el("bf-drawer-close").addEventListener("click", () => {
+    el("bf-approvals-drawer").hidden = true;
+  });
+
+  el("bf-probe-btn").addEventListener("click", async () => {
+    try {
+      const res = await fetchJson("/api/commands/burst-probe", { method: "POST" });
+      showToast(res.summary || "Burst probe executed.");
+      await refreshAll();
+    } catch (err) {
+      showToast(`Probe failed: ${err.message}`);
+    }
+  });
+
+  refreshAll()
+    .then(connectEvents)
+    .catch((err) => showToast(`Failed to load Inspector: ${err.message}`));
+})();

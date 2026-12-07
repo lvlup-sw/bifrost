@@ -1,16 +1,47 @@
+using System.Collections;
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using Bifrost.Contracts.Generated;
 
 namespace Bifrost.Steps.Declarations;
 
 /// <summary>Ordered, typed declaration of a Wolverine step workflow. The first and last elements are typed steps.</summary>
-public sealed class StepPlan<TState> where TState : class, IWorkflowState
+/// <typeparam name="TState">The workflow state type.</typeparam>
+[CollectionBuilder(typeof(StepPlanCollection), nameof(StepPlanCollection.Create))]
+public sealed class StepPlan<TState> : IEnumerable<StepPlanNode<TState>>
+    where TState : class, IWorkflowState
 {
     /// <summary>Gets the main path in execution order.</summary>
     public required ImmutableArray<StepPlanNode<TState>> Steps { get; init; }
 
     /// <summary>Builds a fresh workflow definition from the current descriptor values.</summary>
+    /// <param name="name">The workflow name.</param>
+    /// <returns>The compiled <see cref="WorkflowDefinition{TState}"/>.</returns>
     public WorkflowDefinition<TState> Compile(string name) => new StepPlanCompiler<TState>().Compile(name, Steps);
+
+    /// <summary>Returns an enumerator over the declared workflow steps.</summary>
+    /// <returns>An enumerator over <see cref="Steps"/>.</returns>
+    public ImmutableArray<StepPlanNode<TState>>.Enumerator GetEnumerator() => Steps.GetEnumerator();
+
+    /// <inheritdoc />
+    IEnumerator<StepPlanNode<TState>> IEnumerable<StepPlanNode<TState>>.GetEnumerator() =>
+        ((IEnumerable<StepPlanNode<TState>>)Steps).GetEnumerator();
+
+    /// <inheritdoc />
+    IEnumerator IEnumerable.GetEnumerator() =>
+        ((IEnumerable)Steps).GetEnumerator();
+}
+
+/// <summary>Collection-expression factory for <see cref="StepPlan{TState}"/>.</summary>
+public static class StepPlanCollection
+{
+    /// <summary>Creates a <see cref="StepPlan{TState}"/> from an ordered span of step declarations.</summary>
+    /// <typeparam name="TState">The workflow state type.</typeparam>
+    /// <param name="items">The ordered step declarations.</param>
+    /// <returns>A constructed <see cref="StepPlan{TState}"/>.</returns>
+    public static StepPlan<TState> Create<TState>(ReadOnlySpan<StepPlanNode<TState>> items)
+        where TState : class, IWorkflowState =>
+        new() { Steps = [.. items] };
 }
 
 /// <summary>A declaration within a typed workflow path.</summary>
@@ -84,6 +115,25 @@ public sealed class Choice<TState, TValue> where TState : class, IWorkflowState
     internal bool HasValue { get; private init; }
     /// <summary>Gets the selected path.</summary>
     public required ImmutableArray<StepPlanNode<TState>> Steps { get; init; }
+
+    /// <summary>Converts a type-inferred default branch choice into a typed <see cref="Choice{TState, TValue}"/>.</summary>
+    /// <param name="choice">The untyped default branch choice.</param>
+    public static implicit operator Choice<TState, TValue>(DefaultChoice<TState> choice) =>
+        new() { Steps = choice.Steps };
+}
+
+/// <summary>Represents a fallback branch case before target-typing to the switch discriminator type.</summary>
+/// <typeparam name="TState">The workflow state type.</typeparam>
+public readonly struct DefaultChoice<TState>
+    where TState : class, IWorkflowState
+{
+    internal DefaultChoice(ImmutableArray<StepPlanNode<TState>> steps)
+    {
+        Steps = steps;
+    }
+
+    /// <summary>Gets the selected fallback path.</summary>
+    public ImmutableArray<StepPlanNode<TState>> Steps { get; }
 }
 
 /// <summary>Runs parallel paths followed by a typed join.</summary>

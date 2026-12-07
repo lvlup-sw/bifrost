@@ -107,7 +107,7 @@
     <PackageReference Include="Cronos" PrivateAssets="all" />
     <Compile Include="../Bifrost/Models/ApprovalDecision.cs" Link="ServiceModel/ApprovalDecision.cs" />
     <Compile Include="../Bifrost/Services/*.cs"
-             Exclude="../Bifrost/Services/WorkflowRegistry.cs" Link="ServiceModel/%(Filename)%(Extension)" />
+             Exclude="../Bifrost/Services/WorkflowRegistry.cs;../Bifrost/Services/ServiceWorkflow.cs" Link="ServiceModel/%(Filename)%(Extension)" />
     <Compile Include="../Bifrost/Services/Compilation/*.cs"
              Exclude="../Bifrost/Services/Compilation/ActivationManifest.cs;../Bifrost/Services/Compilation/HostActivationPreflight.cs"
              Link="ServiceCompiler/%(Filename)%(Extension)" />

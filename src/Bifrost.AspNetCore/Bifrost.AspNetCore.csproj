@@ -2,7 +2,6 @@
   <PropertyGroup>
     <PackageId>LevelUp.Bifrost.AspNetCore</PackageId>
     <Description>Authenticated ASP.NET Core endpoints for Bifrost service jobs.</Description>
-    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
     <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>

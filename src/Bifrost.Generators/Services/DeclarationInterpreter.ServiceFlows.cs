@@ -1,0 +1,801 @@
+// =============================================================================
+// <copyright file="DeclarationInterpreter.ServiceFlows.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Bifrost.Generators.ServiceModel;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Bifrost.Generators.Services;
+
+internal sealed partial class DeclarationInterpreter
+{
+    private void ReadServiceWorkflow(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)
+    {
+        RequireDescriptorProperties(type, this.IsServiceFlowDescriptor);
+        var stateType = type.BaseType!.TypeArguments[0];
+        var helperProperties = new List<IPropertySymbol>();
+        foreach (var property in type.GetMembers().OfType<IPropertySymbol>())
+        {
+            if (property.Name == "Flow" && property.IsOverride)
+            {
+                continue;
+            }
+
+            if (!this.IsServiceFlowDescriptor(property.Type))
+            {
+                continue;
+            }
+
+            if (property.Type is INamedTypeSymbol { Arity: > 0 } typed &&
+                !AuthoringSymbols.Is(typed.TypeArguments[0], stateType))
+            {
+                throw Invalid(property, "The flow descriptor's state type must match its workflow.");
+            }
+
+            helperProperties.Add(property);
+        }
+
+        var flowProperty = type.GetMembers("Flow").OfType<IPropertySymbol>().SingleOrDefault(p => p.IsOverride);
+        if (flowProperty is null)
+        {
+            throw Invalid(type, "Override Flow to declare the workflow's ordered plan.");
+        }
+
+        var ctx = new ServiceFlowContext(type, serviceKey, flow);
+        var planOperation = this.ServicePropertyOperation(flowProperty, allowStatic: false);
+        var items = this.ServicePlanElements(planOperation);
+        if (items.Length == 0)
+        {
+            throw Invalid(flowProperty, "Declare at least one item in Flow.");
+        }
+
+        var entry = this.LowerServiceSequence(items, continuation: null, ctx);
+        flow.Entry(entry);
+
+        foreach (var helper in helperProperties)
+        {
+            if (this.HasServiceType(helper.Type, "ServiceTerminalTarget`1") ||
+                this.HasServiceType(helper.Type, "ServiceFlowItem`1"))
+            {
+                if (!ctx.LoweredProperties.ContainsKey(helper))
+                {
+                    this.LowerServicePropertyReference(helper, continuation: null, ctx, helper.Locations[0]);
+                }
+            }
+        }
+
+        foreach (var lowered in ctx.Nodes)
+        {
+            flow.Add(lowered);
+        }
+    }
+
+    private bool IsServiceFlowDescriptor(ITypeSymbol type)
+    {
+        if (type is not INamedTypeSymbol named)
+        {
+            return false;
+        }
+
+        return this.HasServiceType(named, "ServicePlan`1")
+            || this.HasServiceType(named, "ServiceFlowItem`1")
+            || this.HasServiceType(named, "ServiceTerminalTarget`1")
+            || this.HasServiceType(named, "ServiceFlowBranch`1")
+            || this.HasServiceType(named, "ServiceFlowArm`1")
+            || this.HasServiceType(named, "ServiceSwitchCase`1")
+            || this.HasServiceType(named, "ServiceOutcomeTarget`1")
+            || this.GetNodeKind(named) is not null;
+    }
+
+    private IOperation ServicePropertyOperation(IPropertySymbol property, bool allowStatic)
+    {
+        if ((!allowStatic && property.IsStatic) || property.SetMethod is not null ||
+            property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(this.cancellationToken) is not PropertyDeclarationSyntax syntax)
+        {
+            throw Invalid(property, "Declare Flow and shared targets as get-only properties with a direct expression or initializer.");
+        }
+
+        ExpressionSyntax? expression = null;
+        if (syntax.ExpressionBody is { } arrow)
+        {
+            expression = arrow.Expression;
+        }
+        else if (syntax.Initializer is { } initializer &&
+            syntax.AccessorList is { Accessors.Count: 1 } accessors &&
+            accessors.Accessors[0] is { Body: null, ExpressionBody: null })
+        {
+            expression = initializer.Value;
+        }
+        else if (syntax.Initializer is null &&
+            syntax.AccessorList is { Accessors.Count: 1 } getterAccessors &&
+            getterAccessors.Accessors[0] is { Body: null, ExpressionBody.Expression: { } getterExpr })
+        {
+            expression = getterExpr;
+        }
+
+        if (expression is null || this.Operation(expression) is not { } operation)
+        {
+            throw Invalid(property, "Declare Flow and shared targets as get-only properties with a direct expression or initializer.");
+        }
+
+        this.lastInvocation = property.Locations[0];
+        return operation;
+    }
+
+    private ImmutableArray<IOperation> ServicePlanElements(IOperation value)
+    {
+        var unwrapped = UnwrapServiceConversion(value);
+        return unwrapped switch
+        {
+            ICollectionExpressionOperation collection => collection.Elements,
+            IArrayCreationOperation { Initializer: { } array } => array.ElementValues,
+            IObjectCreationOperation { Arguments.Length: 1 } creation
+                when creation.Type is { } createdType
+                    && (this.HasServiceType(createdType, "ServicePlan`1") || this.HasServiceType(createdType, "ServiceFlowBranch`1")) =>
+                this.ServicePlanElements(creation.Arguments[0].Value),
+            IInvocationOperation { TargetMethod.Name: "Create" or "CreateBranch", Arguments.Length: 1 } builderCall
+                when this.IsType(builderCall.TargetMethod.ContainingType, "Bifrost.Services.ServicePlanCollection") =>
+                this.ServicePlanElements(builderCall.Arguments[0].Value),
+            _ => throw Unsupported(value, "Declare flow items in a collection expression."),
+        };
+    }
+
+    private string LowerServiceSequence(ImmutableArray<IOperation> items, string? continuation, ServiceFlowContext ctx)
+    {
+        var entryKeys = new string[items.Length];
+        for (var i = 0; i < items.Length; i++)
+        {
+            entryKeys[i] = this.ResolveServiceItemEntryKey(items[i], ctx);
+        }
+
+        for (var i = 0; i < items.Length; i++)
+        {
+            var next = i + 1 < items.Length ? entryKeys[i + 1] : continuation;
+            this.LowerServiceItem(items[i], next, ctx);
+        }
+
+        return entryKeys[0];
+    }
+
+    private string ResolveServiceItemEntryKey(IOperation operation, ServiceFlowContext ctx)
+    {
+        var current = UnwrapServiceConversion(operation);
+        if (TryGetWorkflowProperty(current, ctx.WorkflowType, out var property))
+        {
+            if (!ctx.ExpandingProperties.Add(property))
+            {
+                throw Invalid(property, "A workflow descriptor property cannot reference itself recursively.");
+            }
+
+            try
+            {
+                var body = this.ServicePropertyOperation(property, allowStatic: true);
+                return this.ResolveServiceItemEntryKey(body, ctx);
+            }
+            finally
+            {
+                ctx.ExpandingProperties.Remove(property);
+            }
+        }
+
+        var call = this.RequireServiceFactoryCall(current, ctx.WorkflowType);
+        return this.Value<string>(this.RequiredServiceArg(call, "key"));
+    }
+
+    private string LowerServiceItem(IOperation operation, string? continuation, ServiceFlowContext ctx)
+    {
+        var current = UnwrapServiceConversion(operation);
+        if (TryGetWorkflowProperty(current, ctx.WorkflowType, out var property))
+        {
+            return this.LowerServicePropertyReference(property, continuation, ctx, current.Syntax.GetLocation());
+        }
+
+        var call = this.RequireServiceFactoryCall(current, ctx.WorkflowType);
+        return this.LowerServiceFactoryCall(call, continuation, ctx, call.Syntax.GetLocation());
+    }
+
+    private string LowerServicePropertyReference(IPropertySymbol property, string? continuation, ServiceFlowContext ctx, Location referenceLocation)
+    {
+        var isTerminal = this.HasServiceType(property.Type, "ServiceTerminalTarget`1");
+        if (ctx.LoweredProperties.TryGetValue(property, out var existing))
+        {
+            if (!isTerminal && !string.Equals(existing.Continuation, continuation, StringComparison.Ordinal))
+            {
+                throw UnsupportedFromLocation(referenceLocation, "Only terminal Finish or Emit properties may be shared across distinct continuations.");
+            }
+
+            return existing.Key;
+        }
+
+        if (!ctx.ExpandingProperties.Add(property))
+        {
+            throw Invalid(property, "A workflow descriptor property cannot reference itself recursively.");
+        }
+
+        try
+        {
+            var body = this.ServicePropertyOperation(property, allowStatic: true);
+            var key = this.ResolveServiceItemEntryKey(body, ctx);
+            ctx.LoweredProperties.Add(property, (key, continuation));
+            var call = this.RequireServiceFactoryCall(UnwrapServiceConversion(body), ctx.WorkflowType);
+            return this.LowerServiceFactoryCall(call, continuation, ctx, property.Locations[0]);
+        }
+        finally
+        {
+            ctx.ExpandingProperties.Remove(property);
+        }
+    }
+
+    private IInvocationOperation RequireServiceFactoryCall(IOperation operation, INamedTypeSymbol workflowType)
+    {
+        if (operation is IInvocationOperation call &&
+            AuthoringSymbols.Is(call.TargetMethod.ContainingType, workflowType.BaseType))
+        {
+            this.lastInvocation = call.Syntax.GetLocation();
+            return call;
+        }
+
+        throw Unsupported(operation, "Use the protected factory methods on ServiceWorkflow<TState> or a get-only property on this workflow.");
+    }
+
+    private string LowerServiceFactoryCall(IInvocationOperation call, string? continuation, ServiceFlowContext ctx, Location nodeLocation)
+    {
+        var key = this.Value<string>(this.RequiredServiceArg(call, "key"));
+        var state = ctx.Flow.State.Id;
+        this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{key}"] = nodeLocation;
+
+        switch (call.TargetMethod.Name)
+        {
+            case "Step":
+            {
+                var nextLabel = this.OptionalServiceString(call, "nextLabel") ?? "next";
+                var run = this.RouteFunction(this.RequiredServiceArg(call, "run"), state, state);
+                var node = new NodeDefinition(key, NodeKind.Step, [new(EdgeKind.Next, nextLabel, continuation)], Function: run);
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                return key;
+            }
+
+            case "Dispatch":
+            {
+                ctx.Nodes.Add(this.LowerServiceDispatchCall(key, call, continuation, ctx));
+                return key;
+            }
+
+            case "Approve":
+            {
+                var grant = this.Value<string>(this.RequiredServiceArg(call, "grant"));
+                var approvedLabel = this.OptionalServiceString(call, "approvedLabel") ?? "approved";
+                var rejectedLabel = this.OptionalServiceString(call, "rejectedLabel") ?? "rejected";
+                var rejectedTarget = this.ResolveApprovalRejectionTarget(call, ctx);
+                if (ServiceArgByName(call, "review") is { } reviewOp)
+                {
+                    this.ReadServiceApprovalReview(ctx, key, grant, reviewOp);
+                }
+
+                var node = new NodeDefinition(
+                    key,
+                    NodeKind.Approval,
+                    [
+                        new(EdgeKind.Approved, approvedLabel, continuation),
+                        new(EdgeKind.Rejected, rejectedLabel, rejectedTarget),
+                    ],
+                    ApprovalGrant: grant);
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                return key;
+            }
+
+            case "Parallel":
+            {
+                this.LowerServiceParallelCall(key, call, continuation, ctx, nodeLocation);
+                return key;
+            }
+
+            case "Repeat":
+            {
+                var maxIterations = this.Value<int>(this.RequiredServiceArg(call, "maxIterations"));
+                var condition = this.RouteFunction(this.RequiredServiceArg(call, "while"), PlatformSchemas.Boolean, state);
+                var bodyElements = this.ServicePlanElements(this.RequiredServiceArg(call, "body"));
+                if (bodyElements.Length == 0)
+                {
+                    throw Unsupported(call, "Declare at least one item in the Repeat body.");
+                }
+
+                var bodyEntry = this.LowerServiceSequence(bodyElements, continuation: key, ctx);
+                var iterateLabel = this.OptionalServiceString(call, "iterateLabel") ?? "iterate";
+                var exitLabel = this.OptionalServiceString(call, "exitLabel") ?? "exit";
+                var node = new NodeDefinition(
+                    key,
+                    NodeKind.Loop,
+                    [
+                        new(EdgeKind.Iterate, iterateLabel, bodyEntry, condition),
+                        new(EdgeKind.Exit, exitLabel, continuation),
+                    ],
+                    MaxIterations: maxIterations);
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                return key;
+            }
+
+            case "Switch":
+            {
+                this.LowerServiceSwitchCall(key, call, continuation, ctx);
+                return key;
+            }
+
+            case "Call":
+            {
+                var childWorkflowType = call.TargetMethod.TypeArguments[1];
+                if (!this.routeWorkflows.TryGetValue(childWorkflowType, out var child))
+                {
+                    throw Unsupported(call, "Include the referenced child workflow declaration in the same service.");
+                }
+
+                var nextLabel = this.OptionalServiceString(call, "nextLabel") ?? "next";
+                var subworkflow = new SubworkflowDefinition(
+                    child.Key,
+                    this.RouteFunction(this.RequiredServiceArg(call, "input"), child.State.Id, state),
+                    this.RouteFunction(this.RequiredServiceArg(call, "onCompleted"), state, state, child.State.Id));
+                var node = new NodeDefinition(
+                    key,
+                    NodeKind.Subworkflow,
+                    [new(EdgeKind.Next, nextLabel, continuation)],
+                    Subworkflow: subworkflow);
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                return key;
+            }
+
+            case "Finish":
+            {
+                var node = new NodeDefinition(key, NodeKind.End, []);
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                return key;
+            }
+
+            case "Emit":
+            {
+                var (schema, messageVersion) = this.ResolveServiceEmitContract(call);
+                var projection = this.RouteFunction(this.RequiredServiceArg(call, "emit"), schema, state, TerminalEmission.ReceiptSchema);
+                var node = new NodeDefinition(key, NodeKind.End, [])
+                {
+                    Emit = new(projection, messageVersion),
+                };
+                ctx.Nodes.Add(this.ApplyServicePolicies(node, call, state));
+                return key;
+            }
+
+            default:
+                throw Unsupported(call, $"Unsupported service flow method '{call.TargetMethod.Name}'.");
+        }
+    }
+
+    private NodeDefinition LowerServiceDispatchCall(string key, IInvocationOperation call, string? continuation, ServiceFlowContext ctx)
+    {
+        var state = ctx.Flow.State.Id;
+        var job = Reference(this.RequiredServiceArg(call, "job"), this.routeJobs);
+        var request = this.RouteFunction(this.RequiredServiceArg(call, "request"), job.Input.Id, state);
+        var operationKey = ServiceArgByName(call, "operationKey") is { } op
+            ? this.RouteFunction(op, PlatformSchemas.OperationKey, state)
+            : null;
+        var deadline = ServiceArgByName(call, "admissionDeadline") is { } dl
+            ? this.RouteFunction(dl, PlatformSchemas.Instant, state)
+            : null;
+        var dispatch = new DispatchDefinition(job.Key, request, operationKey, deadline);
+
+        var successLabel = this.OptionalServiceString(call, "successLabel") ?? "success";
+        var explicitEdges = new List<EdgeDefinition>
+        {
+            new(EdgeKind.Success, successLabel, continuation),
+        };
+
+        this.AppendDispatchOutcomeEdge(explicitEdges, call, "ifFailed", EdgeKind.Failure, "failure", ctx);
+        this.AppendDispatchOutcomeEdge(explicitEdges, call, "ifCancelled", EdgeKind.Cancelled, "cancelled", ctx);
+        this.AppendDispatchOutcomeEdge(explicitEdges, call, "ifSuperseded", EdgeKind.Superseded, "superseded", ctx);
+        this.AppendDispatchOutcomeEdge(explicitEdges, call, "ifReviewRequired", EdgeKind.ReviewRequired, "review-required", ctx);
+
+        var allEdges = DispatchOutcomeDefaults.Fill(explicitEdges).Select(edge =>
+        {
+            var (argName, inputSchema) = edge.Kind switch
+            {
+                EdgeKind.Success => ("onSuccess", job.Result.Id),
+                EdgeKind.Failure => ("onFailure", PlatformSchemas.Failure),
+                EdgeKind.Cancelled => ("onCancelled", PlatformSchemas.Cancellation),
+                EdgeKind.Superseded => ("onSuperseded", PlatformSchemas.Supersession),
+                EdgeKind.ReviewRequired => ("onReviewRequired", PlatformSchemas.ReviewRequired),
+                _ => throw new InvalidOperationException(),
+            };
+
+            return ServiceArgByName(call, argName) is { } reducer
+                ? edge with { Function = this.RouteFunction(reducer, state, state, inputSchema) }
+                : edge;
+        }).ToImmutableArray();
+
+        var node = new NodeDefinition(key, NodeKind.Dispatch, allEdges, Dispatch: dispatch);
+        return this.ApplyServicePolicies(node, call, state);
+    }
+
+    private void AppendDispatchOutcomeEdge(
+        List<EdgeDefinition> edges,
+        IInvocationOperation call,
+        string parameterName,
+        EdgeKind kind,
+        string defaultLabel,
+        ServiceFlowContext ctx)
+    {
+        if (ServiceArgByName(call, parameterName) is not { } targetOp)
+        {
+            return;
+        }
+
+        var (targetKey, label) = this.ResolveServiceOutcomeTarget(targetOp, defaultLabel, ctx);
+        edges.Add(new(kind, label, targetKey));
+    }
+
+    private (string? TargetKey, string Label) ResolveServiceOutcomeTarget(IOperation operation, string defaultLabel, ServiceFlowContext ctx)
+    {
+        var unwrapped = UnwrapServiceConversion(operation);
+        if (unwrapped.Type?.SpecialType == SpecialType.System_String)
+        {
+            return (this.Value<string>(unwrapped), defaultLabel);
+        }
+
+        if (unwrapped is IInvocationOperation { TargetMethod.Name: "To" } toCall &&
+            this.HasServiceType(toCall.TargetMethod.ContainingType, "ServiceOutcomeTarget`1"))
+        {
+            var label = this.OptionalServiceString(toCall, "label") ?? defaultLabel;
+            if (ServiceArgByName(toCall, "terminal") is { } terminalOp)
+            {
+                return (this.LowerServiceTerminalTarget(terminalOp, ctx), label);
+            }
+
+            if (ServiceArgByName(toCall, "targetKey") is { } keyOp)
+            {
+                return (this.Value<string>(keyOp), label);
+            }
+
+            return (null, label);
+        }
+
+        return (this.LowerServiceTerminalTarget(unwrapped, ctx), defaultLabel);
+    }
+
+    private string? ResolveApprovalRejectionTarget(IInvocationOperation call, ServiceFlowContext ctx)
+    {
+        var shared = ServiceArgByName(call, "onRejectedOrTimedOut");
+        var rejected = ServiceArgByName(call, "onRejected");
+        var timedOut = ServiceArgByName(call, "onTimedOut");
+        var count = (shared is not null ? 1 : 0) + (rejected is not null ? 1 : 0) + (timedOut is not null ? 1 : 0);
+        if (count > 1)
+        {
+            throw Unsupported(call, "Declare at most one non-approved destination on a portable service approval gate.");
+        }
+
+        if (shared is not null)
+        {
+            return this.LowerServiceTerminalTarget(shared, ctx);
+        }
+
+        var branch = rejected ?? timedOut;
+        if (branch is null)
+        {
+            return null;
+        }
+
+        var unwrapped = UnwrapServiceConversion(branch);
+        if (TryGetWorkflowProperty(unwrapped, ctx.WorkflowType, out var prop) &&
+            this.HasServiceType(prop.Type, "ServiceTerminalTarget`1"))
+        {
+            return this.LowerServicePropertyReference(prop, continuation: null, ctx, unwrapped.Syntax.GetLocation());
+        }
+
+        if (unwrapped is IInvocationOperation { TargetMethod.Name: "Finish" or "Emit" } terminalCall &&
+            AuthoringSymbols.Is(terminalCall.TargetMethod.ContainingType, ctx.WorkflowType.BaseType))
+        {
+            return this.LowerServiceFactoryCall(terminalCall, continuation: null, ctx, terminalCall.Syntax.GetLocation());
+        }
+
+        var items = this.ServicePlanElements(unwrapped);
+        return items.Length == 0 ? null : this.LowerServiceSequence(items, continuation: null, ctx);
+    }
+
+    private string LowerServiceTerminalTarget(IOperation operation, ServiceFlowContext ctx)
+    {
+        var current = UnwrapServiceConversion(operation);
+        if (TryGetWorkflowProperty(current, ctx.WorkflowType, out var property))
+        {
+            if (!this.HasServiceType(property.Type, "ServiceTerminalTarget`1"))
+            {
+                throw Invalid(property, "Declare shared terminal targets with ServiceTerminalTarget<TState> using Finish or Emit.");
+            }
+
+            return this.LowerServicePropertyReference(property, continuation: null, ctx, current.Syntax.GetLocation());
+        }
+
+        var call = this.RequireServiceFactoryCall(current, ctx.WorkflowType);
+        if (call.TargetMethod.Name is not ("Finish" or "Emit"))
+        {
+            throw Unsupported(call, "Supply a Finish or Emit terminal target.");
+        }
+
+        return this.LowerServiceFactoryCall(call, continuation: null, ctx, call.Syntax.GetLocation());
+    }
+
+    private void LowerServiceParallelCall(
+        string forkKey,
+        IInvocationOperation call,
+        string? continuation,
+        ServiceFlowContext ctx,
+        Location forkLocation)
+    {
+        var state = ctx.Flow.State.Id;
+        var joinKey = this.Value<string>(this.RequiredServiceArg(call, "joinKey"));
+        this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{joinKey}"] =
+            this.RequiredServiceArg(call, "joinKey").Syntax.GetLocation();
+
+        var armElements = Elements(this.RequiredServiceArg(call, "arms"));
+        var forkEdges = new List<EdgeDefinition>(armElements.Length);
+        var joinSources = new List<string>(armElements.Length);
+        var joinSourceSet = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var armElement in armElements)
+        {
+            var armCall = this.ResolveArmCall(armElement, ctx);
+            var armPlan = this.ServicePlanElements(this.RequiredServiceArg(armCall, "flow"));
+            if (armPlan.Length == 0)
+            {
+                throw Unsupported(armCall, "Declare at least one item in each Parallel arm.");
+            }
+
+            var beforeCount = ctx.Nodes.Count;
+            var armEntry = this.LowerServiceSequence(armPlan, continuation: joinKey, ctx);
+            var armLabel = this.OptionalServiceString(armCall, "label") ?? armEntry;
+            forkEdges.Add(new(EdgeKind.Next, armLabel, armEntry));
+
+            for (var index = beforeCount; index < ctx.Nodes.Count; index++)
+            {
+                var emitted = ctx.Nodes[index];
+                if (emitted.Edges.Any(edge => string.Equals(edge.Target, joinKey, StringComparison.Ordinal)) &&
+                    joinSourceSet.Add(emitted.Key))
+                {
+                    joinSources.Add(emitted.Key);
+                }
+            }
+        }
+
+        var forkNode = new NodeDefinition(forkKey, NodeKind.Fork, [.. forkEdges]);
+        this.locations[$"workflows/{ctx.Flow.Key.Name}:{ctx.Flow.Key.Version}/nodes/{forkKey}"] = forkLocation;
+        ctx.Nodes.Add(this.ApplyServicePolicies(forkNode, call, state));
+
+        var merge = ServiceArgByName(call, "merge") is { } mergeOp
+            ? this.RouteFunction(mergeOp, state, state, PlatformSchemas.JoinArms)
+            : null;
+        var joinNextLabel = this.OptionalServiceString(call, "joinNextLabel") ?? "next";
+        var joinNode = new NodeDefinition(
+            joinKey,
+            NodeKind.Join,
+            [new(EdgeKind.Next, joinNextLabel, continuation)],
+            Function: merge,
+            JoinSources: [.. joinSources])
+        {
+            Retry = ServiceArgByName(call, "joinRetry") is { } jr ? this.RouteRetry(jr) : null,
+            Timeout = ServiceArgByName(call, "joinTimeout") is { } jt ? this.Value<TimeSpan>(jt) : null,
+            Compensation = ServiceArgByName(call, "joinCompensation") is { } jc ? this.RouteCompensation(jc, state) : null,
+            Context = this.OptionalServiceString(call, "joinContext"),
+            Diagnostic = this.OptionalServiceString(call, "joinDiagnostic"),
+        };
+        ctx.Nodes.Add(joinNode);
+    }
+
+    private IInvocationOperation ResolveArmCall(IOperation operation, ServiceFlowContext ctx)
+    {
+        var current = UnwrapServiceConversion(operation);
+        if (TryGetWorkflowProperty(current, ctx.WorkflowType, out var prop))
+        {
+            current = UnwrapServiceConversion(this.ServicePropertyOperation(prop, allowStatic: true));
+        }
+
+        var call = this.RequireServiceFactoryCall(current, ctx.WorkflowType);
+        if (call.TargetMethod.Name != "Arm")
+        {
+            throw Unsupported(call, "Use Arm(...) to declare each Parallel branch.");
+        }
+
+        return call;
+    }
+
+    private void LowerServiceSwitchCall(string branchKey, IInvocationOperation call, string? continuation, ServiceFlowContext ctx)
+    {
+        var state = ctx.Flow.State.Id;
+        var caseElements = Elements(this.RequiredServiceArg(call, "cases"));
+        var branchEdges = new List<EdgeDefinition>(caseElements.Length + 1);
+
+        foreach (var caseElement in caseElements)
+        {
+            var whenCall = this.ResolveWhenCall(caseElement, ctx);
+            var label = this.Value<string>(this.RequiredServiceArg(whenCall, "label"));
+            var guard = this.RouteFunction(this.RequiredServiceArg(whenCall, "guard"), PlatformSchemas.Boolean, state);
+            var casePlan = this.ServicePlanElements(this.RequiredServiceArg(whenCall, "flow"));
+            if (casePlan.Length == 0)
+            {
+                throw Unsupported(whenCall, "Declare at least one item in each When case.");
+            }
+
+            var caseEntry = this.LowerServiceSequence(casePlan, continuation, ctx);
+            branchEdges.Add(new(EdgeKind.Case, label, caseEntry, guard));
+        }
+
+        string? otherwiseTarget;
+        if (ServiceArgByName(call, "otherwise") is { } otherwiseOp)
+        {
+            var otherwisePlan = this.ServicePlanElements(otherwiseOp);
+            otherwiseTarget = otherwisePlan.Length == 0
+                ? continuation
+                : this.LowerServiceSequence(otherwisePlan, continuation, ctx);
+        }
+        else
+        {
+            otherwiseTarget = continuation;
+        }
+
+        var otherwiseLabel = this.OptionalServiceString(call, "otherwiseLabel") ?? "otherwise";
+        branchEdges.Add(new(EdgeKind.Otherwise, otherwiseLabel, otherwiseTarget));
+
+        var branchNode = new NodeDefinition(branchKey, NodeKind.Branch, [.. branchEdges]);
+        ctx.Nodes.Add(this.ApplyServicePolicies(branchNode, call, state));
+    }
+
+    private IInvocationOperation ResolveWhenCall(IOperation operation, ServiceFlowContext ctx)
+    {
+        var current = UnwrapServiceConversion(operation);
+        if (TryGetWorkflowProperty(current, ctx.WorkflowType, out var prop))
+        {
+            current = UnwrapServiceConversion(this.ServicePropertyOperation(prop, allowStatic: true));
+        }
+
+        var call = this.RequireServiceFactoryCall(current, ctx.WorkflowType);
+        if (call.TargetMethod.Name != "When")
+        {
+            throw Unsupported(call, "Use When(...) to declare each Switch case.");
+        }
+
+        return call;
+    }
+
+    private (string Schema, int Version) ResolveServiceEmitContract(IInvocationOperation call)
+    {
+        if (ServiceArgByName(call, "contract") is { } contractOp)
+        {
+            var creation = this.ResolveMessageContractCreation(contractOp);
+            return (this.ConstructorArg<string>(creation, 0), this.ConstructorArg<int>(creation, 1));
+        }
+
+        var schema = this.Value<string>(this.RequiredServiceArg(call, "schema"));
+        var version = this.Value<int>(this.RequiredServiceArg(call, "messageVersion"));
+        return (schema, version);
+    }
+
+    private IObjectCreationOperation ResolveMessageContractCreation(IOperation value)
+    {
+        var unwrapped = Unwrap(value);
+        if (unwrapped is IObjectCreationOperation literal)
+        {
+            return literal;
+        }
+
+        if (unwrapped is IPropertyReferenceOperation { Instance: null } reference)
+        {
+            if (reference.Property.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared))
+            {
+                throw Invalid(reference.Property, "Declare the message contract in its initializer; a static constructor may replace it.");
+            }
+
+            return this.Initializer(reference.Property, isStatic: true);
+        }
+
+        throw Unsupported(value, "Supply a message contract literal or a static get-only contract property.");
+    }
+
+    private void ReadServiceApprovalReview(ServiceFlowContext ctx, string nodeKey, string grant, IOperation reviewOp)
+    {
+        var current = Unwrap(reviewOp);
+        if (TryGetWorkflowProperty(current, ctx.WorkflowType, out var workflowProp))
+        {
+            current = Unwrap(this.ServicePropertyOperation(workflowProp, allowStatic: true));
+        }
+        else if (current is IPropertyReferenceOperation { Instance: null } staticProp)
+        {
+            if (staticProp.Property.ContainingType.StaticConstructors.Any(ctor => !ctor.IsImplicitlyDeclared))
+            {
+                throw Invalid(staticProp.Property, "Declare the approval review in its initializer; a static constructor may replace it.");
+            }
+
+            current = this.Initializer(staticProp.Property, isStatic: true);
+        }
+
+        this.ReadApprovalReviewValue(ctx.ServiceKey, ctx.Flow.Key, nodeKey, grant, current);
+    }
+
+    private NodeDefinition ApplyServicePolicies(NodeDefinition node, IInvocationOperation call, string state) =>
+        node with
+        {
+            Retry = ServiceArgByName(call, "retry") is { } retry ? this.RouteRetry(retry) : null,
+            Timeout = ServiceArgByName(call, "timeout") is { } timeout ? this.Value<TimeSpan>(timeout) : null,
+            Compensation = ServiceArgByName(call, "compensation") is { } compensation ? this.RouteCompensation(compensation, state) : null,
+            Context = this.OptionalServiceString(call, "context"),
+            Diagnostic = this.OptionalServiceString(call, "diagnostic"),
+        };
+
+    private string? OptionalServiceString(IInvocationOperation call, string parameterName) =>
+        ServiceArgByName(call, parameterName) is { } arg ? this.Value<string>(arg) : null;
+
+    private IOperation RequiredServiceArg(IInvocationOperation call, string parameterName) =>
+        ServiceArgByName(call, parameterName)
+        ?? throw Unsupported(call, $"Supply a value for '{parameterName}'.");
+
+    private static IOperation? ServiceArgByName(IInvocationOperation call, string parameterName)
+    {
+        var argument = call.Arguments.FirstOrDefault(a => a.Parameter?.Name == parameterName);
+        if (argument is null || argument.ArgumentKind == ArgumentKind.DefaultValue || IsServiceArgAbsent(argument.Value))
+        {
+            return null;
+        }
+
+        return Unwrap(argument.Value);
+    }
+
+    private static bool IsServiceArgAbsent(IOperation value)
+    {
+        if (IsAbsent(value))
+        {
+            return true;
+        }
+
+        return Unwrap(value) is IDefaultValueOperation { Type: INamedTypeSymbol { MetadataName: "ImmutableArray`1" } };
+    }
+
+    private static IOperation UnwrapServiceConversion(IOperation value)
+    {
+        while (value is IConversionOperation { IsImplicit: true } conversion &&
+            (conversion.OperatorMethod is null || conversion.OperatorMethod.Name == "op_Implicit"))
+        {
+            value = conversion.Operand;
+        }
+
+        return value;
+    }
+
+    private static bool TryGetWorkflowProperty(IOperation operation, INamedTypeSymbol workflowType, out IPropertySymbol property)
+    {
+        if (operation is IPropertyReferenceOperation reference &&
+            AuthoringSymbols.Is(reference.Property.ContainingType, workflowType) &&
+            (reference.Instance is null ||
+             reference.Instance is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }))
+        {
+            property = reference.Property;
+            return true;
+        }
+
+        property = null!;
+        return false;
+    }
+
+    private static DeclarationException UnsupportedFromLocation(Location location, string message) =>
+        new(new("BF002", "declaration", message) { Source = Source(location) }, location);
+
+    private sealed class ServiceFlowContext(INamedTypeSymbol workflowType, string serviceKey, WorkflowBuilder<object> flow)
+    {
+        internal INamedTypeSymbol WorkflowType { get; } = workflowType;
+
+        internal string ServiceKey { get; } = serviceKey;
+
+        internal WorkflowBuilder<object> Flow { get; } = flow;
+
+        internal List<NodeDefinition> Nodes { get; } = [];
+
+        internal Dictionary<IPropertySymbol, (string Key, string? Continuation)> LoweredProperties { get; } =
+            new(SymbolEqualityComparer.Default);
+
+        internal HashSet<IPropertySymbol> ExpandingProperties { get; } =
+            new(SymbolEqualityComparer.Default);
+    }
+}

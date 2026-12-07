@@ -149,6 +149,7 @@ internal static partial class ServiceDeclarationPipeline
         if (!declarations.IsEmpty)
         {
             var includesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.Routes.IncludesWorkflowAttribute");
+            var genericIncludesAttribute = AuthoringSymbols.GetAuthoringType(compilation, "Bifrost.Services.IncludesWorkflowAttribute`1");
             var hasJobHandleType = compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null;
             Dictionary<SyntaxTree, SemanticModel>? semanticModels = null;
             foreach (var candidate in declarations)
@@ -183,7 +184,28 @@ internal static partial class ServiceDeclarationPipeline
                 }
 
                 var location = catalog.Locations.FirstOrDefault() ?? Location.None;
-                var includes = catalog.GetAttributes().Where(attribute => AuthoringSymbols.Is(attribute.AttributeClass, includesAttribute)).ToArray();
+                var includes = catalog.GetAttributes().Where(attribute =>
+                    AuthoringSymbols.Is(attribute.AttributeClass, includesAttribute)
+                    || (attribute.AttributeClass is { IsGenericType: true } genericAttr
+                        && AuthoringSymbols.Is(genericAttr.OriginalDefinition, genericIncludesAttribute))).ToArray();
+                foreach (var include in includes)
+                {
+                    var includedType = include.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } genericInclude
+                        ? genericInclude.TypeArguments[0] as INamedTypeSymbol
+                        : include.ConstructorArguments.FirstOrDefault().Value as INamedTypeSymbol;
+                    if (includedType is not null)
+                    {
+                        foreach (var syntaxRef in includedType.DeclaringSyntaxReferences)
+                        {
+                            declaringTreeList ??= new List<SyntaxTree>();
+                            if (!declaringTreeList.Contains(syntaxRef.SyntaxTree))
+                            {
+                                declaringTreeList.Add(syntaxRef.SyntaxTree);
+                            }
+                        }
+                    }
+                }
+
                 var service = CompileRoutes(diagnostics, compilation, catalog, includes, modules, ct, out var handleTypes, out var offsets, out var reviews);
 
                 if (service is not null && EmitCompiled(sources, diagnostics, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0) &&

@@ -9,26 +9,49 @@ internal sealed partial class DeclarationInterpreter
 
     private void WorkflowRoutes(ServiceBuilder service, IReadOnlyList<INamedTypeSymbol> types)
     {
-        var declarations = new List<(INamedTypeSymbol Type, WorkflowBuilder<object> Flow)>();
+        var declarations = new List<(INamedTypeSymbol Type, WorkflowBuilder<object> Flow, bool IsServiceFlow)>();
         foreach (var type in types)
         {
-            if (type.BaseType is not { } parent || !this.HasType(parent, "WorkflowDefinition`1") || type.Arity != 0)
+            var parent = type.BaseType;
+            var isRouteDefinition = parent is not null && this.HasType(parent, "WorkflowDefinition`1");
+            var isServiceFlow = parent is not null && this.HasServiceType(parent, "ServiceWorkflow`1");
+            if (parent is null || (!isRouteDefinition && !isServiceFlow) || type.Arity != 0 || type.IsAbstract)
             {
-                throw Invalid(type, "Derive a non-generic workflow directly from WorkflowDefinition<TState>.");
+                throw Invalid(type, "Derive a non-generic concrete workflow directly from WorkflowDefinition<TState> or ServiceWorkflow<TState>.");
             }
 
             RequireInitializerOnly(type);
-            var args = this.Attribute(type, Routes + "WorkflowAttribute", 3).ConstructorArguments;
+            var args = this.WorkflowIdentityArguments(type);
             var flow = service.Workflow((string)args[0].Value!, (int)args[1].Value!, new Schema<object>((string)args[2].Value!));
             this.routeWorkflows[type] = flow;
             this.HandleTypes[("Workflow", flow.Key)] = parent.TypeArguments;
-            declarations.Add((type, flow));
+            declarations.Add((type, flow, isServiceFlow));
         }
 
-        foreach (var (type, flow) in declarations)
+        foreach (var (type, flow, isServiceFlow) in declarations)
         {
-            this.ReadWorkflowRoute(type, service.ServiceKey, flow);
+            if (isServiceFlow)
+            {
+                this.ReadServiceWorkflow(type, service.ServiceKey, flow);
+            }
+            else
+            {
+                this.ReadWorkflowRoute(type, service.ServiceKey, flow);
+            }
         }
+    }
+
+    private ImmutableArray<TypedConstant> WorkflowIdentityArguments(INamedTypeSymbol type)
+    {
+        var routeAttr = type.GetAttributes().FirstOrDefault(a => a.AttributeClass is { } attr && this.IsType(attr, Routes + "WorkflowAttribute"));
+        var serviceAttr = type.GetAttributes().FirstOrDefault(a => a.AttributeClass is { } attr && this.IsType(attr, "Bifrost.Services.ServiceWorkflowAttribute"));
+        if (routeAttr is not null && serviceAttr is not null)
+        {
+            throw Invalid(type, "Declare a single workflow identity attribute.");
+        }
+
+        var metadataName = serviceAttr is not null ? "Bifrost.Services.ServiceWorkflowAttribute" : Routes + "WorkflowAttribute";
+        return this.Attribute(type, metadataName, 3).ConstructorArguments;
     }
 
     private void ReadWorkflowRoute(INamedTypeSymbol type, string serviceKey, WorkflowBuilder<object> flow)
