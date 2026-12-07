@@ -24,7 +24,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AppContext.TryGetSwitch("Npgsql.DisableDateTimeInfinityConversions", out bool disabled) && disabled;
 
     private const string InsertGenerationSql = """
-        INSERT INTO strategos_allocation.generation AS current (tenant, scope, generation)
+        INSERT INTO bifrost_allocation.generation AS current (tenant, scope, generation)
         VALUES ($1, $2, $3)
         ON CONFLICT (tenant, scope) DO UPDATE SET generation = EXCLUDED.generation
             WHERE current.generation <= EXCLUDED.generation
@@ -32,13 +32,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private const string RetireGenerationSql = """
         WITH retired AS (
-            UPDATE strategos_allocation.intent AS i
+            UPDATE bifrost_allocation.intent AS i
             SET outcome_kind = 5, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL
             WHERE i.tenant = $1 AND i.scope = $2 AND i.generation < $3
                 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL
             RETURNING i.tenant, i.work_id, i.invocation_id, i.revision
         ), recorded AS (
-            INSERT INTO strategos_allocation.outcome (tenant, work_id, revision, outcome_kind, reason, recorded_at)
+            INSERT INTO bifrost_allocation.outcome (tenant, work_id, revision, outcome_kind, reason, recorded_at)
             SELECT tenant, work_id, revision, 5, 'generation superseded', clock_timestamp() FROM retired
             RETURNING work_id, revision
         )
@@ -48,14 +48,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         """;
 
     private const string ReleaseSupersededPendingSql = """
-        DELETE FROM strategos_allocation.workflow_pending AS p
-        USING strategos_allocation.intent AS i
+        DELETE FROM bifrost_allocation.workflow_pending AS p
+        USING bifrost_allocation.intent AS i
         WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id
             AND i.tenant = $1 AND i.scope = $2 AND i.generation < $3
         """;
 
     private const string InsertIntentSql = """
-        INSERT INTO strategos_allocation.intent
+        INSERT INTO bifrost_allocation.intent
             (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key, first_grant_after)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         ON CONFLICT DO NOTHING
@@ -67,7 +67,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    AND operation_key = $6 AND request_fingerprint = $7 AND deadline = $8
                    AND fairness_key IS NOT DISTINCT FROM $9 AND first_grant_after IS NOT DISTINCT FROM $10,
             pruned_at IS NOT NULL
-        FROM strategos_allocation.intent
+        FROM bifrost_allocation.intent
         WHERE tenant = $1 AND (invocation_id = $2 OR (scope = $3 AND pool = $5 AND operation_key = $6))
         ORDER BY (invocation_id = $2) DESC
         LIMIT 1
@@ -79,7 +79,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    AND operation_key = $6 AND request_fingerprint = $7 AND deadline = $8
                    AND fairness_key IS NOT DISTINCT FROM $9 AND first_grant_after IS NOT DISTINCT FROM $10,
             pruned_at IS NOT NULL
-        FROM strategos_allocation.intent
+        FROM bifrost_allocation.intent
         WHERE tenant = $1 AND (invocation_id = $2 OR (scope = $3 AND pool = $5 AND operation_key = $6))
         ORDER BY (invocation_id = $2) DESC
         LIMIT 1
@@ -94,14 +94,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                        AND operation_key = $6 AND request_fingerprint = $7 AND deadline = $8
                        AND fairness_key IS NOT DISTINCT FROM $9 AND first_grant_after IS NOT DISTINCT FROM $10 AS matches,
                    pruned_at IS NOT NULL AS pruned
-            FROM strategos_allocation.intent
+            FROM bifrost_allocation.intent
             WHERE tenant = $1 AND (invocation_id = $2 OR (scope = $3 AND pool = $5 AND operation_key = $6))
             ORDER BY (invocation_id = $2) DESC
             LIMIT 1
         ),
         pool_ok AS (
             SELECT true AS valid
-            FROM strategos_allocation.pool AS p
+            FROM bifrost_allocation.pool AS p
             WHERE p.pool = $5
                 AND COALESCE(p.virtual_policy, '') = $11
                 AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($12, $13, $14, $15)
@@ -118,7 +118,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private const string TryLockConfiguredPoolSql = """
         SELECT last_workflow_tenant, last_workflow_position
-        FROM strategos_allocation.pool AS p
+        FROM bifrost_allocation.pool AS p
         WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
             AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
             AND coalesce(p.fairness_pending, 0) = $7 AND coalesce(p.fairness_concurrency, 0) = $8
@@ -133,9 +133,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    SELECT count(*) >= $13
                        OR count(*) FILTER (WHERE i.tenant = $14) >= $15
                        OR ($16 IS NOT NULL AND count(*) FILTER (WHERE i.tenant = $14 AND i.fairness_key = $16) >= $8)
-                   FROM strategos_allocation.intent AS i
+                   FROM bifrost_allocation.intent AS i
                    WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)
-        FROM strategos_allocation.pool AS p
+        FROM bifrost_allocation.pool AS p
         WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
             AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
             AND coalesce(p.fairness_pending, 0) = $7 AND coalesce(p.fairness_concurrency, 0) = $8
@@ -146,14 +146,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                    ($6 IS NULL OR count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) < $7),
                clock_timestamp() >= $5, clock_timestamp() > $8,
                $9 IS NOT NULL AND ($5 - clock_timestamp()) > $9
-        FROM strategos_allocation.intent
+        FROM bifrost_allocation.intent
         WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
         """;
 
     private const string SettleNamedGrantSql = """
         WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
         allocated AS (
-            UPDATE strategos_allocation.intent AS i
+            UPDATE bifrost_allocation.intent AS i
             SET work_id = $3, admitted_at = timing.now, supervisor_waiting = false,
                 receipt_replay_until = CASE WHEN $4 > interval '0' THEN timing.now + $4 END
             FROM timing
@@ -161,19 +161,19 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             RETURNING admitted_at
         ),
         released AS (
-            DELETE FROM strategos_allocation.workflow_pending AS p
+            DELETE FROM bifrost_allocation.workflow_pending AS p
             WHERE $6 AND p.tenant = $1 AND p.invocation_id = $2
                 AND (EXISTS (SELECT 1 FROM allocated) OR $9)
             RETURNING p.position, p.dispatch_key
         ),
         rotated AS (
-            UPDATE strategos_allocation.workflow_key_turn AS t
-            SET last_turn = nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+            UPDATE bifrost_allocation.workflow_key_turn AS t
+            SET last_turn = nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position'))
             FROM allocated, released AS r
             WHERE $7 AND t.pool = $8 AND t.tenant = $1 AND t.key = r.dispatch_key
         ),
         advanced AS (
-            UPDATE strategos_allocation.pool AS pool
+            UPDATE bifrost_allocation.pool AS pool
             SET last_workflow_tenant = $1, last_workflow_position = r.position
             FROM allocated, released AS r
             WHERE pool.pool = $8
@@ -197,12 +197,12 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
                 SELECT count(*) AS total_open,
                        count(*) FILTER (WHERE tenant = $2) AS tenant_open,
                        count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) AS key_open
-                FROM strategos_allocation.intent
+                FROM bifrost_allocation.intent
                 WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             ) AS open_counts
         ),
         allocated AS (
-            UPDATE strategos_allocation.intent AS i
+            UPDATE bifrost_allocation.intent AS i
             SET work_id = $10,
                 admitted_at = checks.now,
                 supervisor_waiting = false,
@@ -218,7 +218,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             RETURNING i.admitted_at
         ),
         released AS (
-            DELETE FROM strategos_allocation.workflow_pending AS p
+            DELETE FROM bifrost_allocation.workflow_pending AS p
             USING checks
             WHERE $14
                 AND p.tenant = $2 AND p.invocation_id = $13
@@ -230,13 +230,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             RETURNING p.position, p.dispatch_key
         ),
         rotated AS (
-            UPDATE strategos_allocation.workflow_key_turn AS t
-            SET last_turn = nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+            UPDATE bifrost_allocation.workflow_key_turn AS t
+            SET last_turn = nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position'))
             FROM allocated, released AS r
             WHERE $15 AND t.pool = $1 AND t.tenant = $2 AND t.key = r.dispatch_key
         ),
         advanced AS (
-            UPDATE strategos_allocation.pool AS pool
+            UPDATE bifrost_allocation.pool AS pool
             SET last_workflow_tenant = $2, last_workflow_position = r.position
             FROM allocated, released AS r
             WHERE pool.pool = $1
@@ -248,21 +248,21 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
     private const string FindReceiptSql = """
         SELECT invocation_id, work_id, admitted_at
-        FROM strategos_allocation.intent
+        FROM bifrost_allocation.intent
         WHERE tenant = $1 AND scope = $2 AND pool = $3 AND operation_key = $4 AND work_id IS NOT NULL AND pruned_at IS NULL
         """;
 
     private const string LockGenerationForUpdateSql =
-        "SELECT generation FROM strategos_allocation.generation WHERE tenant = $1 AND scope = $2 FOR UPDATE";
+        "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2 FOR UPDATE";
 
     private const string LockGenerationForShareSql =
-        "SELECT generation FROM strategos_allocation.generation WHERE tenant = $1 AND scope = $2 FOR SHARE";
+        "SELECT generation FROM bifrost_allocation.generation WHERE tenant = $1 AND scope = $2 FOR SHARE";
 
     private const string SelectPoolForUpdateSql =
-        "SELECT pool FROM strategos_allocation.pool WHERE pool = $1 FOR UPDATE";
+        "SELECT pool FROM bifrost_allocation.pool WHERE pool = $1 FOR UPDATE";
 
     private const string InsertPoolSql =
-        "INSERT INTO strategos_allocation.pool (pool) VALUES ($1) ON CONFLICT DO NOTHING";
+        "INSERT INTO bifrost_allocation.pool (pool) VALUES ($1) ON CONFLICT DO NOTHING";
 
     /// <summary>Creates the allocation schema during host migration.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
