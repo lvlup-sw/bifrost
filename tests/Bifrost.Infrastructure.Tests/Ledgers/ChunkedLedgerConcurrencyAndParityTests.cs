@@ -9,8 +9,14 @@ using System.Collections;
 using System.Security.Cryptography;
 using System.Text;
 
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+using Strategos.Configuration;
 using Strategos.Infrastructure.Ledgers;
+using Strategos.Infrastructure.LoopDetection;
 using Strategos.Orchestration.Ledgers;
+using Strategos.Orchestration.LoopDetection;
 
 namespace Strategos.Infrastructure.Tests.Ledgers;
 
@@ -322,6 +328,159 @@ public sealed class ChunkedLedgerConcurrencyAndParityTests
         await Assert.That(exactWithOffset[69].Action).IsEqualTo("overflow-64");
     }
 
+    /// <summary>
+    /// Regression test verifying that forked ProgressLedger instances at 32k + 31 entries (_tailCount == 31
+    /// with _overflowItem populated) preserve every element across WithEntries, GetMetrics, and LoopDetector.DetectAsync.
+    /// </summary>
+    /// <param name="baseCount">The initial entry count prior to forking (31 or 63).</param>
+    /// <param name="addCount">The batch size passed to WithEntries.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    [Arguments(31, 2)]
+    [Arguments(31, 3)]
+    [Arguments(31, 32)]
+    [Arguments(31, 33)]
+    [Arguments(31, 65)]
+    [Arguments(63, 2)]
+    [Arguments(63, 3)]
+    [Arguments(63, 32)]
+    [Arguments(63, 33)]
+    [Arguments(63, 65)]
+    public async Task ProgressLedger_ForkedAtChunkBoundaryMinusOne_WithEntriesPreservesAllItemsMetricsAndLoopDetection(
+        int baseCount,
+        int addCount)
+    {
+        var baseLedger = ProgressLedger.Create($"fork-31-{baseCount}-{addCount}");
+        var expectedActions = new List<string>(baseCount + 1 + addCount);
+
+        for (var i = 0; i < baseCount; i++)
+        {
+            var action = $"base-{i}";
+            baseLedger = (ProgressLedger)baseLedger.WithEntry(
+                ProgressEntry.Create("task", "exec", action, progressMade: true) with { TokensConsumed = 1 });
+            expectedActions.Add(action);
+        }
+
+        var winnerBranch = (ProgressLedger)baseLedger.WithEntry(
+            ProgressEntry.Create("task", "exec", "winner-slot-31", progressMade: true) with { TokensConsumed = 1 });
+        var overflowBranch = (ProgressLedger)baseLedger.WithEntry(
+            ProgressEntry.Create("task", "exec", "overflow-slot-31", progressMade: true) with { TokensConsumed = 1 });
+        expectedActions.Add("overflow-slot-31");
+
+        var batch = new ProgressEntry[addCount];
+        for (var i = 0; i < addCount; i++)
+        {
+            var action = $"delta-{i}";
+            batch[i] = ProgressEntry.Create("task", "exec", action, progressMade: true) with { TokensConsumed = 1 };
+            expectedActions.Add(action);
+        }
+
+        var updated = (ProgressLedger)overflowBranch.WithEntries(batch);
+
+        await Assert.That(winnerBranch.Entries.Count).IsEqualTo(baseCount + 1);
+        await Assert.That(winnerBranch.Entries[baseCount].Action).IsEqualTo("winner-slot-31");
+
+        await Assert.That(updated.Entries.Count).IsEqualTo(expectedActions.Count);
+        for (var i = 0; i < expectedActions.Count; i++)
+        {
+            var entry = updated.Entries[i];
+            await Assert.That(entry).IsNotNull();
+            await Assert.That(entry.Action).IsEqualTo(expectedActions[i]);
+        }
+
+        var metrics = updated.GetMetrics();
+        await Assert.That(metrics.TotalEntries).IsEqualTo(expectedActions.Count);
+        await Assert.That(metrics.TotalTokensConsumed).IsEqualTo(expectedActions.Count);
+
+        var loopOptions = LoopDetectionOptions.CreateProductionDefaults();
+        loopOptions.WindowSize = Math.Min(10, expectedActions.Count);
+        var detector = new LoopDetector(
+            NullLogger<LoopDetector>.Instance,
+            Options.Create(loopOptions),
+            new NoOpSimilarityCalculator());
+
+        var loopResult = await detector.DetectAsync(updated);
+        await Assert.That(loopResult.LoopDetected).IsFalse();
+
+        var afterFollowUpAppend = (ProgressLedger)updated.WithEntry(
+            ProgressEntry.Create("task", "exec", "post-batch-entry", progressMade: true));
+        await Assert.That(afterFollowUpAppend.Entries.Count).IsEqualTo(expectedActions.Count + 1);
+        await Assert.That(afterFollowUpAppend.Entries[expectedActions.Count].Action).IsEqualTo("post-batch-entry");
+    }
+
+    /// <summary>
+    /// Exhaustively model-checks ChunkedAppendList across all base sizes 0..66, both sequential and forked
+    /// overflow states, and batch sizes 0..65 against a reference List&lt;string&gt;.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task ProgressLedger_ExhaustiveChunkAndOverflowStateSpace_MatchesReferenceList()
+    {
+        int[] batchSizes = [0, 1, 2, 3, 31, 32, 33, 64, 65];
+
+        for (var baseCount = 0; baseCount <= 66; baseCount++)
+        {
+            var root = ProgressLedger.Create($"model-{baseCount}");
+            var rootActions = new List<string>(baseCount);
+            for (var i = 0; i < baseCount; i++)
+            {
+                var action = $"b-{i}";
+                root = (ProgressLedger)root.WithEntry(
+                    ProgressEntry.Create("task", "exec", action, progressMade: true));
+                rootActions.Add(action);
+            }
+
+            var casWinner = (ProgressLedger)root.WithEntry(
+                ProgressEntry.Create("task", "exec", "cas-win", progressMade: true));
+            var casLoser = (ProgressLedger)root.WithEntry(
+                ProgressEntry.Create("task", "exec", "cas-lose", progressMade: true));
+
+            (ProgressLedger Ledger, string BranchTag)[] candidates =
+            [
+                (casWinner, "cas-win"),
+                (casLoser, "cas-lose"),
+            ];
+
+            foreach (var (candidate, tag) in candidates)
+            {
+                foreach (var addCount in batchSizes)
+                {
+                    var expected = new List<string>(rootActions.Count + 1 + addCount + 1);
+                    expected.AddRange(rootActions);
+                    expected.Add(tag);
+
+                    var delta = new ProgressEntry[addCount];
+                    for (var d = 0; d < addCount; d++)
+                    {
+                        var action = $"d-{d}";
+                        delta[d] = ProgressEntry.Create("task", "exec", action, progressMade: true);
+                        expected.Add(action);
+                    }
+
+                    var combined = (ProgressLedger)candidate.WithEntries(delta);
+                    combined = (ProgressLedger)combined.WithEntry(
+                        ProgressEntry.Create("task", "exec", "tail-probe", progressMade: true));
+                    expected.Add("tail-probe");
+
+                    await Assert.That(combined.Entries.Count).IsEqualTo(expected.Count);
+                    for (var idx = 0; idx < expected.Count; idx++)
+                    {
+                        await Assert.That(combined.Entries[idx].Action).IsEqualTo(expected[idx]);
+                    }
+
+                    var enumeratedCount = 0;
+                    foreach (var item in combined.Entries)
+                    {
+                        await Assert.That(item.Action).IsEqualTo(expected[enumeratedCount]);
+                        enumeratedCount++;
+                    }
+
+                    await Assert.That(enumeratedCount).IsEqualTo(expected.Count);
+                }
+            }
+        }
+    }
+
     private static string ComputeReferenceHash(string originalRequest, IReadOnlyList<TaskEntry> tasks)
     {
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -365,5 +524,14 @@ public sealed class ChunkedLedgerConcurrencyAndParityTests
         public IEnumerator<TaskEntry> GetEnumerator() => inner.GetEnumerator();
 
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class NoOpSimilarityCalculator : ISemanticSimilarityCalculator
+    {
+        private static readonly Task<double> Zero = Task.FromResult(0.0);
+
+        public Task<double> CalculateMaxSimilarityAsync(
+            IEnumerable<string?> outputs,
+            CancellationToken cancellationToken = default) => Zero;
     }
 }

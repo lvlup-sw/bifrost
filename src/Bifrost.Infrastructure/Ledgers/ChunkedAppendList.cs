@@ -39,6 +39,13 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
         T? overflowItem,
         int count)
     {
+        if ((uint)tailCount > ChunkSize
+            || (tail is null) != (tailCount == 0)
+            || count != (chunks.Length << ChunkShift) + tailCount + (overflowItem is not null ? 1 : 0))
+        {
+            ThrowInvalidChunkState();
+        }
+
         _chunks = chunks;
         _tail = tail;
         _tailCount = tailCount;
@@ -112,7 +119,7 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
             return Empty;
         }
 
-        if (total == 1)
+        if (total == 1 && source[0] is not null)
         {
             return new ChunkedAppendList<T>([], null, 0, source[0], 1);
         }
@@ -186,6 +193,8 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ChunkedAppendList<T> AppendOne(T item)
     {
+        ArgumentNullException.ThrowIfNull(item);
+
         if (_count == 0)
         {
             return new ChunkedAppendList<T>([], null, 0, item, 1);
@@ -455,6 +464,11 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
         throw new ArgumentOutOfRangeException("index");
     }
 
+    private static void ThrowInvalidChunkState()
+    {
+        throw new InvalidOperationException("ChunkedAppendList representation invariant violated.");
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ChunkedAppendList<T> AppendOneWithOverflow(T item)
     {
@@ -494,7 +508,9 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
         Array.Copy(_tail!.Items, 0, completedBlock, 0, _tailCount);
         completedBlock[_tailCount] = _overflowItem!;
         newChunks[existingChunks] = completedBlock;
-        return new ChunkedAppendList<T>(newChunks, null, 0, item, newCount);
+        var singleTail = new TailChunk(1);
+        singleTail.Items[0] = item;
+        return new ChunkedAppendList<T>(newChunks, singleTail, 1, null, newCount);
     }
 
     private ChunkedAppendList<T> AppendReadOnlyList(IReadOnlyList<T> delta)
@@ -539,6 +555,14 @@ internal sealed class ChunkedAppendList<T> : IReadOnlyList<T>, IList<T>
 
     private ChunkedAppendList<T> AppendNormalizedSlice(IReadOnlyList<T> delta, int deltaStart, int addCount)
     {
+        if (_overflowItem is not null)
+        {
+            var normalized = AppendOneWithOverflow(delta[deltaStart]);
+            return addCount == 1
+                ? normalized
+                : normalized.AppendNormalizedSlice(delta, deltaStart + 1, addCount - 1);
+        }
+
         var newCount = _count + addCount;
         var combinedTail = _tailCount + addCount;
         if (combinedTail <= ChunkSize)

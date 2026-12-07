@@ -249,6 +249,42 @@ public sealed class SimdLoopDetectorParityTests
         await Assert.That(customLedger.LastRequestedWindow).IsEqualTo(4);
     }
 
+    /// <summary>
+    /// Verifies that WindowOutputsView enforces upper-bound checks on startOffset and count at construction.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task WindowOutputsView_OutOfRangeOffsetOrCount_ThrowsExpectedExceptions()
+    {
+        var viewType = typeof(LoopDetector).GetNestedType(
+            "WindowOutputsView",
+            System.Reflection.BindingFlags.NonPublic);
+        await Assert.That(viewType).IsNotNull();
+
+        IReadOnlyList<ProgressEntry> entries =
+        [
+            ProgressEntry.Create("t", "e", "a1", output: "o1", progressMade: true),
+            ProgressEntry.Create("t", "e", "a2", output: "o2", progressMade: true),
+            ProgressEntry.Create("t", "e", "a3", output: "o3", progressMade: true),
+        ];
+
+        var ctor = viewType!.GetConstructors(
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)[0];
+
+        var exOverflowCount = Assert.Throws<System.Reflection.TargetInvocationException>(
+            () => ctor.Invoke([entries, 1, 3]));
+        await Assert.That(exOverflowCount.InnerException).IsTypeOf<ArgumentException>();
+
+        var exOverflowOffset = Assert.Throws<System.Reflection.TargetInvocationException>(
+            () => ctor.Invoke([entries, 4, 0]));
+        await Assert.That(exOverflowOffset.InnerException).IsTypeOf<ArgumentException>();
+
+        var validView = (IReadOnlyList<string?>)ctor.Invoke([entries, 1, 2]);
+        await Assert.That(validView.Count).IsEqualTo(2);
+        await Assert.That(validView[0]).IsEqualTo("o2");
+        await Assert.That(validView[1]).IsEqualTo("o3");
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static async Task<WeakReference[]> RunAndCreateWeakReferencesAsync(
         LoopDetector detector,

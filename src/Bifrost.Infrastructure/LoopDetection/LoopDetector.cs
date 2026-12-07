@@ -498,6 +498,10 @@ public sealed class LoopDetector : ILoopDetector
             ArgumentNullException.ThrowIfNull(entries);
             ArgumentOutOfRangeException.ThrowIfNegative(startOffset);
             ArgumentOutOfRangeException.ThrowIfNegative(count);
+            if (startOffset > entries.Count || entries.Count - startOffset < count)
+            {
+                throw new ArgumentException("Window offset and count exceed entries bounds.", nameof(count));
+            }
 
             _entries = entries;
             _startOffset = startOffset;
