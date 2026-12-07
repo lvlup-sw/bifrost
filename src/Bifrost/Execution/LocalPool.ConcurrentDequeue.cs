@@ -72,6 +72,14 @@ internal sealed partial class LocalPool
             bool found = queue.TryDequeue(out int slot, out var rank);
             using (this.EnterPool())
             {
+                if (!this.stopped && this.active > this.concurrencyTarget)
+                {
+                    if (found && queue == lane.Queue) queue.Enqueue(slot, rank);
+                    key.Concurrent!.ReturnReservation(lane);
+                    this.ReleaseSlot(tenant, key, lane.Dependency);
+                    return default;
+                }
+
                 if (found && queue == lane.Queue && lane.Take(slot, rank) is { } attempt)
                 {
                     key.Concurrent!.Claim(lane);
@@ -140,10 +148,23 @@ internal sealed partial class LocalPool
         internal DequeueLane Reserve()
         {
             DequeueLane? best = null;
+            DispatchRank bestRank = default;
             foreach (var lane in this.lanes)
             {
                 if (lane.Available == 0) continue;
-                if (best is null || lane.BestRank < best.BestRank) best = lane;
+                if (best is null)
+                {
+                    best = lane;
+                    continue;
+                }
+
+                if (bestRank.Equals(default)) bestRank = best.NextAvailableRank();
+                var candidateRank = lane.NextAvailableRank();
+                if (candidateRank < bestRank)
+                {
+                    best = lane;
+                    bestRank = candidateRank;
+                }
             }
 
             var selected = best ?? throw new InvalidOperationException("A ready key needs an eligible lane.");
@@ -257,7 +278,34 @@ internal sealed partial class LocalPool
 
         internal int Available => this.Dependency?.IsAvailable == false ? 0 : Math.Max(0, this.Count - this.Reserved);
 
-        internal DispatchRank BestRank => this.tickets.OfType<QueuedAttempt>().Min(attempt => attempt.Rank);
+        internal DispatchRank NextAvailableRank()
+        {
+            if (this.Reserved == 0)
+            {
+                DispatchRank best = default;
+                bool any = false;
+                foreach (var item in this.tickets)
+                {
+                    if (item is null) continue;
+                    if (!any || item.Rank < best)
+                    {
+                        best = item.Rank;
+                        any = true;
+                    }
+                }
+
+                return any ? best : throw new InvalidOperationException("An available lane needs a queued ticket.");
+            }
+
+            var ranks = new List<DispatchRank>(this.Count);
+            foreach (var item in this.tickets)
+            {
+                if (item is not null) ranks.Add(item.Rank);
+            }
+
+            ranks.Sort();
+            return ranks[this.Reserved];
+        }
 
         // Bound cancelled IDs even while dispatch is paused. In-flight readers of the old
         // generation must retry against the replacement before committing a claim.

@@ -120,30 +120,45 @@ public sealed class PostgresDispatchBenchmark
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int connected = 0;
         long start = 0;
-        var clients = Enumerable.Range(0, clientCount).Select(RunClientAsync).ToArray();
-        await ready.Task.WaitAsync(ct);
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var clients = Enumerable.Range(0, clientCount).Select(client => RunClientAsync(client, runCts.Token)).ToArray();
+        var clientExit = Task.WhenAny(clients);
+        if (await Task.WhenAny(ready.Task, clientExit).WaitAsync(ct) == clientExit)
+        {
+            await runCts.CancelAsync();
+            try
+            {
+                await Task.WhenAll(clients);
+            }
+            catch when (!ct.IsCancellationRequested)
+            {
+            }
+
+            await await clientExit;
+        }
+
         await using var profile = await DispatchDatabaseProfile.StartAsync(source, round, clientCount, keys, policy.ToString(), ct);
         start = Stopwatch.GetTimestamp();
         gate.SetResult();
         var times = await Task.WhenAll(clients);
         return new(latency, completed, times);
 
-        async Task<ClientTime> RunClientAsync(int client)
+        async Task<ClientTime> RunClientAsync(int client, CancellationToken clientCt)
         {
-            await using var connection = await source.OpenConnectionAsync(ct);
+            await using var connection = await source.OpenConnectionAsync(clientCt);
             var pending = new Queue<int>(Enumerable.Range(0, Jobs).Where(i => i % clientCount == client));
             if (Interlocked.Increment(ref connected) == clientCount) ready.SetResult();
-            await gate.Task.WaitAsync(ct);
+            await gate.Task.WaitAsync(clientCt);
             var time = new ClientTime();
             while (pending.TryDequeue(out int index))
             {
                 var request = requests[index];
                 long phase = Stopwatch.GetTimestamp();
-                await using var admission = await connection.BeginTransactionAsync(ct);
-                var result = await allocator.AdmitWorkflowAsync(admission, request, limits, ct);
+                await using var admission = await connection.BeginTransactionAsync(clientCt);
+                var result = await allocator.AdmitWorkflowAsync(admission, request, limits, clientCt);
                 double admissionMs = Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
                 phase = Stopwatch.GetTimestamp();
-                await admission.CommitAsync(ct);
+                await admission.CommitAsync(clientCt);
                 time.AdmissionCommitMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
                 time.Attempts++;
                 if (result.Status == AdmissionStatus.Full)
@@ -155,18 +170,18 @@ public sealed class PostgresDispatchBenchmark
 
                 if (result.Status != AdmissionStatus.Accepted) throw new InvalidOperationException(result.Status.ToString());
                 time.AcceptedMs += admissionMs;
+                phase = Stopwatch.GetTimestamp();
+                await using var finish = await connection.BeginTransactionAsync(clientCt);
+                var work = result.Receipt!.WorkId;
+                var lease = await allocator.ClaimAsync(finish, request.Tenant, work, TimeSpan.FromMinutes(1), clientCt);
+                time.ClaimMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
                 latency[index] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 phase = Stopwatch.GetTimestamp();
-                await using var finish = await connection.BeginTransactionAsync(ct);
-                var work = result.Receipt!.WorkId;
-                var lease = await allocator.ClaimAsync(finish, request.Tenant, work, TimeSpan.FromMinutes(1), ct);
-                time.ClaimMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
-                phase = Stopwatch.GetTimestamp();
-                var outcome = await allocator.CompleteAsync(finish, request.Tenant, work, lease!.LeaseId, new(AllocationOutcomeKind.Succeeded, "done"), ct);
+                var outcome = await allocator.CompleteAsync(finish, request.Tenant, work, lease!.LeaseId, new(AllocationOutcomeKind.Succeeded, "done"), clientCt);
                 if (outcome.Status != OutcomeStatus.Applied) throw new InvalidOperationException(outcome.Status.ToString());
                 time.CompleteMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
                 phase = Stopwatch.GetTimestamp();
-                await finish.CommitAsync(ct);
+                await finish.CommitAsync(clientCt);
                 time.FinishCommitMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
                 completed[index] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             }

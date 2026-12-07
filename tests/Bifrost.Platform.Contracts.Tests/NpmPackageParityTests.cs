@@ -100,12 +100,13 @@ public sealed partial class NpmPackageParityTests
         var exports = Manifest().GetProperty("exports");
         var keys = exports.EnumerateObject().Select(entry => entry.Name).ToArray();
 
-        await Assert.That(keys).IsEquivalentTo(new[] { ".", "./design-units/*.json", "./platform", "./platform/*", "./schemas/*" })
+        await Assert.That(keys).IsEquivalentTo(new[] { ".", "./design-units/*.json", "./platform", "./platform/*", "./schemas/*", "./workflow" })
             .Because("a consumer resolves the index and the examples by package specifier, not by a node_modules path.");
         await Assert.That(exports.GetProperty("./design-units/*.json").GetString())
             .IsEqualTo("./dist/platform/design-units/*.json")
             .Because("the corpus is built into dist/design-units/ by the package build.");
         await Assert.That(exports.GetProperty("./platform/*").GetProperty("default").GetString()).IsEqualTo("./dist/platform/*.js");
+        await Assert.That(exports.GetProperty("./workflow").GetProperty("default").GetString()).IsEqualTo("./dist/platform/index.js");
         await Assert.That(exports.GetProperty(".").GetProperty("default").GetString()).IsEqualTo("./dist/index.js");
     }
 

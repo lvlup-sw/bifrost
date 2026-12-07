@@ -49,7 +49,7 @@ public class PersistentKeyedWorkerTests
         finally
         {
             resume.TrySetResult();
-            await pool.Stop();
+            await pool.Stop().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         }
 
         async ValueTask<int> Run(JobAttemptContext context, int item, CancellationToken token)

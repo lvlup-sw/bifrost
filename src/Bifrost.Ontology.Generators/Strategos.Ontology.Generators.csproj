@@ -58,7 +58,11 @@
     <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
-  <Target Name="GetBifrostAnalyzerFiles" DependsOnTargets="Build" Returns="@(_BifrostAnalyzerFile)">
+  <PropertyGroup>
+    <_BifrostAnalyzerDependsOn Condition="'$(NoBuild)' != 'true'">Build</_BifrostAnalyzerDependsOn>
+    <_BifrostAnalyzerDependsOn Condition="'$(NoBuild)' == 'true'">ResolveReferences</_BifrostAnalyzerDependsOn>
+  </PropertyGroup>
+  <Target Name="GetBifrostAnalyzerFiles" DependsOnTargets="$(_BifrostAnalyzerDependsOn)" Returns="@(_BifrostAnalyzerFile)">
     <ItemGroup>
       <_BifrostAnalyzerFile Include="$(TargetPath)" />
     </ItemGroup>

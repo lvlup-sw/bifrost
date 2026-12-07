@@ -35,7 +35,7 @@ public sealed partial class LocalFairnessTests
                 FairnessKey = new(jobs, 1), RelaxedStripeCount = 16,
             },
         };
-        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null, [fairness]);
+        var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null, [fairness]);
         dispatcher.SetPoolConcurrencyTarget("documents", 0);
         var tickets = new Task<int>[jobs];
         for (int i = 0; i < jobs; ++i)
@@ -75,6 +75,7 @@ public sealed partial class LocalFairnessTests
         {
             release.TrySetResult();
             dispatcher.SetPoolConcurrencyTarget("documents", workers);
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
         }
 
         int CallerKind(int index) => (repeatCallerGroup ? index % 16 : index) % 3;

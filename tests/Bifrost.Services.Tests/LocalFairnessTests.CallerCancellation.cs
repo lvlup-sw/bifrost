@@ -18,6 +18,7 @@ public sealed partial class LocalFairnessTests
         var starts = new int[count];
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var laterClaimEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var laterClaims = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int startCount = 0;
         int successesBeforeRace = cancelCaller && abortPool ? 64 : 0;
@@ -30,6 +31,7 @@ public sealed partial class LocalFairnessTests
             if (turn == successesBeforeRace + workers) entered.TrySetResult();
             if (turn > successesBeforeRace + workers)
             {
+                laterClaimEntered.TrySetResult();
                 await laterClaims.Task.WaitAsync(token);
             }
 
@@ -43,7 +45,7 @@ public sealed partial class LocalFairnessTests
                 FairnessKey = new(count, workers), RelaxedStripeCount = 16,
             },
         };
-        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, [fairness]);
+        var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, [fairness]);
         dispatcher.SetPoolConcurrencyTarget("documents", 0);
         var tickets = new Task<int>[count];
         for (int i = 0; i < count; ++i)
@@ -56,16 +58,21 @@ public sealed partial class LocalFairnessTests
         try
         {
             await entered.Task.WaitAsync(Timeout);
+            if (cancelCaller && abortPool)
+            {
+                resume.TrySetResult();
+                await laterClaimEntered.Task.WaitAsync(Timeout);
+            }
+
             var cancelling = cancelCaller ? Task.Run(caller.Cancel) : Task.CompletedTask;
             var aborting = abortPool ? Task.Run(() => dispatcher.AbortAsync()) : Task.CompletedTask;
-            if (cancelCaller && abortPool) resume.TrySetResult();
             await Task.WhenAll(cancelling, aborting).WaitAsync(Timeout);
-            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
         }
         finally
         {
             resume.TrySetResult();
             laterClaims.TrySetResult();
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
         }
 
         int cancelled = 0;
@@ -119,33 +126,40 @@ public sealed partial class LocalFairnessTests
                 FairnessKey = new(count, 4), RelaxedStripeCount = 16,
             },
         };
-        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, [fairness]);
-        dispatcher.SetPoolConcurrencyTarget("documents", 0);
-        var tickets = new Task<int>[count];
-        for (int i = 0; i < count; ++i)
+        var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, [fairness]);
+        try
         {
-            var caller = i < count / 2 ? first.Token : second.Token;
-            tickets[i] = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"job-{i}"),
-                DateTimeOffset.UtcNow.AddMinutes(1), new Turn("A", i, false)), caller).Ticket!.Completion;
-        }
+            dispatcher.SetPoolConcurrencyTarget("documents", 0);
+            var tickets = new Task<int>[count];
+            for (int i = 0; i < count; ++i)
+            {
+                var caller = i < count / 2 ? first.Token : second.Token;
+                tickets[i] = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"job-{i}"),
+                    DateTimeOffset.UtcNow.AddMinutes(1), new Turn("A", i, false)), caller).Ticket!.Completion;
+            }
 
-        await first.CancelAsync();
-        await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(count / 2);
-        dispatcher.SetPoolConcurrencyTarget("documents", 4);
-        await Task.WhenAll(tickets.Skip(count / 2)).WaitAsync(Timeout);
-        await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
-        await second.CancelAsync();
-        for (int i = 0; i < count / 2; ++i)
-        {
-            await Assert.That(tickets[i].IsCanceled).IsTrue();
-            await Assert.That(received[i].CanBeCanceled).IsFalse();
-        }
+            await first.CancelAsync();
+            await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(count / 2);
+            dispatcher.SetPoolConcurrencyTarget("documents", 4);
+            await Task.WhenAll(tickets.Skip(count / 2)).WaitAsync(Timeout);
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
+            await second.CancelAsync();
+            for (int i = 0; i < count / 2; ++i)
+            {
+                await Assert.That(tickets[i].IsCanceled).IsTrue();
+                await Assert.That(received[i].CanBeCanceled).IsFalse();
+            }
 
-        for (int i = count / 2; i < count; ++i)
+            for (int i = count / 2; i < count; ++i)
+            {
+                await Assert.That(await tickets[i]).IsEqualTo(i);
+                await Assert.That(received[i].CanBeCanceled).IsTrue();
+                await Assert.That(received[i].IsCancellationRequested).IsFalse();
+            }
+        }
+        finally
         {
-            await Assert.That(await tickets[i]).IsEqualTo(i);
-            await Assert.That(received[i].CanBeCanceled).IsTrue();
-            await Assert.That(received[i].IsCancellationRequested).IsFalse();
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
         }
     }
 }
