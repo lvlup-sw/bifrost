@@ -52,8 +52,52 @@ internal sealed partial class LocalPool
         }
 
         var relayGate = this.EnsureFastCallerLock();
-        CallerRelay? toRelease;
-        CallerRelay created;
+        CallerRelay? toRelease = null;
+        using (relayGate.EnterScope())
+        {
+            var slots = this.fastCallerSlots;
+            if (slots is not null)
+            {
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    ref var slot = ref slots[i];
+                    if (slot.Caller == caller && slot.Relay is { } existing)
+                    {
+                        if (existing.TryRetainShared(candidateShard))
+                        {
+                            Volatile.Write(ref this.fastSharedCaller, new(caller, existing));
+                            relayShard = candidateShard;
+                            return existing;
+                        }
+
+                        toRelease = existing;
+                        slot = default;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (toRelease is not null)
+        {
+            toRelease.ReleaseTableReference();
+            relayShard = 0;
+            return null;
+        }
+
+        var created = new CallerRelay(this);
+        created.Retain(candidateShard);
+        created.BindUpstream(caller);
+        if (created.IsCallerCancelled)
+        {
+            created.Release(candidateShard);
+            created.ReleaseTableReference();
+            relayShard = 0;
+            return null;
+        }
+
+        CallerRelay? winner = null;
+        bool staleWinner = false;
         using (relayGate.EnterScope())
         {
             var slots = this.fastCallerSlots ??= new CallerSlot[CallerSlotCount];
@@ -65,14 +109,16 @@ internal sealed partial class LocalPool
                 {
                     if (existing.TryRetainShared(candidateShard))
                     {
-                        Volatile.Write(ref this.fastSharedCaller, new(caller, existing));
-                        relayShard = candidateShard;
-                        return existing;
+                        winner = existing;
+                    }
+                    else
+                    {
+                        toRelease = existing;
+                        slot = default;
+                        staleWinner = true;
                     }
 
-                    toRelease = existing;
-                    slot = default;
-                    goto ReleaseStaleAndReturnNull;
+                    break;
                 }
 
                 if (freeIndex < 0 && slot.Relay is null)
@@ -81,15 +127,32 @@ internal sealed partial class LocalPool
                 }
             }
 
-            int target = freeIndex >= 0 ? freeIndex : (this.fastCallerHand++ & (CallerSlotCount - 1));
-            toRelease = slots[target].Relay;
-            created = new CallerRelay(this);
-            created.Retain(candidateShard);
-            slots[target] = new() { Caller = caller, Relay = created };
+            if (winner is null && !staleWinner)
+            {
+                int target = freeIndex >= 0 ? freeIndex : (this.fastCallerHand++ & (CallerSlotCount - 1));
+                toRelease = slots[target].Relay;
+                slots[target] = new() { Caller = caller, Relay = created };
+            }
         }
 
         toRelease?.ReleaseTableReference();
-        created.BindUpstream(caller);
+        if (winner is not null)
+        {
+            created.Release(candidateShard);
+            created.ReleaseTableReference();
+            Volatile.Write(ref this.fastSharedCaller, new(caller, winner));
+            relayShard = candidateShard;
+            return winner;
+        }
+
+        if (staleWinner)
+        {
+            created.Release(candidateShard);
+            created.ReleaseTableReference();
+            relayShard = 0;
+            return null;
+        }
+
         if (!created.IsCallerCancelled)
         {
             Volatile.Write(ref this.fastSharedCaller, new(caller, created));
@@ -97,11 +160,6 @@ internal sealed partial class LocalPool
 
         relayShard = candidateShard;
         return created;
-
-    ReleaseStaleAndReturnNull:
-        toRelease.ReleaseTableReference();
-        relayShard = 0;
-        return null;
     }
 
     private FastCallerProbe[] EnsureFastCallerProbes()

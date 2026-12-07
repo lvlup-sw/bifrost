@@ -802,6 +802,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
     }
 
+    internal int ReadRetainedTenantCount()
+    {
+        using (this.EnterPool())
+        {
+            return this.tenants.Count + (this.fastEngine?.RetainedTenantCount ?? 0);
+        }
+    }
+
     internal LocalPoolHealthSnapshot ReadHealth()
     {
         using (this.EnterPool())
@@ -893,6 +901,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             this.fastEngine?.MarkDrainObserver();
             if (this.TotalPending == 0 && this.TotalActive == 0)
             {
+                this.fastEngine?.SweepDrainedTenants(clearAll: this.stopped);
                 if (!this.stopped)
                 {
                     this.fastEngine?.ClearDrainObserver();
@@ -1395,6 +1404,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         if (this.TotalActive == 0 && this.TotalPending == 0)
         {
             this.ClearCallerRelays();
+            this.fastEngine?.SweepDrainedTenants(clearAll: this.stopped);
             this.idle?.TrySetResult();
             this.idle = null;
             if (!this.stopped)
@@ -2523,7 +2533,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
         internal Guid WorkId { get; private set; } = FastEphemeralGuid.NewGuid();
 
-        internal DispatchRank Rank { get; private set; } = rank;
+        internal DispatchRank Rank { get; set; } = rank;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private protected void ResetForReuse(LocalPool nextPool, TenantQueue? nextTenant,
