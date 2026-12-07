@@ -815,7 +815,7 @@ public sealed partial class LocalExecutionTests
         var intSchema = new Schema<int>("iso.int");
         var pool = serviceBuilder.Pool("work")
             .OrderBy(PoolOrdering.TenantRotationRelaxedPriority)
-            .PendingCapacity(16, 1, 16)
+            .PendingCapacity(32, 1, 32)
             .PerTenantConcurrency(4);
         var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("iso.compute");
         var job = TypedJob<int, int>.From(jobDecl);
@@ -825,9 +825,9 @@ public sealed partial class LocalExecutionTests
             .Bind(job, "iso.compute", static (_, id, _) => ValueTask.FromResult(id)).Build();
         var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
         {
-            ["work"] = new(16, 2, 4, TimeSpan.Zero)
+            ["work"] = new(32, 2, 4, TimeSpan.Zero)
             {
-                PriorityAdmission = new(Batch: 0.25, Default: 0.75, Interactive: 1.0),
+                PriorityAdmission = new(Batch: 0.125, Default: 0.75, Interactive: 1.0),
             },
         };
 
@@ -856,7 +856,7 @@ public sealed partial class LocalExecutionTests
 
         for (int cleanIdx = 0; cleanIdx < 5; cleanIdx++)
         {
-            var cleanAdm = dispatcher.TryDispatch(job, new($"clean-{cleanIdx}", Guid.NewGuid(), new($"c-{cleanIdx}"), deadline, cleanIdx, PoolWorkClass.Interactive));
+            var cleanAdm = dispatcher.TryDispatch(job, new($"clean-{cleanIdx}", Guid.NewGuid(), new($"c-{cleanIdx}"), deadline, cleanIdx, PoolWorkClass.Default));
             await Assert.That(cleanAdm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
         }
 
@@ -868,10 +868,16 @@ public sealed partial class LocalExecutionTests
                 var outcome = dispatcher.TryDispatch(job, new($"batch-t-{t}", Guid.NewGuid(), new($"b-{t}-{iter++}"), deadline, iter, PoolWorkClass.Batch)).Outcome;
                 if (outcome != LocalAdmissionOutcome.WatermarkExceeded)
                 {
-                    throw new InvalidOperationException($"Expected WatermarkExceeded for batch above 0.25 ceiling, got {outcome}.");
+                    throw new InvalidOperationException($"Expected WatermarkExceeded for batch above 0.125 ceiling, got {outcome}.");
                 }
             }
         }, ct)).ToArray();
+
+        for (int defaultIdx = 0; defaultIdx < 5; defaultIdx++)
+        {
+            var defaultAdm = dispatcher.TryDispatch(job, new($"def-{defaultIdx}", Guid.NewGuid(), new($"d-{defaultIdx}"), deadline, defaultIdx, PoolWorkClass.Default));
+            await Assert.That(defaultAdm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+        }
 
         for (int interactiveIdx = 0; interactiveIdx < 5; interactiveIdx++)
         {
@@ -1370,6 +1376,365 @@ public sealed partial class LocalExecutionTests
             {
                 throw new InvalidOperationException($"Real-time FIFO inversion at index {i}: expected {i}, observed {observedOrder[i]}.");
             }
+        }
+    }
+
+    [Test]
+    [NotInParallel]
+    [Arguments(PoolOrdering.FirstInFirstOut, 8)]
+    [Arguments(PoolOrdering.FirstInFirstOut, 1)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority, 4)]
+    public async Task ConcurrentQueuedCancellationSettlesEveryTicketBeforeWaitForIdleOrGracefulStopCompletes(
+        PoolOrdering ordering, int perTenantConcurrency)
+    {
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = watchdog.Token;
+        const int rounds = 24;
+        const int batchSize = 64;
+
+        var serviceBuilder = Service.Create("cancel-drain-settle-order");
+        var intSchema = new Schema<int>("cdso.int");
+        var pool = serviceBuilder.Pool("work")
+            .OrderBy(ordering)
+            .PendingCapacity(batchSize * 2, 1, batchSize * 2)
+            .PerTenantConcurrency(perTenantConcurrency);
+        var jobDecl = serviceBuilder.Job("compute", 1, intSchema, intSchema).In(pool).Handler("cdso.compute");
+        var job = TypedJob<int, int>.From(jobDecl);
+        var compiled = ServiceCompiler.Compile(serviceBuilder.Build()).Service!;
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
+
+        for (int round = 0; round < rounds; round++)
+        {
+            TaskCompletionSource? holdActive = null;
+            TaskCompletionSource? activeEntered = null;
+            var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "cdso.compute", async (_, id, token) =>
+            {
+                if (id < 0 && Volatile.Read(ref holdActive) is { } hold)
+                {
+                    Volatile.Read(ref activeEntered)?.TrySetResult();
+                    await hold.Task.WaitAsync(ct).WaitAsync(token);
+                }
+
+                return id;
+            }).Build();
+
+            var limits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
+            {
+                ["work"] = new(batchSize * 2, batchSize * 2, 2, TimeSpan.Zero),
+            };
+
+            var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
+            dispatcher.SetPoolConcurrencyTarget("work", 0);
+
+            var idleSources = Enumerable.Range(0, batchSize).Select(_ => new CancellationTokenSource()).ToArray();
+            var idleTickets = new Task<int>[batchSize];
+            try
+            {
+                for (int i = 0; i < batchSize; i++)
+                {
+                    var adm = dispatcher.TryDispatch(job, new($"t-{i & 3}", Guid.NewGuid(), new($"idle-{round}-{i}"), deadline, i), idleSources[i].Token);
+                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                    idleTickets[i] = adm.Ticket!.Completion;
+                }
+
+                var preArmedIdle = dispatcher.WaitForIdleAsync(ct);
+                using var goIdle = new ManualResetEventSlim();
+                var canceller = Task.Run(() =>
+                {
+                    goIdle.Wait(ct);
+                    Parallel.For(0, batchSize, idx => idleSources[idx].Cancel());
+                }, ct);
+                var concurrentIdleProber = Task.Run(async () =>
+                {
+                    goIdle.Wait(ct);
+                    await dispatcher.WaitForIdleAsync(ct);
+                    for (int i = 0; i < batchSize; i++)
+                    {
+                        if (!idleTickets[i].IsCanceled)
+                        {
+                            throw new InvalidOperationException($"WaitForIdleAsync completed while ticket {i} had status {idleTickets[i].Status}.");
+                        }
+                    }
+                }, ct);
+
+                goIdle.Set();
+                await preArmedIdle.WaitAsync(ct);
+                for (int i = 0; i < batchSize; i++)
+                {
+                    await Assert.That(idleTickets[i].IsCanceled).IsTrue();
+                }
+
+                await Task.WhenAll(canceller, concurrentIdleProber).WaitAsync(ct);
+            }
+            finally
+            {
+                foreach (var src in idleSources)
+                {
+                    src.Dispose();
+                }
+            }
+
+            var enteredTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var holdTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref activeEntered, enteredTcs);
+            Volatile.Write(ref holdActive, holdTcs);
+            dispatcher.SetPoolConcurrencyTarget("work", 1);
+
+            var stopSources = Enumerable.Range(0, batchSize).Select(_ => new CancellationTokenSource()).ToArray();
+            var stopTickets = new Task<int>[batchSize];
+            try
+            {
+                var blocker = dispatcher.TryDispatch(job, new("t-0", Guid.NewGuid(), new($"blk-{round}"), deadline, -1));
+                await Assert.That(blocker.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                await enteredTcs.Task.WaitAsync(ct);
+
+                for (int i = 0; i < batchSize; i++)
+                {
+                    var adm = dispatcher.TryDispatch(job, new($"t-{i & 3}", Guid.NewGuid(), new($"stop-{round}-{i}"), deadline, i), stopSources[i].Token);
+                    await Assert.That(adm.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                    stopTickets[i] = adm.Ticket!.Completion;
+                }
+
+                dispatcher.SetPoolConcurrencyTarget("work", 0);
+                using var goStop = new ManualResetEventSlim();
+                var stopCanceller = Task.Run(() =>
+                {
+                    goStop.Wait(ct);
+                    Parallel.For(0, batchSize, idx => stopSources[idx].Cancel());
+                }, ct);
+                var stopProber = Task.Run(async () =>
+                {
+                    goStop.Wait(ct);
+                    await dispatcher.DisposeAsync().AsTask().WaitAsync(ct);
+                    if (!blocker.Ticket!.Completion.IsCompleted)
+                    {
+                        throw new InvalidOperationException("Stop completed before running blocker settled.");
+                    }
+
+                    for (int i = 0; i < batchSize; i++)
+                    {
+                        if (!stopTickets[i].IsCompleted)
+                        {
+                            throw new InvalidOperationException($"Stop completed while ticket {i} remained unsettled ({stopTickets[i].Status}).");
+                        }
+                    }
+                }, ct);
+
+                goStop.Set();
+                holdTcs.TrySetResult();
+                await Task.WhenAll(stopCanceller, stopProber).WaitAsync(ct);
+                for (int i = 0; i < batchSize; i++)
+                {
+                    await Assert.That(stopTickets[i].IsCompleted).IsTrue();
+                }
+            }
+            finally
+            {
+                holdTcs.TrySetResult();
+                foreach (var src in stopSources)
+                {
+                    src.Dispose();
+                }
+            }
+        }
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task RapidMultiThreadedValueTaskGetResultSlabReuseConservesDependenciesAndNeverCorruptsState()
+    {
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = watchdog.Token;
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
+
+        var depServiceBuilder = Service.Create("slab-dep-reuse");
+        var intSchema = new Schema<int>("slab.dep.int");
+        var depPool = depServiceBuilder.Pool("work")
+            .OrderBy(PoolOrdering.FirstInFirstOut)
+            .PendingCapacity(256, 1, 256)
+            .PerTenantConcurrency(8);
+        var depJobDecl = depServiceBuilder.Job("compute", 1, intSchema, intSchema)
+            .In(depPool)
+            .Handler("slab.dep.compute")
+            .RequiresDependency("ext-dep");
+        var depJob = TypedJob<int, int>.From(depJobDecl);
+        var depCompiled = ServiceCompiler.Compile(depServiceBuilder.Build()).Service!;
+
+        int activeDep = 0;
+        var depWorker = new WorkerBindings(depCompiled.Worker, depCompiled.Digest).Bind(depJob, "slab.dep.compute", async (_, id, _) =>
+        {
+            int cur = Interlocked.Increment(ref activeDep);
+            try
+            {
+                if (cur > 2)
+                {
+                    throw new InvalidOperationException($"Dependency concurrency limit 2 exceeded: {cur}");
+                }
+
+                if ((id & 7) == 0)
+                {
+                    await Task.Yield();
+                }
+
+                return (id * 13) + 9;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref activeDep);
+            }
+        }).Build();
+
+        var depLimits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
+        {
+            ["work"] = new(256, 256, 8, TimeSpan.Zero)
+            {
+                DependencyLimits = new Dictionary<string, int>(StringComparer.Ordinal) { ["ext-dep"] = 2 },
+            },
+        };
+
+        await using (var depDispatcher = new LocalDispatcher(depCompiled.Dispatcher, depWorker, depCompiled.Digest, depLimits))
+        {
+            const int depThreads = 8;
+            const int opsPerThread = 384;
+            var depTasks = Enumerable.Range(0, depThreads).Select(t => Task.Factory.StartNew(async () =>
+            {
+                for (int i = 0; i < opsPerThread; i++)
+                {
+                    int payload = (t * opsPerThread) + i;
+                    int expected = (payload * 13) + 9;
+                    while (true)
+                    {
+                        var adm = depDispatcher.TryDispatchValue(depJob, new($"t-{payload & 3}", Guid.NewGuid(), new($"dep-{t}-{i}"), deadline, payload));
+                        if (adm.Outcome == LocalAdmissionOutcome.Accepted)
+                        {
+                            var vt = adm.Ticket.Completion;
+                            if ((i & 1) == 0)
+                            {
+                                SpinWait spinner = default;
+                                while (!vt.IsCompleted && spinner.Count < 64)
+                                {
+                                    spinner.SpinOnce(sleep1Threshold: -1);
+                                }
+
+                                int actual = vt.IsCompleted ? vt.GetAwaiter().GetResult() : await vt.ConfigureAwait(false);
+                                if (actual != expected)
+                                {
+                                    throw new InvalidOperationException($"Expected {expected}, got {actual}.");
+                                }
+                            }
+                            else
+                            {
+                                int actual = await vt.ConfigureAwait(false);
+                                if (actual != expected)
+                                {
+                                    throw new InvalidOperationException($"Expected {expected}, got {actual}.");
+                                }
+                            }
+
+                            break;
+                        }
+
+                        await Task.Yield();
+                    }
+                }
+            }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()).ToArray();
+
+            await Task.WhenAll(depTasks).WaitAsync(ct);
+            await depDispatcher.WaitForIdleAsync(ct);
+            await Assert.That(Volatile.Read(ref activeDep)).IsEqualTo(0);
+            var depHealth = depDispatcher.FindPoolHealth("work")!.Value;
+            await Assert.That(depHealth.Pending).IsEqualTo(0);
+            await Assert.That(depHealth.Concurrency.Active).IsEqualTo(0);
+        }
+
+        foreach (int? relaxedStripes in new int?[] { null, 1 })
+        {
+            var fastServiceBuilder = Service.Create("slab-cross-thread-reuse");
+            var fastPool = fastServiceBuilder.Pool("work")
+                .OrderBy(PoolOrdering.TenantRotationRelaxedPriority)
+                .PendingCapacity(512, 1, 512)
+                .PerTenantConcurrency(8);
+            var fastJobDecl = fastServiceBuilder.Job("compute", 1, intSchema, intSchema).In(fastPool).Handler("slab.fast.compute");
+            var fastJob = TypedJob<int, int>.From(fastJobDecl);
+            var fastCompiled = ServiceCompiler.Compile(fastServiceBuilder.Build()).Service!;
+            var fastWorker = new WorkerBindings(fastCompiled.Worker, fastCompiled.Digest)
+                .Bind(fastJob, "slab.fast.compute", static (_, id, _) => ValueTask.FromResult((id * 7) + 3))
+                .Build();
+            var fastLimits = new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal)
+            {
+                ["work"] = new(512, 512, 8, TimeSpan.Zero)
+                {
+                    RelaxedStripeCount = relaxedStripes,
+                },
+            };
+
+            await using var fastDispatcher = new LocalDispatcher(fastCompiled.Dispatcher, fastWorker, fastCompiled.Digest, fastLimits);
+            const int pairs = 4;
+            const int perPair = 1_024;
+            var handoffQueues = Enumerable.Range(0, pairs).Select(_ => new ConcurrentQueue<(int Expected, LocalValueTicket<int> Ticket)>()).ToArray();
+            var pairTasks = new List<Task>(pairs * 2);
+
+            for (int p = 0; p < pairs; p++)
+            {
+                int pairIdx = p;
+                pairTasks.Add(Task.Factory.StartNew(() =>
+                {
+                    var q = handoffQueues[pairIdx];
+                    for (int i = 0; i < perPair; i++)
+                    {
+                        int id = (pairIdx * perPair) + i;
+                        SpinWait spin = default;
+                        while (true)
+                        {
+                            var adm = fastDispatcher.TryDispatchValue(fastJob, new($"t-{id & 3}", Guid.NewGuid(), new($"ct-{pairIdx}-{i}"), deadline, id));
+                            if (adm.Outcome == LocalAdmissionOutcome.Accepted)
+                            {
+                                q.Enqueue(((id * 7) + 3, adm.Ticket));
+                                break;
+                            }
+
+                            spin.SpinOnce();
+                        }
+                    }
+                }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+
+                pairTasks.Add(Task.Factory.StartNew(async () =>
+                {
+                    var q = handoffQueues[pairIdx];
+                    int consumed = 0;
+                    SpinWait spin = default;
+                    while (consumed < perPair)
+                    {
+                        if (!q.TryDequeue(out var entry))
+                        {
+                            spin.SpinOnce();
+                            continue;
+                        }
+
+                        spin.Reset();
+                        var vt = entry.Ticket.Completion;
+                        SpinWait itemSpin = default;
+                        while (!vt.IsCompleted && itemSpin.Count < 128)
+                        {
+                            itemSpin.SpinOnce(sleep1Threshold: -1);
+                        }
+
+                        int actual = vt.IsCompleted ? vt.GetAwaiter().GetResult() : await vt.ConfigureAwait(false);
+                        if (actual != entry.Expected)
+                        {
+                            throw new InvalidOperationException($"Cross-thread slab mismatch: expected {entry.Expected}, got {actual}.");
+                        }
+
+                        ++consumed;
+                    }
+                }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap());
+            }
+
+            await Task.WhenAll(pairTasks).WaitAsync(ct);
+            await fastDispatcher.WaitForIdleAsync(ct);
+            var fastHealth = fastDispatcher.FindPoolHealth("work")!.Value;
+            await Assert.That(fastHealth.Pending).IsEqualTo(0);
+            await Assert.That(fastHealth.Concurrency.Active).IsEqualTo(0);
         }
     }
 }

@@ -1036,12 +1036,15 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     private void FinalizeCancelledAttempt(QueuedAttempt attempt)
     {
+        var relay = attempt.CallerRelay;
+        byte relayShard = attempt.RelayShard;
         this.queuedStops?.Remove(attempt.WorkId);
         attempt.LeaveQueue();
-        ExecutionTelemetry.Finish(this.aborting ? ExecutionTelemetry.Terminal.Abandoned : ExecutionTelemetry.Terminal.Canceled);
-        this.Transition(attempt, this.aborting ? LocalWorkState.Abandoned : LocalWorkState.Cancelled);
+        bool isAborting = Volatile.Read(ref this.aborting);
+        ExecutionTelemetry.Finish(isAborting ? ExecutionTelemetry.Terminal.Abandoned : ExecutionTelemetry.Terminal.Canceled);
+        this.Transition(attempt, isAborting ? LocalWorkState.Abandoned : LocalWorkState.Cancelled);
         attempt.Cancel();
-        attempt.CallerRelay?.Release(attempt.RelayShard);
+        relay?.Release(relayShard);
     }
 
     // Give other thread-pool work a chance to run after a burst of immediate handlers.
@@ -1201,12 +1204,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         int handoffs = 0;
         while (true)
         {
+            var dependency = attempt.Dependency;
             OrderedTurn? nextOrdered;
             DequeueTurn? nextConcurrent;
             bool completed = false;
             try
             {
                 var run = attempt.RunAsync(abort);
+                attempt = null!;
                 if (!run.IsCompletedSuccessfully)
                 {
                     await run.ConfigureAwait(false);
@@ -1220,7 +1225,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 {
                     bool canHandoff = completed && handoffs < MaximumOrderedHandoffs;
                     var mode = !canHandoff ? Handoff.None : this.workerReuse is not null ? Handoff.Any : Handoff.Ordered;
-                    nextConcurrent = this.ReleaseSlot(tenant, key, attempt.Dependency, mode, out nextOrdered);
+                    nextConcurrent = this.ReleaseSlot(tenant, key, dependency, mode, out nextOrdered);
                 }
             }
 
@@ -2601,6 +2606,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             Volatile.Write(ref this.queueState, 0);
             this.WorkId = FastEphemeralGuid.NewGuid();
             this.Rank = nextRank;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private protected void ClearForSlabReturn()
+        {
+            this.ownerTenantScope = null;
+            this.ownerKey = null;
+            this.Dependency = null;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

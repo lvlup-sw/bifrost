@@ -43,6 +43,7 @@ internal sealed partial class LocalPool
                 do
                 {
                     var run = attempt.RunAsync(abort, workerShutdown);
+                    attempt = null;
                     if (!run.IsCompletedSuccessfully)
                     {
                         await run.ConfigureAwait(false);
@@ -667,6 +668,7 @@ internal sealed partial class LocalPool
 
         internal override ValueTask RunAsync(CancellationToken abort, CancellationToken workerShutdown = default)
         {
+            var pool = this.Pool;
             var req = this.request!;
             var fn = this.handler!;
             long enqueuedAt = this.queuedAt;
@@ -682,10 +684,11 @@ internal sealed partial class LocalPool
             }
 
             bool measureTime = ExecutionTelemetry.QueueWaitEnabled || ExecutionTelemetry.HandlerDurationEnabled;
-            long started = measureTime ? this.Pool.Clock.GetTimestamp() : 0;
-            if (measureTime)
+            var clock = measureTime ? pool.Clock : null;
+            long started = clock is not null ? clock.GetTimestamp() : 0;
+            if (clock is not null)
             {
-                ExecutionTelemetry.StartHandler(req.Class, this.Pool.Clock.GetElapsedTime(enqueuedAt, started));
+                ExecutionTelemetry.StartHandler(req.Class, clock.GetElapsedTime(enqueuedAt, started));
             }
             else
             {
@@ -706,7 +709,7 @@ internal sealed partial class LocalPool
                 var pendingTask = fn(context, req.Input, abort);
                 if (!pendingTask.IsCompletedSuccessfully)
                 {
-                    return this.AwaitHandlerAsync(pendingTask, started, measureTime, abort);
+                    return this.AwaitHandlerAsync(pendingTask, clock, started, abort);
                 }
 
 #pragma warning disable VSTHRD103
@@ -714,15 +717,15 @@ internal sealed partial class LocalPool
 #pragma warning restore VSTHRD103
                 if (abort.IsCancellationRequested)
                 {
-                    TimeSpan? cancelElapsed = measureTime ? this.Pool.Clock.GetElapsedTime(started) : null;
+                    TimeSpan? cancelElapsed = clock?.GetElapsedTime(started);
                     ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled, cancelElapsed);
                     this.core.SetException(new OperationCanceledException(abort));
                     return ValueTask.CompletedTask;
                 }
 
-                if (measureTime)
+                if (clock is not null)
                 {
-                    ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, this.Pool.Clock.GetElapsedTime(started));
+                    ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, clock.GetElapsedTime(started));
                 }
                 else
                 {
@@ -734,27 +737,27 @@ internal sealed partial class LocalPool
             }
             catch (Exception failure)
             {
-                this.CompleteFailure(failure, started, measureTime, abort);
+                this.CompleteFailure(failure, clock, started, abort);
                 return ValueTask.CompletedTask;
             }
         }
 
-        private async ValueTask AwaitHandlerAsync(ValueTask<TResult> pendingTask, long started, bool measureTime, CancellationToken abort)
+        private async ValueTask AwaitHandlerAsync(ValueTask<TResult> pendingTask, TimeProvider? clock, long started, CancellationToken abort)
         {
             try
             {
                 var result = await pendingTask.ConfigureAwait(false);
                 if (abort.IsCancellationRequested)
                 {
-                    TimeSpan? cancelElapsed = measureTime ? this.Pool.Clock.GetElapsedTime(started) : null;
+                    TimeSpan? cancelElapsed = clock?.GetElapsedTime(started);
                     ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled, cancelElapsed);
                     this.core.SetException(new OperationCanceledException(abort));
                     return;
                 }
 
-                if (measureTime)
+                if (clock is not null)
                 {
-                    ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, this.Pool.Clock.GetElapsedTime(started));
+                    ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, clock.GetElapsedTime(started));
                 }
                 else
                 {
@@ -765,13 +768,13 @@ internal sealed partial class LocalPool
             }
             catch (Exception failure)
             {
-                this.CompleteFailure(failure, started, measureTime, abort);
+                this.CompleteFailure(failure, clock, started, abort);
             }
         }
 
-        private void CompleteFailure(Exception failure, long started, bool measureTime, CancellationToken abort)
+        private void CompleteFailure(Exception failure, TimeProvider? clock, long started, CancellationToken abort)
         {
-            TimeSpan? elapsed = measureTime ? this.Pool.Clock.GetElapsedTime(started) : null;
+            TimeSpan? elapsed = clock?.GetElapsedTime(started);
             if (abort.IsCancellationRequested)
             {
                 ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled, elapsed);
@@ -803,6 +806,7 @@ internal sealed partial class LocalPool
             finally
             {
                 this.core.Reset();
+                this.ClearForSlabReturn();
                 this.slab.Return(this);
             }
         }
@@ -853,8 +857,8 @@ internal sealed partial class LocalPool
         private const ulong CountMask = 0x7FFF_FFFFUL;
         private const ulong RetiredBit = 1UL << 63;
 
-        private readonly PriorityStripe?[]? priorityStripes;
-        private readonly FifoStripe?[]? fifoStripes;
+        private PriorityStripe[]? priorityStripes;
+        private FifoStripe[]? fifoStripes;
         private readonly int stripeMask;
         private readonly bool isFifo;
         private ulong occupiedMask;
@@ -865,14 +869,6 @@ internal sealed partial class LocalPool
             this.Name = name;
             this.isFifo = isFifo;
             this.stripeMask = stripeCount - 1;
-            if (isFifo)
-            {
-                this.fifoStripes = new FifoStripe?[stripeCount];
-            }
-            else
-            {
-                this.priorityStripes = new PriorityStripe?[stripeCount];
-            }
         }
 
         internal string Name { get; }
@@ -1088,7 +1084,8 @@ internal sealed partial class LocalPool
 
         internal void EnqueuePriority(int stripe, QueuedAttempt attempt, int perTenantCap, ref int poolPublishedPending)
         {
-            var bucket = Volatile.Read(ref this.priorityStripes![stripe]) ?? this.CreatePriorityStripe(stripe);
+            var stripes = Volatile.Read(ref this.priorityStripes) ?? this.InitPriorityStripes();
+            var bucket = stripes[stripe];
             using (bucket.Gate.EnterScope())
             {
                 attempt.FastStripe = (short)stripe;
@@ -1108,7 +1105,8 @@ internal sealed partial class LocalPool
 
         internal void EnqueueFifo(int stripe, QueuedAttempt attempt, ref long admissionSequence, int perTenantCap, ref int poolPublishedPending)
         {
-            var bucket = Volatile.Read(ref this.fifoStripes![stripe]) ?? this.CreateFifoStripe(stripe);
+            var stripes = Volatile.Read(ref this.fifoStripes) ?? this.InitFifoStripes();
+            var bucket = stripes[stripe];
             using (bucket.Gate.EnterScope())
             {
                 long seq = Interlocked.Increment(ref admissionSequence);
@@ -1128,28 +1126,43 @@ internal sealed partial class LocalPool
             }
         }
 
-        private PriorityStripe CreatePriorityStripe(int stripe)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private PriorityStripe[] InitPriorityStripes()
         {
-            var created = new PriorityStripe();
-            return Interlocked.CompareExchange(ref this.priorityStripes![stripe], created, null) ?? created;
+            int count = this.stripeMask + 1;
+            var created = new PriorityStripe[count];
+            for (int i = 0; i < count; i++)
+            {
+                created[i] = new PriorityStripe();
+            }
+
+            return Interlocked.CompareExchange(ref this.priorityStripes, created, null) ?? created;
         }
 
-        private FifoStripe CreateFifoStripe(int stripe)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private FifoStripe[] InitFifoStripes()
         {
-            var created = new FifoStripe();
-            return Interlocked.CompareExchange(ref this.fifoStripes![stripe], created, null) ?? created;
+            int count = this.stripeMask + 1;
+            var created = new FifoStripe[count];
+            for (int i = 0; i < count; i++)
+            {
+                created[i] = new FifoStripe();
+            }
+
+            return Interlocked.CompareExchange(ref this.fifoStripes, created, null) ?? created;
         }
 
         internal bool TryRemove(int stripe, QueuedAttempt attempt)
         {
             if (this.isFifo)
             {
-                var fifoBucket = Volatile.Read(ref this.fifoStripes![stripe]);
-                if (fifoBucket is null)
+                var fifoArray = Volatile.Read(ref this.fifoStripes);
+                if (fifoArray is null)
                 {
                     return false;
                 }
 
+                var fifoBucket = fifoArray[stripe];
                 using (fifoBucket.Gate.EnterScope())
                 {
                     if (!fifoBucket.Remove(attempt))
@@ -1166,12 +1179,13 @@ internal sealed partial class LocalPool
                 }
             }
 
-            var bucket = Volatile.Read(ref this.priorityStripes![stripe]);
-            if (bucket is null)
+            var priorityArray = Volatile.Read(ref this.priorityStripes);
+            if (priorityArray is null)
             {
                 return false;
             }
 
+            var bucket = priorityArray[stripe];
             using (bucket.Gate.EnterScope())
             {
                 if (!bucket.Remove(attempt))
@@ -1199,36 +1213,40 @@ internal sealed partial class LocalPool
             long best = long.MaxValue;
             if (this.isFifo)
             {
-                var stripes = this.fifoStripes!;
+                var stripes = Volatile.Read(ref this.fifoStripes);
+                if (stripes is null)
+                {
+                    return long.MaxValue;
+                }
+
                 while (mask != 0)
                 {
                     int bit = BitOperations.TrailingZeroCount(mask);
                     mask &= mask - 1;
-                    if (Volatile.Read(ref stripes[bit]) is { } s)
+                    long seq = Volatile.Read(ref stripes[bit].HeadSequence);
+                    if (seq < best)
                     {
-                        long seq = Volatile.Read(ref s.HeadSequence);
-                        if (seq < best)
-                        {
-                            best = seq;
-                        }
+                        best = seq;
                     }
                 }
 
                 return best;
             }
 
-            var pStripes = this.priorityStripes!;
+            var pStripes = Volatile.Read(ref this.priorityStripes);
+            if (pStripes is null)
+            {
+                return long.MaxValue;
+            }
+
             while (mask != 0)
             {
                 int bit = BitOperations.TrailingZeroCount(mask);
                 mask &= mask - 1;
-                if (Volatile.Read(ref pStripes[bit]) is { } s)
+                long seq = Volatile.Read(ref pStripes[bit].HeadSequence);
+                if (seq < best)
                 {
-                    long seq = Volatile.Read(ref s.HeadSequence);
-                    if (seq < best)
-                    {
-                        best = seq;
-                    }
+                    best = seq;
                 }
             }
 
@@ -1236,15 +1254,13 @@ internal sealed partial class LocalPool
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool HasOlderFifoStripe(ulong otherMask, long currentHead)
+        private static bool HasOlderFifoStripe(FifoStripe[] stripes, ulong otherMask, long currentHead)
         {
-            var stripes = this.fifoStripes!;
             while (otherMask != 0)
             {
                 int s = BitOperations.TrailingZeroCount(otherMask);
                 otherMask &= otherMask - 1;
-                if (Volatile.Read(ref stripes[s]) is { } other &&
-                    Volatile.Read(ref other.HeadSequence) < currentHead)
+                if (Volatile.Read(ref stripes[s].HeadSequence) < currentHead)
                 {
                     return true;
                 }
@@ -1254,15 +1270,13 @@ internal sealed partial class LocalPool
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool HasFifoStripeAtOrBelow(ulong otherMask, long maxAllowedSequence)
+        private static bool HasFifoStripeAtOrBelow(FifoStripe[] stripes, ulong otherMask, long maxAllowedSequence)
         {
-            var stripes = this.fifoStripes!;
             while (otherMask != 0)
             {
                 int s = BitOperations.TrailingZeroCount(otherMask);
                 otherMask &= otherMask - 1;
-                if (Volatile.Read(ref stripes[s]) is { } other &&
-                    Volatile.Read(ref other.HeadSequence) <= maxAllowedSequence)
+                if (Volatile.Read(ref stripes[s].HeadSequence) <= maxAllowedSequence)
                 {
                     return true;
                 }
@@ -1273,7 +1287,12 @@ internal sealed partial class LocalPool
 
         internal QueuedAttempt? TryPopFifoBounded(long maxAllowedSequence)
         {
-            var stripes = this.fifoStripes!;
+            var stripes = Volatile.Read(ref this.fifoStripes);
+            if (stripes is null)
+            {
+                return null;
+            }
+
             while (true)
             {
                 ulong mask = Volatile.Read(ref this.occupiedMask);
@@ -1287,18 +1306,7 @@ internal sealed partial class LocalPool
                 if ((mask & (mask - 1)) == 0)
                 {
                     bestStripe = BitOperations.TrailingZeroCount(mask);
-                    var soleBucket = Volatile.Read(ref stripes[bestStripe]);
-                    if (soleBucket is null)
-                    {
-                        if ((Volatile.Read(ref this.occupiedMask) & ~mask) != 0)
-                        {
-                            continue;
-                        }
-
-                        return null;
-                    }
-
-                    bestSeq = Volatile.Read(ref soleBucket.HeadSequence);
+                    bestSeq = Volatile.Read(ref stripes[bestStripe].HeadSequence);
                     if (bestSeq > maxAllowedSequence)
                     {
                         if ((Volatile.Read(ref this.occupiedMask) & ~mask) != 0)
@@ -1318,14 +1326,11 @@ internal sealed partial class LocalPool
                     {
                         int s = BitOperations.TrailingZeroCount(scan);
                         scan &= scan - 1;
-                        if (Volatile.Read(ref stripes[s]) is { } cand)
+                        long seq = Volatile.Read(ref stripes[s].HeadSequence);
+                        if (seq < bestSeq)
                         {
-                            long seq = Volatile.Read(ref cand.HeadSequence);
-                            if (seq < bestSeq)
-                            {
-                                bestSeq = seq;
-                                bestStripe = s;
-                            }
+                            bestSeq = seq;
+                            bestStripe = s;
                         }
                     }
 
@@ -1340,12 +1345,7 @@ internal sealed partial class LocalPool
                     }
                 }
 
-                var bucket = Volatile.Read(ref stripes[bestStripe]);
-                if (bucket is null)
-                {
-                    continue;
-                }
-
+                var bucket = stripes[bestStripe];
                 using (bucket.Gate.EnterScope())
                 {
                     if (bucket.Count == 0)
@@ -1358,7 +1358,7 @@ internal sealed partial class LocalPool
                     if (currentHead > maxAllowedSequence)
                     {
                         ulong remMask = Volatile.Read(ref this.occupiedMask) & ~(1UL << bestStripe);
-                        if (remMask == 0 || !this.HasFifoStripeAtOrBelow(remMask, maxAllowedSequence))
+                        if (remMask == 0 || !HasFifoStripeAtOrBelow(stripes, remMask, maxAllowedSequence))
                         {
                             return null;
                         }
@@ -1372,7 +1372,7 @@ internal sealed partial class LocalPool
                     }
 
                     ulong otherMask = Volatile.Read(ref this.occupiedMask) & ~(1UL << bestStripe);
-                    if (otherMask != 0 && this.HasOlderFifoStripe(otherMask, currentHead))
+                    if (otherMask != 0 && HasOlderFifoStripe(stripes, otherMask, currentHead))
                     {
                         continue;
                     }
@@ -1392,7 +1392,12 @@ internal sealed partial class LocalPool
 
         internal QueuedAttempt? TryPopRelaxed(ulong randomBits)
         {
-            var stripes = this.priorityStripes!;
+            var stripes = Volatile.Read(ref this.priorityStripes);
+            if (stripes is null)
+            {
+                return null;
+            }
+
             while (true)
             {
                 ulong mask = Volatile.Read(ref this.occupiedMask);
@@ -1414,8 +1419,8 @@ internal sealed partial class LocalPool
                     bool ok2 = (mask & (1UL << s2)) != 0;
                     if (ok1 && ok2 && s1 != s2)
                     {
-                        var b1 = Volatile.Read(ref stripes[s1])!;
-                        var b2 = Volatile.Read(ref stripes[s2])!;
+                        var b1 = stripes[s1];
+                        var b2 = stripes[s2];
                         long vt1 = Volatile.Read(ref b1.HeadVirtualTime);
                         long vt2 = Volatile.Read(ref b2.HeadVirtualTime);
                         chosen = vt2 < vt1 || (vt2 == vt1 && Volatile.Read(ref b2.HeadSequence) < Volatile.Read(ref b1.HeadSequence)) ? s2 : s1;
@@ -1436,25 +1441,22 @@ internal sealed partial class LocalPool
                     }
                 }
 
-                var stripeObj = Volatile.Read(ref stripes[chosen]);
-                if (stripeObj is not null)
+                var stripeObj = stripes[chosen];
+                using (stripeObj.Gate.EnterScope())
                 {
-                    using (stripeObj.Gate.EnterScope())
+                    if (stripeObj.TryPop(out var popped))
                     {
-                        if (stripeObj.TryPop(out var popped))
-                        {
-                            if (stripeObj.Count == 0)
-                            {
-                                Interlocked.And(ref this.occupiedMask, ~(1UL << chosen));
-                            }
-
-                            return popped;
-                        }
-
                         if (stripeObj.Count == 0)
                         {
                             Interlocked.And(ref this.occupiedMask, ~(1UL << chosen));
                         }
+
+                        return popped;
+                    }
+
+                    if (stripeObj.Count == 0)
+                    {
+                        Interlocked.And(ref this.occupiedMask, ~(1UL << chosen));
                     }
                 }
 
@@ -1473,17 +1475,17 @@ internal sealed partial class LocalPool
             int totalCancelled = 0;
             if (this.isFifo)
             {
-                var fStripes = this.fifoStripes!;
+                var fStripes = this.fifoStripes;
+                if (fStripes is null)
+                {
+                    return 0;
+                }
+
                 while (mask != 0)
                 {
                     int s = BitOperations.TrailingZeroCount(mask);
                     mask &= mask - 1;
                     var bucket = fStripes[s];
-                    if (bucket is null)
-                    {
-                        continue;
-                    }
-
                     int removed = bucket.CancelMatching(relay, pool);
                     if (removed > 0)
                     {
@@ -1497,17 +1499,17 @@ internal sealed partial class LocalPool
             }
             else
             {
-                var pStripes = this.priorityStripes!;
+                var pStripes = this.priorityStripes;
+                if (pStripes is null)
+                {
+                    return 0;
+                }
+
                 while (mask != 0)
                 {
                     int s = BitOperations.TrailingZeroCount(mask);
                     mask &= mask - 1;
                     var bucket = pStripes[s];
-                    if (bucket is null)
-                    {
-                        continue;
-                    }
-
                     int removed = bucket.CancelMatching(relay, pool);
                     if (removed > 0)
                     {
@@ -1735,7 +1737,7 @@ internal sealed partial class LocalPool
     private sealed class FifoStripe
     {
         internal readonly Lock Gate = new();
-        private QueuedAttempt?[] ring = new QueuedAttempt?[8];
+        private QueuedAttempt?[] ring = new QueuedAttempt?[16];
         private int head;
         private int tail;
         private int occupied;
@@ -1951,7 +1953,7 @@ internal sealed partial class LocalPool
         private readonly int stripeCount;
         private readonly int stripeMask;
         private readonly PaddedFastGuard[] guards = new PaddedFastGuard[GuardCount];
-        private readonly FifoStripe?[]? fifoStripes;
+        private readonly FifoStripe[]? fifoStripes;
         private readonly ConcurrentDictionary<string, FastTenantQueue>? tenantMap;
         private readonly Lock tenantListGate = new();
         private readonly WorkerPoolShard[] workerPool = new WorkerPoolShard[WorkerPoolShards];
@@ -1987,7 +1989,13 @@ internal sealed partial class LocalPool
 
             if (this.uncappedPoolWideFifo)
             {
-                this.fifoStripes = new FifoStripe?[this.stripeCount];
+                var stripes = new FifoStripe[this.stripeCount];
+                for (int i = 0; i < stripes.Length; i++)
+                {
+                    stripes[i] = new FifoStripe();
+                }
+
+                this.fifoStripes = stripes;
             }
             else
             {
@@ -2757,8 +2765,7 @@ internal sealed partial class LocalPool
                 return;
             }
 
-            var buckets = this.fifoStripes!;
-            var bucket = Volatile.Read(ref buckets[stripe]) ?? this.CreateFifoStripe(stripe);
+            var bucket = this.fifoStripes![stripe];
             using (bucket.Gate.EnterScope())
             {
                 long seq = Interlocked.Increment(ref this.pool.admissionSequence);
@@ -2774,12 +2781,6 @@ internal sealed partial class LocalPool
                 ExecutionTelemetry.ChangePending(1);
                 Interlocked.Increment(ref this.publishedPendingCounter.Value);
             }
-        }
-
-        private FifoStripe CreateFifoStripe(int stripe)
-        {
-            var created = new FifoStripe();
-            return Interlocked.CompareExchange(ref this.fifoStripes![stripe], created, null) ?? created;
         }
 
         internal void EnsureWorkersRunningFromControl() => this.EnsureWorkersRunning(null);
@@ -2846,79 +2847,105 @@ internal sealed partial class LocalPool
                 return;
             }
 
-            bool removed = false;
             bool tenantIdle = false;
             if (this.TryEnterFastSection(out int guardSlot))
             {
                 try
                 {
-                    removed = this.RemoveFromStripeCore(stripe, attempt, out tenantIdle);
+                    if (!this.TryDetachFromStripe(stripe, attempt, out var tenant))
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        this.pool.FinalizeCancelledAttempt(attempt);
+                    }
+                    finally
+                    {
+                        this.CommitDetachedReservation(tenant, out tenantIdle);
+                    }
                 }
                 finally
                 {
                     this.ExitFastSection(guardSlot);
                 }
-            }
-            else
-            {
-                using (this.pool.EnterPool())
-                {
-                    removed = this.RemoveFromStripeCore(stripe, attempt, out tenantIdle);
-                }
-            }
 
-            if (!removed)
-            {
+                if (tenantIdle && Volatile.Read(ref this.tenantList).Length >= TenantCompactionThreshold)
+                {
+                    this.CompactIdleTenants(keepHot: HotTenantCacheLimit / 2);
+                }
+
+                this.NotifyPostPendingDecrement();
                 return;
             }
 
-            ExecutionTelemetry.ChangePending(-1);
-            this.pool.FinalizeCancelledAttempt(attempt);
+            using (this.pool.EnterPool())
+            {
+                if (!this.TryDetachFromStripe(stripe, attempt, out var tenant))
+                {
+                    return;
+                }
+
+                try
+                {
+                    this.pool.FinalizeCancelledAttempt(attempt);
+                }
+                finally
+                {
+                    this.CommitDetachedReservation(tenant, out tenantIdle);
+                }
+
+                this.pool.SignalCapacity();
+                this.pool.SignalDrained();
+            }
+
             if (tenantIdle && Volatile.Read(ref this.tenantList).Length >= TenantCompactionThreshold)
             {
                 this.CompactIdleTenants(keepHot: HotTenantCacheLimit / 2);
             }
-
-            this.NotifyPostPendingDecrement();
         }
 
         private void CancelQuiesced(QueuedAttempt attempt)
         {
             int stripe = attempt.FastStripe;
-            if (stripe < 0 || !this.RemoveFromStripeCore(stripe, attempt, out _))
+            if (stripe < 0 || !this.TryDetachFromStripe(stripe, attempt, out var tenant))
             {
                 return;
             }
 
-            ExecutionTelemetry.ChangePending(-1);
-            this.pool.FinalizeCancelledAttempt(attempt);
+            try
+            {
+                this.pool.FinalizeCancelledAttempt(attempt);
+            }
+            finally
+            {
+                this.CommitDetachedReservation(tenant, out _);
+            }
+
             this.pool.SignalCapacity();
             this.pool.SignalDrained();
         }
 
-        private bool RemoveFromStripeCore(int stripe, QueuedAttempt attempt, out bool tenantIdle)
+        private bool TryDetachFromStripe(int stripe, QueuedAttempt attempt, out FastTenantQueue? tenant)
         {
-            tenantIdle = false;
-            if (attempt.FastTenant is { } tenant)
+            if (attempt.FastTenant is { } fastTenant)
             {
-                if (!tenant.TryRemove(stripe, attempt))
+                if (!fastTenant.TryRemove(stripe, attempt))
                 {
+                    tenant = null;
                     return false;
                 }
 
-                Interlocked.Decrement(ref tenant.ReservedPending.Value);
-                tenantIdle = tenant.DecrementPublishedPending(1, this.perTenantConcurrency);
+                fastTenant.DecrementPublishedPending(1, this.perTenantConcurrency);
                 Interlocked.Decrement(ref this.publishedPendingCounter.Value);
-                Interlocked.Decrement(ref this.reservedPendingCounter.Value);
+                ExecutionTelemetry.ChangePending(-1);
+                tenant = fastTenant;
                 return true;
             }
 
-            var bucket = Volatile.Read(ref this.fifoStripes![stripe]);
-            if (bucket is null)
-            {
-                return false;
-            }
-
+            tenant = null;
+            var bucket = this.fifoStripes![stripe];
             using (bucket.Gate.EnterScope())
             {
                 if (!bucket.Remove(attempt))
@@ -2933,8 +2960,23 @@ internal sealed partial class LocalPool
             }
 
             Interlocked.Decrement(ref this.publishedPendingCounter.Value);
-            Interlocked.Decrement(ref this.reservedPendingCounter.Value);
+            ExecutionTelemetry.ChangePending(-1);
             return true;
+        }
+
+        private void CommitDetachedReservation(FastTenantQueue? tenant, out bool tenantIdle)
+        {
+            if (tenant is not null)
+            {
+                int remainingReserved = Interlocked.Decrement(ref tenant.ReservedPending.Value);
+                tenantIdle = remainingReserved == 0 && tenant.IsIdle;
+            }
+            else
+            {
+                tenantIdle = false;
+            }
+
+            Interlocked.Decrement(ref this.reservedPendingCounter.Value);
         }
 
         internal int CancelMatchingQuiesced(CallerRelay? relay)
@@ -2954,11 +2996,6 @@ internal sealed partial class LocalPool
                     int s = BitOperations.TrailingZeroCount(mask);
                     mask &= mask - 1;
                     var bucket = stripes[s];
-                    if (bucket is null)
-                    {
-                        continue;
-                    }
-
                     int removed = bucket.CancelMatching(relay, this.pool);
                     if (removed > 0)
                     {
@@ -3007,10 +3044,7 @@ internal sealed partial class LocalPool
             {
                 int s = BitOperations.TrailingZeroCount(mask);
                 mask &= mask - 1;
-                if (stripes[s] is { } bucket)
-                {
-                    count += bucket.CountTenant(tenant);
-                }
+                count += stripes[s].CountTenant(tenant);
             }
 
             return count;
@@ -3354,8 +3388,7 @@ internal sealed partial class LocalPool
             {
                 int s = BitOperations.TrailingZeroCount(otherMask);
                 otherMask &= otherMask - 1;
-                if (Volatile.Read(ref stripes[s]) is { } other &&
-                    Volatile.Read(ref other.HeadSequence) < currentHead)
+                if (Volatile.Read(ref stripes[s].HeadSequence) < currentHead)
                 {
                     return true;
                 }
@@ -3380,18 +3413,7 @@ internal sealed partial class LocalPool
                 if ((mask & (mask - 1)) == 0)
                 {
                     bestStripe = BitOperations.TrailingZeroCount(mask);
-                    var soleCand = Volatile.Read(ref stripes[bestStripe]);
-                    if (soleCand is null)
-                    {
-                        if ((Volatile.Read(ref this.fifoOccupiedMask) & ~mask) != 0)
-                        {
-                            continue;
-                        }
-
-                        return null;
-                    }
-
-                    bestSeq = Volatile.Read(ref soleCand.HeadSequence);
+                    bestSeq = Volatile.Read(ref stripes[bestStripe].HeadSequence);
                     if (bestSeq == long.MaxValue)
                     {
                         if (Volatile.Read(ref this.fifoOccupiedMask) == 0)
@@ -3410,14 +3432,11 @@ internal sealed partial class LocalPool
                     {
                         int s = BitOperations.TrailingZeroCount(scan);
                         scan &= scan - 1;
-                        if (Volatile.Read(ref stripes[s]) is { } cand)
+                        long seq = Volatile.Read(ref stripes[s].HeadSequence);
+                        if (seq < bestSeq)
                         {
-                            long seq = Volatile.Read(ref cand.HeadSequence);
-                            if (seq < bestSeq)
-                            {
-                                bestSeq = seq;
-                                bestStripe = s;
-                            }
+                            bestSeq = seq;
+                            bestStripe = s;
                         }
                     }
 
@@ -3432,38 +3451,35 @@ internal sealed partial class LocalPool
                     }
                 }
 
-                var bucket = Volatile.Read(ref stripes[bestStripe]);
-                if (bucket is not null)
+                var bucket = stripes[bestStripe];
+                using (bucket.Gate.EnterScope())
                 {
-                    using (bucket.Gate.EnterScope())
+                    if (bucket.Count == 0)
+                    {
+                        Interlocked.And(ref this.fifoOccupiedMask, ~(1UL << bestStripe));
+                        continue;
+                    }
+
+                    long currentHead = bucket.HeadSequence;
+                    if (currentHead != bestSeq)
+                    {
+                        continue;
+                    }
+
+                    ulong otherMask = Volatile.Read(ref this.fifoOccupiedMask) & ~(1UL << bestStripe);
+                    if (otherMask != 0 && this.HasOlderPoolFifoStripe(otherMask, currentHead))
+                    {
+                        continue;
+                    }
+
+                    if (bucket.TryPop(out var popped))
                     {
                         if (bucket.Count == 0)
                         {
                             Interlocked.And(ref this.fifoOccupiedMask, ~(1UL << bestStripe));
-                            continue;
                         }
 
-                        long currentHead = bucket.HeadSequence;
-                        if (currentHead != bestSeq)
-                        {
-                            continue;
-                        }
-
-                        ulong otherMask = Volatile.Read(ref this.fifoOccupiedMask) & ~(1UL << bestStripe);
-                        if (otherMask != 0 && this.HasOlderPoolFifoStripe(otherMask, currentHead))
-                        {
-                            continue;
-                        }
-
-                        if (bucket.TryPop(out var popped))
-                        {
-                            if (bucket.Count == 0)
-                            {
-                                Interlocked.And(ref this.fifoOccupiedMask, ~(1UL << bestStripe));
-                            }
-
-                            return popped;
-                        }
+                        return popped;
                     }
                 }
             }
@@ -3608,7 +3624,9 @@ internal sealed partial class LocalPool
                     ValueTask pendingRun;
                     try
                     {
-                        pendingRun = attempt!.RunAsync(abort);
+                        var currentAttempt = attempt!;
+                        attempt = null;
+                        pendingRun = currentAttempt.RunAsync(abort);
                     }
                     catch (Exception)
                     {
@@ -3634,7 +3652,6 @@ internal sealed partial class LocalPool
                         tenant = null;
                     }
 
-                    attempt = null;
                     if (++syncRuns >= MaxSyncBurstPerTurn)
                     {
                         if (engine.TryShedExcessOrAbortedSlot())
