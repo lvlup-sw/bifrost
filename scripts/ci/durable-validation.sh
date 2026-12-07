@@ -14,11 +14,13 @@ full_history
 work=$(mktemp -d)
 containers=()
 replay_pid=
+background=()
 cleanup() {
-  if [[ -n "$replay_pid" ]]; then
-    kill "$replay_pid" 2>/dev/null || true
-    wait "$replay_pid" 2>/dev/null || true
-  fi
+  local pid
+  for pid in $replay_pid "${background[@]}"; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
   if (( ${#containers[@]} > 0 )); then
     "$engine" rm -f "${containers[@]}" >/dev/null || true
   fi
@@ -58,6 +60,23 @@ wait_postgres() {
   done
   "$engine" logs "$container" >&2
   die 'PostgreSQL did not become ready'
+}
+
+# Print a background check's log, then fail if the check failed.
+# True when the tested merge changes a path matching the extended regex, or
+# when there is no PR base to compare with.
+touches() {
+  local base
+  base=$(base_sha 2>/dev/null) || return 0
+  git diff --name-only "$base" HEAD | grep -Eq "$1"
+}
+
+finish() {
+  local name=$1 pid=$2 status=0
+  wait "$pid" || status=$?
+  echo "--- $name"
+  cat "$work/$name.log"
+  (( status == 0 )) || die "$name failed with exit status $status"
 }
 
 workload=
@@ -102,7 +121,7 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS btree_gist'
 
   if [[ "$mode" == source-with-coverage ]]; then
-    bash scripts/ci/coverage.sh --full-solution
+    bash scripts/ci/coverage.sh --full-solution --build-only
   else
     echo "--- Building the full solution"
     dotnet build bifrost.slnx --configuration Release
@@ -114,21 +133,56 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     replay_pid=$!
   fi
 
-  echo "--- Verifying installed migrations"
-  feed="$work/schema-feed"
-  tools="$work/schema-tools"
-  version="3.0.0-ci.g$(git rev-parse --short=12 HEAD)"
-  dotnet pack src/Bifrost.Schema.Tool -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$feed"
-  dotnet tool install --tool-path "$tools" --source "$feed" LevelUp.Bifrost.Schema.Tool --version "$version"
-  dotnet tool install --tool-path "$tools" dotnet-ef --version 10.0.4
-  for model in Allocator Effects Scheduler Catalog Control Runner; do
-    "$tools/dotnet-ef" migrations has-pending-model-changes --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
-  done
-  bash scripts/ci/schema-ownership.sh
-  SCHEMA_TEST_TOOL="$tools/bifrost-schema" bash scripts/ci/schema-migrations.sh
+  verify_migrations() {
+    local feed="$work/schema-feed" tools="$work/schema-tools" version model
+    version="3.0.0-ci.g$(git rev-parse --short=12 HEAD)"
+    dotnet pack src/Bifrost.Schema.Tool -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$feed"
+    dotnet tool install --tool-path "$tools" --source "$feed" LevelUp.Bifrost.Schema.Tool --version "$version"
+    dotnet tool install --tool-path "$tools" dotnet-ef --version 10.0.4
+    for model in Allocator Effects Scheduler Catalog Control Runner; do
+      "$tools/dotnet-ef" migrations has-pending-model-changes --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
+    done
+    bash scripts/ci/schema-ownership.sh
+    SCHEMA_TEST_TOOL="$tools/bifrost-schema" bash scripts/ci/schema-migrations.sh
+  }
+  verify_queue_mutations() {
+    dotnet run --project eng/Bifrost.QueueMutationProof -c Release -- "$OUT/queue-mutation-results"
+  }
 
-  echo "--- Verifying local dispatch and scheduler replay"
-  dotnet run --project eng/Bifrost.QueueMutationProof -c Release -- "$OUT/queue-mutation-results"
+  if [[ "$mode" == source-with-coverage ]]; then
+    # The migration and mutation checks use their own databases and source
+    # copy, so they run while the coverage lanes run. On a PR they run only
+    # when their inputs change; main runs both every time.
+    checks=()
+    if touches '^(src/Bifrost\.Schema|tests/Bifrost\.Durable\.Tests/Fixtures/|tests/legacy-approval-drain/|scripts/ci/(schema-|durable-validation\.sh|lib\.sh)|Directory\.Packages\.props|global\.json)'; then
+      verify_migrations >"$work/installed-migrations.log" 2>&1 &
+      background+=($!)
+      checks+=(installed-migrations)
+    else
+      echo '--- Skipping installed migrations: no schema input changed'
+    fi
+    if touches '^(contracts/Concurrency/|tests/Bifrost\.Concurrency\.Tests/|eng/Bifrost\.QueueMutationProof/|scripts/ci/(durable-validation\.sh|lib\.sh)|Directory\.Packages\.props|global\.json)'; then
+      verify_queue_mutations >"$work/queue-mutations.log" 2>&1 &
+      background+=($!)
+      checks+=(queue-mutations)
+    else
+      echo '--- Skipping queue mutations: no queue input changed'
+    fi
+    coverage_status=0
+    bash scripts/ci/coverage.sh --full-solution --test-only || coverage_status=$?
+    for index in "${!checks[@]}"; do
+      finish "${checks[$index]}" "${background[$index]}"
+    done
+    background=()
+    (( coverage_status == 0 )) || exit "$coverage_status"
+  else
+    echo "--- Verifying installed migrations"
+    verify_migrations
+    echo "--- Verifying local dispatch"
+    verify_queue_mutations
+  fi
+
+  echo "--- Verifying scheduler replay"
   dotnet tests/Bifrost.Benchmarks.Tests/bin/Release/net10.0/Strategos.Benchmarks.Tests.dll
   # The protected PR coverage and samples jobs run these checks on code changes.
   if [[ "$mode" == source ]]; then
@@ -192,17 +246,24 @@ else
   for database in order_export pr_assurance schedule_roles; do
     "$engine" exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
   done
+  # The consumer probes use no database, so they run while the PostgreSQL
+  # pilots wait on the server.
+  if [[ "$mode" == installed-with-consumers ]]; then
+    bash scripts/ci/package-consumers.sh "$packages" >"$work/package-consumers.log" 2>&1 &
+    background+=($!)
+  fi
   bash scripts/verify-bifrost-queue.sh "$packages"
   bash scripts/verify-bifrost-primitive-roles.sh "$packages"
   bash scripts/verify-bifrost-one-job.sh "$packages"
   bash scripts/verify-bifrost-role-packages.sh "$packages" --pilots
-  if [[ "$mode" == installed-with-consumers ]]; then
-    bash scripts/ci/package-consumers.sh "$packages"
-  fi
   STRATEGOS_ALLOCATION_TEST_CONN="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \
     bash scripts/ci/installed-schema-archives.sh "$packages" "3.0.0-r3.g$commit"
   role="bifrost_schema_dml_$BASHPID"
   "$engine" exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -c "CREATE ROLE $role LOGIN"
   STRATEGOS_DEPENDENCY_TEST_DML_CONN="$STRATEGOS_ALLOCATION_TEST_CONN;Username=$role" \
     bash scripts/ci/installed-durable-worker.sh "$packages" "3.0.0-r3.g$commit"
+  if [[ "$mode" == installed-with-consumers ]]; then
+    finish package-consumers "${background[0]}"
+    background=()
+  fi
 fi

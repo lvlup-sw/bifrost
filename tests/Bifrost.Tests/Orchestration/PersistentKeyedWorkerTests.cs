@@ -4,6 +4,8 @@ namespace Strategos.Tests.Orchestration;
 
 public class PersistentKeyedWorkerTests
 {
+    // A dedicated thread holds the gate. A ThreadPool thread would queue the resumed handlers on
+    // its own local queue and then block, so on a small machine they would wait for a steal.
     [Test]
     [Arguments(1)]
     [Arguments(4)]
@@ -36,12 +38,18 @@ public class PersistentKeyedWorkerTests
         try
         {
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            bool drainedWhileLocked;
-            lock (gate)
+
+            bool drainedWhileLocked = false;
+            var owner = new Thread(() =>
             {
-                resume.SetResult();
-                drainedWhileLocked = finished.Wait(TimeSpan.FromSeconds(10));
-            }
+                lock (gate)
+                {
+                    resume.SetResult();
+                    drainedWhileLocked = finished.Wait(TimeSpan.FromSeconds(10));
+                }
+            });
+            owner.Start();
+            await Task.Run(owner.Join);
 
             await Assert.That(drainedWhileLocked).IsTrue();
             await Assert.That(await Task.WhenAll(tasks)).IsEquivalentTo(Enumerable.Range(0, jobs).ToArray());

@@ -51,16 +51,36 @@ internal sealed partial class LocalPool
             {
                 await attempt.RunAsync(abort, null, workerShutdown).ConfigureAwait(false);
             }
-            while ((attempt = this.TryReuseSlot(lane, worker) ?? this.RevalidateWorkerSlot(lane, worker)) is not null);
+            while ((attempt = this.TryReuseSlot(lane, worker) ?? await this.RevalidateWorkerSlotAsync(lane, worker).ConfigureAwait(false)) is not null);
         }
         finally
         {
+            await this.WaitForGateAsync().ConfigureAwait(false);
             using (this.EnterPool())
             {
                 this.workerReuse!.Workers.Remove(worker);
                 this.ReleaseSlot(tenant, key, lane.Dependency);
             }
         }
+    }
+
+    // A warm worker must not block a ThreadPool thread on a held gate. Workers that still hold
+    // credits need those threads to finish the backlog, and on a small machine one blocked thread
+    // per spent worker starves them until the pool injects more. Yield until the gate is free.
+    private async ValueTask WaitForGateAsync()
+    {
+        while (!this.gate.TryEnter())
+        {
+            await Task.Yield();
+        }
+
+        this.gate.Exit();
+    }
+
+    private async ValueTask<QueuedAttempt?> RevalidateWorkerSlotAsync(DequeueLane lane, WorkerGrant worker)
+    {
+        await this.WaitForGateAsync().ConfigureAwait(false);
+        return this.RevalidateWorkerSlot(lane, worker);
     }
 
     // A claim requires a current queue generation and a live slot.
