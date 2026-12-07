@@ -1,0 +1,507 @@
+---
+interface Props {
+  title?: string;
+  description?: string;
+}
+
+const {
+  title = 'Bifrost Benchmarks',
+  description = 'Interactive BenchmarkDotNet latency and allocation suites, scheduling overhead probes, and bounded-pool soak campaigns for Bifrost.',
+} = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#130e19" />
+    <link rel="icon" type="image/svg+xml" href="/brand/bifrost-small.svg" />
+    <script is:inline>
+      (() => {
+        const stored = localStorage.getItem('bifrost-bench-theme');
+        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        const theme = stored === 'light' || stored === 'dark' ? stored : prefersDark ? 'dark' : 'light';
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <div class="brand">
+          <a href="/" class="brand-home" aria-label="Bifrost Benchmarks home">
+            <img
+              src="/brand/bifrost-lockup-light.svg"
+              alt="Bifrost"
+              class="lockup lockup-light"
+              height="32"
+            />
+            <img
+              src="/brand/bifrost-lockup-dark.svg"
+              alt="Bifrost"
+              class="lockup lockup-dark"
+              height="32"
+            />
+          </a>
+          <span class="brand-pill">BENCHMARKS</span>
+        </div>
+        <nav class="header-nav" aria-label="Primary navigation">
+          <a href="#microbenchmarks">Microbenchmarks</a>
+          <a href="#scheduling">Scheduling Probe</a>
+          <a href="#soak">Soak Campaigns</a>
+          <a href="#trends">Commit Trends</a>
+          <a href="/api/runs.json">JSON API</a>
+          <a href="https://lvlup-sw.github.io/bifrost/" target="_blank" rel="noreferrer">Docs</a>
+          <a href="https://github.com/lvlup-sw/bifrost" target="_blank" rel="noreferrer">GitHub</a>
+          <button id="theme-toggle" type="button" class="theme-btn" aria-label="Toggle color theme">
+            Theme
+          </button>
+        </nav>
+      </div>
+    </header>
+    <main class="container">
+      <slot />
+    </main>
+    <footer class="container site-footer">
+      <div class="footer-brand">
+        <a
+          href="https://lvlup.software"
+          target="_blank"
+          rel="noreferrer"
+          class="studio-link"
+        >
+          <img
+            src="/brand/lvlup-mark-light.svg"
+            alt=""
+            class="studio-mark mark-light"
+            width="22"
+            height="22"
+          />
+          <img
+            src="/brand/lvlup-mark-dark.svg"
+            alt=""
+            class="studio-mark mark-dark"
+            width="22"
+            height="22"
+          />
+          <span>Level Up Software</span>
+        </a>
+        <span class="footer-sep">·</span>
+        <span>Built with Astro 7 &amp; Apache ECharts on Cloudflare Workers</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://lvlup-sw.github.io/bifrost/" target="_blank" rel="noreferrer">Docs</a>
+        <a href="https://github.com/lvlup-sw/bifrost" target="_blank" rel="noreferrer">Repository</a>
+        <a href="https://github.com/lvlup-sw/bifrost/blob/main/LICENSE" target="_blank" rel="noreferrer">Apache-2.0</a>
+      </div>
+    </footer>
+    <script is:inline>
+      (() => {
+        const btn = document.getElementById('theme-toggle');
+        const updateLabel = (theme) => {
+          if (btn) {
+            btn.textContent = theme === 'dark' ? 'Light' : 'Dark';
+          }
+        };
+        updateLabel(document.documentElement.dataset.theme || 'light');
+        if (btn) {
+          btn.addEventListener('click', () => {
+            const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+            document.documentElement.dataset.theme = next;
+            localStorage.setItem('bifrost-bench-theme', next);
+            updateLabel(next);
+            window.dispatchEvent(new CustomEvent('bifrost-theme-change', { detail: { theme: next } }));
+          });
+        }
+      })();
+    </script>
+  </body>
+</html>
+
+<style is:global>
+  @font-face {
+    font-family: 'Figtree';
+    font-style: normal;
+    font-weight: 300 900;
+    font-display: swap;
+    src: url('/fonts/figtree-latin.woff2') format('woff2');
+  }
+
+  @font-face {
+    font-family: 'JetBrains Mono';
+    font-style: normal;
+    font-weight: 300 800;
+    font-display: swap;
+    src: url('/fonts/jetbrains-mono-latin.woff2') format('woff2');
+  }
+
+  :root {
+    color-scheme: light;
+    --bg: #faf7f2;
+    --surface: #ffffff;
+    --surface-subtle: #f2ece2;
+    --border: #e2dbd0;
+    --text: #2e2438;
+    --muted: #5c4f6b;
+    --accent: #212e5e;
+    --ember: #e45a22;
+    --accent-soft: rgba(33, 46, 94, 0.09);
+    --ember-soft: rgba(228, 90, 34, 0.12);
+    --success: #326117;
+    --danger: #9b2c3b;
+    --warn: #b45309;
+    --grid-line: rgba(46, 36, 56, 0.04);
+    --vignette: radial-gradient(circle at 50% 0%, rgba(33, 46, 94, 0.05), transparent 65%);
+    --radius: 16px;
+    --font-sans: 'Figtree', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  }
+
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+    --bg: #130e19;
+    --surface: #231c2a;
+    --surface-subtle: #2e2438;
+    --border: #463854;
+    --text: #faf7f2;
+    --muted: #ada1ba;
+    --accent: #7b9bff;
+    --ember: #ed8236;
+    --accent-soft: rgba(123, 155, 255, 0.14);
+    --ember-soft: rgba(237, 130, 54, 0.16);
+    --success: #6cc070;
+    --danger: #f26d5b;
+    --warn: #ed8236;
+    --grid-line: rgba(250, 247, 242, 0.036);
+    --vignette: radial-gradient(circle at 50% 24%, rgba(46, 36, 56, 0.34), rgba(11, 8, 15, 0.56) 78%);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    position: relative;
+    margin: 0;
+    min-width: 320px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    line-height: 1.5;
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body::before {
+    position: fixed;
+    inset: 0;
+    z-index: -2;
+    pointer-events: none;
+    content: '';
+    background-image:
+      linear-gradient(var(--grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+    background-size: 64px 64px;
+    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.8), transparent 76%);
+  }
+
+  body::after {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    content: '';
+    background: var(--vignette);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ember);
+    outline-offset: 3px;
+  }
+
+  .container {
+    width: min(1280px, calc(100% - 2rem));
+    margin-inline: auto;
+  }
+
+  .site-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .header-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.75rem 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .brand-home {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+  }
+
+  .lockup {
+    height: 32px;
+    width: auto;
+    display: block;
+  }
+
+  .lockup-dark,
+  .mark-dark {
+    display: none;
+  }
+
+  :root[data-theme='dark'] .lockup-light,
+  :root[data-theme='dark'] .mark-light {
+    display: none;
+  }
+
+  :root[data-theme='dark'] .lockup-dark,
+  :root[data-theme='dark'] .mark-dark {
+    display: block;
+  }
+
+  .brand-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.22rem 0.6rem;
+    border-radius: 999px;
+    border: 1px solid var(--ember);
+    background: var(--ember-soft);
+    color: var(--ember);
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 0.7rem;
+    letter-spacing: 0.08em;
+  }
+
+  .header-nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.95rem;
+    font-size: 0.875rem;
+  }
+
+  .header-nav a {
+    color: var(--muted);
+    text-decoration: none;
+    font-weight: 600;
+    transition: color 120ms ease;
+  }
+
+  .header-nav a:hover {
+    color: var(--ember);
+  }
+
+  .theme-btn,
+  .control-btn,
+  .control-select {
+    appearance: none;
+    background: var(--surface-subtle);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 0.38rem 0.75rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease;
+  }
+
+  .theme-btn:hover,
+  .control-btn:hover,
+  .control-select:hover {
+    border-color: var(--ember);
+  }
+
+  .control-btn[aria-pressed='true'] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.35rem;
+    margin-block: 1.5rem;
+  }
+
+  .panel-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1rem;
+  }
+
+  .panel-header h2 {
+    margin: 0;
+    font-size: 1.2rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+
+  .panel-subtitle {
+    margin: 0.25rem 0 0;
+    color: var(--muted);
+    font-size: 0.875rem;
+  }
+
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+  }
+
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .chart-box {
+    width: 100%;
+    height: 380px;
+  }
+
+  .data-table-wrap {
+    margin-top: 1rem;
+    overflow-x: auto;
+  }
+
+  .data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.83rem;
+    font-family: var(--font-mono);
+  }
+
+  .data-table th,
+  .data-table td {
+    padding: 0.52rem 0.68rem;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .data-table th {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    font-weight: 600;
+    background: var(--surface-subtle);
+  }
+
+  .data-table th.num,
+  .data-table td.num {
+    text-align: right;
+  }
+
+  .pill {
+    display: inline-block;
+    padding: 0.16rem 0.55rem;
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    background: var(--surface-subtle);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    vertical-align: middle;
+    margin-left: 0.35rem;
+  }
+
+  .pill-warn {
+    color: var(--warn);
+    border-color: var(--warn);
+    background: var(--ember-soft);
+  }
+
+  .pill-ok {
+    color: var(--success);
+    border-color: var(--success);
+  }
+
+  .site-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1.5rem 0 3rem;
+    margin-top: 2rem;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 0.84rem;
+  }
+
+  .footer-brand {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+  }
+
+  .studio-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--text);
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .studio-link:hover {
+    color: var(--ember);
+  }
+
+  .footer-sep {
+    color: var(--border);
+  }
+
+  .footer-links {
+    display: flex;
+    gap: 1rem;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+  }
+
+  .footer-links a {
+    color: var(--muted);
+    text-decoration: none;
+  }
+
+  .footer-links a:hover {
+    color: var(--ember);
+  }
+</style>

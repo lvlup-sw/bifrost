@@ -2,7 +2,8 @@
 # Full Benchmark Suite Workflow
 #
 # Runs the complete benchmark suite on demand. Exports results to JSON and
-# Markdown for analysis and documentation.
+# Markdown, normalizes them into run-summary.json + bencher-bmf.json, compares
+# against comparison_ref, and optionally submits results to Bencher.
 # =============================================================================
 
 name: Full Benchmark Suite
@@ -46,6 +47,11 @@ jobs:
           dotnet-version: '10.0.x'
           dotnet-quality: 'preview'
 
+      - name: Setup Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+
       - name: Restore dependencies
         run: dotnet restore src/Bifrost.Benchmarks/Bifrost.Benchmarks.csproj
 
@@ -60,6 +66,39 @@ jobs:
             "${FILTER_ARGS[@]}" \
             --exporters json markdown \
             --artifacts ./benchmark-results
+
+          dotnet run -c Release --no-build --project src/Bifrost.Benchmarks -- \
+            --schedule-overhead > ./benchmark-results/scheduling-overhead.json
+
+      - name: Normalize benchmark results
+        run: |
+          node scripts/normalize-benchmarks.mjs \
+            --input ./benchmark-results \
+            --schedule-overhead ./benchmark-results/scheduling-overhead.json \
+            --out-summary ./benchmark-results/run-summary.json \
+            --out-bmf ./benchmark-results/bencher-bmf.json \
+            --source github-actions
+
+      - name: Install Bencher CLI
+        if: vars.BENCHER_PROJECT != ''
+        uses: bencherdev/bencher@v0.6.19
+
+      - name: Submit to Bencher
+        if: vars.BENCHER_PROJECT != ''
+        env:
+          BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}
+        run: |
+          BENCHER_ARGS=(
+            --project "${{ vars.BENCHER_PROJECT }}"
+            --branch "${{ github.head_ref || github.ref_name }}"
+            --testbed ubuntu-latest
+            --adapter json
+            --file ./benchmark-results/bencher-bmf.json
+          )
+          if [ -n "${{ inputs.pr_number }}" ]; then
+            BENCHER_ARGS+=(--github-actions "${{ secrets.GITHUB_TOKEN }}")
+          fi
+          bencher run "${BENCHER_ARGS[@]}"
 
       - name: Generate summary
         run: |
@@ -90,7 +129,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: benchmark-json-${{ github.sha }}
-          path: ./benchmark-results/**/*.json
+          path: |
+            ./benchmark-results/**/*.json
+            ./benchmark-results/run-summary.json
+            ./benchmark-results/bencher-bmf.json
           retention-days: 90
 
       - name: Upload Markdown results
@@ -124,6 +166,11 @@ jobs:
           dotnet-version: '10.0.x'
           dotnet-quality: 'preview'
 
+      - name: Setup Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+
       - name: Restore dependencies
         run: dotnet restore src/Bifrost.Benchmarks/Bifrost.Benchmarks.csproj
 
@@ -138,6 +185,11 @@ jobs:
             "${FILTER_ARGS[@]}" \
             --exporters json \
             --artifacts ./baseline-results
+
+          node scripts/normalize-benchmarks.mjs \
+            --input ./baseline-results \
+            --out-summary ./baseline-results/run-summary.json \
+            --source github-actions-baseline
 
       - name: Upload baseline results
         uses: actions/upload-artifact@v7
@@ -154,18 +206,25 @@ jobs:
 
       - name: Compare results
         run: |
+          node scripts/normalize-benchmarks.mjs \
+            --compare ./current-results/run-summary.json \
+            --baseline ./baseline-results/run-summary.json \
+            --threshold-pct 20 \
+            --out-markdown ./comparison.md
+
           echo "## Benchmark Comparison" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Current:** \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
           echo "**Baseline:** \`${{ inputs.comparison_ref }}\`" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
+          cat ./comparison.md >> $GITHUB_STEP_SUMMARY
 
-          # Basic comparison (detailed comparison requires custom tooling)
-          echo "### Notes" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- Download artifacts for detailed comparison" >> $GITHUB_STEP_SUMMARY
-          echo "- Use BenchmarkDotNet ResultsComparer for analysis" >> $GITHUB_STEP_SUMMARY
-          echo "- Regression threshold: 20%" >> $GITHUB_STEP_SUMMARY
+      - name: Upload comparison summary
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-comparison-${{ github.sha }}
+          path: ./comparison.md
+          retention-days: 30
 
   comment-pr:
     needs: benchmark

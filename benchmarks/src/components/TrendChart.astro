@@ -1,0 +1,147 @@
+---
+import type { RunSummary } from '../lib/types';
+
+interface Props {
+  runs: RunSummary[];
+}
+
+const { runs } = Astro.props;
+const payloadJson = JSON.stringify(runs);
+---
+
+<section id="trends" class="panel">
+  <div class="panel-header">
+    <div>
+      <h2>Commit-over-Commit Trend Explorer</h2>
+      <p class="panel-subtitle">
+        Historical trajectory with interactive <code>dataZoom</code> brush, <code>+20%</code> regression gate line, and
+        clickable commit points.
+      </p>
+    </div>
+    <div class="controls-row">
+      <select id="trend-benchmark" class="control-select" aria-label="Select benchmark for trend"></select>
+    </div>
+  </div>
+  <div id="trend-chart" class="chart-box"></div>
+</section>
+
+<script id="trend-payload" type="application/json" set:html={payloadJson}></script>
+
+<script>
+  import type { RunSummary } from '../lib/types';
+  import { formatBytes, formatDurationNs, mountChart } from '../lib/echarts';
+
+  const payloadEl = document.getElementById('trend-payload');
+  const benchmarkEl = document.getElementById('trend-benchmark') as HTMLSelectElement | null;
+  const chartEl = document.getElementById('trend-chart');
+
+  if (payloadEl && benchmarkEl && chartEl) {
+    const runs = JSON.parse(payloadEl.textContent || '[]') as RunSummary[];
+    const ids = [...new Set(runs.flatMap((r) => r.benchmarks.map((b) => b.id)))].sort();
+    for (const id of ids) {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = id;
+      benchmarkEl.appendChild(opt);
+    }
+
+    const mounted = mountChart(chartEl, (palette) => {
+      const targetId = benchmarkEl.value;
+      const points = runs
+        .map((run) => {
+          const entry = run.benchmarks.find((b) => b.id === targetId);
+          return entry
+            ? {
+                sha: run.metadata.commitSha,
+                shortSha: run.metadata.shortSha,
+                timestamp: run.metadata.timestamp,
+                meanNs: entry.meanNs ?? 0,
+                allocatedBytes: entry.allocatedBytes ?? 0,
+              }
+            : null;
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+
+      const baselineMean = points[0]?.meanNs ?? 0;
+      const thresholdMean = baselineMean * 1.2;
+
+      return {
+        backgroundColor: 'transparent',
+        textStyle: { color: palette.text },
+        grid: { left: 68, right: 64, top: 44, bottom: 72 },
+        toolbox: {
+          feature: { saveAsImage: { name: `bifrost-trend-${targetId}`, title: 'Export PNG' } },
+          iconStyle: { borderColor: palette.muted },
+        },
+        tooltip: {
+          trigger: 'axis',
+          backgroundColor: palette.tooltipBg,
+          borderColor: palette.border,
+          textStyle: { color: palette.text },
+        },
+        legend: { top: 6, textStyle: { color: palette.muted } },
+        dataZoom: [
+          { type: 'inside', xAxisIndex: 0 },
+          { type: 'slider', xAxisIndex: 0, height: 20, bottom: 10 },
+        ],
+        xAxis: {
+          type: 'category',
+          data: points.map((p) => p.shortSha),
+          axisLabel: { color: palette.muted },
+          axisLine: { lineStyle: { color: palette.border } },
+        },
+        yAxis: [
+          {
+            type: 'value',
+            name: 'Mean (ns)',
+            nameTextStyle: { color: palette.muted },
+            splitLine: { lineStyle: { color: palette.splitLine } },
+            axisLabel: { color: palette.muted, formatter: (val: number) => formatDurationNs(val) },
+          },
+          {
+            type: 'value',
+            name: 'Allocated',
+            nameTextStyle: { color: palette.muted },
+            splitLine: { show: false },
+            axisLabel: { color: palette.muted, formatter: (val: number) => formatBytes(val) },
+          },
+        ],
+        series: [
+          {
+            name: 'Mean Latency',
+            type: 'line',
+            data: points.map((p) => ({ value: p.meanNs, sha: p.sha })),
+            itemStyle: { color: palette.primary },
+            symbolSize: 9,
+            markLine:
+              thresholdMean > 0
+                ? {
+                    symbol: 'none',
+                    lineStyle: { color: palette.danger, type: 'dashed' },
+                    label: { color: palette.danger, formatter: '+20% Gate' },
+                    data: [{ yAxis: thresholdMean }],
+                  }
+                : undefined,
+          },
+          {
+            name: 'Allocated Bytes',
+            type: 'line',
+            yAxisIndex: 1,
+            data: points.map((p) => p.allocatedBytes),
+            itemStyle: { color: palette.secondary },
+            symbolSize: 7,
+          },
+        ],
+      };
+    });
+
+    mounted.chart.on('click', (params: { data?: unknown }) => {
+      const payload = params.data as { sha?: string } | undefined;
+      if (payload?.sha && /^[0-9a-f]{7,40}$/i.test(payload.sha)) {
+        window.open(`https://github.com/lvlup-sw/bifrost/commit/${payload.sha}`, '_blank', 'noopener');
+      }
+    });
+
+    benchmarkEl.addEventListener('change', () => mounted.refresh());
+  }
+</script>

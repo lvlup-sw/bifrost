@@ -1,0 +1,22 @@
+{
+  "name": "bifrost-benchmarks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "cf:check": "cf deploy dist --dry-run",
+    "deploy": "cf deploy dist",
+    "typecheck": "astro check"
+  },
+  "dependencies": {
+    "astro": "^7.4.14",
+    "echarts": "^6.1.0"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.8",
+    "cf": "1.0.0-rc.7",
+    "typescript": "^5.9.3"
+  }
+}
