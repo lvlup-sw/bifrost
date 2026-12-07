@@ -32,6 +32,10 @@ THRESHOLD=80
 SOLUTION=bifrost.slnx
 ASSEMBLY_FILTERS='-*Tests;-JasperFx*;-Wolverine*;-Marten*;-Weasel*;-Npgsql*'
 PG_PORT=55432
+GENERATOR_PARALLELISM=2
+if command -v nproc >/dev/null && (( $(nproc) >= 8 )); then
+  GENERATOR_PARALLELISM=4
+fi
 
 # Adding or removing a test project must change this list, so the gate cannot
 # shrink without a reviewed scripts/ci change. Benchmarks.Tests is out of scope
@@ -157,7 +161,7 @@ run_project() {
   case "$project" in
     */Bifrost.Durable.Tests.csproj) parallel=(--maximum-parallel-tests 8) ;;
     */Bifrost.Concurrency.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
-    */Bifrost.Generators.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
+    */Bifrost.Generators.Tests.csproj) parallel=(--maximum-parallel-tests "$GENERATOR_PARALLELISM") ;;
     */Bifrost.Architecture.Tests.csproj) allow_empty=(--allow-empty) ;;
   esac
   dotnet "$assembly" \
@@ -197,7 +201,7 @@ project_index() {
 # - durable: Durable and Quartz share the allocation database, so they stay in
 #   one lane.
 # - roslyn: the Roslyn suite uses private test binaries and no database. It
-#   gets two processors.
+#   uses at most four processors and leaves room for the other lanes.
 # - behavioral: the PostgreSQL generator suite, then the small suites.
 # - core: the remaining larger suites.
 # Every roster project must be in exactly one lane; run_tests checks that.
@@ -227,7 +231,7 @@ run_tests() {
   local -A pids=()
   run_lane durable "$results" "${LANE_DURABLE[@]}" >"$results/lane-durable.log" 2>&1 &
   pids[durable]=$!
-  DOTNET_PROCESSOR_COUNT=2 run_lane roslyn "$results" "${LANE_ROSLYN[@]}" >"$results/lane-roslyn.log" 2>&1 &
+  DOTNET_PROCESSOR_COUNT="$GENERATOR_PARALLELISM" run_lane roslyn "$results" "${LANE_ROSLYN[@]}" >"$results/lane-roslyn.log" 2>&1 &
   pids[roslyn]=$!
   run_lane behavioral "$results" "${LANE_BEHAVIORAL[@]}" >"$results/lane-behavioral.log" 2>&1 &
   pids[behavioral]=$!
