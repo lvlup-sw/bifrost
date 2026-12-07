@@ -13,9 +13,9 @@ public sealed class ServiceRoleDependencyTests
     {
         var wire = ReadClosure(WireProject);
         var client = ReadClosure("src/Bifrost.Client/Strategos.Client.csproj");
-        await Assert.That(wire.Projects).IsEmpty();
+        await Assert.That(wire.Projects).IsEquivalentTo(["Strategos.Contracts"]);
         await Assert.That(wire.Libraries).IsEmpty();
-        await Assert.That(client.Projects).IsEquivalentTo(["Bifrost.Contracts"]);
+        await Assert.That(client.Projects).IsEquivalentTo(["Bifrost.Contracts", "Strategos.Contracts"]);
         await Assert.That(client.Libraries).IsEmpty();
     }
 

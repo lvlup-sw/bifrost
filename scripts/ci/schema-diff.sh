@@ -25,8 +25,8 @@ trap 'rm -rf -- "$work"' EXIT
 latest=$(curl -fsSL --max-time 30 "$FEED/index.json" \
   | jq -r '.versions[]' | grep -E "$STABLE" | sort -V | tail -n 1)
 [[ -n "$latest" ]] || die "no stable $PACKAGE version is published"
-# The 0.1.0 job-only archive predates the platform merge.
-if [[ "$latest" == '0.1.0' ]]; then
+# The 0.1.0 and 0.2.0 job-only archives predate the platform merge.
+if [[ "$latest" == '0.1.0' || "$latest" == '0.2.0' ]]; then
   PACKAGE=levelup.strategos.contracts
   FEED=https://api.nuget.org/v3-flatcontainer/$PACKAGE
   latest=0.19.1

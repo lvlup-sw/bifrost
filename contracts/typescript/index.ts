@@ -14,7 +14,13 @@ for (const schema of Object.values(schemaDocuments)) {
 }
 
 /** Validate a parsed or constructed JSON value as a named Bifrost wire contract. */
-export function isWire<K extends keyof WireTypes>(contract: K, value: unknown): value is WireTypes[K] {
-  return Object.hasOwn(schemaIds, contract) && isJsonValue(value)
-    && validator.getSchema(schemaIds[contract])!(value) === true;
+export function isWire<K extends keyof WireTypes>(
+  contract: K,
+  value: unknown,
+): value is WireTypes[K] {
+  return (
+    Object.hasOwn(schemaIds, contract) &&
+    isJsonValue(value) &&
+    validator.getSchema(schemaIds[contract])!(value) === true
+  );
 }
