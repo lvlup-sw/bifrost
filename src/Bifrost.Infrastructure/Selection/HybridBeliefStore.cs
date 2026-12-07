@@ -16,6 +16,20 @@ namespace Bifrost.Infrastructure.Selection;
 /// <see cref="HybridCache"/>-backed implementation of <see cref="IBeliefStore"/> for
 /// distributed L1/L2 Thompson Sampling belief state (for example, backed by FusionCache and Redis).
 /// </summary>
+/// <remarks>
+/// <para>
+/// Updates for one key are serialized within this instance. <see cref="HybridCache"/> exposes no
+/// transaction or compare-and-swap, so concurrent updates of the same key (or of the same index)
+/// from different instances are last-writer-wins: an observation or an index membership can be
+/// lost under cross-instance contention. Hosts that need exact cross-node counts should route
+/// updates for a key through one node or use a transactional store.
+/// </para>
+/// <para>
+/// Index memberships are written before the belief and rewritten on every write, so a failed or
+/// cancelled write never leaves a listed-but-unindexed belief, a retry restores any missing
+/// membership, and an index stays live as long as the beliefs it lists.
+/// </para>
+/// </remarks>
 public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 {
     private const int StripeCount = 64;
@@ -70,14 +84,9 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             return Result<AgentBelief>.Success(existing);
         }
 
-        var prior = AgentBelief.CreatePrior(agentId, taskCategory);
-        await _hybridCache.SetAsync(
-            FormatBeliefKey(agentId, taskCategory),
-            prior,
-            cancellationToken: cancellationToken);
-        await EnsureIndexedAsync(agentId, taskCategory, cancellationToken);
-
-        return Result<AgentBelief>.Success(prior);
+        // Return the prior without persisting it: an update may land after this miss, and a
+        // persisted prior would overwrite that observation.
+        return Result<AgentBelief>.Success(AgentBelief.CreatePrior(agentId, taskCategory));
     }
 
     /// <inheritdoc/>
@@ -93,7 +102,6 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 
         var gate = GetStripeLock(agentId, taskCategory);
         await gate.WaitAsync(cancellationToken);
-        var isNew = false;
 
         try
         {
@@ -111,7 +119,6 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             }
             else
             {
-                isNew = true;
                 updated = new AgentBelief
                 {
                     AgentId = agentId,
@@ -122,16 +129,12 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
                 };
             }
 
+            await EnsureIndexedAsync(agentId, taskCategory, cancellationToken);
             await _hybridCache.SetAsync(key, updated, cancellationToken: cancellationToken);
         }
         finally
         {
             gate.Release();
-        }
-
-        if (isNew)
-        {
-            await EnsureIndexedAsync(agentId, taskCategory, cancellationToken);
         }
 
         return Result<Unit>.Success(Unit.Value);
@@ -226,6 +229,7 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
 
         try
         {
+            await EnsureIndexedAsync(belief.AgentId, belief.TaskCategory, cancellationToken);
             await _hybridCache.SetAsync(
                 FormatBeliefKey(belief.AgentId, belief.TaskCategory),
                 belief,
@@ -236,7 +240,6 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             gate.Release();
         }
 
-        await EnsureIndexedAsync(belief.AgentId, belief.TaskCategory, cancellationToken);
         return Result<Unit>.Success(Unit.Value);
     }
 
@@ -332,6 +335,8 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             {
                 if (string.Equals(existing[i], item, StringComparison.Ordinal))
                 {
+                    // Rewrite the unchanged set to renew its expiration alongside the belief.
+                    await _hybridCache.SetAsync(indexKey, existing, cancellationToken: cancellationToken);
                     return;
                 }
             }

@@ -1122,11 +1122,34 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         }
 
         var similarity = TensorPrimitives.CosineSimilarity(a, b);
-        if (float.IsNaN(similarity))
+        if (float.IsFinite(similarity))
+        {
+            return Math.Clamp((double)similarity, -1.0, 1.0);
+        }
+
+        // The float kernel overflows (sums of squares above float.MaxValue) or underflows (tiny
+        // components square to zero) at extreme magnitudes; recompute in double, which covers the
+        // whole float range, so the result does not depend on input magnitude.
+        return CosineSimilarityDouble(a, b);
+    }
+
+    private static double CosineSimilarityDouble(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
+    {
+        double dot = 0, normA = 0, normB = 0;
+        for (var i = 0; i < a.Length; i++)
+        {
+            double x = a[i];
+            double y = b[i];
+            dot += x * y;
+            normA += x * x;
+            normB += y * y;
+        }
+
+        if (normA == 0 || normB == 0 || !double.IsFinite(dot) || !double.IsFinite(normA) || !double.IsFinite(normB))
         {
             return 0.0;
         }
 
-        return Math.Clamp((double)similarity, -1.0, 1.0);
+        return Math.Clamp(dot / (Math.Sqrt(normA) * Math.Sqrt(normB)), -1.0, 1.0);
     }
 }

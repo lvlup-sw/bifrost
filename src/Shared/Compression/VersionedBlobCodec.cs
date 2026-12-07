@@ -56,6 +56,33 @@ internal static class VersionedBlobCodec
     }
 
     /// <summary>
+    /// Copies and validates <paramref name="options"/>, so later mutations of the caller's instance
+    /// cannot change how a store reads entries it has already written.
+    /// </summary>
+    /// <param name="options">The options to snapshot.</param>
+    /// <returns>A validated copy.</returns>
+    internal static BlobCompressionOptions Snapshot(BlobCompressionOptions options)
+    {
+        ValidateOptions(options);
+        return new BlobCompressionOptions
+        {
+            Enabled = options.Enabled,
+            CompressionThresholdBytes = options.CompressionThresholdBytes,
+            Codec = options.Codec,
+            ForceMixedClusterBrotli = options.ForceMixedClusterBrotli,
+            FallbackToBrotliWhenUnsupported = options.FallbackToBrotliWhenUnsupported,
+            BrotliQuality = options.BrotliQuality,
+            MaxDecompressedBytes = options.MaxDecompressedBytes,
+#if NET11_0_OR_GREATER
+            ZstandardQuality = options.ZstandardQuality,
+            ZstandardDictionary = options.ZstandardDictionary,
+            ZstandardDictionaryId = options.ZstandardDictionaryId,
+            ZstandardDictionaryResolver = options.ZstandardDictionaryResolver,
+#endif
+        };
+    }
+
+    /// <summary>
     /// Inspects the mandatory 1-byte codec header of an encoded blob.
     /// </summary>
     /// <param name="blob">The encoded blob.</param>
@@ -113,6 +140,14 @@ internal static class VersionedBlobCodec
     {
         ValidateOptions(options);
 
+        // Readers reject a decoded payload above the limit, so refuse to write one they could
+        // never read back. Payloads at the limit still round-trip.
+        if (source.Length > options.MaxDecompressedBytes)
+        {
+            throw new InvalidDataException(
+                $"Blob payload is {source.Length} bytes, above the configured MaxDecompressedBytes ({options.MaxDecompressedBytes}).");
+        }
+
         if (source.Length <= options.CompressionThresholdBytes)
         {
             return EncodeRaw(source);
@@ -148,7 +183,9 @@ internal static class VersionedBlobCodec
 
         if (blob[0] == (byte)BlobCompressionCodecKind.Raw)
         {
-            return blob[CodecHeaderBytes..].ToArray();
+            var raw = blob[CodecHeaderBytes..];
+            ThrowIfRawTooLarge(raw, options?.MaxDecompressedBytes ?? DefaultMaxDecompressedBytes);
+            return raw.ToArray();
         }
 
         using var scratch = new ArrayPoolBufferWriter<byte>(Math.Max(256, blob.Length * 2));
@@ -180,7 +217,9 @@ internal static class VersionedBlobCodec
         switch ((BlobCompressionCodecKind)blob[0])
         {
             case BlobCompressionCodecKind.Raw:
-                return blob[CodecHeaderBytes..];
+                var raw = blob[CodecHeaderBytes..];
+                ThrowIfRawTooLarge(raw, maxDecompressedBytes);
+                return raw;
 
             case BlobCompressionCodecKind.Brotli:
                 DecodeBrotli(blob[CodecHeaderBytes..], scratch, maxDecompressedBytes);
@@ -211,6 +250,15 @@ internal static class VersionedBlobCodec
 
             default:
                 throw new NotSupportedException($"Unsupported blob compression codec header 0x{blob[0]:x2}.");
+        }
+    }
+
+    private static void ThrowIfRawTooLarge(ReadOnlySpan<byte> raw, int maxDecompressedBytes)
+    {
+        if (raw.Length > maxDecompressedBytes)
+        {
+            throw new InvalidDataException(
+                $"Raw blob payload is {raw.Length} bytes, above the configured MaxDecompressedBytes ({maxDecompressedBytes}).");
         }
     }
 

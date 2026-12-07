@@ -70,7 +70,8 @@ public sealed class BifrostFusionCacheOptions
 
     /// <summary>
     /// Gets or sets an optional maximum size limit for the underlying L1 <see cref="Microsoft.Extensions.Caching.Memory.MemoryCache"/>.
-    /// When specified, default entries are assigned size <c>1</c> unless overridden.
+    /// When specified, FusionCache uses its own size-limited L1 instance (the shared <c>IMemoryCache</c>
+    /// keeps its options) and default entries are assigned size <c>1</c> unless overridden.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when non-null value is not positive.</exception>
     public long? MemoryCacheSizeLimit
@@ -246,7 +247,9 @@ public sealed class BifrostFusionCacheOptions
 
     /// <summary>
     /// Gets or sets an optional separate Redis connection string for the backplane.
-    /// Defaults to <see cref="RedisConnectionString"/> when <c>null</c>.
+    /// Defaults to <see cref="RedisConnectionString"/> when <c>null</c>. When set, the backplane
+    /// connects to this endpoint even if <see cref="ConnectionMultiplexerFactory"/> is set (the
+    /// factory then serves only the L2 cache).
     /// </summary>
     public string? BackplaneRedisConnectionString { get; set; }
 

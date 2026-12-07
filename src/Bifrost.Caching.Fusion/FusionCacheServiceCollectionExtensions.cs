@@ -5,6 +5,7 @@
 // =============================================================================
 
 using Microsoft.Extensions.Caching.Hybrid;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 
 using ZiggyCreatures.Caching.Fusion;
@@ -17,6 +18,13 @@ namespace Bifrost.Caching.Fusion;
 /// </summary>
 public static class FusionCacheServiceCollectionExtensions
 {
+    /// <summary>
+    /// The private DI key of the size-limited L1 <see cref="IMemoryCache"/> that FusionCache owns.
+    /// The shared, unkeyed <see cref="IMemoryCache"/> is never given a size limit, because every
+    /// host write to a size-limited cache must carry an entry size.
+    /// </summary>
+    private static readonly object SizeLimitedMemoryCacheKey = new();
+
     /// <summary>
     /// Registers <see cref="IFusionCache"/> and wires it via <c>.AsHybridCache()</c> as the
     /// default <see cref="HybridCache"/> service with L1 memory, optional L2 StackExchange.Redis,
@@ -46,7 +54,12 @@ public static class FusionCacheServiceCollectionExtensions
         if (options.MemoryCacheSizeLimit.HasValue)
         {
             var limit = options.MemoryCacheSizeLimit.Value;
-            services.AddMemoryCache(memory => memory.SizeLimit = limit);
+
+            // FusionCache gets its own size-limited L1 so the host's shared IMemoryCache keeps
+            // its options; DI owns (and disposes) the private instance.
+            services.AddKeyedSingleton<IMemoryCache>(
+                SizeLimitedMemoryCacheKey,
+                (_, _) => new MemoryCache(new MemoryCacheOptions { SizeLimit = limit }));
         }
         else
         {
@@ -84,10 +97,17 @@ public static class FusionCacheServiceCollectionExtensions
         {
             services.AddFusionCacheStackExchangeRedisBackplane(backplane =>
             {
-                var config = options.BackplaneRedisConnectionString ?? options.RedisConnectionString;
-                if (!string.IsNullOrWhiteSpace(config))
+                if (!string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString))
                 {
-                    backplane.Configuration = config;
+                    // A dedicated backplane endpoint wins: the multiplexer factory connects to
+                    // the L2 endpoint, so it must not be used for the backplane here.
+                    backplane.Configuration = options.BackplaneRedisConnectionString;
+                    return;
+                }
+
+                if (!string.IsNullOrWhiteSpace(options.RedisConnectionString))
+                {
+                    backplane.Configuration = options.RedisConnectionString;
                 }
 
                 if (options.ConnectionMultiplexerFactory is not null)
@@ -97,7 +117,8 @@ public static class FusionCacheServiceCollectionExtensions
             });
         }
 
-        var builder = services.AddFusionCache()
+        var builder = services.AddFusionCache();
+        builder
             .WithOptions(fc =>
             {
                 if (!string.IsNullOrWhiteSpace(options.CacheKeyPrefix))
@@ -138,6 +159,12 @@ public static class FusionCacheServiceCollectionExtensions
             .TryWithRegisteredDistributedCache(ignoreMemoryDistributedCache: !options.AllowMemoryDistributedCache)
             .TryWithRegisteredBackplane()
             .AsHybridCache();
+
+        if (options.MemoryCacheSizeLimit.HasValue)
+        {
+            // Applied after TryWithRegisteredMemoryCache so the private instance wins.
+            builder.WithMemoryCache(sp => sp.GetRequiredKeyedService<IMemoryCache>(SizeLimitedMemoryCacheKey));
+        }
 
         configureBuilder?.Invoke(builder);
 
