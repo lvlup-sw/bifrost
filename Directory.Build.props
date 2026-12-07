@@ -60,9 +60,11 @@
           Condition="'$(HasNet11Sdk)' != 'true' And '$(ContinuousIntegrationBuild)' == 'true'">
     <Error Text="ContinuousIntegrationBuild requires .NET 11 SDK (11.0.100+) so lib/net11.0 (runtime-async=on) is built. Current NETCoreSdkVersion='$(NETCoreSdkVersion)'." />
   </Target>
+  <!-- PR validation packs throwaway probe feeds; scripts/ci/lib.sh sets BifrostAllowNet10OnlyPack so
+       those probes run on an SDK 10 image. Release packs (eng/release) never set it. -->
   <Target Name="EnforceNet11SdkForPack"
           BeforeTargets="_IntermediatePack;GenerateNuspec;Pack"
-          Condition="'$(HasNet11Sdk)' != 'true'">
+          Condition="'$(HasNet11Sdk)' != 'true' And '$(BifrostAllowNet10OnlyPack)' != 'true'">
     <Error Text="dotnet pack requires .NET 11 SDK (11.0.100+) so packages include lib/net11.0 (runtime-async=on). Current NETCoreSdkVersion='$(NETCoreSdkVersion)'." />
   </Target>
 </Project>
