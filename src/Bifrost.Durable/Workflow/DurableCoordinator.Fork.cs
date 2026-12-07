@@ -13,7 +13,7 @@ public sealed record WorkflowForkArmAddress(Guid Fork, int Index);
 /// <summary>The saved cursor and terminal facts of one arm.</summary>
 public sealed record WorkflowForkArmState(
     string Label, JsonElement State, ImmutableDictionary<string, int> Iterations,
-    string? Node, Guid? Cursor, Guid? Invocation, string? Terminal);
+    string? Node, Guid? Cursor, Guid? Invocation, string? Terminal, string? End = null);
 
 /// <summary>Holds branches in declared order until every arm reaches a terminal disposition.</summary>
 public sealed record WorkflowForkDocument(
@@ -32,6 +32,7 @@ public sealed partial class DurableCoordinator
         WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, long revision, Cursor cursor, Guid? cursorId,
         DispatchIntent? projected, DateTimeOffset recordedAt, CancellationToken cancellationToken)
     {
+        var armTerminals = ImmutableArray.CreateBuilder<Cursor>();
         while (cursor.Node is { } node)
         {
             if (execution.Table.Nodes[node].Kind == NodeKind.Subworkflow)
@@ -39,7 +40,7 @@ public sealed partial class DurableCoordinator
                 var callId = ChildCallId(run, revision, node);
                 var childIntent = await this.EnterChildAsync(context, execution, run, node, cursor, callId, recordedAt, cancellationToken)
                     .ConfigureAwait(false);
-                return new CursorEntry(cursor, callId, FirstIntent: childIntent);
+                return new CursorEntry(cursor, callId, FirstIntent: childIntent, ArmTerminals: armTerminals.ToImmutable());
             }
 
             var id = cursorId ?? Guid.NewGuid();
@@ -56,7 +57,7 @@ public sealed partial class DurableCoordinator
                     await StageApprovalAsync(context, run, id, approval, cancellationToken).ConfigureAwait(false);
                 }
 
-                return new CursorEntry(cursor, id, intent, intent);
+                return new CursorEntry(cursor, id, intent, intent, armTerminals.ToImmutable());
             }
 
             var plan = execution.Table.FindFork(node)
@@ -74,6 +75,11 @@ public sealed partial class DurableCoordinator
                 var arm = ResolveCursor(execution, branch.Entry, cursor.State, cursor.Iterations);
                 var prepared = PrepareArm(execution, run, plan.Join, branch.Label, arm, "succeeded", null);
                 arms.Add(prepared.Arm);
+                if (prepared.Arm.End is { } armEnd && execution.Table.Nodes[armEnd].Emit is not null)
+                {
+                    armTerminals.Add(arm);
+                }
+
                 if (prepared.Intent is { } armIntent)
                 {
                     intents.Add((armIntent, new WorkflowForkArmAddress(id, index)));
@@ -107,10 +113,10 @@ public sealed partial class DurableCoordinator
                 await StageWorkflowVisitAsync(context, visit, status, recordedAt, cancellationToken).ConfigureAwait(false);
             }
 
-            return new CursorEntry(cursor, id, FirstIntent: intents[0].Intent);
+            return new CursorEntry(cursor, id, FirstIntent: intents[0].Intent, ArmTerminals: armTerminals.ToImmutable());
         }
 
-        return new CursorEntry(cursor, null);
+        return new CursorEntry(cursor, null, ArmTerminals: armTerminals.ToImmutable());
     }
 
     private async Task<ContinuationDecision> ResumeForkArmAsync(
@@ -152,6 +158,12 @@ public sealed partial class DurableCoordinator
 
         var cursor = ResolveCursor(execution, mutation.NextNode, mutation.State, arm.Iterations);
         var prepared = PrepareArm(execution, run.Run, frame.Join, arm.Label, cursor, OutcomeName(outcome.Kind), mutation.NextIntent);
+        if (prepared.Arm.End is { } armEnd)
+        {
+            await this.StageEndAsync(context, execution, run with { Revision = checked(run.Revision + 1), State = prepared.Arm.State },
+                armEnd, cancellationToken, dispatch: outcome.Notification).ConfigureAwait(false);
+        }
+
         frame = frame with { Arms = frame.Arms.SetItem(address.Index, prepared.Arm) };
         if (prepared.Intent is { } successor)
         {
@@ -185,7 +197,7 @@ public sealed partial class DurableCoordinator
         context.Documents.Store(advanced);
         await StoreTerminalChildAsync(context, advanced, receipt.RecordedAt, cancellationToken).ConfigureAwait(false);
         await context.ObserveWriteAsync("workflow-join", cancellationToken).ConfigureAwait(false);
-        await this.StageTerminalAsync(context, entry, advanced, cancellationToken,
+        await this.StageTerminalAsync(context, execution, entry, advanced, cancellationToken,
             dispatch: outcome.Notification).ConfigureAwait(false);
         return result with
         {
@@ -205,7 +217,7 @@ public sealed partial class DurableCoordinator
     {
         if (cursor.Node is null || cursor.Node == join)
         {
-            return (new WorkflowForkArmState(label, cursor.State, cursor.Iterations, cursor.Node, null, null, terminal), null);
+            return (new WorkflowForkArmState(label, cursor.State, cursor.Iterations, cursor.Node, null, null, terminal, cursor.End), null);
         }
 
         var intent = projected ?? Prepare(execution, run, cursor, Guid.NewGuid())
@@ -234,5 +246,6 @@ public sealed partial class DurableCoordinator
     };
 
     private sealed record CursorEntry(
-        Cursor Cursor, Guid? CursorId, DispatchIntent? SingleIntent = null, DispatchIntent? FirstIntent = null);
+        Cursor Cursor, Guid? CursorId, DispatchIntent? SingleIntent = null, DispatchIntent? FirstIntent = null,
+        ImmutableArray<Cursor> ArmTerminals = default);
 }

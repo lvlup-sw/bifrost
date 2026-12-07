@@ -4,6 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -17,6 +18,8 @@ namespace Strategos.Generators.Tests.Fixtures;
 /// </summary>
 public static class GeneratorTestHelper
 {
+    private static readonly ConcurrentDictionary<string, PortableExecutableReference> MetadataByPath = new(StringComparer.Ordinal);
+
     /// <summary>
     /// Runs the workflow generator against the provided source code.
     /// </summary>
@@ -490,7 +493,7 @@ public static class GeneratorTestHelper
 
             try
             {
-                references.Add(MetadataReference.CreateFromFile(path));
+                references.Add(MetadataByPath.GetOrAdd(path, static file => MetadataReference.CreateFromFile(file)));
             }
             catch (BadImageFormatException)
             {

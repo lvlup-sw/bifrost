@@ -1,0 +1,35 @@
+internal static class Bindings
+{
+    [Binding("count.step")]
+    public static int Copy(int state) => state;
+
+    [Binding("count.merge")]
+    public static int Merge(int state, ImmutableArray<JoinedWorkflowArm<int>> arms) => state + arms.Length;
+
+    [Binding("count.request")]
+    public static int Request(int state) => state;
+
+    [Binding("count.deadline")]
+    public static DateTimeOffset Deadline(int state) => DateTimeOffset.UnixEpoch;
+
+    [Binding("count.add")]
+    public static int Add(int state, int result) => state + result;
+
+    [Binding("count.failure")]
+    public static int Fail(int state, DispatchFailure failure) => state;
+
+    [Binding("count.cancel")]
+    public static int Cancel(int state, DispatchCancellation cancellation) => state;
+
+    [Binding("count.supersede")]
+    public static int Supersede(int state, DispatchSupersession supersession) => state;
+
+    [Binding("count.review")]
+    public static int Review(int state, DispatchReviewRequired review) => state;
+
+    [Binding("count.nonnegative")]
+    public static bool Nonnegative(int state) => state >= 0;
+
+    [Binding("count.positive")]
+    public static bool Positive(int state) => state > 0;
+}

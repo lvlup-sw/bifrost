@@ -1,1 +1,302 @@
-{"serviceKey":"pr-assurance","formatVersion":1,"pools":[{"key":"reviews","ordering":"TenantRotation","capacity":16,"perTenantConcurrency":1,"minimumCapacity":1,"maximumCapacity":64}],"jobs":[{"key":{"name":"static-review","version":1},"pool":"reviews","inputSchema":"assurance.review-request.v1","resultSchema":"assurance.evidence-artifact.v1","recovery":"Idempotent","handler":{"id":"assurance.static-review","inputSchemas":["assurance.review-request.v1"],"outputSchema":"assurance.evidence-artifact.v1"}}],"workflows":[{"key":{"name":"review-generation","version":1},"stateSchema":"assurance.evaluation.v1","entry":"review","nodes":[{"key":"done","kind":"End","edges":[],"joinSources":[]},{"key":"review","kind":"Dispatch","edges":[{"kind":"Success","label":"success","target":"done","function":{"id":"assurance.select-evidence","inputSchemas":["assurance.evaluation.v1","assurance.evidence-artifact.v1"],"outputSchema":"assurance.evaluation.v1"}},{"kind":"Failure","label":"failure"},{"kind":"Cancelled","label":"cancelled"},{"kind":"Superseded","label":"superseded"},{"kind":"ReviewRequired","label":"review-required"}],"dispatch":{"job":{"name":"static-review","version":1},"request":{"id":"assurance.request","inputSchemas":["assurance.evaluation.v1"],"outputSchema":"assurance.review-request.v1"},"operation":{"id":"assurance.operation","inputSchemas":["assurance.evaluation.v1"],"outputSchema":"bifrost.operation-key.v1"},"deadline":{"id":"assurance.deadline","inputSchemas":["assurance.evaluation.v1"],"outputSchema":"bifrost.instant.v1"}},"joinSources":[]}]}],"schedules":[],"requiredCapabilities":[],"roleContracts":[],"imports":[]}
+{
+  "serviceKey": "pr-assurance",
+  "formatVersion": 2,
+  "pools": [
+    {
+      "key": "reviews",
+      "ordering": "TenantRotation",
+      "capacity": 16,
+      "perTenantConcurrency": 1,
+      "minimumCapacity": 1,
+      "maximumCapacity": 64
+    },
+    {
+      "key": "repairs",
+      "ordering": "TenantRotation",
+      "capacity": 8,
+      "perTenantConcurrency": 1,
+      "minimumCapacity": 1,
+      "maximumCapacity": 32
+    }
+  ],
+  "jobs": [
+    {
+      "key": {
+        "name": "static-review",
+        "version": 1
+      },
+      "pool": "reviews",
+      "inputSchema": "assurance.review-request.v1",
+      "resultSchema": "assurance.evidence-artifact.v1",
+      "recovery": "Idempotent",
+      "handler": {
+        "id": "assurance.static-review",
+        "inputSchemas": [
+          "assurance.review-request.v1"
+        ],
+        "outputSchema": "assurance.evidence-artifact.v1"
+      }
+    },
+    {
+      "key": {
+        "name": "prepare-patch",
+        "version": 1
+      },
+      "pool": "repairs",
+      "inputSchema": "assurance.repair-request.v1",
+      "resultSchema": "assurance.patch.v1",
+      "recovery": "Reconcile",
+      "handler": {
+        "id": "assurance.repair.run",
+        "inputSchemas": [
+          "assurance.repair-request.v1"
+        ],
+        "outputSchema": "assurance.patch.v1"
+      }
+    }
+  ],
+  "workflows": [
+    {
+      "key": {
+        "name": "review-generation",
+        "version": 1
+      },
+      "stateSchema": "assurance.evaluation.v1",
+      "entry": "review",
+      "nodes": [
+        {
+          "key": "done",
+          "kind": "End",
+          "edges": [],
+          "joinSources": [],
+          "emit": {
+            "projection": {
+              "id": "assurance.emit-review-assessed",
+              "inputSchemas": [
+                "assurance.evaluation.v1",
+                "bifrost.terminal-receipt.v1"
+              ],
+              "outputSchema": "assurance.review-assessed.v1"
+            },
+            "messageVersion": 1
+          }
+        },
+        {
+          "key": "review",
+          "kind": "Dispatch",
+          "edges": [
+            {
+              "kind": "Success",
+              "label": "success",
+              "target": "done",
+              "function": {
+                "id": "assurance.select-evidence",
+                "inputSchemas": [
+                  "assurance.evaluation.v1",
+                  "assurance.evidence-artifact.v1"
+                ],
+                "outputSchema": "assurance.evaluation.v1"
+              }
+            },
+            {
+              "kind": "Failure",
+              "label": "failure"
+            },
+            {
+              "kind": "Cancelled",
+              "label": "cancelled"
+            },
+            {
+              "kind": "Superseded",
+              "label": "superseded"
+            },
+            {
+              "kind": "ReviewRequired",
+              "label": "review-required"
+            }
+          ],
+          "dispatch": {
+            "job": {
+              "name": "static-review",
+              "version": 1
+            },
+            "request": {
+              "id": "assurance.request",
+              "inputSchemas": [
+                "assurance.evaluation.v1"
+              ],
+              "outputSchema": "assurance.review-request.v1"
+            },
+            "operation": {
+              "id": "assurance.operation",
+              "inputSchemas": [
+                "assurance.evaluation.v1"
+              ],
+              "outputSchema": "bifrost.operation-key.v1"
+            },
+            "deadline": {
+              "id": "assurance.deadline",
+              "inputSchemas": [
+                "assurance.evaluation.v1"
+              ],
+              "outputSchema": "bifrost.instant.v1"
+            }
+          },
+          "joinSources": []
+        }
+      ]
+    },
+    {
+      "key": {
+        "name": "repair-finding",
+        "version": 1
+      },
+      "stateSchema": "assurance.repair-state.v1",
+      "entry": "authorize-repair",
+      "nodes": [
+        {
+          "key": "authorize-repair",
+          "kind": "Approval",
+          "approvalGrant": "assurance.repair.spend",
+          "timeout": "1.00:00:00",
+          "edges": [
+            {
+              "kind": "Approved",
+              "label": "approved",
+              "target": "prepare-patch"
+            },
+            {
+              "kind": "Rejected",
+              "label": "rejected",
+              "target": "closed-without-change"
+            }
+          ]
+        },
+        {
+          "key": "approve-patch",
+          "kind": "Approval",
+          "approvalGrant": "assurance.repair.apply",
+          "timeout": "1.00:00:00",
+          "edges": [
+            {
+              "kind": "Approved",
+              "label": "approved",
+              "target": "publication-authorized"
+            },
+            {
+              "kind": "Rejected",
+              "label": "rejected",
+              "target": "closed-without-change"
+            }
+          ]
+        },
+        {
+          "key": "prepare-patch",
+          "kind": "Dispatch",
+          "edges": [
+            {
+              "kind": "Success",
+              "label": "success",
+              "target": "approve-patch",
+              "function": {
+                "id": "repair.attach-patch",
+                "inputSchemas": [
+                  "assurance.repair-state.v1",
+                  "assurance.patch.v1"
+                ],
+                "outputSchema": "assurance.repair-state.v1"
+              }
+            },
+            {
+              "kind": "Failure",
+              "label": "failure"
+            },
+            {
+              "kind": "Cancelled",
+              "label": "cancelled"
+            },
+            {
+              "kind": "Superseded",
+              "label": "superseded"
+            },
+            {
+              "kind": "ReviewRequired",
+              "label": "review-required"
+            }
+          ],
+          "dispatch": {
+            "job": {
+              "name": "prepare-patch",
+              "version": 1
+            },
+            "request": {
+              "id": "repair.request",
+              "inputSchemas": [
+                "assurance.repair-state.v1"
+              ],
+              "outputSchema": "assurance.repair-request.v1"
+            },
+            "operation": {
+              "id": "repair.operation",
+              "inputSchemas": [
+                "assurance.repair-state.v1"
+              ],
+              "outputSchema": "bifrost.operation-key.v1"
+            },
+            "deadline": {
+              "id": "repair.deadline",
+              "inputSchemas": [
+                "assurance.repair-state.v1"
+              ],
+              "outputSchema": "bifrost.instant.v1"
+            }
+          }
+        },
+        {
+          "key": "closed-without-change",
+          "kind": "End",
+          "edges": [],
+          "emit": {
+            "projection": {
+              "id": "assurance.emit-repair-closed",
+              "inputSchemas": [
+                "assurance.repair-state.v1",
+                "bifrost.terminal-receipt.v1"
+              ],
+              "outputSchema": "assurance.repair-closed.v1"
+            },
+            "messageVersion": 1
+          }
+        },
+        {
+          "key": "publication-authorized",
+          "kind": "End",
+          "edges": [],
+          "emit": {
+            "projection": {
+              "id": "assurance.emit-patch-authorized",
+              "inputSchemas": [
+                "assurance.repair-state.v1",
+                "bifrost.terminal-receipt.v1"
+              ],
+              "outputSchema": "assurance.patch-authorized.v1"
+            },
+            "messageVersion": 1
+          }
+        }
+      ]
+    }
+  ],
+  "schedules": [],
+  "requiredCapabilities": [],
+  "roleContracts": [
+    {
+      "role": "Coordinator",
+      "schemaVersion": 2,
+      "requiredCapabilities": [
+        "bifrost.terminal-emission.postgresql.v1"
+      ]
+    }
+  ],
+  "imports": []
+}

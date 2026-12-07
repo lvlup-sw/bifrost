@@ -1,0 +1,199 @@
+using System;
+using System.Globalization;
+using Bifrost.Contracts;
+using Strategos.Services;
+using Strategos.Services.Routes;
+using Routes = Strategos.Services.Routes;
+
+namespace OrderExport.Design;
+
+[Service("order-export")]
+[IncludesWorkflow(typeof(PrepareExport))]
+[IncludesWorkflow(typeof(GroupOrders))]
+internal static partial class Orders
+{
+    public static Pool Exports { get; } = new("exports")
+    {
+        PerTenantConcurrency = 2,
+        PendingCapacity = new(Default: 64, Minimum: 1, Maximum: 256),
+    };
+
+    public static Job<ExportOrders, ArtifactRefV1> Export { get; } =
+        new("export-orders", 1, "orders.request.v1", "orders.file.v1")
+        {
+            Pool = Exports,
+            HandlerKey = "orders.export.write",
+            Recovery = JobRecovery.Idempotent,
+        };
+
+    public static Job<ExportOrders, ArtifactRefV1> Preview { get; } =
+        new("preview-orders", 1, "orders.request.v1", "orders.preview.v1")
+        {
+            Pool = Exports,
+            HandlerKey = "orders.export.preview",
+        };
+
+    public static Schedule<ExportOrders> Overnight { get; } = new("overnight", generation: 3)
+    {
+        Job = Export,
+        Cadence = CadenceDefinition.CronExpression("30 2 * * *"),
+        TimeZone = "America/Los_Angeles",
+        Missed = MissedOccurrencePolicy.Replay,
+        ReplayLimit = 2,
+        Input = ExportFlow.FromOccurrence,
+    };
+}
+
+[Routes.Workflow("prepare-export", 2, "orders.state.v1")]
+internal sealed class PrepareExport : Routes.WorkflowDefinition<ExportState>
+{
+    public override void Define(WorkflowRoute<ExportState> flow)
+    {
+        flow.StartWith(LoadMetadata).ForkTo(LoadWindow, LoadColumns);
+        flow.From(LoadWindow).Then(MetadataReady);
+        flow.From(LoadColumns).Then(MetadataReady);
+        flow.From(MetadataReady).WaitFor(LoadWindow, LoadColumns).Then(Group);
+        flow.From(Group).Then(PageOrders);
+
+        flow.From(PageOrders).Iterate(ConsumePage).ExitTo(PreviewPolicy);
+        flow.From(ConsumePage).Then(PageOrders);
+
+        flow.From(PreviewPolicy)
+            .When("preview", ExportFlow.NeedsPreview, Preview)
+            .Otherwise(Write);
+        flow.From(Preview).Then(PreviewApproval);
+        flow.From(PreviewApproval).IfRejectedOrTimedOut(Closed).Then(Write);
+        flow.From(Write).FinishWith(Closed);
+    }
+
+    [Node("load-metadata")]
+    public Fork LoadMetadata { get; } = new();
+
+    [Node("load-window")]
+    public Step<ExportState> LoadWindow { get; } = new() { Run = ExportFlow.LoadWindow };
+
+    [Node("load-columns")]
+    public Step<ExportState> LoadColumns { get; } = new() { Run = ExportFlow.LoadColumns };
+
+    [Node("metadata-ready")]
+    public Join MetadataReady { get; } = new();
+
+    [Node("group-orders")]
+    public Subworkflow<ExportState, GroupingState, GroupOrders> Group { get; } = new()
+    {
+        Input = ExportFlow.StartGrouping,
+        OnCompleted = ExportFlow.FinishGrouping,
+    };
+
+    [Node("page-orders")]
+    public Loop<ExportState> PageOrders { get; } = new()
+    {
+        While = ExportFlow.HasMorePages,
+        MaxIterations = 5,
+    };
+
+    [Node("consume-page")]
+    public Step<ExportState> ConsumePage { get; } = new() { Run = ExportFlow.ConsumePage };
+
+    [Node("preview-policy")]
+    public Branch PreviewPolicy { get; } = new();
+
+    [Node("preview")]
+    public Dispatch<ExportState, ExportOrders, ArtifactRefV1> Preview { get; } = new()
+    {
+        Job = Orders.Preview,
+        Request = ExportFlow.Request,
+        OperationKey = ExportFlow.PreviewOperation,
+        AdmissionDeadline = ExportFlow.Deadline,
+        OnSuccess = ExportFlow.AttachPreview,
+        Compensation = new("release-preview", ExportFlow.ReleasePreview),
+    };
+
+    [Node("preview-approval")]
+    public Approval PreviewApproval { get; } = new() { RequiredGrant = "orders.export.approve" };
+
+    [Node("write")]
+    public Dispatch<ExportState, ExportOrders, ArtifactRefV1> Write { get; } = new()
+    {
+        Job = Orders.Export,
+        Request = ExportFlow.Request,
+        OperationKey = ExportFlow.ExportOperation,
+        AdmissionDeadline = ExportFlow.Deadline,
+        OnSuccess = ExportFlow.AttachFile,
+    };
+
+    [Node("closed")]
+    public End<ExportState> Closed { get; } = new();
+}
+
+[Routes.Workflow("group-orders", 1, "orders.grouping-state.v1")]
+internal sealed class GroupOrders : Routes.WorkflowDefinition<GroupingState>
+{
+    public override void Define(WorkflowRoute<GroupingState> flow) => flow.StartWith(Done);
+
+    [Node("grouping-done")]
+    public End<GroupingState> Done { get; } = new();
+}
+
+internal sealed record ExportOrders(string Batch);
+internal sealed record GroupingState(string Batch);
+internal sealed record ExportState(
+    ExportOrders Request,
+    DateTimeOffset Deadline,
+    int Pages,
+    bool PreviewRequested,
+    ArtifactRefV1? Preview = null,
+    ArtifactRefV1? File = null);
+
+internal static class ExportFlow
+{
+    [Binding("orders.export.load-window")]
+    public static ExportState LoadWindow(ExportState state) => state;
+
+    [Binding("orders.export.load-columns")]
+    public static ExportState LoadColumns(ExportState state) => state;
+
+    [Binding("orders.export.start-group")]
+    public static GroupingState StartGrouping(ExportState state) => new(state.Request.Batch);
+
+    [Binding("orders.export.finish-group")]
+    public static ExportState FinishGrouping(ExportState state, GroupingState grouping) =>
+        state with { Request = new ExportOrders(grouping.Batch) };
+
+    [Binding("orders.export.more-pages")]
+    public static bool HasMorePages(ExportState state) => state.Pages > 0;
+
+    [Binding("orders.export.consume-page")]
+    public static ExportState ConsumePage(ExportState state) => state with { Pages = state.Pages - 1 };
+
+    [Binding("orders.export.preview-required")]
+    public static bool NeedsPreview(ExportState state) => state.PreviewRequested;
+
+    [Binding("orders.export.request")]
+    public static ExportOrders Request(ExportState state) => state.Request;
+
+    [Binding("orders.export.preview-operation")]
+    public static OperationKey PreviewOperation(ExportState state) => new("preview:" + state.Request.Batch);
+
+    [Binding("orders.export.write-operation")]
+    public static OperationKey ExportOperation(ExportState state) => new("export:" + state.Request.Batch);
+
+    [Binding("orders.export.deadline")]
+    public static DateTimeOffset Deadline(ExportState state) => state.Deadline;
+
+    [Binding("orders.export.attach-preview")]
+    public static ExportState AttachPreview(ExportState state, ArtifactRefV1 artifact) =>
+        state with { Preview = artifact };
+
+    [Binding("orders.export.attach-file")]
+    public static ExportState AttachFile(ExportState state, ArtifactRefV1 artifact) =>
+        state with { File = artifact };
+
+    [Binding("orders.export.release-preview")]
+    public static ExportState ReleasePreview(ExportState state, CompensationContext context) =>
+        state with { Preview = null };
+
+    [Binding("orders.export.scheduled-request")]
+    public static ExportOrders FromOccurrence(ScheduleOccurrence occurrence) =>
+        new(occurrence.OccursAt.ToUniversalTime().ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture));
+}

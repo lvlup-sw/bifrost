@@ -86,6 +86,7 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
+        await ReadTerminalSchemasAsync(snapshot, witness.Enrollment.DocumentSchema, definitions, resultSchemas, ct).ConfigureAwait(false);
         await VerifyResultReceiptsAsync(snapshot, receipts, ct).ConfigureAwait(false);
 
         var registrations = ImmutableArray.CreateBuilder<RecoveryArtifactRegistration>();

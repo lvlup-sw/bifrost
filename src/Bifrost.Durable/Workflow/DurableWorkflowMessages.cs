@@ -16,7 +16,7 @@ public static class DurableAdmissionHandler
     /// <summary>Runs one dispatcher transaction.</summary>
     public static Task Handle(
         DurableAdmissionMessage message, DurableDispatcher dispatcher, IMessageContext context, CancellationToken cancellationToken) =>
-        dispatcher.AdmitAsync(message, context.Envelope, cancellationToken);
+        dispatcher.DispatchNextAsync(message, context.Envelope, cancellationToken);
 }
 
 /// <summary>Receives a committed outcome notice.</summary>

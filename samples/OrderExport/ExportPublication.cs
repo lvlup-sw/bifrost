@@ -31,13 +31,19 @@ internal sealed class ExportPublication(
     ExportFileDestination destination, WorkflowEffectJournal effects, IServiceScopeFactory scopes)
 {
     internal Task<WorkflowStartResult> StartAsync(WorkflowRunIdentity run, ExportState initial, CancellationToken ct) =>
+        this.StartAsync(run, initial, OrderExportDefinition.Workflows.ExportBatchV2, ct);
+
+    internal Task<WorkflowStartResult> StartAsync(WorkflowRunIdentity run, PrepareExportState initial, CancellationToken ct) =>
+        this.StartAsync(run, initial, OrderExportDefinition.Workflows.PrepareExportV2, ct);
+
+    private Task<WorkflowStartResult> StartAsync<T>(WorkflowRunIdentity run, T initial, WorkflowHandle<T> handle, CancellationToken ct) =>
         fence.ExecuteAsync(run.Tenant, run.Scope, async (_, token) =>
         {
             await using var scope = scopes.CreateAsyncScope();
             var authority = scope.ServiceProvider.GetRequiredService<ExportProducer>();
             authority.AuthorizeRun(run);
             return await scope.ServiceProvider.GetRequiredService<IWorkflowClient>()
-                .StartWorkflowAsync(OrderExportDefinition.Workflows.ExportBatchV2, initial, authority.Delivery, token);
+                .StartWorkflowAsync(handle, initial, authority.Delivery, token);
         }, ct);
 
     // An uncertain send stays in the journal until the exact destination can prove its result.
@@ -153,14 +159,16 @@ internal sealed class ExportPublication(
         var work = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct);
         if (work is null || work.Run with { ActivationId = run.ActivationId } != run ||
             (run.ActivationId is not null && work.Run.ActivationId != run.ActivationId) ||
-            work.State.Deserialize(ExportJson.Default.ExportState) is not { Result: { } output } state ||
+            (run.Workflow == OrderExportDefinition.Preparation
+                ? work.State.Deserialize(ExportJson.Default.PrepareExportState)?.Export
+                : work.State.Deserialize(ExportJson.Default.ExportState)) is not { Result: { } output } state ||
             await effects.ReadPublicationAnchorAsync(work.Run, ct).ConfigureAwait(false) is not { } anchor ||
             work.Revision != anchor.WorkflowRevision)
         {
             return null;
         }
 
-        if (output.Source != state.Source || output.Rows != state.Rows.Length ||
+        if (output.Artifact.MediaType != "text/csv" || output.Source != state.Source || output.Rows != state.Rows.Length ||
             !ExportSourceSnapshot.Matches(state.Source, state.Rows) ||
             !output.Artifact.Location.StartsWith(new OperationKey(run.Tenant).Value + "/", StringComparison.Ordinal) ||
             output.EffectId == Guid.Empty)

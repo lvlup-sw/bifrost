@@ -194,6 +194,11 @@ public sealed class DurableOutcomeWriter(
             await context.ObserveWriteAsync("workflow-result", ct).ConfigureAwait(false);
         }
 
+        if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && transactions.CapacityWakes is { } wakes)
+        {
+            await wakes.NotifyAsync(context, document.Route.Pool, ct).ConfigureAwait(false);
+        }
+
         if (document.Origin is not null)
         {
             var phase = receipt.Outcome.Kind == AllocationOutcomeKind.ReviewRequired ? DispatchPhase.AwaitingReview : DispatchPhase.Completed;

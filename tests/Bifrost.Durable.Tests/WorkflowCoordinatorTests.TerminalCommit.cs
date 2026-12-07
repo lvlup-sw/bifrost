@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -7,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Wolverine.Runtime;
@@ -18,7 +20,8 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task TerminalEmissionReconcilesAnUnansweredPostgresCommit()
     {
-        await using var fixture = await StartEmissionFixtureAsync("e" + Guid.NewGuid().ToString("N"));
+        var prefix = "e" + Guid.NewGuid().ToString("N");
+        await using var fixture = await StartEmissionFixtureAsync(prefix);
         var run = fixture.NewRun() with { Workflow = new("repair-finding", 7) };
         await fixture.Coordinator.StartAsync(run, JsonSerializer.SerializeToElement(Digest("patch")), Inputs(DateTimeOffset.UtcNow));
         var open = (await fixture.ReadRunAsync(run))!;
@@ -41,7 +44,7 @@ public sealed partial class WorkflowCoordinatorTests
         var transactions = new WorkflowTransactions(proxied, fixture.Documents, services.GetRequiredService<IWolverineRuntime>(),
             NullLogger<WorkflowTransactions>.Instance, observer: cut);
         var uncertain = new DurableCoordinator(transactions, services.GetRequiredService<PostgresAllocator>(), catalog,
-            services.GetRequiredService<DurableDispatchRoutes>()) { TerminalWriter = new TerminalEmissionProbe(catalog.Current.Manifest.Identity) };
+            services.GetRequiredService<DurableDispatchRoutes>());
         var failure = await Assert.ThrowsAsync<WorkflowCommitUncertainException>(() =>
             uncertain.DecideApprovalAsync(open.Run, cursor, decision, timeout.Token));
         await relay;
@@ -57,13 +60,31 @@ public sealed partial class WorkflowCoordinatorTests
         using var query = fixture.Documents.QuerySession();
         var saved = (await fixture.ReadRunAsync(run))!;
         await Assert.That(saved.Revision).IsEqualTo(2L);
-        var receipt = (await query.Query<ProbeEmissionReceipt>().SingleAsync())!;
+        var receipt = (await query.Query<WorkflowEmissionReceipt>().SingleAsync())!;
         await Assert.That(receipt.Id).IsEqualTo(TerminalEmissionProbe.EmissionId(saved, TerminalEmissionProbe.PatchEnd));
+        var completion = receipt.Completion;
+        var component = new RecoveryComponentRequirement(completion.Tenant, RecoveryReferenceKind.SchemaReader,
+            $"{completion.ActivationId}:coordinatorReaders:{receipt.Schema}", receipt.CodecDigest);
+        var schemas = ImmutableHashSet.CreateBuilder<string>();
+        await using var snapshotConnection = await services.GetRequiredService<WorkflowTransactions>().DataSource.OpenConnectionAsync();
+        await using var snapshot = await snapshotConnection.BeginTransactionAsync();
+        var schema = prefix + "doc";
+        await RecoveryPostgresSnapshot.ReadTerminalSchemasAsync(snapshot, schema, [component], schemas, timeout.Token);
+        await Assert.That(schemas.Single()).IsEqualTo(receipt.Schema);
+        await Assert.ThrowsAsync<RecoveryAssemblyFailure>(() => RecoveryPostgresSnapshot.ReadTerminalSchemasAsync(
+            snapshot, schema, [], schemas, timeout.Token));
         await using var damage = fixture.Documents.LightweightSession();
         damage.Store(receipt with { PayloadDigest = Digest("different bytes") });
         await damage.SaveChangesAsync();
+        await Assert.ThrowsAsync<RecoveryAssemblyFailure>(() => RecoveryPostgresSnapshot.ReadTerminalSchemasAsync(
+            snapshot, schema, [component], schemas, timeout.Token));
         await Assert.ThrowsAsync<InvalidDataException>(() => TerminalEmissionProbe.RecoverPatchAsync(
             services.GetRequiredService<WorkflowTransactions>(), open.Run, cursor, decision.Id, timeout.Token));
+        await using var malformed = new NpgsqlCommand(
+            $"UPDATE {schema}.mt_doc_workflowemissionreceipt SET data = jsonb_set(data, ARRAY['MessageVersion'], 'false')", snapshotConnection, snapshot);
+        await malformed.ExecuteNonQueryAsync(timeout.Token);
+        await Assert.ThrowsAsync<RecoveryAssemblyFailure>(() => RecoveryPostgresSnapshot.ReadTerminalSchemasAsync(
+            snapshot, schema, [component], schemas, timeout.Token));
     }
 
     private sealed class DropCommitReply(Guid cursor) : ITransactionObserver

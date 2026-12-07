@@ -261,7 +261,7 @@ public sealed partial class DurableCoordinator
             context.Documents.Store(advanced);
             await StoreTerminalChildAsync(context, advanced, now, ct).ConfigureAwait(false);
             await context.ObserveWriteAsync("approval-decision", ct).ConfigureAwait(false);
-            await this.StageTerminalAsync(context, entry, advanced, ct, approval: ticket, grant: node.ApprovalGrant).ConfigureAwait(false);
+            await this.StageTerminalAsync(context, execution, entry, advanced, ct, approval: ticket, grant: node.ApprovalGrant).ConfigureAwait(false);
             return new(ticket, entry.FirstIntent);
         }, cancellationToken);
     }

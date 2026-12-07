@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 using Bifrost.Contracts;
@@ -12,7 +11,8 @@ using Strategos.Services.Compilation;
 
 namespace Strategos.Samples.OrderExport;
 
-internal sealed class LocalExportWorker(string artifacts, ActivationManifest activation, ExportGenerationFence fence)
+internal sealed class LocalExportWorker(string artifacts, ActivationManifest activation, ExportGenerationFence fence,
+    ExportArtifacts rendered, DurableWorkerHandlers handlers)
     : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler
 {
     private readonly ConcurrentDictionary<Guid, LaunchSlot> launches = new();
@@ -36,8 +36,9 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
     public async ValueTask<IsolatedWorkerObservation> StartAsync(
         IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
     {
-        if (request.Address != authority.Address || request.ActivationId != activation.Identity || request.Executable != activation.Workers.Single() ||
-            request.InputSchema != OrderExportDefinition.InputSchema || request.ResultSchema != OrderExportDefinition.ResultSchema)
+        if (request.Address != authority.Address || request.WorkId != authority.WorkId || request.ActivationId != activation.Identity ||
+            request.Executable != activation.GetExecutable(request.Executable.Job) || request.InputSchema != OrderExportDefinition.InputSchema ||
+            request.ResultSchema is not (OrderExportDefinition.ResultSchema or OrderExportDefinition.PreviewSchema))
         {
             throw new InvalidOperationException("The runner rejected a launch outside its claimed visit or activation.");
         }
@@ -49,25 +50,17 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
             return prior.Observation;
         }
 
-        var input = request.Input.Deserialize(ExportJson.Default.ExportRequest) ?? throw new JsonException("Missing export input.");
-        if (!ExportSourceSnapshot.Matches(input.Source, input.Rows))
+        var response = await handlers.InvokeAsync(request, cancellationToken);
+        var output = response.Deserialize(ExportJson.Default.ExportResult) ?? throw new JsonException("The handler returned no artifact.");
+        if (output.Artifact.Location != Location(request) || output.EffectId != request.EffectId)
         {
-            throw new InvalidOperationException("Order rows must match the pinned source snapshot.");
+            throw new InvalidDataException("The handler returned an artifact for another launch.");
         }
 
-        var csv = new StringBuilder("order,quantity\n");
-        foreach (var order in input.Rows.OrderBy(row => row.Order, StringComparer.Ordinal))
-        {
-            csv.Append(new OperationKey(order.Order).Value).Append(',')
-                .Append(order.Quantity.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
-        }
-
-        byte[] bytes = Encoding.UTF8.GetBytes(csv.ToString());
-        string location = Location(request);
-        string path = FilePath(artifacts, location);
-        var artifact = new ArtifactRefV1(1, location, Digest(bytes), "text/csv", bytes.LongLength);
+        var bytes = await rendered.ReadAsync(output.Artifact, cancellationToken);
+        string path = FilePath(artifacts, output.Artifact.Location);
         var running = new IsolatedWorkerObservation(IsolatedWorkerState.Running);
-        var launch = new Launch(request, running, new(artifact, request.EffectId, input.Rows.Length, input.Source));
+        var launch = new Launch(request, running, output);
         return await WithStagedFileAsync(path, bytes, async (temporary, token) =>
         {
             if (this.BeforeCandidateCommit is { } beforeCommit)
@@ -120,7 +113,7 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
             output.EffectId != request.EffectId || artifact.ObjectVersion != request.LaunchId.ToString("N") ||
             request.Input.Deserialize(ExportJson.Default.ExportRequest) is not { } pinned || output.Source != pinned.Source ||
             output.Rows != pinned.Rows.Length || !ExportSourceSnapshot.Matches(pinned.Source, pinned.Rows) ||
-            artifact.Reference.Location != Location(request) || artifact.Reference.MediaType != "text/csv")
+            artifact.Reference.Location != Location(request) || artifact.Reference.MediaType != (request.ResultSchema == OrderExportDefinition.PreviewSchema ? "application/json" : "text/csv"))
         {
             return false;
         }
@@ -224,7 +217,7 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
     }
 
     private static string Location(IsolatedWorkerRequest request) =>
-        $"{new OperationKey(request.Address.Tenant).Value}/{request.LaunchId:N}.csv";
+        $"{new OperationKey(request.Address.Tenant).Value}/{request.LaunchId:N}.{(request.ResultSchema == OrderExportDefinition.PreviewSchema ? "json" : "csv")}";
 
     private async ValueTask<IsolatedWorkerObservation> RecordStopAsync(Guid id, CancellationToken cancellationToken)
     {

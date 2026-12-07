@@ -3,7 +3,6 @@
 source "$(dirname "$0")/lib.sh"
 
 full_history
-feed=$(mktemp -d)
 if (( $# == 0 )); then
   packages=$(mktemp -d)
   dotnet pack bifrost.slnx -c Release -o "$packages"
@@ -11,8 +10,7 @@ else
   packages=$1
 fi
 bash scripts/verify-generator-consumer-build.sh "$packages"
-bash scripts/pack-to-local-feed.sh "$feed"
-bash scripts/verify-basileus-smoke.sh "$feed"
+bash scripts/verify-basileus-smoke.sh "$packages"
 if (( $# == 0 )); then
   bash scripts/verify-bifrost-role-packages.sh "$packages"
   dotnet run -c Release --project tests/Bifrost.Release.Verification

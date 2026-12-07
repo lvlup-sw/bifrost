@@ -12,21 +12,18 @@ using Microsoft.Extensions.DependencyInjection;
 
 if (args is ["--write-definition", var output])
 {
-    await File.WriteAllTextAsync(output, AssuranceDefinition.CompileCSharp().PortableJson + "\n");
+    await File.WriteAllTextAsync(output, AssuranceDefinition.CompiledService.PortableJson + "\n");
     return 0;
 }
 
 if (args is ["--worker", var assignment])
 {
     var workerEvidence = new PrivateEvidence(Required("STRATEGOS_ASSURANCE_EVIDENCE"));
-    var request = JsonSerializer.Deserialize<IsolatedWorkerRequest>(await File.ReadAllTextAsync(assignment), AssuranceJson.Options) ??
+    var request = JsonSerializer.Deserialize<IsolatedWorkerRequest>(await File.ReadAllTextAsync(assignment), AssuranceJson.WorkerWire) ??
         throw new JsonException("A worker assignment is required.");
-    var result = await new AssuranceWorker(workerEvidence).RunAsync(request);
-    Console.WriteLine(JsonSerializer.Serialize(result, new JsonSerializerOptions(AssuranceJson.Options)
-    {
-        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault,
-        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
-    }));
+    await using var worker = new AssuranceWorker(workerEvidence);
+    var result = await worker.RunAsync(request);
+    Console.WriteLine(JsonSerializer.Serialize(result, AssuranceJson.WorkerWire));
     return result.State == IsolatedWorkerState.Succeeded ? 0 : 1;
 }
 
@@ -42,10 +39,11 @@ if (args is ["--verify"])
     return 0;
 }
 
-if (args.Length == 0 || args[0] is not ("--migrate" or "--coordinator" or "--ingress" or "--ingest" or "--dispatcher" or "--publish") ||
-    ((args[0] is "--ingest" or "--publish") ? args.Length != 2 : args.Length != 1))
+if (args is not (["--migrate" or "--coordinator" or "--dispatcher" or "--ingress"] or
+    ["--ingest" or "--publish" or "--repair" or "--repair-status", _] or
+    ["--decide-repair", _, _, _, "approve" or "reject"]))
 {
-    Console.Error.WriteLine("Usage: --check-definition | --verify | --migrate | --coordinator | --ingress | --ingest EVENT.json | --dispatcher | --publish SNAPSHOT.json | --worker ASSIGNMENT.json");
+    Console.Error.WriteLine("Usage: --check-definition | --verify | --migrate | --coordinator | --ingress | --ingest EVENT.json | --dispatcher | --publish SNAPSHOT.json | --worker ASSIGNMENT.json | --repair SNAPSHOT.json | --repair-status SNAPSHOT.json | --decide-repair SNAPSHOT.json CURSOR_ID DECISION_ID approve|reject");
     return 2;
 }
 
@@ -57,7 +55,7 @@ Console.CancelKeyPress += (_, eventArgs) =>
 };
 var role = args[0] switch
 {
-    "--coordinator" or "--ingress" or "--ingest" => AssuranceRole.Coordinator,
+    "--coordinator" or "--ingress" or "--ingest" or "--repair" or "--repair-status" or "--decide-repair" => AssuranceRole.Coordinator,
     "--dispatcher" => AssuranceRole.Dispatcher,
     "--migrate" => AssuranceRole.Dispatcher | AssuranceRole.Coordinator,
     _ => AssuranceRole.Publisher,
@@ -109,6 +107,36 @@ try
             var ingress = host.Services.GetRequiredService<AssuranceIngress>();
             var accepted = await ingress.AcceptAsync(Authority(AssuranceIngress.Grant), evt, stopping.Token);
             Console.WriteLine(JsonSerializer.Serialize(accepted.Snapshot, AssuranceJson.Options));
+            return 0;
+        case "--repair":
+        case "--repair-status":
+        case "--decide-repair":
+            var review = JsonSerializer.Deserialize<ReviewSnapshot>(await File.ReadAllTextAsync(args[1], stopping.Token), AssuranceJson.Options)
+                ?? throw new JsonException("A review snapshot is required.");
+            var repairs = new AssuranceRepair(host);
+            if (args[0] == "--decide-repair")
+            {
+                var grant = Required("STRATEGOS_ASSURANCE_OPERATOR_GRANT");
+                var decisionId = Guid.Parse(args[3]);
+                var approve = args[4] == "approve";
+                var decision = await repairs.DecideAsync(review, Authority(grant), grant, Required("STRATEGOS_ASSURANCE_OPERATOR"),
+                    Guid.Parse(args[2]), decisionId, approve, stopping.Token);
+                var receipt = decision.Receipt;
+                Console.WriteLine(JsonSerializer.Serialize(new { Node = receipt?.Node, DecisionId = receipt?.DecisionId, Actor = receipt?.Actor, Outcome = receipt?.Outcome?.ToString() },
+                    AssuranceJson.Options));
+                return receipt?.DecisionId == decisionId && receipt.Outcome ==
+                    (approve ? DurableApprovalOutcome.Approved : DurableApprovalOutcome.Rejected) ? 0 : 1;
+            }
+
+            var reader = Authority(AssuranceIngress.Grant);
+            if (args[0] == "--repair")
+            {
+                await repairs.StartAsync(review, reader, Required("STRATEGOS_ASSURANCE_OPERATOR"), stopping.Token);
+            }
+
+            var repair = await repairs.StatusAsync(review, reader, stopping.Token);
+            Console.WriteLine(JsonSerializer.Serialize(new { repair.NextNode, repair.CursorId, AssuranceJson.Read<RepairState>(repair.State).Candidate },
+                AssuranceJson.Options));
             return 0;
         case "--publish":
             var snapshot = JsonSerializer.Deserialize<ReviewSnapshot>(await File.ReadAllTextAsync(args[1], stopping.Token), AssuranceJson.Options)

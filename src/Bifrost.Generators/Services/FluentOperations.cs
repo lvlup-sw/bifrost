@@ -55,6 +55,9 @@ internal sealed partial class DeclarationInterpreter
             this.Configuration<DispatchBuilder<object, object, object>>(args, 2)!, this.Configuration<NodePolicyBuilder<object>>(args, 3)),
         nameof(WorkflowBuilder<object>.Branch) => workflow.Branch(args.At<string>(0), this.Configuration<BranchBuilder<object>>(args, 1)!),
         nameof(WorkflowBuilder<object>.Fork) => workflow.Fork(args.At<string>(0), args.Strings(1)),
+        nameof(WorkflowBuilder<object>.ForkArms) => workflow.ForkArms(args.At<string>(0), args.At<object?[]>(1).Cast<ForkArm>().ToArray()),
+        nameof(WorkflowBuilder<object>.WithPolicy) => workflow.WithPolicy(args.At<string>(0), this.Configuration<NodePolicyBuilder<object>>(args, 1)!),
+        nameof(WorkflowBuilder<object>.WithEdgeLabel) => workflow.WithEdgeLabel(args.At<string>(0), (EdgeKind)args.Int(1), args.At<string>(2)),
         nameof(WorkflowBuilder<object>.Join) => workflow.Join(args.At<string>(0), args.Text(1), args.Strings(2)),
         nameof(WorkflowBuilder<object>.JoinAll) => workflow.JoinAll(args.At<string>(0), args.Text(1), this.Named(args, 2, 3),
             UnusedJoin, args.Strings(4)),
@@ -64,6 +67,8 @@ internal sealed partial class DeclarationInterpreter
         nameof(WorkflowBuilder<object>.Subworkflow) => workflow.Subworkflow(
             args.At<string>(0), args.At<WorkflowBuilder<object>>(1), this.Named(args, 2, 3), UnusedObject,
             this.Named(args, 4, 5), UnusedReducer, args.Text(6), this.Configuration<NodePolicyBuilder<object>>(args, 7)),
+        nameof(WorkflowBuilder<object>.End) when args.Count == 5 => workflow.End(args.At<string>(0), this.Named(args, 1, 4),
+            args.At<Schema<object>>(2), args.Int(3), UnusedTerminal),
         nameof(WorkflowBuilder<object>.End) => workflow.End(args.At<string>(0)),
         _ => throw Unsupported(args.Operation, "The method is not part of the workflow declaration DSL."),
     };
@@ -73,6 +78,7 @@ internal sealed partial class DeclarationInterpreter
         nameof(DispatchBuilder<object, object, object>.Request) => dispatch.Request(this.Named(args, 0, 1), UnusedObject),
         nameof(DispatchBuilder<object, object, object>.Operation) => dispatch.Operation(this.Named(args, 0, 1), UnusedOperation),
         nameof(DispatchBuilder<object, object, object>.Deadline) => dispatch.Deadline(this.Named(args, 0, 1), UnusedDeadline),
+        nameof(DispatchBuilder<object, object, object>.RouteOutcome) => dispatch.RouteOutcome((EdgeKind)args.Int(0), args.Text(1)),
         nameof(DispatchBuilder<object, object, object>.OnSuccess) => dispatch.OnSuccess(this.Named(args, 0, 1), UnusedReducer, args.Text(2)),
         nameof(DispatchBuilder<object, object, object>.OnFailure) => dispatch.OnFailure(this.Named(args, 0, 1), UnusedFailure, args.Text(2)),
         nameof(DispatchBuilder<object, object, object>.OnCancelled) => dispatch.OnCancelled(this.Named(args, 0, 1), UnusedCancellation, args.Text(2)),
@@ -109,6 +115,8 @@ internal sealed partial class DeclarationInterpreter
     private static object UnusedObject(object _) => throw new InvalidOperationException();
 
     private static object UnusedJoin(object _, ImmutableArray<JoinedWorkflowArm<object>> __) => throw new InvalidOperationException();
+
+    private static object UnusedTerminal(object _, CompletionReceipt __) => throw new InvalidOperationException();
 
     private static object UnusedReducer(object _, object __) => throw new InvalidOperationException();
 

@@ -84,6 +84,46 @@ public sealed class WorkflowBuilder<TState>
             [.. branchTargets.Select(target => Edge(EdgeKind.Next, target, target))]));
     }
 
+    /// <summary>Starts each arm in declaration order using its explicit portable label and target.</summary>
+    public WorkflowBuilder<TState> ForkArms(string key, params ForkArm[] arms)
+    {
+        PortablePlatform.ThrowIfNull(arms, nameof(arms));
+        return this.Add(new(key, NodeKind.Fork,
+            [.. arms.Select(arm => arm is null
+                ? throw new ArgumentException("Each fork arm requires a label and target.", nameof(arms))
+                : Edge(EdgeKind.Next, arm.Label, arm.Target))]));
+    }
+
+    /// <summary>Configures visit policies on a previously declared node of any kind.</summary>
+    public WorkflowBuilder<TState> WithPolicy(string node, Action<NodePolicyBuilder<TState>> configure)
+    {
+        PortablePlatform.ThrowIfNull(configure, nameof(configure));
+        var index = this.NodeIndex(node);
+        var policy = new NodePolicyBuilder<TState>(this.State);
+        configure(policy);
+        this.nodes[index] = policy.Apply(this.nodes[index]);
+        return this;
+    }
+
+    /// <summary>Names a single edge of the given kind on a previously declared node.</summary>
+    /// <remarks>Supply ordered case labels in When and ordered fork labels in ForkArms.</remarks>
+    public WorkflowBuilder<TState> WithEdgeLabel(string node, EdgeKind kind, string label)
+    {
+        PortableIdentity.RequireIdentifier(label);
+        var index = this.NodeIndex(node);
+        var definition = this.nodes[index];
+        if (definition.Edges.Count(edge => edge.Kind == kind) != 1)
+        {
+            throw new ArgumentException("The node must have exactly one edge of the selected kind.", nameof(kind));
+        }
+
+        this.nodes[index] = definition with
+        {
+            Edges = [.. definition.Edges.Select(edge => edge.Kind == kind ? edge with { Label = label } : edge)],
+        };
+        return this;
+    }
+
     /// <summary>Waits for arrivals from exactly the named predecessor nodes.</summary>
     public WorkflowBuilder<TState> Join(string key, string? next, params string[] sources)
     {
@@ -142,6 +182,16 @@ public sealed class WorkflowBuilder<TState>
     /// <summary>Names a terminal node.</summary>
     public WorkflowBuilder<TState> End(string key) => this.Add(new(key, NodeKind.End, []));
 
+    /// <summary>Ends this workflow by projecting a single versioned application message.</summary>
+    public WorkflowBuilder<TState> End<TMessage>(string key, string binding, Schema<TMessage> messageSchema, int messageVersion,
+        Func<TState, CompletionReceipt, TMessage> emit)
+    {
+        PortablePlatform.ThrowIfNull(messageSchema, nameof(messageSchema));
+        PortablePlatform.ThrowIfNegativeOrZero(messageVersion, nameof(messageVersion));
+        var projection = ServiceBuilder.Bind(binding, emit, messageSchema.Id, this.State.Id, TerminalEmission.ReceiptSchema);
+        return this.Add(new NodeDefinition(key, NodeKind.End, []) { Emit = new(projection, messageVersion) });
+    }
+
     internal static EdgeDefinition Edge(EdgeKind kind, string label, string? target, BindingReference? function = null) => new(
         kind,
         PortableIdentity.RequireIdentifier(label),
@@ -153,7 +203,14 @@ public sealed class WorkflowBuilder<TState>
             this.Service.NormalizationVersion is not 2 && node.Kind == NodeKind.Join
                 ? node with { JoinSources = [.. node.JoinSources.OrderBy(static item => item, StringComparer.Ordinal)] } : node)]);
 
-    private WorkflowBuilder<TState> Add(NodeDefinition node, Action<NodePolicyBuilder<TState>>? configure = null)
+    private int NodeIndex(string key)
+    {
+        PortableIdentity.RequireIdentifier(key);
+        var index = this.nodes.FindIndex(node => node.Key == key);
+        return index >= 0 ? index : throw new ArgumentException("Declare the node before configuring it.", nameof(key));
+    }
+
+    internal WorkflowBuilder<TState> Add(NodeDefinition node, Action<NodePolicyBuilder<TState>>? configure = null)
     {
         PortableIdentity.RequireIdentifier(node.Key);
         if (configure is not null)

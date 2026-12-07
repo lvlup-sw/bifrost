@@ -2,14 +2,16 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Strategos.Services;
-using Strategos.Builders;
 using Strategos.Services.Compilation;
+using Strategos.Services.Routes;
 using Bifrost.Contracts;
-using Strategos.Execution.Continuation;
 
 namespace Strategos.Samples.OrderExport;
 
 [Strategos.Services.Service("order-export")]
+[IncludesWorkflow(typeof(PrepareExport))]
+[IncludesWorkflow(typeof(GroupOrders))]
+[IncludesWorkflow(typeof(ExportBatch))]
 internal static partial class OrderExportDefinition
 {
     internal const string Service = "order-export";
@@ -17,40 +19,37 @@ internal static partial class OrderExportDefinition
     internal const string StateSchema = "orders.export.state.v2";
     internal const string InputSchema = "orders.export.request.v2";
     internal const string ResultSchema = "orders.export.result.v2";
-    internal static readonly VersionedKey Job = new("write-csv", 2);
+    internal const string PreviewSchema = "orders.export.preview.v1";
     internal static readonly VersionedKey Workflow = new("export-batch", 2);
+    internal static readonly VersionedKey Preparation = new("prepare-export", 2);
 
-    public static void Define(ServiceBuilder service)
+    public static Pool Exports { get; } = new(Pool)
     {
-        var pool = service.Pool("exports").PerTenantConcurrency(1).PendingCapacity(8, 1, 64);
-        var state = new Schema<ExportState>("orders.export.state.v2");
-        var input = new Schema<ExportRequest>("orders.export.request.v2");
-        var result = new Schema<ExportResult>("orders.export.result.v2");
-        var write = service.Job("write-csv", 2, input, result).In(pool).Handler("orders.export.write")
-            .Recovery(JobRecovery.Idempotent).KeepReceiptsFor(TimeSpan.FromDays(1));
+        PerTenantConcurrency = 1,
+        PendingCapacity = new(8, 1, 64),
+    };
 
-        service.Workflow("export-batch", 2, state)
-            .Dispatch("write-file", write, dispatch => dispatch
-                .Request("orders.export.request", Request)
-                .Operation("orders.export.operation", Operation)
-                .Deadline("orders.export.deadline", Deadline)
-                .OnSuccess("orders.export.record", Record, "complete"))
-            .End("complete");
-    }
-
-    internal static CompiledService Compile()
+    public static Job<ExportRequest, ExportResult> WriteCsv { get; } = new("write-csv", 2, InputSchema, ResultSchema)
     {
-        var builder = Strategos.Builders.Service.Create(Service);
-        Define(builder);
-        return Require(ServiceCompiler.Compile(builder.Build()));
-    }
+        Pool = Exports,
+        HandlerKey = "orders.export.write",
+        Recovery = JobRecovery.Idempotent,
+        ReceiptRetention = TimeSpan.FromDays(1),
+    };
+
+    public static Job<ExportRequest, ExportResult> Preview { get; } = new("preview-orders", 1, InputSchema, PreviewSchema)
+    {
+        Pool = Exports,
+        HandlerKey = "orders.export.preview",
+        Recovery = JobRecovery.Idempotent,
+    };
 
     internal static CompiledService VerifyDefinitions()
     {
-        var compiled = Compile();
+        var compiled = CompiledService;
         var portable = Require(ServiceCompiler.CompileJson(
             File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "order-export.service.json"))));
-        if (portable.Digest != compiled.Digest
+        if (portable.PortableJson != compiled.PortableJson || portable.Digest != compiled.Digest
             || RoleArtifacts.Write(portable.Coordinator) != RoleArtifacts.Write(compiled.Coordinator)
             || RoleArtifacts.Write(portable.Dispatcher) != RoleArtifacts.Write(compiled.Dispatcher)
             || RoleArtifacts.Write(portable.Worker) != RoleArtifacts.Write(compiled.Worker))
@@ -61,15 +60,17 @@ internal static partial class OrderExportDefinition
         var generated = global::Strategos.Generated.ServiceCatalog.For(Service);
         if (generated.GraphDigest != portable.Digest || generated.Role != "Coordinator" ||
             generated.ManifestJson != RoleArtifacts.Write(portable.Coordinator) ||
-            generated.RequirementsJson != RoleArtifacts.Write(RoleArtifacts.Requirements(portable.Coordinator)))
+            generated.RequirementsJson != RoleArtifacts.Write(RoleArtifacts.Requirements(portable.Coordinator)) ||
+            generated.JobCatalogJson != RoleArtifacts.Write(portable.JobsFor(ServiceRole.Coordinator)))
         {
             throw new InvalidOperationException("The source generator emitted a different coordinator role.");
         }
 
         Console.WriteLine($"definition order-export sha256={portable.Digest} roles=coordinator,dispatcher,worker");
-        return portable;
+        return compiled;
     }
 
+    [Binding("orders.export.request")]
     internal static ExportRequest Request(ExportState state)
     {
         if (!ExportSourceSnapshot.Matches(state.Source, state.Rows))
@@ -80,8 +81,13 @@ internal static partial class OrderExportDefinition
         return new(state.Batch, state.Source, state.Rows);
     }
 
+    [Binding("orders.export.operation")]
     internal static OperationKey Operation(ExportState state) => new($"export:{state.Batch}:{state.Generation}");
+
+    [Binding("orders.export.deadline")]
     internal static DateTimeOffset Deadline(ExportState state) => state.AdmissionDeadline;
+
+    [Binding("orders.export.record")]
     internal static ExportState Record(ExportState state, ExportResult result)
     {
         if (result.Source != state.Source || result.Rows != state.Rows.Length)
@@ -94,38 +100,6 @@ internal static partial class OrderExportDefinition
 
     private static CompiledService Require(ServiceCompilation result) => result.Service ??
         throw new InvalidOperationException(string.Join(Environment.NewLine, result.Diagnostics));
-}
-
-internal sealed class ExportBindings(RoleRequirements requirements, string artifactDigest) : IActivatedContinuationBindings
-{
-    public string ArtifactDigest { get; } = artifactDigest;
-
-    public ImmutableArray<ActivationComponent> Bindings { get; } =
-        [.. requirements.Bindings.Select(binding => new ActivationComponent(binding.Id, artifactDigest))];
-
-    public ImmutableArray<ActivationComponent> Readers { get; } =
-        [.. requirements.SchemaIds.Select(schema => new ActivationComponent(schema, artifactDigest))];
-
-    public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context)
-    {
-        var state = arguments[0].Deserialize(ExportJson.Default.ExportState)
-            ?? throw new JsonException("Order Export state is required.");
-        return binding switch
-        {
-            { Id: "orders.export.request", InputSchemas: [OrderExportDefinition.StateSchema], OutputSchema: OrderExportDefinition.InputSchema } =>
-                JsonSerializer.SerializeToElement(OrderExportDefinition.Request(state), ExportJson.Default.ExportRequest),
-            { Id: "orders.export.operation", InputSchemas: [OrderExportDefinition.StateSchema], OutputSchema: PlatformSchemas.OperationKey } =>
-                JsonSerializer.SerializeToElement(OrderExportDefinition.Operation(state).Value, ExportJson.Default.String),
-            { Id: "orders.export.deadline", InputSchemas: [OrderExportDefinition.StateSchema], OutputSchema: PlatformSchemas.Instant } =>
-                JsonSerializer.SerializeToElement(OrderExportDefinition.Deadline(state), ExportJson.Default.DateTimeOffset),
-            { Id: "orders.export.record", OutputSchema: OrderExportDefinition.StateSchema }
-                when binding.InputSchemas is [OrderExportDefinition.StateSchema, OrderExportDefinition.ResultSchema] =>
-                JsonSerializer.SerializeToElement(OrderExportDefinition.Record(state,
-                    arguments[1].Deserialize(ExportJson.Default.ExportResult) ?? throw new JsonException("Order Export result is required.")),
-                    ExportJson.Default.ExportState),
-            _ => throw new InvalidOperationException($"Unexpected Order Export binding '{binding.Id}'."),
-        };
-    }
 }
 
 internal sealed record OrderRow(string Order, int Quantity);
@@ -143,6 +117,12 @@ internal sealed record ExportState(
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault)]
 [JsonSerializable(typeof(ImmutableArray<OrderRow>), TypeInfoPropertyName = "OrderedRows")]
 [JsonSerializable(typeof(ExportState))]
+[JsonSerializable(typeof(PrepareExportState))]
+[JsonSerializable(typeof(GroupingState))]
+[JsonSerializable(typeof(ImmutableArray<JoinedWorkflowArm<PrepareExportState>>), TypeInfoPropertyName = "JoinedArms")]
+[JsonSerializable(typeof(PreviewReport))]
+[JsonSerializable(typeof(CompensationContext))]
+[JsonSerializable(typeof(bool))]
 [JsonSerializable(typeof(ExportRequest))]
 [JsonSerializable(typeof(ExportResult))]
 internal sealed partial class ExportJson : JsonSerializerContext;

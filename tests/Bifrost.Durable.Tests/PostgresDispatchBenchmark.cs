@@ -25,6 +25,7 @@ public sealed class PostgresDispatchBenchmark
     }
 
     private sealed record Burst(double[] Latency, double[] Completed, ClientTime[] Clients);
+
     private sealed class ClientTime
     {
         internal int Attempts;
@@ -61,16 +62,19 @@ public sealed class PostgresDispatchBenchmark
 
         await using var output = new StreamWriter(Environment.GetEnvironmentVariable("BIFROST_PG_DISPATCH_CSV")!);
         await output.WriteLineAsync("round,clients,keys,policy,jobs,grants_per_s,p50_ms,p95_ms,p99_ms,polls_per_grant,wal_bytes,completed_per_s,complete_p95_ms,rejected_ms,accepted_ms,admit_commit_ms,claim_ms,complete_ms,finish_commit_ms");
+        string? mode = Environment.GetEnvironmentVariable("BIFROST_PG_GRANT_MODE");
+        if (mode is not (null or "poll" or "next")) throw new ArgumentException("Expected poll or next.");
         var cells = from policy in Enum.GetValues<Policy>()
                     from keys in policy is Policy.Keyed or Policy.KeyedExact or Policy.KeyedRelaxed ? new[] { 1, 8 } : [0]
                     where Environment.GetEnvironmentVariable("BIFROST_PG_EIGHT_KEYS") != "1" || keys == 8
+                    where mode is null || (keys == 8 && policy == Policy.KeyedRelaxed)
                     select (policy, keys);
         var random = new Random(31 * round + clients);
         foreach (var (policy, keys) in cells.OrderBy(_ => random.Next()))
         {
             await using var start = new NpgsqlCommand("SELECT pg_current_wal_insert_lsn()::text", connection);
             string beforeWal = (string)(await start.ExecuteScalarAsync(ct))!;
-            var result = await MeasurePostgresAsync(source, allocator, keys, policy, ct, clients, round);
+            var result = await MeasurePostgresAsync(source, allocator, keys, policy, ct, clients, round, mode == "next");
             await using var end = new NpgsqlCommand("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint", connection);
             end.Parameters.AddWithValue(beforeWal);
             long wal = (long)(await end.ExecuteScalarAsync(ct))!;
@@ -83,7 +87,8 @@ public sealed class PostgresDispatchBenchmark
         }
     }
 
-    private static async Task<Burst> MeasurePostgresAsync(NpgsqlDataSource source, PostgresAllocator allocator, int keys, Policy policy, CancellationToken ct, int clientCount, int round)
+    // Equal successful work quotas in both arms. Only named polling retries a client-owned ticket.
+    private static async Task<Burst> MeasurePostgresAsync(NpgsqlDataSource source, PostgresAllocator allocator, int keys, Policy policy, CancellationToken ct, int clientCount, int round, bool grantNext)
     {
         string pool = Guid.NewGuid().ToString("N");
         var limits = new AllocationLimits(Workers, Workers)
@@ -114,6 +119,8 @@ public sealed class PostgresDispatchBenchmark
             await tx.CommitAsync(ct);
         }
 
+        var indices = requests.Select((request, index) => (request.InvocationId, index)).ToDictionary();
+        var settled = new int[Jobs];
         var latency = new double[Jobs];
         var completed = new double[Jobs];
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -141,6 +148,7 @@ public sealed class PostgresDispatchBenchmark
         start = Stopwatch.GetTimestamp();
         gate.SetResult();
         var times = await Task.WhenAll(clients);
+        if (settled.Any(count => count != 1)) throw new InvalidOperationException("Every ticket must settle once.");
         return new(latency, completed, times);
 
         async Task<ClientTime> RunClientAsync(int client, CancellationToken clientCt)
@@ -150,12 +158,16 @@ public sealed class PostgresDispatchBenchmark
             if (Interlocked.Increment(ref connected) == clientCount) ready.SetResult();
             await gate.Task.WaitAsync(clientCt);
             var time = new ClientTime();
-            while (pending.TryDequeue(out int index))
+            int quota = pending.Count;
+            while (quota > 0)
             {
-                var request = requests[index];
+                int index = grantNext ? -1 : pending.Dequeue();
                 long phase = Stopwatch.GetTimestamp();
                 await using var admission = await connection.BeginTransactionAsync(clientCt);
-                var result = await allocator.AdmitWorkflowAsync(admission, request, limits, clientCt);
+                var result = grantNext
+                    ? (await allocator.GrantNextWorkflowAsync(admission, pool, limits,
+                        static (_, _) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue), clientCt)).Result
+                    : await allocator.AdmitWorkflowAsync(admission, requests[index], limits, clientCt);
                 double admissionMs = Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
                 phase = Stopwatch.GetTimestamp();
                 await admission.CommitAsync(clientCt);
@@ -164,11 +176,14 @@ public sealed class PostgresDispatchBenchmark
                 if (result.Status == AdmissionStatus.Full)
                 {
                     time.RejectedMs += admissionMs;
-                    pending.Enqueue(index);
+                    if (!grantNext) pending.Enqueue(index);
                     continue;
                 }
 
                 if (result.Status != AdmissionStatus.Accepted) throw new InvalidOperationException(result.Status.ToString());
+                quota--;
+                index = indices[result.Receipt!.InvocationId];
+                var request = requests[index];
                 time.AcceptedMs += admissionMs;
                 phase = Stopwatch.GetTimestamp();
                 await using var finish = await connection.BeginTransactionAsync(clientCt);
@@ -183,6 +198,7 @@ public sealed class PostgresDispatchBenchmark
                 phase = Stopwatch.GetTimestamp();
                 await finish.CommitAsync(clientCt);
                 time.FinishCommitMs += Stopwatch.GetElapsedTime(phase).TotalMilliseconds;
+                Interlocked.Increment(ref settled[index]);
                 completed[index] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             }
 

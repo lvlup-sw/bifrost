@@ -67,6 +67,7 @@ public static class DurableWorkflowRegistration
         options.UseStrategosWorkflowPostgresql(
             connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure);
         options.Discovery.DisableConventionalDiscovery();
+        options.Services.TryAddSingleton<DurableCapacityWakes>();
         options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(AdmissionQueue).UseDurableOutbox();
         options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
         options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
@@ -142,6 +143,7 @@ public static class DurableWorkflowRegistration
             return store;
         });
         options.Services.TryAddSingleton(TimeProvider.System);
+        options.Services.TryAddSingleton<DurableTerminalMessages>();
         options.Services.TryAddSingleton<IWorkerDemandSource>(services => new PostgresWorkerDemandSource(
             DataSource(services), documentSchema, services.GetRequiredService<SupervisorLimits>()));
         options.Services.TryAddScoped(services => new PostgresAllocator(services.GetService<ITransactionObserver>()));
@@ -173,6 +175,12 @@ public static class DurableWorkflowRegistration
         if (!UsesWorkflowStorage(options.Services))
         {
             throw new InvalidOperationException("Configure Strategos durable workflow storage before adding a role.");
+        }
+
+        if (activation.Role == ServiceRole.Coordinator)
+        {
+            options.Services.AddSingleton(new TerminalCoordinatorRole(activation.GraphDigest, activation.RoleSchemaVersion));
+            options.Services.AddHostedService<TerminalMessagePreflight>();
         }
 
         options.Services.AddStrategosHostPreflight(activation with { RequiredMode = HostExecutionMode.Durable });

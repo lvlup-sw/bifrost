@@ -44,7 +44,8 @@ internal static partial class GraphValidator
 
     internal static void Validate(ServiceDefinition graph, List<CompilerDiagnostic> errors)
     {
-        if (graph.FormatVersion != ServiceCompiler.FormatVersion)
+        bool emits = graph.Workflows.OfType<WorkflowDefinition>().Any(flow => flow.Nodes.Any(node => node?.Emit is not null));
+        if (graph.FormatVersion != (emits ? 2 : 1))
         {
             Add(errors, "BF102", "formatVersion", "Unsupported service graph format version.");
         }
@@ -63,10 +64,22 @@ internal static partial class GraphValidator
         _ = Index(graph.Imports, reference => reference.Key, "imports", errors);
         ValidateIds(graph.RequiredCapabilities, "capabilities", errors);
 
+        if (emits && (graph.RequiredCapabilities.Contains(TerminalEmission.Capability) || graph.RoleContracts.OfType<RoleContractDefinition>().Any(role =>
+            role.Role != ServiceRole.Coordinator && role.RequiredCapabilities.Contains(TerminalEmission.Capability))))
+        {
+            Add(errors, "BF102", "capabilities", "The terminal capability belongs to an emitting coordinator.");
+        }
+
+        if (emits && !graph.RoleContracts.OfType<RoleContractDefinition>().Any(role => role.Role == ServiceRole.Coordinator &&
+            role.RequiredCapabilities.Contains(TerminalEmission.Capability, StringComparer.Ordinal)))
+        {
+            Add(errors, "BF102", "roles/Coordinator", "An emitting graph requires the PostgreSQL terminal emission capability.");
+        }
+
         foreach (var role in graph.RoleContracts.OfType<RoleContractDefinition>())
         {
             var path = $"roles/{role.Role}";
-            if (!PortablePlatform.IsDefined(role.Role) || role.SchemaVersion != ServiceCompiler.FormatVersion)
+            if (!PortablePlatform.IsDefined(role.Role) || role.SchemaVersion != (emits && role.Role == ServiceRole.Coordinator ? 2 : 1))
             {
                 Add(errors, "BF102", path, "Unsupported role or role schema version.");
             }

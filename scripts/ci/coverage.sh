@@ -245,19 +245,28 @@ main() {
   check_roster
 
   local results="$OUT/coverage" scope="$SOLUTION" full=false phase=all argument
+  local -a projects=("${PROJECTS[@]}")
   mkdir -p "$OUT"
   for argument in "$@"; do
     case "$argument" in
       --full-solution) full=true ;;
+      --validation)
+        projects+=(
+          samples/Bifrost.ManagedWork/Strategos.ManagedWork.csproj
+          samples/Bifrost.RuntimeParity/Strategos.RuntimeParity.csproj
+          src/Bifrost.Schema.Tool/Bifrost.Schema.Tool.csproj
+          tests/Bifrost.Benchmarks.Tests/Strategos.Benchmarks.Tests.csproj
+        )
+        ;;
       --build-only) phase='build' ;;
       --test-only) phase='test' ;;
-      *) die 'Usage: coverage.sh [--full-solution] [--build-only|--test-only]' ;;
+      *) die 'Usage: coverage.sh [--full-solution|--validation] [--build-only|--test-only]' ;;
     esac
   done
   if [[ "$full" == false ]]; then
     scope="$OUT/coverage.slnf"
     jq -n --arg path "$PWD/$SOLUTION" '{solution: {path: $path, projects: $ARGS.positional}}' \
-      --args "${PROJECTS[@]}" >"$scope"
+      --args "${projects[@]}" >"$scope"
   fi
 
   if [[ "$phase" != test ]]; then

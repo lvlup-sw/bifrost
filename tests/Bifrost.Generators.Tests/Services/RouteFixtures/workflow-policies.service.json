@@ -1,0 +1,303 @@
+{
+  "serviceKey": "workflow-policies",
+  "formatVersion": 1,
+  "pools": [
+    {
+      "key": "counts",
+      "ordering": "TenantRotation",
+      "capacity": 64,
+      "perTenantConcurrency": 1,
+      "minimumCapacity": 1,
+      "maximumCapacity": 64
+    }
+  ],
+  "jobs": [
+    {
+      "key": {
+        "name": "count",
+        "version": 1
+      },
+      "pool": "counts",
+      "inputSchema": "count.v1",
+      "resultSchema": "count.v1",
+      "recovery": "Reconcile",
+      "handler": {
+        "id": "count.handle",
+        "inputSchemas": [
+          "count.v1"
+        ],
+        "outputSchema": "count.v1"
+      }
+    }
+  ],
+  "workflows": [
+    {
+      "key": {
+        "name": "process",
+        "version": 1
+      },
+      "stateSchema": "count.v1",
+      "entry": "fork",
+      "nodes": [
+        {
+          "key": "decision",
+          "kind": "Branch",
+          "edges": [
+            {
+              "kind": "Case",
+              "label": "nonnegative",
+              "target": "terminal",
+              "function": {
+                "id": "count.nonnegative",
+                "inputSchemas": [
+                  "count.v1"
+                ],
+                "outputSchema": "bifrost.boolean.v1"
+              }
+            },
+            {
+              "kind": "Case",
+              "label": "positive",
+              "target": "final-step",
+              "function": {
+                "id": "count.positive",
+                "inputSchemas": [
+                  "count.v1"
+                ],
+                "outputSchema": "bifrost.boolean.v1"
+              }
+            },
+            {
+              "kind": "Otherwise",
+              "label": "otherwise",
+              "target": "reconcile"
+            }
+          ],
+          "joinSources": []
+        },
+        {
+          "key": "dispatch",
+          "kind": "Dispatch",
+          "edges": [
+            {
+              "kind": "Success",
+              "label": "success",
+              "target": "decision",
+              "function": {
+                "id": "count.add",
+                "inputSchemas": [
+                  "count.v1",
+                  "count.v1"
+                ],
+                "outputSchema": "count.v1"
+              }
+            },
+            {
+              "kind": "Failure",
+              "label": "failure",
+              "target": "terminal",
+              "function": {
+                "id": "count.failure",
+                "inputSchemas": [
+                  "count.v1",
+                  "bifrost.failure.v1"
+                ],
+                "outputSchema": "count.v1"
+              }
+            },
+            {
+              "kind": "Cancelled",
+              "label": "cancelled",
+              "function": {
+                "id": "count.cancel",
+                "inputSchemas": [
+                  "count.v1",
+                  "bifrost.cancellation.v1"
+                ],
+                "outputSchema": "count.v1"
+              }
+            },
+            {
+              "kind": "Superseded",
+              "label": "superseded",
+              "target": "dispatch",
+              "function": {
+                "id": "count.supersede",
+                "inputSchemas": [
+                  "count.v1",
+                  "bifrost.supersession.v1"
+                ],
+                "outputSchema": "count.v1"
+              }
+            },
+            {
+              "kind": "ReviewRequired",
+              "label": "review-required",
+              "target": "reconcile",
+              "function": {
+                "id": "count.review",
+                "inputSchemas": [
+                  "count.v1",
+                  "bifrost.review-required.v1"
+                ],
+                "outputSchema": "count.v1"
+              }
+            }
+          ],
+          "dispatch": {
+            "job": {
+              "name": "count",
+              "version": 1
+            },
+            "request": {
+              "id": "count.request",
+              "inputSchemas": [
+                "count.v1"
+              ],
+              "outputSchema": "count.v1"
+            },
+            "deadline": {
+              "id": "count.deadline",
+              "inputSchemas": [
+                "count.v1"
+              ],
+              "outputSchema": "bifrost.instant.v1"
+            }
+          },
+          "retry": {
+            "maxAttempts": 3,
+            "delay": "00:00:04"
+          },
+          "timeout": "00:02:00",
+          "context": "count.context",
+          "diagnostic": "count.diagnostic",
+          "joinSources": []
+        },
+        {
+          "key": "final-step",
+          "kind": "Step",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next"
+            }
+          ],
+          "function": {
+            "id": "count.step",
+            "inputSchemas": [
+              "count.v1"
+            ],
+            "outputSchema": "count.v1"
+          },
+          "joinSources": []
+        },
+        {
+          "key": "fork",
+          "kind": "Fork",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "right",
+              "target": "right"
+            },
+            {
+              "kind": "Next",
+              "label": "left",
+              "target": "left"
+            }
+          ],
+          "joinSources": []
+        },
+        {
+          "key": "join",
+          "kind": "Join",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next",
+              "target": "dispatch"
+            }
+          ],
+          "function": {
+            "id": "count.merge",
+            "inputSchemas": [
+              "count.v1",
+              "bifrost.join-arms.v1"
+            ],
+            "outputSchema": "count.v1"
+          },
+          "joinSources": [
+            "right",
+            "left"
+          ]
+        },
+        {
+          "key": "left",
+          "kind": "Step",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next",
+              "target": "join"
+            }
+          ],
+          "function": {
+            "id": "count.step",
+            "inputSchemas": [
+              "count.v1"
+            ],
+            "outputSchema": "count.v1"
+          },
+          "joinSources": []
+        },
+        {
+          "key": "reconcile",
+          "kind": "Approval",
+          "edges": [
+            {
+              "kind": "Approved",
+              "label": "approved",
+              "target": "dispatch"
+            },
+            {
+              "kind": "Rejected",
+              "label": "rejected"
+            }
+          ],
+          "approvalGrant": "count.approve",
+          "joinSources": []
+        },
+        {
+          "key": "right",
+          "kind": "Step",
+          "edges": [
+            {
+              "kind": "Next",
+              "label": "next",
+              "target": "join"
+            }
+          ],
+          "function": {
+            "id": "count.step",
+            "inputSchemas": [
+              "count.v1"
+            ],
+            "outputSchema": "count.v1"
+          },
+          "joinSources": []
+        },
+        {
+          "key": "terminal",
+          "kind": "End",
+          "edges": [],
+          "joinSources": []
+        }
+      ]
+    }
+  ],
+  "schedules": [],
+  "requiredCapabilities": [],
+  "roleContracts": [],
+  "imports": [],
+  "normalizationVersion": 2
+}

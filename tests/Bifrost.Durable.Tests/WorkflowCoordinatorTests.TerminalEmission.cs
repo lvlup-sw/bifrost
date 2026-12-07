@@ -13,8 +13,7 @@ using Strategos.Services;
 using Strategos.Services.Compilation;
 using Wolverine;
 using Wolverine.Postgresql;
-using Wolverine.Configuration;
-using Wolverine.Runtime;
+using System.Text.Json.Serialization.Metadata;
 
 namespace Strategos.Durable.Tests;
 
@@ -55,7 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await CrashAtAsync(crash with { Cut = cut }, connection);
             bool committed = cut == "AfterCommit";
-            await Assert.That(await CountAsync("doc.mt_doc_probeemissionreceipt")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountAsync("doc.mt_doc_workflowemissionreceipt")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await CountAsync("doc.mt_doc_workflowapprovaldocument", "data->>'DecisionId' IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await CountAsync("doc.mt_doc_workflowrundocument", "(data->>'Revision')::int = 2")).IsEqualTo(committed ? 1L : 0L);
             await Assert.That(await OutgoingAsync(new ProbePatchAuthorized(default, open.Run, 0, "", default, default, "", "", "")))
@@ -74,7 +73,7 @@ public sealed partial class WorkflowCoordinatorTests
         var winner = await restarted.Coordinator.DecideApprovalAsync(open.Run, crash.Cursor, decision);
         await Assert.That(winner.Receipt!.DecisionId).IsEqualTo(crash.Decision);
         await using var documents = restarted.Documents.QuerySession();
-        var receipt = (await documents.LoadAsync<ProbeEmissionReceipt>(crash.Emission))!;
+        var receipt = (await documents.LoadAsync<WorkflowEmissionReceipt>(crash.Emission))!;
         var message = JsonSerializer.Deserialize<ProbePatchAuthorized>(receipt.Payload, JsonSerializerOptions.Web)!;
         await Assert.That(message).IsEqualTo(new ProbePatchAuthorized(crash.Emission, open.Run, 2, TerminalEmissionProbe.PatchEnd,
             crash.Cursor, crash.Decision, decision.Actor, TerminalEmissionProbe.Grant, digest));
@@ -93,7 +92,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Task.Delay(50, timeout.Token);
         }
 
-        await Assert.That(await CountAsync("doc.mt_doc_probeemissionreceipt")).IsEqualTo(1L);
+        await Assert.That(await CountAsync("doc.mt_doc_workflowemissionreceipt")).IsEqualTo(1L);
         await Assert.That(await CountAsync("doc.mt_doc_probepublicationintent")).IsEqualTo(1L);
         await Assert.That(await CountAsync("doc.mt_doc_probepublisherdelivery")).IsEqualTo(1L);
         await Assert.That((await documents.LoadAsync<ProbePublicationIntent>(crash.Emission))!.Candidate).IsEqualTo(digest);
@@ -112,6 +111,58 @@ public sealed partial class WorkflowCoordinatorTests
 
             return (long)(await command.ExecuteScalarAsync())!;
         }
+    }
+
+    [Test]
+    public async Task FormatTwoCoordinatorDrainsAFormatOneApprovalOnItsPinnedActivation()
+    {
+        var graph = CompileEmissionProbe(null, false).Graph;
+        var plain = graph with
+        {
+            FormatVersion = 1,
+            RoleContracts = [],
+            Workflows = [.. graph.Workflows.Select(flow => flow with { Nodes = [.. flow.Nodes.Select(node => node with { Emit = null })] })],
+        };
+        var schema = "e" + Guid.NewGuid().ToString("N");
+        WorkflowActivation retained;
+        WorkflowRunDocument parked;
+        await using (var original = await Fixture.StartAsync(service: ServiceCompiler.Compile(plain).Service!, providerSchema: schema))
+        {
+            using var scope = original.OpenEffectScope();
+            retained = scope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current;
+            var run = original.NewRun() with { Workflow = new("repair-finding", 7) };
+            await original.Coordinator.StartAsync(run, JsonSerializer.SerializeToElement(Digest("old candidate")), Inputs(DateTimeOffset.UtcNow));
+            parked = (await original.ReadRunAsync(run))!;
+        }
+
+        await using var upgraded = await StartEmissionFixtureAsync(schema, retained: retained);
+        var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "maintainer", true, PatchGrants);
+        var result = await upgraded.Coordinator.DecideApprovalAsync(parked.Run, parked.CursorId!.Value, decision);
+        var finished = (await upgraded.ReadRunAsync(parked.Run))!;
+        await Assert.That(result.Receipt!.DecisionId).IsEqualTo(decision.Id);
+        await Assert.That(finished.Run.ActivationId).IsEqualTo(retained.Manifest.Identity);
+        await Assert.That(finished.NextNode).IsNull();
+        await Assert.That(finished.Revision).IsEqualTo(2L);
+        using var query = upgraded.Documents.QuerySession();
+        await Assert.That(await query.Query<WorkflowEmissionReceipt>().CountAsync()).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task ATransportCodecMismatchRollsBackTheWinningDecisionAndEnvelope()
+    {
+        var schema = "e" + Guid.NewGuid().ToString("N");
+        await using var fixture = await StartEmissionFixtureAsync(schema, incompatibleCodec: true);
+        var run = fixture.NewRun() with { Workflow = new("repair-finding", 7) };
+        await fixture.Coordinator.StartAsync(run, JsonSerializer.SerializeToElement(Digest("candidate")), Inputs(DateTimeOffset.UtcNow));
+        var open = (await fixture.ReadRunAsync(run))!;
+        var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "maintainer", true, PatchGrants);
+        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
+        await Assert.That((await ReadApprovalAsync(fixture, open.CursorId!.Value))!.DecisionId).IsNull();
+        await Assert.That((await fixture.ReadRunAsync(run))!.Revision).IsEqualTo(open.Revision);
+        using var query = fixture.Documents.QuerySession();
+        await Assert.That(await query.Query<WorkflowEmissionReceipt>().CountAsync()).IsEqualTo(0);
+        var outgoing = await fixture.ExecuteEffectFixtureSqlAsync($"SELECT count(*) FROM {schema}msg.wolverine_outgoing_envelopes");
+        await Assert.That((long)outgoing!).IsEqualTo(0L);
     }
 
     [Test]
@@ -136,12 +187,11 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     private static Task<Fixture> StartEmissionFixtureAsync(string schema, bool consume = false, ITransactionObserver? observer = null,
-        bool route = true, TimeSpan? deadline = null, string? connection = null, bool projection = true, bool spendFirst = false) =>
-        Fixture.StartAsync(connectionString: connection, coordinatorArtifact: TerminalEmissionProbe.ArtifactDigest,
+        bool route = true, TimeSpan? deadline = null, string? connection = null, bool projection = true, bool spendFirst = false, WorkflowActivation? retained = null, bool incompatibleCodec = false) =>
+        Fixture.StartAsync(connectionString: connection, retained: retained, coordinatorArtifact: TerminalEmissionProbe.ArtifactDigest,
             service: CompileEmissionProbe(deadline, spendFirst), providerSchema: schema, transactionObserver: observer,
             configureDocuments: store =>
             {
-                store.Schema.For<ProbeEmissionReceipt>();
                 store.Schema.For<ProbePublicationIntent>();
                 store.Schema.For<ProbeCase>();
                 store.Schema.For<ProbePublisherDelivery>();
@@ -149,17 +199,18 @@ public sealed partial class WorkflowCoordinatorTests
             configureHost: options =>
             {
                 options.Durability.Mode = DurabilityMode.Solo;
-                options.UseSystemTextJsonForSerialization(json =>
+                UseTerminalJson(options);
+                if (incompatibleCodec)
                 {
-                    json.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
-                    json.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never;
-                });
-                if (projection)
-                {
-                    options.Services.AddSingleton(sp => new TerminalEmissionProbe(sp.GetRequiredService<WorkflowActivationCatalog>().Current.Manifest.Identity));
+                    options.UseSystemTextJsonForSerialization(json => json.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower);
                 }
 
-                RegisterTerminalWriter(options, sp => sp.GetRequiredService<TerminalEmissionProbe>());
+                if (projection)
+                {
+                    AddTerminalCodec<ProbePatchAuthorized>(options, TerminalEmissionProbe.PatchSchema);
+                }
+
+                AddTerminalCodec<ProbeRepairClosed>(options, TerminalEmissionProbe.ClosedSchema);
                 if (route)
                 {
                     options.PublishMessage<ProbePatchAuthorized>().ToPostgresqlQueue("patch_case").UseDurableOutbox();
@@ -174,21 +225,17 @@ public sealed partial class WorkflowCoordinatorTests
                     options.ListenToPostgresqlQueue("patch_case").UseDurableInbox();
                     options.ListenToPostgresqlQueue("publisher").UseDurableInbox();
                 }
-            },
-            preflight: services =>
-            {
-                _ = services.GetRequiredService<DurableCoordinator>();
-                var runtime = services.GetRequiredService<IWolverineRuntime>();
-                foreach (var type in new[] { typeof(ProbePatchAuthorized), typeof(ProbeRepairClosed) })
-                {
-                    var routes = runtime.ExplainRoutingFor(type).FinalRoutes;
-                    if (routes.Count != 1 || !runtime.Options.Transports.AllEndpoints().Any(endpoint =>
-                        endpoint.Uri == routes[0].Endpoint && endpoint.Mode == EndpointMode.Durable && endpoint.Uri.Scheme == "postgresql"))
-                    {
-                        throw new InvalidOperationException($"Missing durable PostgreSQL route for {type.Name}.");
-                    }
-                }
             });
+
+    private static void AddTerminalCodec<T>(WolverineOptions options, string schema) where T : class, IWorkflowTerminalMessage =>
+        options.Services.AddWorkflowTerminalMessage(schema, 1, Digest(schema), (JsonTypeInfo<T>)JsonSerializerOptions.Web.GetTypeInfo(typeof(T)));
+
+    private static void UseTerminalJson(WolverineOptions options) =>
+        options.UseSystemTextJsonForSerialization(json =>
+        {
+            json.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+            json.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never;
+        });
 
     private static CompiledService CompileEmissionProbe(TimeSpan? deadline, bool spendFirst)
     {
@@ -205,8 +252,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         repair.Approval(TerminalEmissionProbe.PatchGate, TerminalEmissionProbe.Grant, TerminalEmissionProbe.PatchEnd,
                 TerminalEmissionProbe.ClosedEnd, deadline.HasValue ? policy => policy.Timeout(deadline.Value) : null)
-            .End(TerminalEmissionProbe.PatchEnd)
-            .End(TerminalEmissionProbe.ClosedEnd);
+            .End(TerminalEmissionProbe.PatchEnd, "probe.authorize", new Schema<ProbePatchAuthorized>(TerminalEmissionProbe.PatchSchema), 1, TerminalEmissionProbe.Authorize)
+            .End(TerminalEmissionProbe.ClosedEnd, "probe.close", new Schema<ProbeRepairClosed>(TerminalEmissionProbe.ClosedSchema), 1, TerminalEmissionProbe.Close);
         var result = ServiceCompiler.Compile(service.Build());
         return result.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, result.Diagnostics));
     }

@@ -1,0 +1,11 @@
+{
+  "serviceKey": "catalog-shared",
+  "formatVersion": 1,
+  "pools": [],
+  "jobs": [],
+  "workflows": [],
+  "schedules": [],
+  "requiredCapabilities": [],
+  "roleContracts": [],
+  "imports": []
+}
