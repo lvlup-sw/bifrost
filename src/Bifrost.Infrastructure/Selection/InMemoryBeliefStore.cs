@@ -369,8 +369,6 @@ public sealed class InMemoryBeliefStore : IBeliefStore
             return Result<AgentBelief>.Success(activeBelief);
         }
 
-        // Return the prior without publishing or caching it: another instance may record an
-        // observation after this probe missed, and a published prior would overwrite it.
         return Result<AgentBelief>.Success(AgentBelief.CreatePrior(key.AgentId, key.TaskCategory));
     }
 
@@ -379,15 +377,12 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         bool success,
         CancellationToken cancellationToken)
     {
-        // Serialize read-modify-write and publication per key so an older update can never be
-        // published after a newer one from this instance.
         var gate = GetSharedStripeLock(key);
         await gate.WaitAsync(cancellationToken);
         try
         {
             var hybridKey = FormatHybridKey(key.AgentId, key.TaskCategory);
 
-            // Base the update on the current shared belief, not on a possibly stale local copy.
             var current = await _hybridCache!.GetOrCreateAsync<AgentBelief?>(
                 hybridKey,
                 static _ => ValueTask.FromResult<AgentBelief?>(null),
@@ -403,8 +398,6 @@ public sealed class InMemoryBeliefStore : IBeliefStore
                 ? CreateUpdatedPrior(key.AgentId, key.TaskCategory, success)
                 : success ? current.WithSuccess() : current.WithFailure();
 
-            // Commit locally only after the shared write succeeds, so a faulted or cancelled write
-            // leaves both stores without the observation.
             await _hybridCache.SetAsync(hybridKey, updated, cancellationToken: cancellationToken);
             SaveInMemory(key, updated);
         }

@@ -1127,9 +1127,6 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
             return Math.Clamp((double)similarity, -1.0, 1.0);
         }
 
-        // The float kernel overflows (sums of squares above float.MaxValue) or underflows (tiny
-        // components square to zero) at extreme magnitudes; recompute in double, which covers the
-        // whole float range, so the result does not depend on input magnitude.
         return CosineSimilarityDouble(a, b);
     }
 

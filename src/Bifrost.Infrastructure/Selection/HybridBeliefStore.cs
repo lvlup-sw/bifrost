@@ -84,8 +84,6 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             return Result<AgentBelief>.Success(existing);
         }
 
-        // Return the prior without persisting it: an update may land after this miss, and a
-        // persisted prior would overwrite that observation.
         return Result<AgentBelief>.Success(AgentBelief.CreatePrior(agentId, taskCategory));
     }
 
@@ -335,7 +333,6 @@ public sealed class HybridBeliefStore : IBeliefStore, IDisposable
             {
                 if (string.Equals(existing[i], item, StringComparison.Ordinal))
                 {
-                    // Rewrite the unchanged set to renew its expiration alongside the belief.
                     await _hybridCache.SetAsync(indexKey, existing, cancellationToken: cancellationToken);
                     return;
                 }

@@ -95,16 +95,13 @@ public sealed class HybridBeliefStoreTests
 
         await store1.UpdateBeliefAsync("agent-h", "Analysis", success: true);
 
-        // store2 misses L1 and hydrates from HybridCache L2.
         var hydrated = await store2.GetBeliefAsync("agent-h", "Analysis");
         await Assert.That(hydrated.IsSuccess).IsTrue();
         await Assert.That(hydrated.Value.Alpha).IsEqualTo(AgentBelief.DefaultPriorAlpha + 1.0);
 
-        // Subsequent lookup on store2 hits L1 synchronously.
         var syncHit = store2.GetBeliefAsync("agent-h", "Analysis");
         await Assert.That(syncHit.IsCompletedSuccessfully).IsTrue();
 
-        // Update on store2 increments from the hydrated belief rather than a fresh prior.
         await store2.UpdateBeliefAsync("agent-h", "Analysis", success: true);
         var updated = await store2.GetBeliefAsync("agent-h", "Analysis");
         await Assert.That(updated.Value.Alpha).IsEqualTo(AgentBelief.DefaultPriorAlpha + 2.0);

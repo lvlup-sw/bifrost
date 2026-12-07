@@ -62,8 +62,6 @@ public static class FusionCacheServiceCollectionExtensions
         {
             var limit = options.MemoryCacheSizeLimit.Value;
 
-            // FusionCache gets its own size-limited L1 so the host's shared IMemoryCache keeps
-            // its options; DI owns (and disposes) the private instance.
             services.AddKeyedSingleton<IMemoryCache>(
                 SizeLimitedMemoryCacheKey,
                 (_, _) => new MemoryCache(new MemoryCacheOptions { SizeLimit = limit }));
@@ -106,8 +104,6 @@ public static class FusionCacheServiceCollectionExtensions
             {
                 if (!string.IsNullOrWhiteSpace(options.BackplaneRedisConnectionString))
                 {
-                    // A dedicated backplane endpoint wins: the multiplexer factory connects to
-                    // the L2 endpoint, so it must not be used for the backplane here.
                     backplane.Configuration = options.BackplaneRedisConnectionString;
                     return;
                 }
@@ -169,7 +165,6 @@ public static class FusionCacheServiceCollectionExtensions
 
         if (options.MemoryCacheSizeLimit.HasValue)
         {
-            // Applied after TryWithRegisteredMemoryCache so the private instance wins.
             builder.WithMemoryCache(sp => sp.GetRequiredKeyedService<IMemoryCache>(SizeLimitedMemoryCacheKey));
         }
 
