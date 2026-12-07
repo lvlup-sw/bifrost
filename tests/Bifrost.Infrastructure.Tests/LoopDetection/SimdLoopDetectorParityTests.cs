@@ -1,0 +1,384 @@
+// =============================================================================
+// <copyright file="SimdLoopDetectorParityTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Buffers;
+
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+using NSubstitute;
+
+using Strategos.Configuration;
+using Strategos.Infrastructure.Ledgers;
+using Strategos.Infrastructure.LoopDetection;
+using Strategos.Orchestration.Ledgers;
+using Strategos.Orchestration.LoopDetection;
+
+namespace Strategos.Infrastructure.Tests.LoopDetection;
+
+/// <summary>
+/// SIMD numerical parity, zero-allocation, and large-window trailing-slice tests
+/// for <see cref="SimdCosineSimilarity"/> and <see cref="LoopDetector"/>.
+/// </summary>
+[Property("Category", "Unit")]
+public sealed class SimdLoopDetectorParityTests
+{
+    /// <summary>
+    /// Verifies that SimdCosineSimilarity matches double-precision scalar cosine similarity
+    /// across tail, Vector128, Vector256, and 2x-unrolled FMA vector lengths with 0 B allocated.
+    /// </summary>
+    /// <param name="dimension">The embedding vector dimension.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    [Arguments(3)]
+    [Arguments(7)]
+    [Arguments(8)]
+    [Arguments(15)]
+    [Arguments(16)]
+    [Arguments(17)]
+    [Arguments(31)]
+    [Arguments(32)]
+    [Arguments(64)]
+    [Arguments(384)]
+    [Arguments(768)]
+    [Arguments(1536)]
+    public async Task SimdCosineSimilarity_AcrossDimensions_MatchesScalarReferenceWithZeroAllocations(int dimension)
+    {
+        var rng = new Random(1337 + dimension);
+        var left = new float[dimension];
+        var right = new float[dimension];
+
+        for (var i = 0; i < dimension; i++)
+        {
+            left[i] = (float)((rng.NextDouble() * 2.0) - 1.0);
+            right[i] = (float)((rng.NextDouble() * 2.0) - 1.0);
+        }
+
+        _ = SimdCosineSimilarity.CosineSimilarity(left, right);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var actual = SimdCosineSimilarity.CosineSimilarity(left, right);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        var expected = ScalarCosineSimilarity(left, right);
+        await Assert.That(allocated).IsEqualTo(0);
+        await Assert.That(Math.Abs(actual - expected)).IsLessThan(1e-5);
+    }
+
+    /// <summary>
+    /// Verifies edge cases for SimdCosineSimilarity including identical, opposite, orthogonal,
+    /// zero-norm, mismatched lengths, and pairwise max calculation.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task SimdCosineSimilarity_EdgeCasesAndPairwise_BehavesCorrectly()
+    {
+        float[] v1 = [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f];
+        float[] v2 = [-1f, 0f, 0f, 0f, -1f, 0f, 0f, 0f, -1f];
+        float[] vOrtho = [0f, 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f];
+        float[] vZero = new float[9];
+
+        await Assert.That(Math.Abs(SimdCosineSimilarity.CosineSimilarity(v1, v1) - 1.0)).IsLessThan(1e-6);
+        await Assert.That(Math.Abs(SimdCosineSimilarity.CosineSimilarity(v1, v2) + 1.0)).IsLessThan(1e-6);
+        await Assert.That(Math.Abs(SimdCosineSimilarity.CosineSimilarity(v1, vOrtho))).IsLessThan(1e-6);
+        await Assert.That(SimdCosineSimilarity.CosineSimilarity(v1, vZero)).IsEqualTo(0.0);
+
+        await Assert.That(() => SimdCosineSimilarity.CosineSimilarity(v1, [1f, 2f]))
+            .Throws<ArgumentException>();
+
+        float[]?[] set = [vOrtho, null, v1, v2];
+        var maxPairwise = SimdCosineSimilarity.MaxPairwiseCosineSimilarity(set);
+        await Assert.That(Math.Abs(maxPairwise)).IsLessThan(1e-6);
+
+        ReadOnlyMemory<float>[] memSet = [vOrtho, v1, v1];
+        await Assert.That(Math.Abs(SimdCosineSimilarity.MaxPairwiseCosineSimilarity(memSet) - 1.0)).IsLessThan(1e-6);
+    }
+
+    /// <summary>
+    /// Verifies that LoopDetector trailing-window indexing ignores earlier history on a 1,000-entry
+    /// ledger and handles window sizes exceeding 64 entries accurately.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task LoopDetector_LargeWindowOver64On1000EntryLedger_IndexesTrailingWindowAccurately()
+    {
+        var options = LoopDetectionOptions.CreateProductionDefaults();
+        options.WindowSize = 80;
+
+        var detector = new LoopDetector(
+            NullLogger<LoopDetector>.Instance,
+            Options.Create(options),
+            new ZeroSimilarity());
+
+        var ledger = ProgressLedger.Create("task-1000");
+        for (var i = 0; i < 920; i++)
+        {
+            ledger = (ProgressLedger)ledger.WithEntry(
+                ProgressEntry.Create("t", "e", "old_repeated_action", progressMade: false));
+        }
+
+        for (var i = 0; i < 80; i++)
+        {
+            ledger = (ProgressLedger)ledger.WithEntry(
+                ProgressEntry.Create("t", "e", $"fresh_distinct_action_{i}", progressMade: true));
+        }
+
+        var result = await detector.DetectAsync(ledger);
+        await Assert.That(result.LoopDetected).IsFalse();
+    }
+
+    /// <summary>
+    /// Verifies that DetectAsync clears its rented ArrayPool&lt;string&gt;.Shared buffer on return,
+    /// retaining zero ProgressEntry.Action string references after completion.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task LoopDetector_DetectAsync_ClearsRentedActionBufferInSharedArrayPool()
+    {
+        const int windowSize = 5;
+        var options = LoopDetectionOptions.CreateProductionDefaults();
+        options.WindowSize = windowSize;
+
+        var detector = new LoopDetector(
+            NullLogger<LoopDetector>.Instance,
+            Options.Create(options),
+            new ZeroSimilarity());
+
+        var uniqueMarker = $"sentinel-action-payload-{Guid.NewGuid():N}";
+        var weakRefs = await RunAndCreateWeakReferencesAsync(detector, uniqueMarker, windowSize);
+
+        var immediatelyRented = ArrayPool<string>.Shared.Rent(windowSize);
+        var retainedInPool = 0;
+        try
+        {
+            for (var i = 0; i < immediatelyRented.Length; i++)
+            {
+                if (immediatelyRented[i] is not null
+                    && immediatelyRented[i].Contains(uniqueMarker, StringComparison.Ordinal))
+                {
+                    retainedInPool++;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<string>.Shared.Return(immediatelyRented, clearArray: true);
+        }
+
+        await Assert.That(retainedInPool).IsEqualTo(0);
+
+        for (var gcRound = 0; gcRound < 3; gcRound++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        foreach (var weakRef in weakRefs)
+        {
+            await Assert.That(weakRef.IsAlive).IsFalse();
+        }
+    }
+
+    /// <summary>
+    /// Verifies that DetectAsync throws ArgumentOutOfRangeException when WindowSize is zero or negative.
+    /// </summary>
+    /// <param name="invalidWindowSize">The non-positive window size.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    [Arguments(0)]
+    [Arguments(-1)]
+    [Arguments(-5)]
+    public async Task LoopDetector_NonPositiveWindowSize_ThrowsArgumentOutOfRangeException(int invalidWindowSize)
+    {
+        var options = new LoopDetectionOptions { WindowSize = invalidWindowSize };
+        var detector = new LoopDetector(
+            NullLogger<LoopDetector>.Instance,
+            Options.Create(options),
+            new ZeroSimilarity());
+
+        var emptyLedger = ProgressLedger.Create("task-invalid-window");
+        await Assert.That(async () => await detector.DetectAsync(emptyLedger))
+            .Throws<ArgumentOutOfRangeException>();
+
+        var mockLedger = Substitute.For<IProgressLedger>();
+        await Assert.That(async () => await detector.DetectAsync(mockLedger))
+            .Throws<ArgumentOutOfRangeException>();
+    }
+
+    /// <summary>
+    /// Verifies that DetectAsync delegates to IProgressLedger.GetRecentEntries(windowSize)
+    /// for custom and NSubstitute-mocked IProgressLedger implementations without touching Entries directly.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task LoopDetector_CustomAndMockProgressLedgers_DelegateToGetRecentEntries()
+    {
+        var options = LoopDetectionOptions.CreateProductionDefaults();
+        options.WindowSize = 4;
+
+        var detector = new LoopDetector(
+            NullLogger<LoopDetector>.Instance,
+            Options.Create(options),
+            new ZeroSimilarity());
+
+        IReadOnlyList<ProgressEntry> oscillationWindow =
+        [
+            ProgressEntry.Create("t", "e", "act_a", progressMade: true),
+            ProgressEntry.Create("t", "e", "act_b", progressMade: true),
+            ProgressEntry.Create("t", "e", "act_a", progressMade: true),
+            ProgressEntry.Create("t", "e", "act_b", progressMade: true),
+        ];
+
+        var mockLedger = Substitute.For<IProgressLedger>();
+        mockLedger.Entries.Returns(Array.Empty<ProgressEntry>());
+        mockLedger.GetRecentEntries(4).Returns(oscillationWindow);
+
+        var mockResult = await detector.DetectAsync(mockLedger);
+        await Assert.That(mockResult.LoopDetected).IsTrue();
+        await Assert.That(mockResult.DetectedType).IsEqualTo(LoopType.Oscillation);
+        mockLedger.Received(1).GetRecentEntries(4);
+
+        var customLedger = new StrictGetRecentEntriesLedger(oscillationWindow);
+        var customResult = await detector.DetectAsync(customLedger);
+        await Assert.That(customResult.LoopDetected).IsTrue();
+        await Assert.That(customResult.DetectedType).IsEqualTo(LoopType.Oscillation);
+        await Assert.That(customLedger.LastRequestedWindow).IsEqualTo(4);
+    }
+
+    /// <summary>
+    /// Verifies that WindowOutputsView enforces upper-bound checks on startOffset and count at construction.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task WindowOutputsView_OutOfRangeOffsetOrCount_ThrowsExpectedExceptions()
+    {
+        var viewType = typeof(LoopDetector).GetNestedType(
+            "WindowOutputsView",
+            System.Reflection.BindingFlags.NonPublic);
+        await Assert.That(viewType).IsNotNull();
+
+        IReadOnlyList<ProgressEntry> entries =
+        [
+            ProgressEntry.Create("t", "e", "a1", output: "o1", progressMade: true),
+            ProgressEntry.Create("t", "e", "a2", output: "o2", progressMade: true),
+            ProgressEntry.Create("t", "e", "a3", output: "o3", progressMade: true),
+        ];
+
+        var ctor = viewType!.GetConstructors(
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)[0];
+
+        var exOverflowCount = Assert.Throws<System.Reflection.TargetInvocationException>(
+            () => ctor.Invoke([entries, 1, 3]));
+        await Assert.That(exOverflowCount.InnerException).IsTypeOf<ArgumentException>();
+
+        var exOverflowOffset = Assert.Throws<System.Reflection.TargetInvocationException>(
+            () => ctor.Invoke([entries, 4, 0]));
+        await Assert.That(exOverflowOffset.InnerException).IsTypeOf<ArgumentException>();
+
+        var validView = (IReadOnlyList<string?>)ctor.Invoke([entries, 1, 2]);
+        await Assert.That(validView.Count).IsEqualTo(2);
+        await Assert.That(validView[0]).IsEqualTo("o2");
+        await Assert.That(validView[1]).IsEqualTo("o3");
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference[]> RunAndCreateWeakReferencesAsync(
+        LoopDetector detector,
+        string marker,
+        int windowSize)
+    {
+        var weakRefs = new WeakReference[windowSize];
+        var ledger = ProgressLedger.Create("task-pool-hygiene");
+
+        for (var i = 0; i < windowSize; i++)
+        {
+            var dynamicAction = string.Create(
+                marker.Length + 8,
+                (marker, i),
+                static (span, state) =>
+                {
+                    state.marker.AsSpan().CopyTo(span);
+                    span[state.marker.Length] = '-';
+                    state.i.TryFormat(span[(state.marker.Length + 1)..], out var written);
+                    span[(state.marker.Length + 1 + written)..].Fill('x');
+                });
+            weakRefs[i] = new WeakReference(dynamicAction);
+            ledger = (ProgressLedger)ledger.WithEntry(
+                ProgressEntry.Create("t", "e", dynamicAction, progressMade: true));
+        }
+
+        var result = await detector.DetectAsync(ledger);
+        if (result.LoopDetected)
+        {
+            throw new InvalidOperationException("Unexpected loop detection on distinct actions.");
+        }
+
+        return weakRefs;
+    }
+
+    private static double ScalarCosineSimilarity(float[] left, float[] right)
+    {
+        if (left.Length == 0)
+        {
+            return 0.0;
+        }
+
+        double dot = 0.0;
+        double nl = 0.0;
+        double nr = 0.0;
+        for (var i = 0; i < left.Length; i++)
+        {
+            dot += (double)left[i] * right[i];
+            nl += (double)left[i] * left[i];
+            nr += (double)right[i] * right[i];
+        }
+
+        var denom = nl * nr;
+        return denom <= 0.0 ? 0.0 : Math.Clamp(dot / Math.Sqrt(denom), -1.0, 1.0);
+    }
+
+    private sealed class ZeroSimilarity : ISemanticSimilarityCalculator
+    {
+        private static readonly Task<double> Zero = Task.FromResult(0.0);
+
+        public Task<double> CalculateMaxSimilarityAsync(
+            IEnumerable<string?> outputs,
+            CancellationToken cancellationToken = default) => Zero;
+    }
+
+    private sealed class StrictGetRecentEntriesLedger(IReadOnlyList<ProgressEntry> recent) : IProgressLedger
+    {
+        public int LastRequestedWindow { get; private set; }
+
+        public string LedgerId => "strict-custom-ledger";
+
+        public string TaskLedgerId => "task-strict";
+
+        public DateTimeOffset CreatedAt => DateTimeOffset.UnixEpoch;
+
+        public DateTimeOffset UpdatedAt => DateTimeOffset.UnixEpoch;
+
+        public IReadOnlyList<ProgressEntry> Entries =>
+            throw new InvalidOperationException("LoopDetector must call GetRecentEntries on non-ProgressLedger implementations.");
+
+        public IProgressLedger WithEntry(ProgressEntry entry) => throw new NotSupportedException();
+
+        public IProgressLedger WithEntries(IEnumerable<ProgressEntry> entries) => throw new NotSupportedException();
+
+        public IReadOnlyList<ProgressEntry> GetRecentEntries(int windowSize = 5)
+        {
+            LastRequestedWindow = windowSize;
+            return recent;
+        }
+
+        public IEnumerable<ProgressEntry> GetEntriesForTask(string taskId) => throw new NotSupportedException();
+
+        public IEnumerable<ProgressEntry> GetEntriesSince(DateTimeOffset since) => throw new NotSupportedException();
+
+        public ProgressLedgerMetrics GetMetrics() => throw new NotSupportedException();
+    }
+}

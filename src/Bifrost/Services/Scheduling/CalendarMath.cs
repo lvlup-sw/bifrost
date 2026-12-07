@@ -29,8 +29,14 @@ internal static class CalendarMath
 
     // Treat Cronos as a wall-clock matcher. The compiled contract skips nonexistent
     // wall times and selects the earlier UTC instant of a repeated wall time.
+    // Fast-paths canonical UTC where wall clock and UTC are identical (no gaps or folds).
     internal static DateTimeOffset? NextCron(CronExpression expression, TimeZoneInfo zone, DateTimeOffset after, bool preserveCronosTransitions)
     {
+        if (ReferenceEquals(zone, TimeZoneInfo.Utc) || zone.Equals(TimeZoneInfo.Utc))
+        {
+            return expression.GetNextOccurrence(after, TimeZoneInfo.Utc);
+        }
+
         if (preserveCronosTransitions)
         {
             return expression.GetNextOccurrence(after, zone)?.ToUniversalTime();
@@ -42,9 +48,24 @@ internal static class CalendarMath
             var local = candidate.DateTime;
             if (!zone.IsInvalidTime(local))
             {
-                var offset = zone.IsAmbiguousTime(local)
-                    ? zone.GetAmbiguousTimeOffsets(local).Max()
-                    : zone.GetUtcOffset(local);
+                TimeSpan offset;
+                if (zone.IsAmbiguousTime(local))
+                {
+                    var offsets = zone.GetAmbiguousTimeOffsets(local);
+                    offset = offsets[0];
+                    for (int i = 1; i < offsets.Length; i++)
+                    {
+                        if (offsets[i] > offset)
+                        {
+                            offset = offsets[i];
+                        }
+                    }
+                }
+                else
+                {
+                    offset = zone.GetUtcOffset(local);
+                }
+
                 var utcTicks = local.Ticks - offset.Ticks;
                 if (utcTicks > after.UtcTicks && utcTicks <= DateTimeOffset.MaxValue.UtcTicks)
                 {

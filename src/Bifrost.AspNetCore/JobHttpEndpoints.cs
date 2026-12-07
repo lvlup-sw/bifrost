@@ -1,5 +1,12 @@
+// =============================================================================
+// <copyright file="JobHttpEndpoints.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
 using System.Buffers;
 using System.Globalization;
+using System.Security.Claims;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Bifrost.Transport;
@@ -7,6 +14,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Primitives;
 using Strategos.Durable.Workflow;
 using Strategos.Execution;
 
@@ -15,6 +23,9 @@ namespace Bifrost.AspNetCore;
 /// <summary>Maps the authorized Bifrost submission, receipt and status routes.</summary>
 public static partial class JobHttpEndpoints
 {
+    private const int DefaultPooledChunkBytes = 4096;
+    private static readonly StringValues NoStoreHeaderValue = new("no-store");
+
     /// <summary>Maps the versioned job protocol beneath a host-selected path prefix.</summary>
     /// <param name="endpoints">The host route builder.</param>
     /// <param name="maxBodyBytes">The maximum UTF-8 body size for a request envelope.</param>
@@ -24,49 +35,51 @@ public static partial class JobHttpEndpoints
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes);
         var group = endpoints.MapGroup(JobHttpProtocol.Prefix).RequireAuthorization();
-        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IJobAdmissionStore)) == true)
+        var registered = endpoints.ServiceProvider.GetService<IServiceProviderIsService>();
+        var cachedCatalog = endpoints.ServiceProvider.GetService<JobHttpCatalog>();
+
+        if (registered?.IsService(typeof(IJobAdmissionStore)) == true)
         {
             group.MapPost(JobHttpProtocol.Jobs, (HttpContext context) =>
-                HandleAsync(context, JobHttpOperation.Submit, maxBodyBytes));
+                HandleAsync(context, JobHttpOperation.Submit, maxBodyBytes, cachedCatalog));
             group.MapPost(JobHttpProtocol.ReceiptLookup, (HttpContext context) =>
-                HandleAsync(context, JobHttpOperation.Lookup, maxBodyBytes));
+                HandleAsync(context, JobHttpOperation.Lookup, maxBodyBytes, cachedCatalog));
         }
 
-        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IRemoteJobStatus)) == true)
+        if (registered?.IsService(typeof(IRemoteJobStatus)) == true)
         {
             group.MapPost(JobHttpProtocol.StatusLookup, (HttpContext context) =>
-                HandleAsync(context, JobHttpOperation.Status, maxBodyBytes));
+                HandleAsync(context, JobHttpOperation.Status, maxBodyBytes, cachedCatalog));
         }
 
-        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IRemoteJobStatusByWorkId)) == true)
+        if (registered?.IsService(typeof(IRemoteJobStatusByWorkId)) == true)
         {
             group.MapGet(JobHttpProtocol.WorkStatusPattern,
                 (HttpContext context, string service, string job, long version, Guid workId) =>
                     ReadWorkStatusAsync(context, new(service, job, version), workId));
         }
 
-        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IRemoteJobOutcomeHistory)) == true)
+        if (registered?.IsService(typeof(IRemoteJobOutcomeHistory)) == true)
         {
             group.MapGet(JobHttpProtocol.WorkHistoryPattern,
                 (HttpContext context, string service, string job, long version, Guid workId) =>
                     ReadWorkHistoryAsync(context, new(service, job, version), workId));
         }
 
-        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IRemoteJobAttemptHistory)) == true)
+        if (registered?.IsService(typeof(IRemoteJobAttemptHistory)) == true)
         {
             group.MapGet(JobHttpProtocol.AttemptHistoryPattern,
                 (HttpContext context, string service, string job, long version, Guid workId) =>
                     ReadAttemptHistoryAsync(context, new(service, job, version), workId));
         }
 
-        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IRemoteJobAttemptHistoryV2)) == true)
+        if (registered?.IsService(typeof(IRemoteJobAttemptHistoryV2)) == true)
         {
             group.MapGet(JobHttpProtocol.AttemptHistoryV2Pattern,
                 (HttpContext context, string service, string job, long version, Guid workId) =>
                     ReadAttemptHistoryV2Async(context, new(service, job, version), workId));
         }
 
-        var registered = endpoints.ServiceProvider.GetService<IServiceProviderIsService>();
         if (registered?.IsService(typeof(IStandaloneJobCapabilities)) == true)
         {
             group.MapGet(JobHttpProtocol.StandaloneCapabilitiesPattern,
@@ -119,19 +132,22 @@ public static partial class JobHttpEndpoints
         if (registered?.IsService(typeof(ScopeSearchHttpRegistration)) == true &&
             registered.IsService(typeof(IRemoteWorkflowWorkSearch)))
         {
+            int scopeSearchLimit = Math.Min(maxBodyBytes, 4096);
             group.MapPost(JobHttpProtocol.ScopeSearch,
-                (HttpContext context) => SearchScopeAsync(context, Math.Min(maxBodyBytes, 4096)));
+                (HttpContext context) => SearchScopeAsync(context, scopeSearchLimit));
         }
 
         if (registered?.IsService(typeof(PoolSearchHttpRegistration)) == true &&
             registered.IsService(typeof(IRemoteWorkflowPoolWorkSearch)))
         {
+            int poolSearchLimit = Math.Min(maxBodyBytes, 4096);
             group.MapPost(JobHttpProtocol.PoolSearch,
-                (HttpContext context) => SearchPoolAsync(context, Math.Min(maxBodyBytes, 4096)));
+                (HttpContext context) => SearchPoolAsync(context, poolSearchLimit));
             foreach (var workClass in Enum.GetValues<WorkflowWorkClass>())
             {
-                group.MapPost(JobHttpProtocol.PoolSearch + JobHttpProtocol.ClassSearchSegment(workClass),
-                    (HttpContext context) => SearchPoolAsync(context, Math.Min(maxBodyBytes, 4096), workClass));
+                var capturedClass = workClass;
+                group.MapPost(JobHttpProtocol.PoolSearch + JobHttpProtocol.ClassSearchSegment(capturedClass),
+                    (HttpContext context) => SearchPoolAsync(context, poolSearchLimit, capturedClass));
             }
         }
 
@@ -144,12 +160,35 @@ public static partial class JobHttpEndpoints
         return group;
     }
 
-    private static JobHttpPrincipal? ResolvePrincipal(HttpContext context) =>
-        context.User.Identities.Any(identity => identity.IsAuthenticated)
-            ? context.RequestServices.GetRequiredService<IJobHttpPrincipalResolver>().Resolve(context.User)
-            : null;
+    private static JobHttpPrincipal? ResolvePrincipal(HttpContext context)
+    {
+        var user = context.User;
+        if (user.Identity is not { IsAuthenticated: true } && !HasAuthenticatedIdentity(user))
+        {
+            return null;
+        }
 
-    private static async Task HandleAsync(HttpContext context, JobHttpOperation operation, int maxBodyBytes)
+        return context.RequestServices.GetRequiredService<IJobHttpPrincipalResolver>().Resolve(user);
+    }
+
+    private static bool HasAuthenticatedIdentity(ClaimsPrincipal user)
+    {
+        foreach (var identity in user.Identities)
+        {
+            if (identity.IsAuthenticated)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task HandleAsync(
+        HttpContext context,
+        JobHttpOperation operation,
+        int maxBodyBytes,
+        JobHttpCatalog? cachedCatalog)
     {
         var response = context.Response;
         var services = context.RequestServices;
@@ -166,31 +205,46 @@ public static partial class JobHttpEndpoints
         }
 
         var operationKeys = context.Request.Headers[JobHttpProtocol.OperationHeader];
-        if (operationKeys.Count != 1 || string.IsNullOrWhiteSpace(operationKeys[0]))
+        if (operationKeys.Count != 1)
         {
             response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }
 
-        byte[]? bytes = await ReadRequestAsync(context.Request, maxBodyBytes, context.RequestAborted).ConfigureAwait(false);
-        if (bytes is null)
+        var operationKey = operationKeys[0];
+        if (string.IsNullOrWhiteSpace(operationKey))
         {
-            response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }
 
+        var ct = context.RequestAborted;
         JobRequestV1 request;
+        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, ct).ConfigureAwait(false);
         try
         {
-            request = WireJson.Deserialize<JobRequestV1>(bytes);
+            if (pooledBody.IsTooLarge)
+            {
+                response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+
+            try
+            {
+                request = WireJson.Deserialize<JobRequestV1>(pooledBody.Memory);
+            }
+            catch (JsonException)
+            {
+                response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
         }
-        catch (JsonException)
+        finally
         {
-            response.StatusCode = StatusCodes.Status400BadRequest;
-            return;
+            pooledBody.Dispose();
         }
 
-        if (!string.Equals(request.OperationKey, operationKeys[0], StringComparison.Ordinal))
+        if (!string.Equals(request.OperationKey, operationKey, StringComparison.Ordinal))
         {
             response.StatusCode = StatusCodes.Status400BadRequest;
             return;
@@ -202,7 +256,8 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var job = services.GetRequiredService<JobHttpCatalog>().Find(request.Job);
+        var catalog = cachedCatalog ?? services.GetRequiredService<JobHttpCatalog>();
+        var job = catalog.Find(request.Job);
         if (job is null || !job.Authorize(principal, operation))
         {
             response.StatusCode = StatusCodes.Status404NotFound;
@@ -216,8 +271,8 @@ public static partial class JobHttpEndpoints
                 job.Authorize(principal, JobHttpOperation.Lookup) &&
                 services.GetRequiredService<IJobAdmissionStore>() is RemoteJobHttpStore remote)
             {
-                var retained = await remote.RecoverValidatedReceiptAsync(principal, request, context.RequestAborted).ConfigureAwait(false);
-                await RespondAsync(response, operation, request, retained, context.RequestAborted).ConfigureAwait(false);
+                var retained = await remote.RecoverValidatedReceiptAsync(principal, request, ct).ConfigureAwait(false);
+                await RespondAsync(response, operation, request, retained, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -233,9 +288,9 @@ public static partial class JobHttpEndpoints
 
         var store = services.GetRequiredService<IJobAdmissionStore>();
         var decision = operation == JobHttpOperation.Submit
-            ? await store.SubmitAsync(principal, request, context.RequestAborted).ConfigureAwait(false)
-            : await store.FindReceiptAsync(principal, request, context.RequestAborted).ConfigureAwait(false);
-        await RespondAsync(response, operation, request, decision, context.RequestAborted).ConfigureAwait(false);
+            ? await store.SubmitAsync(principal, request, ct).ConfigureAwait(false)
+            : await store.FindReceiptAsync(principal, request, ct).ConfigureAwait(false);
+        await RespondAsync(response, operation, request, decision, ct).ConfigureAwait(false);
     }
 
     private static async Task ReadStatusAsync(HttpContext context, JobHttpPrincipal principal, JobRequestV1 request)
@@ -391,7 +446,7 @@ public static partial class JobHttpEndpoints
     private static JobHttpPrincipal? AuthorizeWorkRead(HttpContext context, JobKeyV1 job, Guid workId)
     {
         var response = context.Response;
-        response.Headers.CacheControl = "no-store";
+        response.Headers.CacheControl = NoStoreHeaderValue;
         if (ResolvePrincipal(context) is not { } principal)
         {
             response.StatusCode = StatusCodes.Status403Forbidden;
@@ -459,37 +514,128 @@ public static partial class JobHttpEndpoints
     {
         response.StatusCode = status;
         response.ContentType = "application/json";
-        response.Headers.CacheControl = "no-store";
-        await response.Body.WriteAsync(body, cancellationToken).ConfigureAwait(false);
+        response.Headers.CacheControl = NoStoreHeaderValue;
+        await response.Body.WriteAsync(body.AsMemory(), cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<byte[]?> ReadRequestAsync(HttpRequest request, int maxBytes, CancellationToken cancellationToken)
+    private static async ValueTask<PooledRequestBody> ReadPooledRequestAsync(
+        HttpRequest request,
+        int maxBytes,
+        CancellationToken cancellationToken)
     {
-        if (request.ContentLength > maxBytes)
+        if (request.ContentLength is { } contentLength)
         {
-            return null;
+            if (contentLength > maxBytes || contentLength < 0)
+            {
+                return PooledRequestBody.TooLarge;
+            }
         }
 
-        using var output = new MemoryStream();
-        var buffer = ArrayPool<byte>.Shared.Rent(Math.Min(maxBytes, 8192));
+        int maxRentBytes = (int)Math.Min((long)maxBytes + 1L, Array.MaxLength);
+        int initialRent = request.ContentLength is { } knownLength
+            ? (int)Math.Min(Math.Max(knownLength + 1L, 256L), maxRentBytes)
+            : Math.Min(maxRentBytes, DefaultPooledChunkBytes);
+
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(initialRent);
+        int total = 0;
         try
         {
-            int read;
-            while ((read = await request.Body.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
+            while (true)
             {
-                if (output.Length + read > maxBytes)
+                int limitCapacity = Math.Min(buffer.Length, maxRentBytes);
+                int space = limitCapacity - total;
+                if (space == 0)
                 {
-                    return null;
+                    if (total > maxBytes)
+                    {
+                        ClearAndReturn(buffer, total);
+                        return PooledRequestBody.TooLarge;
+                    }
+
+                    if (buffer.Length >= maxRentBytes)
+                    {
+                        byte[] probe = ArrayPool<byte>.Shared.Rent(1);
+                        try
+                        {
+                            int extra = await request.Body.ReadAsync(probe.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
+                            if (extra == 0)
+                            {
+                                break;
+                            }
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(probe, clearArray: true);
+                        }
+
+                        ClearAndReturn(buffer, total);
+                        return PooledRequestBody.TooLarge;
+                    }
+
+                    int nextSize = (int)Math.Min(Math.Max((long)buffer.Length * 2L, DefaultPooledChunkBytes), maxRentBytes);
+                    byte[] grown = ArrayPool<byte>.Shared.Rent(nextSize);
+                    buffer.AsSpan(0, total).CopyTo(grown);
+                    ClearAndReturn(buffer, total);
+                    buffer = grown;
+                    limitCapacity = Math.Min(buffer.Length, maxRentBytes);
+                    space = limitCapacity - total;
                 }
 
-                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                int read = await request.Body.ReadAsync(buffer.AsMemory(total, space), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                total += read;
+                if (total > maxBytes)
+                {
+                    ClearAndReturn(buffer, total);
+                    return PooledRequestBody.TooLarge;
+                }
             }
 
-            return output.ToArray();
+            if (total == 0)
+            {
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: false);
+                return PooledRequestBody.Empty;
+            }
+
+            return new PooledRequestBody(buffer, total, isTooLarge: false);
         }
-        finally
+        catch
         {
-            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            ClearAndReturn(buffer, total);
+            throw;
+        }
+    }
+
+    private static void ClearAndReturn(byte[] buffer, int writtenLength)
+    {
+        if (writtenLength > 0)
+        {
+            buffer.AsSpan(0, writtenLength).Clear();
+        }
+
+        ArrayPool<byte>.Shared.Return(buffer, clearArray: false);
+    }
+
+    private readonly struct PooledRequestBody(byte[]? buffer, int length, bool isTooLarge) : IDisposable
+    {
+        public static PooledRequestBody Empty => new(null, 0, isTooLarge: false);
+
+        public static PooledRequestBody TooLarge => new(null, 0, isTooLarge: true);
+
+        public bool IsTooLarge => isTooLarge;
+
+        public ReadOnlyMemory<byte> Memory => buffer is null ? ReadOnlyMemory<byte>.Empty : buffer.AsMemory(0, length);
+
+        public void Dispose()
+        {
+            if (buffer is not null)
+            {
+                ClearAndReturn(buffer, length);
+            }
         }
     }
 }

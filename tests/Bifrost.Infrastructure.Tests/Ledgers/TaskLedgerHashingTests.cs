@@ -27,12 +27,8 @@ public sealed class TaskLedgerHashingTests
     // Assert - If using MemoryPack, hashes should match
 
     /// <summary>
-    /// Verifies that ComputeContentHash produces consistent hashes using MemoryPack serialization.
+    /// Verifies that ComputeContentHash produces exact parity with IncrementalHash length-prefixed UTF-8 SHA-256.
     /// </summary>
-    /// <remarks>
-    /// This test validates that the content hash is computed using MemoryPack binary serialization
-    /// rather than JSON serialization, which provides better performance.
-    /// </remarks>
     [Test]
     public async Task ComputeContentHash_MemoryPack_ProducesConsistentHash()
     {
@@ -43,18 +39,30 @@ public sealed class TaskLedgerHashingTests
 
         var ledger = TaskLedger.Create(originalRequest, tasks);
 
-        var hashContent = new TaskLedgerHashContent
+        using var referenceHasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendReferenceString(referenceHasher, originalRequest);
+        Span<byte> countBytes = stackalloc byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(countBytes, tasks.Count);
+        referenceHasher.AppendData(countBytes);
+        foreach (var task in tasks)
         {
-            OriginalRequest = originalRequest,
-            TaskIds = tasks.Select(t => t.TaskId).ToList(),
-            TaskDescriptions = tasks.Select(t => t.Description).ToList(),
-        };
-        var bytes = MemoryPackSerializer.Serialize(hashContent);
-        var expectedHash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            AppendReferenceString(referenceHasher, task.TaskId);
+            AppendReferenceString(referenceHasher, task.Description);
+        }
+
+        var expectedHash = Convert.ToHexStringLower(referenceHasher.GetHashAndReset());
 
         var actualHash = ledger.ContentHash;
 
         await Assert.That(actualHash).IsEqualTo(expectedHash);
+    }
+
+    private static void AppendReferenceString(IncrementalHash hasher, string value)
+    {
+        Span<byte> lenBytes = stackalloc byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(lenBytes, value.Length);
+        hasher.AppendData(lenBytes);
+        hasher.AppendData(System.Text.Encoding.UTF8.GetBytes(value));
     }
 
     // Arrange

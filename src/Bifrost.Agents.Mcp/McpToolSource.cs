@@ -4,8 +4,10 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
@@ -35,6 +37,13 @@ namespace Strategos.Agents.Mcp;
 /// </remarks>
 public sealed class McpToolSource : IToolSource, IAsyncDisposable
 {
+    private const int LinearDuplicateThreshold = 32;
+    private const int StackPropertyNameLimit = 16;
+
+    private static readonly JsonElement EmptyJsonObject = CreateEmptyJsonObject();
+    private static readonly FrozenDictionary<string, JsonElement> EmptyCallArguments =
+        FrozenDictionary<string, JsonElement>.Empty;
+
     private readonly Func<CancellationToken, IClientTransport> _createTransport;
     private readonly PeerAccess? _access;
     private readonly TimeSpan _timeout;
@@ -132,14 +141,15 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(resolveCurrentScope);
         ArgumentNullException.ThrowIfNull(approvedTools);
-        var access = new PeerAccess(peerName, peerVersion, scope, resolveCurrentScope,
-            approvedTools.ToFrozenDictionary(StringComparer.Ordinal));
-        foreach (var (tool, contract) in access.ApprovedTools)
+
+        var frozenApproved = approvedTools.ToFrozenDictionary(StringComparer.Ordinal);
+        foreach (var (tool, contract) in frozenApproved)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(tool, nameof(approvedTools));
             ArgumentNullException.ThrowIfNull(contract, nameof(approvedTools));
         }
 
+        var access = new PeerAccess(peerName, peerVersion, scope, resolveCurrentScope, frozenApproved);
         return new McpToolSource(peerName, timeout, token => createTransport(scope, token), access);
     }
 
@@ -153,58 +163,138 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(_timeout);
-
-        try
+        CancellationTokenSource? cts = null;
+        if (cancellationToken.CanBeCanceled)
         {
-            if (_access is not null && !_access.CanDiscover())
-            {
-                return [];
-            }
+            cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(_timeout);
+        }
+        else
+        {
+            cts = new CancellationTokenSource(_timeout);
+        }
 
-            var client = await GetOrCreateClientAsync(cts.Token);
-            _access?.CheckPeer(client);
-
-            var tools = await client.ListToolsAsync(options: null, cancellationToken: cts.Token);
-
-            var result = new List<AIFunction>(tools.Count);
-            if (_access is null)
+        using (cts)
+        {
+            try
             {
-                result.AddRange(tools);
-            }
-            else
-            {
-                foreach (var family in tools.GroupBy(tool => tool.Name, StringComparer.Ordinal))
+                if (_access is not null && !_access.CanDiscover())
                 {
-                    var candidates = family.Take(2).ToArray();
-                    if (candidates.Length == 1
-                        && _access.ApprovedTools.TryGetValue(family.Key, out var contract)
-                        && _access.CanUse(contract)
-                        && SchemaMatches(candidates[0], contract))
+                    return [];
+                }
+
+                var client = await GetOrCreateClientAsync(cts.Token).ConfigureAwait(false);
+                _access?.CheckPeer(client);
+
+                var tools = await client.ListToolsAsync(options: null, cancellationToken: cts.Token).ConfigureAwait(false);
+                if (tools.Count == 0)
+                {
+                    return [];
+                }
+
+                if (_access is null)
+                {
+                    var passthrough = new AIFunction[tools.Count];
+                    for (int i = 0; i < tools.Count; i++)
                     {
-                        result.Add(new ScopedPeerTool(candidates[0], client, _access, contract, _timeout));
+                        passthrough[i] = tools[i];
                     }
+
+                    return passthrough;
+                }
+
+                return FilterAndWrapScopedTools(tools, client, _access, _timeout);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (ObjectDisposedException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new AgentMcpException(
+                    "MCP tool discovery failed.",
+                    _redactedEndpoint,
+                    ex);
+            }
+        }
+    }
+
+    private static List<AIFunction> FilterAndWrapScopedTools(
+        IList<McpClientTool> tools,
+        McpClient client,
+        PeerAccess access,
+        TimeSpan timeout)
+    {
+        int count = tools.Count;
+        var result = new List<AIFunction>(Math.Min(count, access.ApprovedTools.Count));
+
+        if (count <= LinearDuplicateThreshold)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var candidate = tools[i];
+                var name = candidate.Name;
+                if (!access.ApprovedTools.TryGetValue(name, out var contract))
+                {
+                    continue;
+                }
+
+                if (HasDuplicatePeerToolName(tools, count, i, name))
+                {
+                    continue;
+                }
+
+                if (access.CanUse(contract) && SchemaMatches(candidate, contract))
+                {
+                    result.Add(access.GetOrCreateWrapper(candidate, client, contract, timeout));
                 }
             }
 
             return result;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+
+        var counts = new Dictionary<string, int>(count, StringComparer.Ordinal);
+        for (int i = 0; i < count; i++)
         {
-            throw;
+            var name = tools[i].Name;
+            if (access.ApprovedTools.ContainsKey(name))
+            {
+                counts[name] = counts.TryGetValue(name, out int existing) ? existing + 1 : 1;
+            }
         }
-        catch (ObjectDisposedException)
+
+        for (int i = 0; i < count; i++)
         {
-            throw;
+            var candidate = tools[i];
+            var name = candidate.Name;
+            if (counts.TryGetValue(name, out int occurrences)
+                && occurrences == 1
+                && access.ApprovedTools.TryGetValue(name, out var contract)
+                && access.CanUse(contract)
+                && SchemaMatches(candidate, contract))
+            {
+                result.Add(access.GetOrCreateWrapper(candidate, client, contract, timeout));
+            }
         }
-        catch (Exception ex)
+
+        return result;
+    }
+
+    private static bool HasDuplicatePeerToolName(IList<McpClientTool> tools, int count, int selfIndex, string name)
+    {
+        for (int j = 0; j < count; j++)
         {
-            throw new AgentMcpException(
-                "MCP tool discovery failed.",
-                _redactedEndpoint,
-                ex);
+            if (j != selfIndex && string.Equals(tools[j].Name, name, StringComparison.Ordinal))
+            {
+                return true;
+            }
         }
+
+        return false;
     }
 
     // Serializes lazy client creation against concurrent GetToolsAsync calls and against
@@ -214,23 +304,24 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     // not serialized once the client exists.
     private async Task<McpClient> GetOrCreateClientAsync(CancellationToken cancellationToken)
     {
-        var existing = _client;
+        var existing = Volatile.Read(ref _client);
         if (existing is not null)
         {
             return existing;
         }
 
-        await _lifecycleGate.WaitAsync(cancellationToken);
+        await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_client is null)
             {
-                _client = await McpClient.CreateAsync(
+                var created = await McpClient.CreateAsync(
                     _createTransport(cancellationToken),
                     clientOptions: null,
                     loggerFactory: null,
-                    cancellationToken: cancellationToken);
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                Volatile.Write(ref _client, created);
             }
 
             return _client;
@@ -252,7 +343,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         McpClient? client;
-        await _lifecycleGate.WaitAsync(CancellationToken.None);
+        await _lifecycleGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
             if (_disposed)
@@ -273,7 +364,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         {
             try
             {
-                await client.DisposeAsync();
+                await client.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -285,11 +376,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
 
     /// <summary>
     /// Returns a copy of the URI with any user-info segment (user[:password]) removed,
-    /// preserving scheme, host, port, path, query, and fragment. Used both to surface a
-    /// safe endpoint on <see cref="AgentMcpException.RedactedEndpoint"/> and to hand a
-    /// credentials-free URI to the underlying MCP transport (transport-level auth is
-    /// configured via <c>HttpClientTransportOptions.OAuth</c> / <c>AdditionalHeaders</c>
-    /// rather than URI user-info).
+    /// preserving scheme, host, port, path, query, and fragment.
     /// </summary>
     private static Uri StripUserInfo(Uri endpoint)
     {
@@ -311,45 +398,122 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         && peerTool.ReturnJsonSchema is { } output
         && JsonElement.DeepEquals(output, contract.OutputSchema);
 
-    private sealed record PeerAccess(
-        string Name,
-        string Version,
-        McpPeerScope ConnectionScope,
-        Func<McpPeerScope?> ResolveCurrentScope,
-        FrozenDictionary<string, McpApprovedTool> ApprovedTools)
+    private static JsonElement CreateEmptyJsonObject()
     {
-        public bool CanDiscover() => GetCurrentScope() is { } scope
-            && ApprovedTools.Values.Any(tool => ConnectionScope.Grants.Contains(tool.RequiredGrant)
-                && scope.Grants.Contains(tool.RequiredGrant));
+        using var doc = JsonDocument.Parse("{}");
+        return doc.RootElement.Clone();
+    }
+
+    private sealed class PeerAccess
+    {
+        private readonly string _name;
+        private readonly string _version;
+        private readonly McpPeerScope _connectionScope;
+        private readonly Func<McpPeerScope?> _resolveCurrentScope;
+        private readonly string[] _connectionAllowedGrants;
+        private readonly ConcurrentDictionary<string, ScopedPeerTool> _wrapperCache = new(StringComparer.Ordinal);
+
+        public PeerAccess(
+            string name,
+            string version,
+            McpPeerScope connectionScope,
+            Func<McpPeerScope?> resolveCurrentScope,
+            FrozenDictionary<string, McpApprovedTool> approvedTools)
+        {
+            _name = name;
+            _version = version;
+            _connectionScope = connectionScope;
+            _resolveCurrentScope = resolveCurrentScope;
+            ApprovedTools = approvedTools;
+
+            var eligibleGrants = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var tool in approvedTools.Values)
+            {
+                if (connectionScope.FrozenGrants.Contains(tool.RequiredGrant))
+                {
+                    eligibleGrants.Add(tool.RequiredGrant);
+                }
+            }
+
+            _connectionAllowedGrants = eligibleGrants.Count == 0 ? [] : [.. eligibleGrants];
+        }
+
+        public FrozenDictionary<string, McpApprovedTool> ApprovedTools { get; }
+
+        public bool CanDiscover()
+        {
+            if (_connectionAllowedGrants.Length == 0 || GetCurrentScope() is not { } scope)
+            {
+                return false;
+            }
+
+            var currentGrants = scope.FrozenGrants;
+            for (int i = 0; i < _connectionAllowedGrants.Length; i++)
+            {
+                if (currentGrants.Contains(_connectionAllowedGrants[i]))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         public bool CanUse(McpApprovedTool tool) =>
-            ConnectionScope.Grants.Contains(tool.RequiredGrant)
+            _connectionScope.FrozenGrants.Contains(tool.RequiredGrant)
             && GetCurrentScope() is { } scope
-            && scope.Grants.Contains(tool.RequiredGrant);
+            && scope.FrozenGrants.Contains(tool.RequiredGrant);
 
         public void CheckPeer(McpClient client)
         {
-            if (!string.Equals(client.ServerInfo.Name, Name, StringComparison.Ordinal)
-                || !string.Equals(client.ServerInfo.Version, Version, StringComparison.Ordinal))
+            if (!string.Equals(client.ServerInfo.Name, _name, StringComparison.Ordinal)
+                || !string.Equals(client.ServerInfo.Version, _version, StringComparison.Ordinal))
             {
                 throw new UnauthorizedAccessException("Tool peer unavailable.");
             }
         }
 
+        public ScopedPeerTool GetOrCreateWrapper(
+            McpClientTool peerTool,
+            McpClient client,
+            McpApprovedTool contract,
+            TimeSpan timeout)
+        {
+            var name = peerTool.Name;
+            var description = peerTool.Description;
+            if (_wrapperCache.TryGetValue(name, out var cached)
+                && ReferenceEquals(cached.Client, client)
+                && string.Equals(cached.Description, description, StringComparison.Ordinal))
+            {
+                return cached;
+            }
+
+            var created = new ScopedPeerTool(name, description, client, this, contract, timeout);
+            _wrapperCache[name] = created;
+            return created;
+        }
+
         private McpPeerScope? GetCurrentScope() =>
-            ResolveCurrentScope() is { } scope
-            && string.Equals(scope.TenantId, ConnectionScope.TenantId, StringComparison.Ordinal)
-            && string.Equals(scope.ActorId, ConnectionScope.ActorId, StringComparison.Ordinal)
+            _resolveCurrentScope() is { } scope
+            && string.Equals(scope.TenantId, _connectionScope.TenantId, StringComparison.Ordinal)
+            && string.Equals(scope.ActorId, _connectionScope.ActorId, StringComparison.Ordinal)
                 ? scope
                 : null;
     }
 
     private sealed class ScopedPeerTool(
-        AIFunction tool, McpClient client, PeerAccess access, McpApprovedTool contract, TimeSpan timeout) : AIFunction
+        string name,
+        string description,
+        McpClient client,
+        PeerAccess access,
+        McpApprovedTool contract,
+        TimeSpan timeout) : AIFunction
     {
-        public override string Name => tool.Name;
+        internal McpClient Client => client;
 
-        public override string Description => tool.Description;
+        public override string Name => name;
+
+        public override string Description => description;
 
         public override JsonElement JsonSchema => contract.InputSchema;
 
@@ -364,32 +528,73 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                 throw new UnauthorizedAccessException("Tool unavailable.");
             }
 
-            var input = JsonSerializer.SerializeToElement(arguments.ToDictionary(
-                argument => argument.Key, argument => argument.Value, StringComparer.Ordinal));
-            if (!contract.ValidateInput(input))
+            JsonElement input;
+            IDictionary<string, JsonElement> callArguments;
+            if (arguments.Count == 0)
             {
-                throw new ArgumentException("Tool input does not match the approved contract.", nameof(arguments));
+                input = EmptyJsonObject;
+                if (!contract.ValidateInput(input))
+                {
+                    throw new ArgumentException("Tool input does not match the approved contract.", nameof(arguments));
+                }
+
+                callArguments = EmptyCallArguments;
+            }
+            else
+            {
+                input = JsonSerializer.SerializeToElement<IDictionary<string, object?>>(arguments);
+                if (!contract.ValidateInput(input))
+                {
+                    throw new ArgumentException("Tool input does not match the approved contract.", nameof(arguments));
+                }
+
+                var dict = new Dictionary<string, JsonElement>(arguments.Count, StringComparer.Ordinal);
+                foreach (var prop in input.EnumerateObject())
+                {
+                    dict[prop.Name] = prop.Value;
+                }
+
+                callArguments = dict;
             }
 
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            CancellationTokenSource deadline = cancellationToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+                : new CancellationTokenSource();
             deadline.CancelAfter(timeout);
 
-            access.CheckPeer(client);
-            var current = await client.ListToolsAsync(options: null, cancellationToken: deadline.Token);
-            var matching = current.Where(candidate => string.Equals(candidate.Name, Name, StringComparison.Ordinal))
-                .Take(2).ToArray();
-            if (matching.Length != 1 || !SchemaMatches(matching[0], contract) || !access.CanUse(contract))
+            using (deadline)
             {
-                throw new UnauthorizedAccessException("Tool unavailable.");
-            }
+                access.CheckPeer(client);
+                var current = await client.ListToolsAsync(options: null, cancellationToken: deadline.Token).ConfigureAwait(false);
+                McpClientTool? matched = null;
+                int matchCount = 0;
+                for (int i = 0; i < current.Count; i++)
+                {
+                    var candidate = current[i];
+                    if (string.Equals(candidate.Name, name, StringComparison.Ordinal))
+                    {
+                        matched = candidate;
+                        if (++matchCount > 1)
+                        {
+                            break;
+                        }
+                    }
+                }
 
-            var result = await client.CallToolAsync(new CallToolRequestParams
-            {
-                Name = Name,
-                Arguments = input.EnumerateObject().ToDictionary(
-                    argument => argument.Name, argument => argument.Value, StringComparer.Ordinal),
-            }, deadline.Token);
-            return ReadOutput(result, contract);
+                if (matchCount != 1 || !SchemaMatches(matched!, contract) || !access.CanUse(contract))
+                {
+                    throw new UnauthorizedAccessException("Tool unavailable.");
+                }
+
+                var result = await client.CallToolAsync(
+                    new CallToolRequestParams
+                    {
+                        Name = name,
+                        Arguments = callArguments,
+                    },
+                    deadline.Token).ConfigureAwait(false);
+                return ReadOutput(result, contract);
+            }
         }
 
         private static JsonElement ReadOutput(CallToolResult result, McpApprovedTool contract)
@@ -399,21 +604,72 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                 throw new InvalidOperationException("Tool output does not match the approved contract.");
             }
 
+            ReadOnlySpan<byte> rawUtf8 = JsonMarshal.GetRawUtf8Value(output);
+            if (!TryValidateFlatObjectNoDuplicateKeys(rawUtf8))
+            {
+                ValidateNestedNoDuplicateKeysOrThrow(rawUtf8);
+            }
+
+            if (contract.ValidateOutput(output))
+            {
+                return output;
+            }
+
+            throw new InvalidOperationException("Tool output does not match the approved contract.");
+        }
+
+        private static bool TryValidateFlatObjectNoDuplicateKeys(ReadOnlySpan<byte> rawUtf8)
+        {
+            Span<(int Offset, int Length)> propertySpans = stackalloc (int Offset, int Length)[StackPropertyNameLimit];
+            int propertyCount = 0;
+            var reader = new Utf8JsonReader(rawUtf8);
+
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.StartObject && reader.CurrentDepth > 0)
+                {
+                    return false;
+                }
+
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    continue;
+                }
+
+                if (reader.ValueIsEscaped || propertyCount >= StackPropertyNameLimit)
+                {
+                    return false;
+                }
+
+                ReadOnlySpan<byte> candidate = reader.ValueSpan;
+                for (int i = 0; i < propertyCount; i++)
+                {
+                    var seen = propertySpans[i];
+                    if (seen.Length == candidate.Length
+                        && rawUtf8.Slice(seen.Offset, seen.Length).SequenceEqual(candidate))
+                    {
+                        throw new InvalidOperationException("Tool output does not match the approved contract.");
+                    }
+                }
+
+                propertySpans[propertyCount++] = (checked((int)reader.TokenStartIndex + 1), candidate.Length);
+            }
+
+            return true;
+        }
+
+        private static void ValidateNestedNoDuplicateKeysOrThrow(ReadOnlySpan<byte> rawUtf8)
+        {
             try
             {
-                using var document = JsonDocument.Parse(output.GetRawText(),
+                using var document = JsonDocument.Parse(
+                    rawUtf8.ToArray(),
                     new JsonDocumentOptions { AllowDuplicateProperties = false });
-                if (contract.ValidateOutput(document.RootElement))
-                {
-                    return document.RootElement.Clone();
-                }
             }
             catch (JsonException)
             {
                 throw new InvalidOperationException("Tool output does not match the approved contract.");
             }
-
-            throw new InvalidOperationException("Tool output does not match the approved contract.");
         }
     }
 }

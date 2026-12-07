@@ -4,6 +4,9 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
+using System.Numerics;
+
 using Microsoft.Extensions.Logging;
 
 using Strategos.Abstractions;
@@ -17,9 +20,9 @@ namespace Strategos.Infrastructure.Selection;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Uses keyword matching to classify tasks into categories and heuristics to estimate
-/// complexity. This is a simple but effective approach for MVP that can be replaced
-/// with embedding-based extraction in the future.
+/// Uses SIMD-accelerated <see cref="SearchValues{T}"/> case-insensitive span scanning
+/// to classify tasks into categories without intermediate string allocations, paired with
+/// span heuristics to estimate complexity.
 /// </para>
 /// <para>
 /// Complexity estimation uses:
@@ -31,6 +34,51 @@ namespace Strategos.Infrastructure.Selection;
 /// </remarks>
 public sealed class KeywordTaskFeatureExtractor : ITaskFeatureExtractor
 {
+    private const int MaxDescriptionLength = 500;
+    private const int MaxSentences = 10;
+
+    private static readonly TaskFeatures DefaultFeatures = TaskFeatures.CreateDefault();
+
+    private static readonly CategoryMatcher[] Matchers =
+    [
+        CreateMatcher(
+            TaskCategory.CodeGeneration,
+            [
+                "code", "program", "function", "debug", "algorithm", "implement",
+                "refactor", "compile", "class", "method", "syntax", "programming",
+            ]),
+        CreateMatcher(
+            TaskCategory.DataAnalysis,
+            [
+                "analyze", "analysis", "statistics", "chart", "visualize", "visualization",
+                "data", "graph", "plot", "metric", "trend", "correlation", "regression",
+            ]),
+        CreateMatcher(
+            TaskCategory.WebSearch,
+            [
+                "search", "lookup", "browse", "web", "internet",
+                "url", "website", "online", "google",
+            ]),
+        CreateMatcher(
+            TaskCategory.FileOperation,
+            [
+                "file", "directory", "document", "folder", "path",
+                "filesystem", "disk", "storage", "csv", "json", "xml", "pdf",
+            ]),
+        CreateMatcher(
+            TaskCategory.Reasoning,
+            [
+                "reason", "plan", "decide", "evaluate", "compare",
+                "assess", "judge", "logic", "think", "consider",
+            ]),
+        CreateMatcher(
+            TaskCategory.TextGeneration,
+            [
+                "summarize", "translate", "compose", "draft", "edit",
+                "paraphrase", "rewrite", "generate text",
+            ]),
+    ];
+
     private readonly ILogger<KeywordTaskFeatureExtractor> _logger;
 
     /// <summary>
@@ -46,82 +94,27 @@ public sealed class KeywordTaskFeatureExtractor : ITaskFeatureExtractor
         _logger = logger;
     }
 
-    /// <summary>
-    /// Maximum description length for complexity normalization.
-    /// </summary>
-    private const int MaxDescriptionLength = 500;
-
-    /// <summary>
-    /// Maximum sentence count for complexity normalization.
-    /// </summary>
-    private const int MaxSentences = 10;
-
-    /// <summary>
-    /// Keywords for each task category, in priority order.
-    /// </summary>
-    private static readonly Dictionary<TaskCategory, string[]> CategoryKeywords = new()
-    {
-        [TaskCategory.CodeGeneration] =
-        [
-            "code", "program", "function", "debug", "algorithm", "implement",
-            "refactor", "compile", "class", "method", "syntax", "programming",
-        ],
-        [TaskCategory.DataAnalysis] =
-        [
-            "analyze", "analysis", "statistics", "chart", "visualize", "visualization",
-            "data", "graph", "plot", "metric", "trend", "correlation", "regression",
-        ],
-        [TaskCategory.WebSearch] =
-        [
-            "search", "lookup", "browse", "web", "internet",
-            "url", "website", "online", "google",
-        ],
-        [TaskCategory.FileOperation] =
-        [
-            "file", "directory", "document", "folder", "path",
-            "filesystem", "disk", "storage", "csv", "json", "xml", "pdf",
-        ],
-        [TaskCategory.Reasoning] =
-        [
-            "reason", "plan", "decide", "evaluate", "compare",
-            "assess", "judge", "logic", "think", "consider",
-        ],
-        [TaskCategory.TextGeneration] =
-        [
-            "summarize", "translate", "compose", "draft", "edit",
-            "paraphrase", "rewrite", "generate text",
-        ],
-    };
-
-    /// <summary>
-    /// Priority order for category matching (first match wins).
-    /// </summary>
-    private static readonly TaskCategory[] CategoryPriority =
-    [
-        TaskCategory.CodeGeneration,
-        TaskCategory.DataAnalysis,
-        TaskCategory.WebSearch,
-        TaskCategory.FileOperation,
-        TaskCategory.Reasoning,
-        TaskCategory.TextGeneration,
-    ];
-
     /// <inheritdoc/>
     public TaskFeatures ExtractFeatures(AgentSelectionContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
 
         var description = context.TaskDescription;
-
-        if (string.IsNullOrWhiteSpace(description))
+        if (string.IsNullOrEmpty(description))
         {
             _logger.LogWarning("Empty or null task description provided, returning default features");
-            return TaskFeatures.CreateDefault();
+            return DefaultFeatures;
         }
 
-        var lowerDescription = description.ToLowerInvariant();
-        var (category, matchedKeywords) = ClassifyWithKeywords(lowerDescription);
-        var complexity = EstimateComplexity(description);
+        var fullSpan = description.AsSpan();
+        if (fullSpan.Trim().IsEmpty)
+        {
+            _logger.LogWarning("Empty or null task description provided, returning default features");
+            return DefaultFeatures;
+        }
+
+        var (category, matchedKeywords) = ClassifyWithKeywords(fullSpan);
+        var complexity = EstimateComplexity(fullSpan);
 
         return new TaskFeatures
         {
@@ -131,85 +124,88 @@ public sealed class KeywordTaskFeatureExtractor : ITaskFeatureExtractor
         };
     }
 
-    /// <summary>
-    /// Classifies the description and returns matched keywords.
-    /// </summary>
-    /// <param name="lowerDescription">Lowercase description text.</param>
-    /// <returns>The matched category and list of matched keywords.</returns>
+    private static CategoryMatcher CreateMatcher(TaskCategory category, string[] keywords)
+    {
+        var singletons = new string[keywords.Length][];
+        for (var i = 0; i < keywords.Length; i++)
+        {
+            singletons[i] = [keywords[i]];
+        }
+
+        return new CategoryMatcher(
+            category,
+            SearchValues.Create(keywords, StringComparison.OrdinalIgnoreCase),
+            keywords,
+            singletons);
+    }
+
     private static (TaskCategory Category, IReadOnlyList<string> MatchedKeywords) ClassifyWithKeywords(
-        string lowerDescription)
+        ReadOnlySpan<char> description)
     {
-        foreach (var category in CategoryPriority)
+        var matchers = Matchers;
+        for (var m = 0; m < matchers.Length; m++)
         {
-            var keywords = CategoryKeywords[category];
-            var matched = FindMatchedKeywords(lowerDescription, keywords);
-
-            if (matched.Count > 0)
+            ref readonly var matcher = ref matchers[m];
+            if (!description.ContainsAny(matcher.SearchValues))
             {
-                return (category, matched);
+                continue;
+            }
+
+            var keywords = matcher.Keywords;
+            uint mask = 0;
+            var matchCount = 0;
+            var firstIndex = 0;
+
+            for (var i = 0; i < keywords.Length; i++)
+            {
+                if (description.Contains(keywords[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
+                {
+                    if (matchCount == 0)
+                    {
+                        firstIndex = i;
+                    }
+
+                    mask |= 1u << i;
+                    matchCount++;
+                }
+            }
+
+            if (matchCount == 1)
+            {
+                return (matcher.Category, matcher.Singletons[firstIndex]);
+            }
+
+            if (matchCount > 1)
+            {
+                var matched = new string[matchCount];
+                var writeIdx = 0;
+                while (mask != 0)
+                {
+                    var bit = BitOperations.TrailingZeroCount(mask);
+                    matched[writeIdx++] = keywords[bit];
+                    mask &= mask - 1;
+                }
+
+                return (matcher.Category, matched);
             }
         }
 
-        return (TaskCategory.General, []);
+        return (TaskCategory.General, Array.Empty<string>());
     }
 
-    /// <summary>
-    /// Finds all keywords that match in the description.
-    /// </summary>
-    /// <param name="lowerDescription">Lowercase description text.</param>
-    /// <param name="keywords">Keywords to search for.</param>
-    /// <returns>List of matched keywords.</returns>
-    private static List<string> FindMatchedKeywords(string lowerDescription, string[] keywords)
-    {
-        var matched = new List<string>();
-
-        foreach (var keyword in keywords)
-        {
-            if (lowerDescription.Contains(keyword, StringComparison.Ordinal))
-            {
-                matched.Add(keyword);
-            }
-        }
-
-        return matched;
-    }
-
-    // Normalize length contribution (0 to 0.5)
-    //
-    // Approximate sentence count (periods) and normalize (0 to 0.5)
-    //
-    // Combine and clamp to [0, 1]
-
-    /// <summary>
-    /// Estimates task complexity based on description characteristics.
-    /// </summary>
-    /// <param name="description">The task description.</param>
-    /// <returns>Complexity score in [0, 1].</returns>
-    /// <remarks>
-    /// <para>
-    /// Simple heuristics for MVP:
-    /// <list type="bullet">
-    ///   <item><description>Length: longer descriptions tend to indicate more complex tasks</description></item>
-    ///   <item><description>Sentences: more sentences suggest multiple requirements</description></item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// Future enhancements could include:
-    /// <list type="bullet">
-    ///   <item><description>Technical keyword density</description></item>
-    ///   <item><description>Dependency detection (multiple steps implied)</description></item>
-    ///   <item><description>LLM-based complexity estimation</description></item>
-    /// </list>
-    /// </para>
-    /// </remarks>
-    private static double EstimateComplexity(string description)
+    private static double EstimateComplexity(ReadOnlySpan<char> description)
     {
         var lengthScore = Math.Min((double)description.Length / MaxDescriptionLength, 1.0) * 0.5;
-
-        var sentenceCount = description.Count(c => c == '.');
+        var sentenceCount = MemoryExtensions.Count(description, '.');
         var sentenceScore = Math.Min((double)sentenceCount / MaxSentences, 1.0) * 0.5;
-
         var complexity = lengthScore + sentenceScore;
-        return Math.Min(Math.Max(complexity, 0.0), 1.0);
+
+        return Math.Clamp(complexity, 0.0, 1.0);
     }
+
+    private readonly record struct CategoryMatcher(
+        TaskCategory Category,
+        SearchValues<string> SearchValues,
+        string[] Keywords,
+        string[][] Singletons);
 }

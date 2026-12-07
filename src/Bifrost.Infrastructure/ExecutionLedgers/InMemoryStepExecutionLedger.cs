@@ -4,7 +4,11 @@
 // </copyright>
 // =============================================================================
 
+using System.Runtime.CompilerServices;
+
 using BitFaster.Caching.Lru;
+
+using CommunityToolkit.HighPerformance.Buffers;
 
 using MemoryPack;
 
@@ -17,19 +21,10 @@ namespace Strategos.Infrastructure.ExecutionLedgers;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This implementation stores cached step results in memory using either a
-/// <see cref="ConcurrentDictionary{TKey, TValue}"/> or BitFaster's <see cref="ConcurrentLru{K, V}"/>.
-/// It is suitable for testing, development, and single-process scenarios.
+/// Stores cached step results in memory using either a
+/// <see cref="ConcurrentDictionary{TKey, TValue}"/> or BitFaster's <see cref="ConcurrentLru{K, V}"/>
+/// keyed by a value-tuple <c>(string StepName, string InputHash)</c> to avoid composite key allocations.
 /// </para>
-/// <para>
-/// For distributed scenarios, use a Redis or database-backed implementation.
-/// </para>
-/// <list type="bullet">
-///   <item><description>Thread-safe via <see cref="ConcurrentDictionary{TKey, TValue}"/> or <see cref="ConcurrentLru{K, V}"/></description></item>
-///   <item><description>Supports time-based expiration via <see cref="TimeProvider"/></description></item>
-///   <item><description>Uses SHA256 for deterministic input hashing</description></item>
-///   <item><description>Optional bounded capacity with LRU eviction via BitFaster</description></item>
-/// </list>
 /// </remarks>
 public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
 {
@@ -55,7 +50,10 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
     /// <param name="timeProvider">The time provider for TTL calculations.</param>
     /// <param name="options">Optional configuration options for cache behavior.</param>
     /// <param name="logger">The logger instance.</param>
-    public InMemoryStepExecutionLedger(TimeProvider timeProvider, IOptions<StepExecutionLedgerOptions>? options, ILogger<InMemoryStepExecutionLedger> logger)
+    public InMemoryStepExecutionLedger(
+        TimeProvider timeProvider,
+        IOptions<StepExecutionLedgerOptions>? options,
+        ILogger<InMemoryStepExecutionLedger> logger)
     {
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
         ArgumentNullException.ThrowIfNull(timeProvider, nameof(timeProvider));
@@ -67,10 +65,6 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
             ? new BitFasterCacheStore(ledgerOptions.CacheCapacity)
             : new DictionaryCacheStore();
     }
-
-    // Return default ValueTask without allocation
-    //
-    // Check TTL expiration
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentException">
@@ -85,22 +79,34 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         ArgumentException.ThrowIfNullOrWhiteSpace(stepName, nameof(stepName));
         ArgumentException.ThrowIfNullOrWhiteSpace(inputHash, nameof(inputHash));
 
-        var key = BuildCacheKey(stepName, inputHash);
+        var key = (stepName, inputHash);
 
         if (!_cacheStore.TryGetValue(key, out var entry))
         {
-            _logger.LogDebug("Cache miss for step {StepName} with hash {InputHash}", stepName, inputHash);
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("Cache miss for step {StepName} with hash {InputHash}", stepName, inputHash);
+            }
+
             return default;
         }
 
-        if (entry.ExpiresAt.HasValue && _timeProvider.GetUtcNow() > entry.ExpiresAt.Value)
+        if (entry.ExpiresAt.HasValue && _timeProvider.GetUtcNow() > entry.ExpiresAt.GetValueOrDefault())
         {
-            _logger.LogDebug("Cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("Cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
+            }
+
             _cacheStore.TryRemove(key);
             return default;
         }
 
-        _logger.LogDebug("Cache hit for step {StepName} with hash {InputHash}", stepName, inputHash);
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug("Cache hit for step {StepName} with hash {InputHash}", stepName, inputHash);
+        }
+
         var result = MemoryPackSerializer.Deserialize<TResult>(entry.Data);
         return new ValueTask<TResult?>(result);
     }
@@ -124,11 +130,11 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
         ArgumentException.ThrowIfNullOrWhiteSpace(inputHash, nameof(inputHash));
         ArgumentNullException.ThrowIfNull(result, nameof(result));
 
-        var key = BuildCacheKey(stepName, inputHash);
+        var key = (stepName, inputHash);
         var data = MemoryPackSerializer.Serialize(result);
 
         DateTimeOffset? expiresAt = ttl.HasValue
-            ? _timeProvider.GetUtcNow().Add(ttl.Value)
+            ? _timeProvider.GetUtcNow().Add(ttl.GetValueOrDefault())
             : null;
 
         var entry = new CacheEntry(data, expiresAt);
@@ -141,23 +147,19 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
     /// <exception cref="ArgumentNullException">
     /// Thrown when <paramref name="input"/> is null.
     /// </exception>
-    /// <remarks>
-    /// The hash is computed by serializing the input using MemoryPack and then
-    /// computing SHA256 hash of the serialized bytes.
-    /// </remarks>
     public string ComputeInputHash<TInput>(TInput input)
         where TInput : class
     {
         ArgumentNullException.ThrowIfNull(input, nameof(input));
 
-        var bytes = MemoryPackSerializer.Serialize(input);
-        var hashBytes = SHA256.HashData(bytes);
+        using var bufferWriter = new ArrayPoolBufferWriter<byte>();
+        MemoryPackSerializer.Serialize(bufferWriter, input);
 
-        return Convert.ToHexString(hashBytes).ToLowerInvariant();
+        Span<byte> hashBytes = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(bufferWriter.WrittenSpan, hashBytes);
+
+        return Convert.ToHexStringLower(hashBytes);
     }
-
-    private static string BuildCacheKey(string stepName, string inputHash)
-        => $"{stepName}:{inputHash}";
 
     /// <summary>
     /// Cache entry containing serialized data and optional expiration time.
@@ -166,95 +168,81 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
     /// <param name="ExpiresAt">The optional expiration time.</param>
     internal sealed record CacheEntry(byte[] Data, DateTimeOffset? ExpiresAt);
 
-    /// <summary>
-    /// Interface for cache storage abstraction.
-    /// </summary>
     private interface ICacheStore
     {
-        /// <summary>
-        /// Tries to get a value from the cache.
-        /// </summary>
-        /// <param name="key">The cache key.</param>
-        /// <param name="entry">The cache entry if found.</param>
-        /// <returns><c>true</c> if found; otherwise, <c>false</c>.</returns>
-        bool TryGetValue(string key, out CacheEntry entry);
+        bool TryGetValue((string StepName, string InputHash) key, out CacheEntry entry);
 
-        /// <summary>
-        /// Adds or updates a value in the cache.
-        /// </summary>
-        /// <param name="key">The cache key.</param>
-        /// <param name="entry">The cache entry to store.</param>
-        void AddOrUpdate(string key, CacheEntry entry);
+        void AddOrUpdate((string StepName, string InputHash) key, CacheEntry entry);
 
-        /// <summary>
-        /// Tries to remove a value from the cache.
-        /// </summary>
-        /// <param name="key">The cache key.</param>
-        /// <returns><c>true</c> if removed; otherwise, <c>false</c>.</returns>
-        bool TryRemove(string key);
+        bool TryRemove((string StepName, string InputHash) key);
     }
 
-    /// <summary>
-    /// Cache store implementation using <see cref="ConcurrentDictionary{TKey, TValue}"/>.
-    /// </summary>
     private sealed class DictionaryCacheStore : ICacheStore
     {
-        private readonly ConcurrentDictionary<string, CacheEntry> _cache = new();
+        private readonly ConcurrentDictionary<(string StepName, string InputHash), CacheEntry> _cache =
+            new(StepCacheKeyComparer.Instance);
 
-        /// <inheritdoc/>
-        public bool TryGetValue(string key, out CacheEntry entry)
+        public bool TryGetValue((string StepName, string InputHash) key, out CacheEntry entry)
         {
             return _cache.TryGetValue(key, out entry!);
         }
 
-        /// <inheritdoc/>
-        public void AddOrUpdate(string key, CacheEntry entry)
+        public void AddOrUpdate((string StepName, string InputHash) key, CacheEntry entry)
         {
             _cache[key] = entry;
         }
 
-        /// <inheritdoc/>
-        public bool TryRemove(string key)
+        public bool TryRemove((string StepName, string InputHash) key)
         {
             return _cache.TryRemove(key, out _);
         }
     }
 
-    /// <summary>
-    /// Cache store implementation using BitFaster's <see cref="ConcurrentLru{K, V}"/>.
-    /// </summary>
-    /// <remarks>
-    /// Provides bounded capacity with LRU eviction for high-throughput scenarios.
-    /// </remarks>
     private sealed class BitFasterCacheStore : ICacheStore
     {
-        private readonly ConcurrentLru<string, CacheEntry> _cache;
+        private readonly ConcurrentLru<(string StepName, string InputHash), CacheEntry> _cache;
 
-        /// <summary>
-        /// Initializes a new instance of the <see cref="BitFasterCacheStore"/> class.
-        /// </summary>
-        /// <param name="capacity">The maximum capacity of the cache.</param>
         public BitFasterCacheStore(int capacity)
         {
-            _cache = new ConcurrentLru<string, CacheEntry>(capacity);
+            _cache = new ConcurrentLru<(string StepName, string InputHash), CacheEntry>(
+                Environment.ProcessorCount,
+                capacity,
+                StepCacheKeyComparer.Instance);
         }
 
-        /// <inheritdoc/>
-        public bool TryGetValue(string key, out CacheEntry entry)
+        public bool TryGetValue((string StepName, string InputHash) key, out CacheEntry entry)
         {
             return _cache.TryGet(key, out entry!);
         }
 
-        /// <inheritdoc/>
-        public void AddOrUpdate(string key, CacheEntry entry)
+        public void AddOrUpdate((string StepName, string InputHash) key, CacheEntry entry)
         {
             _cache.AddOrUpdate(key, entry);
         }
 
-        /// <inheritdoc/>
-        public bool TryRemove(string key)
+        public bool TryRemove((string StepName, string InputHash) key)
         {
             return _cache.TryRemove(key);
+        }
+    }
+
+    private sealed class StepCacheKeyComparer : IEqualityComparer<(string StepName, string InputHash)>
+    {
+        internal static readonly StepCacheKeyComparer Instance = new();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals((string StepName, string InputHash) x, (string StepName, string InputHash) y)
+        {
+            return string.Equals(x.StepName, y.StepName, StringComparison.Ordinal)
+                && string.Equals(x.InputHash, y.InputHash, StringComparison.Ordinal);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int GetHashCode((string StepName, string InputHash) obj)
+        {
+            return HashCode.Combine(
+                StringComparer.Ordinal.GetHashCode(obj.StepName),
+                StringComparer.Ordinal.GetHashCode(obj.InputHash));
         }
     }
 }

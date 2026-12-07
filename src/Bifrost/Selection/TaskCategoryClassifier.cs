@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
+
 using Strategos.Abstractions;
 
 namespace Strategos.Selection;
@@ -14,8 +16,9 @@ namespace Strategos.Selection;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The classifier uses keyword matching to infer task categories from natural
-/// language descriptions. Keywords are matched case-insensitively.
+/// The classifier uses SIMD-accelerated <see cref="SearchValues{T}"/> multi-substring
+/// matching to infer task categories from natural language descriptions without heap allocations.
+/// Keywords are matched case-insensitively.
 /// </para>
 /// <para>
 /// Classification priority (first match wins):
@@ -32,73 +35,59 @@ namespace Strategos.Selection;
 /// </remarks>
 public sealed class TaskCategoryClassifier : ITaskCategoryClassifier
 {
-    /// <summary>
-    /// Keywords that indicate CodeGeneration tasks.
-    /// </summary>
     private static readonly string[] CodeKeywords =
     [
         "code", "program", "function", "debug", "algorithm", "implement",
         "refactor", "compile", "class", "method", "syntax", "programming",
     ];
 
-    /// <summary>
-    /// Keywords that indicate DataAnalysis tasks.
-    /// </summary>
     private static readonly string[] AnalysisKeywords =
     [
         "analyze", "analysis", "statistics", "chart", "visualize", "visualization",
         "data", "graph", "plot", "metric", "trend", "correlation", "regression",
     ];
 
-    /// <summary>
-    /// Keywords that indicate WebSearch tasks.
-    /// </summary>
     private static readonly string[] WebKeywords =
     [
         "search", "lookup", "browse", "web", "internet",
         "url", "website", "online", "google",
     ];
 
-    /// <summary>
-    /// Keywords that indicate FileOperation tasks.
-    /// </summary>
     private static readonly string[] FileKeywords =
     [
         "file", "directory", "document", "folder", "path",
         "filesystem", "disk", "storage", "csv", "json", "xml", "pdf",
     ];
 
-    /// <summary>
-    /// Keywords that indicate Reasoning tasks.
-    /// </summary>
     private static readonly string[] ReasoningKeywords =
     [
         "reason", "plan", "decide", "evaluate", "compare",
         "assess", "judge", "logic", "think", "consider",
     ];
 
-    /// <summary>
-    /// Keywords that indicate TextGeneration tasks.
-    /// </summary>
     private static readonly string[] TextKeywords =
     [
         "summarize", "translate", "compose", "draft", "edit",
         "paraphrase", "rewrite", "generate text",
     ];
 
-    // Check CodeGeneration keywords first
-    //
-    // Check DataAnalysis keywords
-    //
-    // Check WebSearch keywords
-    //
-    // Check FileOperation keywords
-    //
-    // Check Reasoning keywords
-    //
-    // Check TextGeneration keywords
-    //
-    // Default to General
+    private static readonly SearchValues<string> CodeSearchValues =
+        SearchValues.Create(CodeKeywords, StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> AnalysisSearchValues =
+        SearchValues.Create(AnalysisKeywords, StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> WebSearchValues =
+        SearchValues.Create(WebKeywords, StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> FileSearchValues =
+        SearchValues.Create(FileKeywords, StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> ReasoningSearchValues =
+        SearchValues.Create(ReasoningKeywords, StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> TextSearchValues =
+        SearchValues.Create(TextKeywords, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Classifies a task description into a <see cref="TaskCategory"/>.
@@ -108,72 +97,50 @@ public sealed class TaskCategoryClassifier : ITaskCategoryClassifier
     /// The inferred <see cref="TaskCategory"/> based on keyword matching,
     /// or <see cref="TaskCategory.General"/> if no keywords match.
     /// </returns>
-    /// <remarks>
-    /// <para>
-    /// Classification is case-insensitive and returns on first keyword match.
-    /// The order of priority is: CodeGeneration, DataAnalysis, WebSearch,
-    /// FileOperation, Reasoning, TextGeneration, then General (default).
-    /// </para>
-    /// </remarks>
     /// <inheritdoc/>
     public TaskCategory Classify(string? description)
     {
-        if (string.IsNullOrWhiteSpace(description))
+        if (string.IsNullOrEmpty(description))
         {
             return TaskCategory.General;
         }
 
-        var lowerDescription = description.ToLowerInvariant();
+        var span = description.AsSpan().Trim();
+        if (span.IsEmpty)
+        {
+            return TaskCategory.General;
+        }
 
-        if (ContainsAny(lowerDescription, CodeKeywords))
+        if (span.ContainsAny(CodeSearchValues))
         {
             return TaskCategory.CodeGeneration;
         }
 
-        if (ContainsAny(lowerDescription, AnalysisKeywords))
+        if (span.ContainsAny(AnalysisSearchValues))
         {
             return TaskCategory.DataAnalysis;
         }
 
-        if (ContainsAny(lowerDescription, WebKeywords))
+        if (span.ContainsAny(WebSearchValues))
         {
             return TaskCategory.WebSearch;
         }
 
-        if (ContainsAny(lowerDescription, FileKeywords))
+        if (span.ContainsAny(FileSearchValues))
         {
             return TaskCategory.FileOperation;
         }
 
-        if (ContainsAny(lowerDescription, ReasoningKeywords))
+        if (span.ContainsAny(ReasoningSearchValues))
         {
             return TaskCategory.Reasoning;
         }
 
-        if (ContainsAny(lowerDescription, TextKeywords))
+        if (span.ContainsAny(TextSearchValues))
         {
             return TaskCategory.TextGeneration;
         }
 
         return TaskCategory.General;
-    }
-
-    /// <summary>
-    /// Checks if the text contains any of the specified keywords.
-    /// </summary>
-    /// <param name="text">The text to search (should be lowercase).</param>
-    /// <param name="keywords">The keywords to look for.</param>
-    /// <returns>True if any keyword is found; otherwise, false.</returns>
-    private static bool ContainsAny(string text, string[] keywords)
-    {
-        foreach (var keyword in keywords)
-        {
-            if (text.Contains(keyword, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

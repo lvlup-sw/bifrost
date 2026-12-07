@@ -1,3 +1,10 @@
+// =============================================================================
+// <copyright file="AgentWorker.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
@@ -12,15 +19,13 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
     private readonly IAgentProvider<TRequest, TEvidence, TResult> provider;
     private readonly string modelId;
     private readonly ImmutableArray<IAgentEvidenceSource<TRequest, TEvidence>> sources;
-    private readonly ImmutableDictionary<string, AgentTool> tools;
+    private readonly FrozenDictionary<string, AgentTool> tools;
+    private readonly AgentTool[] sortedTools;
     private readonly AgentLimits limits;
     private readonly JsonTypeInfo<TEvidence> evidenceJson;
     private readonly JsonTypeInfo<TResult> outputJson;
     private readonly IAgentToolAuthorizer? authorizer;
     private readonly IAgentToolAudit? audit;
-
-    /// <summary>The job and required handler this worker can execute.</summary>
-    public AgentWorkerBinding Binding { get; }
 
     /// <summary>Creates a composable worker with explicit provider, schema metadata and bounds.</summary>
     public AgentWorker(
@@ -48,7 +53,31 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
         this.evidenceJson = evidenceJson;
         this.outputJson = outputJson;
         this.sources = sources is null ? [] : [.. sources];
-        this.tools = (tools ?? []).ToImmutableDictionary(tool => tool.Name, StringComparer.Ordinal);
+        if (tools is null)
+        {
+            this.tools = FrozenDictionary<string, AgentTool>.Empty;
+            this.sortedTools = [];
+        }
+        else
+        {
+            var dict = new Dictionary<string, AgentTool>(StringComparer.Ordinal);
+            foreach (var tool in tools)
+            {
+                dict.Add(tool.Name, tool);
+            }
+
+            this.tools = dict.ToFrozenDictionary(StringComparer.Ordinal);
+            var ordered = new AgentTool[dict.Count];
+            int idx = 0;
+            foreach (var tool in dict.Values)
+            {
+                ordered[idx++] = tool;
+            }
+
+            Array.Sort(ordered, static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+            this.sortedTools = ordered;
+        }
+
         if (this.tools.Count != 0 && authorizer is null)
         {
             throw new InvalidOperationException("An inference worker with tools requires a live grant authorizer.");
@@ -57,6 +86,9 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
         this.authorizer = authorizer;
         this.audit = audit;
     }
+
+    /// <summary>The job and required handler this worker can execute.</summary>
+    public AgentWorkerBinding Binding { get; }
 
     /// <summary>Runs under the supplied trusted attempt and returns only a complete, uncommitted final candidate.</summary>
     /// <remarks>Bind this method inside the typed job handler. Forward its candidate to the host completion transaction.</remarks>
@@ -71,7 +103,7 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
 
         cancellationToken.ThrowIfCancellationRequested();
         var (evidence, references) = await this.ReadEvidenceAsync(input, attempt, cancellationToken).ConfigureAwait(false);
-        var session = new AgentToolSession(attempt, this.tools, this.limits, this.authorizer, this.audit, cancellationToken);
+        var session = new AgentToolSession(attempt, this.tools, this.sortedTools, this.limits, this.authorizer, this.audit, cancellationToken);
         AgentInferenceResult<TResult> result;
         try
         {
@@ -105,10 +137,17 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
         return candidate is null ? null : await store.CommitFinalAsync(candidate, cancellationToken).ConfigureAwait(false);
     }
 
+    private static string ComputeSha256HexLower(ReadOnlySpan<byte> encoded)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(encoded, hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
     private async ValueTask<(ImmutableArray<AgentEvidence<TEvidence>> Evidence, ImmutableArray<AgentEvidenceReference> References)>
         ReadEvidenceAsync(TRequest input, AgentAttempt attempt, CancellationToken cancellationToken)
     {
-        if (this.limits.EvidenceItems == 0 || this.limits.EvidenceBytes == 0)
+        if (this.limits.EvidenceItems == 0 || this.limits.EvidenceBytes == 0 || this.sources.IsEmpty)
         {
             return ([], []);
         }
@@ -126,9 +165,9 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
                 ArgumentException.ThrowIfNullOrWhiteSpace(item.Revision);
                 long provenanceBytes = Encoding.UTF8.GetByteCount(item.Source)
                     + (long)Encoding.UTF8.GetByteCount(item.Revision)
-                    + Encoding.UTF8.GetByteCount(item.IndexVersion ?? string.Empty)
-                    + Encoding.UTF8.GetByteCount(item.RetrievalProfile ?? string.Empty)
-                    + Encoding.UTF8.GetByteCount(item.RetrievalModel ?? string.Empty);
+                    + (item.IndexVersion is { Length: > 0 } iv ? Encoding.UTF8.GetByteCount(iv) : 0)
+                    + (item.RetrievalProfile is { Length: > 0 } rp ? Encoding.UTF8.GetByteCount(rp) : 0)
+                    + (item.RetrievalModel is { Length: > 0 } rm ? Encoding.UTF8.GetByteCount(rm) : 0);
                 if (provenanceBytes >= remaining)
                 {
                     return (evidence.ToImmutable(), references.ToImmutable());
@@ -143,7 +182,7 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
 
                 var snapshot = JsonSerializer.Deserialize(encoded, this.evidenceJson);
                 evidence.Add(item with { Value = snapshot! });
-                references.Add(new(item.Source, item.Revision, Convert.ToHexStringLower(SHA256.HashData(encoded)),
+                references.Add(new(item.Source, item.Revision, ComputeSha256HexLower(encoded),
                     item.IndexVersion, item.RetrievalProfile, item.RetrievalModel));
                 remaining -= (int)cost;
                 if (remaining == 0 || evidence.Count == this.limits.EvidenceItems)

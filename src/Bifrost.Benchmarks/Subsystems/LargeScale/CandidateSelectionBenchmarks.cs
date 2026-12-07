@@ -38,6 +38,7 @@ public class CandidateSelectionBenchmarks
     private static readonly string[] Categories = ["code", "review", "test", "deploy", "monitor"];
 
     private ThompsonSamplingAgentSelector selector = null!;
+    private ContextualAgentSelector contextualSelector = null!;
     private AgentSelectionContext context = null!;
     private IReadOnlyList<string> agentIds = null!;
 
@@ -70,6 +71,11 @@ public class CandidateSelectionBenchmarks
         var beliefStore = TestAgents.CreatePopulatedBeliefStore(this.CandidateCount, categoriesPerAgent: 5);
 
         this.selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
+        this.contextualSelector = new ContextualAgentSelector(
+            beliefStore,
+            new KeywordTaskFeatureExtractor(NullLogger<KeywordTaskFeatureExtractor>.Instance),
+            new DefaultBeliefPriorFactory(),
+            randomSeed: 42);
 
         this.agentIds = TestAgents.CreateAgentIds(this.CandidateCount);
 
@@ -96,6 +102,16 @@ public class CandidateSelectionBenchmarks
     public async Task<Strategos.Primitives.Result<AgentSelection>> SelectAgent()
     {
         return await this.selector.SelectAgentAsync(this.context);
+    }
+
+    /// <summary>
+    /// Benchmarks contextual agent selection with feature extraction and prior factory at scale.
+    /// </summary>
+    /// <returns>A task representing the async operation.</returns>
+    [Benchmark]
+    public async Task<Strategos.Primitives.Result<AgentSelection>> SelectContextualAgent()
+    {
+        return await this.contextualSelector.SelectAgentAsync(this.context);
     }
 
     /// <summary>

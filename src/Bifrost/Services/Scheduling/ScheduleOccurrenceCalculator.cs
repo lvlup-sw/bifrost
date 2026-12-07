@@ -4,6 +4,11 @@
 // </copyright>
 // =============================================================================
 
+#if !STRATEGOS_ANALYZER
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+#endif
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
@@ -32,15 +37,26 @@ public static class ScheduleOccurrenceCalculator
     private const long MaxGeneration = 9_007_199_254_740_991;
     private static readonly Encoding ManualRequestEncoding = new UTF8Encoding(false, true);
 
+#if !STRATEGOS_ANALYZER
+    private const int MaxCachedExpressions = 4096;
+    private const int MaxPooledFingerprintBytes = 16_384;
+    private static readonly ConcurrentDictionary<string, TimeZoneInfo> TimeZoneCache = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, CachedCron> CronCache = new(StringComparer.Ordinal);
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? t_fingerprintBuffer;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? t_fingerprintWriter;
+#endif
+
     /// <summary>Checks the compiled cadence, timezone, generation and missed-occurrence policy.</summary>
     public static bool IsValid(ScheduleDefinition definition)
     {
         try
         {
             _ = Prepare(definition);
-            return definition.Generation is >= 1 and <= MaxGeneration && PortablePlatform.IsDefined(definition.Missed)
-                && (definition.Missed == MissedOccurrencePolicy.Replay
-                    ? definition.ReplayLimit is > 0 : definition.ReplayLimit is null);
+            return HasValidMetadata(definition);
         }
         catch (Exception e) when (e is ArgumentException or FormatException or JsonException or TimeZoneNotFoundException or InvalidTimeZoneException)
         {
@@ -58,91 +74,260 @@ public static class ScheduleOccurrenceCalculator
         PortablePlatform.ThrowIfNull(schedule.Scope, nameof(schedule.Scope));
         PortablePlatform.ThrowIfNull(schedule.Definition, nameof(schedule.Definition));
         CheckScope(schedule.Scope);
-        if (!IsValid(schedule.Definition) || schedule.Definition.Job is null || schedule.Definition.Input is null ||
-            (schedule.PortableIntervalSeed is { } seed && (seed == Guid.Empty || schedule.Definition.Cadence.Kind != CadenceKind.Interval)) ||
-            (schedule.PortableCronTransitions && schedule.Definition.Cadence.Kind != CadenceKind.Cron) ||
-            schedule.Scope.Key != schedule.Definition.Key || string.IsNullOrWhiteSpace(schedule.GraphDigest) ||
+
+        var definition = schedule.Definition;
+        PreparedCadence prepared;
+        try
+        {
+            prepared = Prepare(definition);
+        }
+        catch (Exception e) when (e is ArgumentException or FormatException or JsonException or TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            throw new ArgumentException("The schedule, scope and original deployment settings must form a valid compiled generation.", nameof(schedule), e);
+        }
+
+        if (!HasValidMetadata(definition) || definition.Job is null || definition.Input is null ||
+            (schedule.PortableIntervalSeed is { } seed && (seed == Guid.Empty || definition.Cadence.Kind != CadenceKind.Interval)) ||
+            (schedule.PortableCronTransitions && definition.Cadence.Kind != CadenceKind.Cron) ||
+            schedule.Scope.Key != definition.Key || string.IsNullOrWhiteSpace(schedule.GraphDigest) ||
             schedule.MissedAfter < TimeSpan.Zero || schedule.AdmissionWindow.Ticks < PortablePlatform.TicksPerMicrosecond)
         {
             throw new ArgumentException("The schedule, scope and original deployment settings must form a valid compiled generation.", nameof(schedule));
         }
 
-        var normalized = schedule with { Anchor = CanonicalUtc(schedule.Anchor) };
+        var canonicalAnchor = CanonicalUtc(schedule.Anchor);
+        var normalized = schedule.Anchor.Offset == TimeSpan.Zero && schedule.Anchor.UtcTicks == canonicalAnchor.UtcTicks
+            ? schedule
+            : schedule with { Anchor = canonicalAnchor };
+
         var first = normalized.Definition.Cadence.Kind == CadenceKind.OneShot
             ? CanonicalUtc(normalized.Definition.Cadence.At!.Value)
-            : Next(normalized, Prepare(normalized.Definition), normalized.Anchor, registered, checkSpacing: false);
+            : Next(normalized, prepared, normalized.Anchor, registered, checkSpacing: false);
         return new WorkflowScheduleState(normalized, first >= normalized.Anchor ? first : null);
     }
 
     /// <summary>Calculates a bounded batch from the persisted cursor and an explicit clock.</summary>
     public static WorkflowSchedulePlan Reconcile(WorkflowScheduleState state, DateTimeOffset now) => Reconcile(state, now, null);
 
-    // No remaining missed intervals qualify for replay. Advance without scanning them individually.
+    // Advances missed occurrences without per-step record allocations or closures,
+    // using closed-form jumps for both interval schedules and periodic UTC cron calendars.
     internal static WorkflowSchedulePlan Reconcile(WorkflowScheduleState state, DateTimeOffset now,
         Func<DateTimeOffset, DateTimeOffset?>? registered)
     {
         PortablePlatform.ThrowIfNull(state, nameof(state));
         now = CanonicalUtc(now);
-        if (state.Wake is not { DueAt: var cursor } || cursor > now)
+        if (state.Lifecycle != ScheduleLifecycle.Active || state.NextAt is not { } cursor || cursor > now)
         {
             return new WorkflowSchedulePlan(state, []);
         }
 
-        var definition = state.Schedule.Definition;
+        var schedule = state.Schedule;
+        var definition = schedule.Definition;
         var cadence = Prepare(definition);
-        var window = state.Window ?? new ScheduleSweepWindow(now, CalendarMath.Add(now, -state.Schedule.MissedAfter) ?? DateTimeOffset.MinValue);
-        var initialLate = window.LateCount;
-        var occurrences = ImmutableArray.CreateBuilder<WorkflowOccurrence>();
-        var (next, scanned) = CalendarMath.Scan((DateTimeOffset?)cursor, ScanLimit,
-            candidate => candidate is { } instant && instant < window.LateBefore && occurrences.Count < BatchLimit &&
-                !CanSkipIntervals(),
-            candidate =>
+
+        DateTimeOffset windowThrough;
+        DateTimeOffset lateBefore;
+        long initialLate;
+        long lateCount;
+        DateTimeOffset? latestLate;
+        bool lateSettled;
+
+        if (state.Window is { } existingWindow)
+        {
+            windowThrough = existingWindow.Through;
+            lateBefore = existingWindow.LateBefore;
+            initialLate = existingWindow.LateCount;
+            lateCount = initialLate;
+            latestLate = existingWindow.LatestLate;
+            lateSettled = existingWindow.LateSettled;
+        }
+        else
+        {
+            windowThrough = now;
+            lateBefore = CalendarMath.Add(now, -schedule.MissedAfter) ?? DateTimeOffset.MinValue;
+            initialLate = 0;
+            lateCount = 0;
+            latestLate = null;
+            lateSettled = false;
+        }
+
+        ImmutableArray<WorkflowOccurrence>.Builder? occurrences = null;
+        DateTimeOffset? next = cursor;
+        int scanned = 0;
+
+        bool supportsFastForward = definition.Cadence.Kind == CadenceKind.Interval
+            || (definition.Cadence.Kind == CadenceKind.Cron
+                && ReferenceEquals(cadence.Zone, TimeZoneInfo.Utc)
+                && cadence.UtcExactPeriod.HasValue);
+
+        while (scanned < ScanLimit
+            && next is { } instant
+            && instant < lateBefore
+            && (occurrences?.Count ?? 0) < BatchLimit
+            && !CanSkipMissed(definition, supportsFastForward, lateCount))
+        {
+            latestLate = instant;
+            lateCount++;
+            if (definition.Missed == MissedOccurrencePolicy.Replay && lateCount <= definition.ReplayLimit)
             {
-                var instant = candidate!.Value;
-                window = window with { LatestLate = instant, LateCount = window.LateCount + 1 };
-                if (definition.Missed == MissedOccurrencePolicy.Replay && window.LateCount <= definition.ReplayLimit)
+                occurrences ??= ImmutableArray.CreateBuilder<WorkflowOccurrence>();
+                occurrences.Add(Occurrence(schedule, instant, now));
+            }
+
+            next = Next(schedule, cadence, instant, registered);
+            scanned++;
+        }
+
+        if (next is { } late && late < lateBefore && scanned < ScanLimit && (occurrences?.Count ?? 0) < BatchLimit &&
+            CanSkipMissed(definition, supportsFastForward, lateCount))
+        {
+            if (definition.Cadence.Kind == CadenceKind.Interval)
+            {
+                var (last, count) = IntervalScheduleJitter.LastBefore(schedule, late, lateBefore);
+                latestLate = last;
+                lateCount += count;
+                next = Next(schedule, cadence, last, registered);
+            }
+            else
+            {
+                FastForwardUtcCron(
+                    schedule,
+                    cadence.Cron!,
+                    cadence.UtcExactPeriod!.Value,
+                    lateBefore,
+                    ref next,
+                    ref latestLate,
+                    ref lateCount,
+                    ref scanned);
+            }
+        }
+
+        if ((next is { } stillLate && stillLate < lateBefore) || (occurrences?.Count ?? 0) == BatchLimit)
+        {
+            var partialWindow = next.HasValue
+                ? new ScheduleSweepWindow(windowThrough, lateBefore, lateCount, latestLate, lateSettled)
+                : null;
+            return new WorkflowSchedulePlan(
+                state with { NextAt = next, Window = partialWindow },
+                occurrences is null ? [] : occurrences.ToImmutable())
+            {
+                NewlyMissed = lateCount - initialLate,
+            };
+        }
+
+        if (!lateSettled && definition.Missed == MissedOccurrencePolicy.Coalesce && latestLate is { } latest)
+        {
+            occurrences ??= ImmutableArray.CreateBuilder<WorkflowOccurrence>();
+            occurrences.Add(Occurrence(schedule, latest, now));
+        }
+
+        lateSettled = true;
+        while (scanned < ScanLimit
+            && next is { } due
+            && due <= windowThrough
+            && (occurrences?.Count ?? 0) < BatchLimit)
+        {
+            occurrences ??= ImmutableArray.CreateBuilder<WorkflowOccurrence>();
+            occurrences.Add(Occurrence(schedule, due, now));
+            next = Next(schedule, cadence, due, registered);
+            scanned++;
+        }
+
+        var pending = next is { } remaining && remaining <= windowThrough
+            ? new ScheduleSweepWindow(windowThrough, lateBefore, lateCount, latestLate, lateSettled)
+            : null;
+        return new WorkflowSchedulePlan(
+            state with { NextAt = next, Window = pending },
+            occurrences is null ? [] : occurrences.ToImmutable())
+        {
+            NewlyMissed = lateCount - initialLate,
+        };
+    }
+
+    private static bool CanSkipMissed(ScheduleDefinition definition, bool supportsFastForward, long lateCount) =>
+        supportsFastForward &&
+        (definition.Missed != MissedOccurrencePolicy.Replay || lateCount >= definition.ReplayLimit);
+
+    private static void FastForwardUtcCron(
+        WorkflowSchedule schedule,
+        CronExpression cron,
+        TimeSpan period,
+        DateTimeOffset lateBefore,
+        ref DateTimeOffset? next,
+        ref DateTimeOffset? latestLate,
+        ref long lateCount,
+        ref int scanned)
+    {
+        var initialLate = next!.Value;
+        latestLate = initialLate;
+        lateCount++;
+        scanned++;
+        next = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, initialLate, preserveCronosTransitions: schedule.PortableCronTransitions);
+        if (next is not { } firstLate || firstLate >= lateBefore || scanned >= ScanLimit)
+        {
+            return;
+        }
+
+        if (period.Ticks == TimeSpan.TicksPerMinute)
+        {
+            long steps = ((lateBefore - firstLate).Ticks - 1) / TimeSpan.TicksPerMinute;
+            var last = firstLate.AddTicks(steps * TimeSpan.TicksPerMinute);
+            latestLate = last;
+            lateCount += steps + 1;
+            next = CalendarMath.Add(last, TimeSpan.FromMinutes(1));
+            scanned++;
+            return;
+        }
+
+        var periodEnd = CalendarMath.Add(firstLate, period);
+        if (periodEnd is { } bound && bound <= lateBefore)
+        {
+            long perPeriod = 0;
+            DateTimeOffset lastInPeriod = firstLate;
+            DateTimeOffset? probe = firstLate;
+            int budget = ScanLimit - scanned;
+            int probeSteps = 0;
+
+            while (probe is { } candidate && candidate < bound && probeSteps < budget)
+            {
+                lastInPeriod = candidate;
+                perPeriod++;
+                probeSteps++;
+                probe = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, candidate, preserveCronosTransitions: schedule.PortableCronTransitions);
+            }
+
+            scanned += probeSteps;
+            if (probe is { } reached && reached >= bound)
+            {
+                long fullPeriods = (lateBefore - firstLate).Ticks / period.Ticks;
+                lateCount += fullPeriods * perPeriod;
+                latestLate = lastInPeriod.AddTicks((fullPeriods - 1) * period.Ticks);
+                next = firstLate.AddTicks(fullPeriods * period.Ticks);
+
+                while (scanned < ScanLimit && next is { } tail && tail < lateBefore)
                 {
-                    occurrences.Add(Occurrence(state.Schedule, instant, now));
+                    latestLate = tail;
+                    lateCount++;
+                    scanned++;
+                    next = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, tail, preserveCronosTransitions: schedule.PortableCronTransitions);
                 }
 
-                return Next(state.Schedule, cadence, instant, registered);
-            });
+                return;
+            }
 
-        if (next is { } late && late < window.LateBefore && scanned < ScanLimit && occurrences.Count < BatchLimit &&
-            CanSkipIntervals())
-        {
-            var (last, count) = IntervalScheduleJitter.LastBefore(state.Schedule, late, window.LateBefore);
-            window = window with { LatestLate = last, LateCount = window.LateCount + count };
-            next = Next(state.Schedule, cadence, last, registered);
+            latestLate = lastInPeriod;
+            lateCount += perPeriod;
+            next = probe;
+            return;
         }
 
-        if (next is { } stillLate && stillLate < window.LateBefore || occurrences.Count == BatchLimit)
+        while (scanned < ScanLimit && next is { } rem && rem < lateBefore)
         {
-            return new WorkflowSchedulePlan(state with { NextAt = next, Window = next.HasValue ? window : null }, occurrences.ToImmutable())
-            { NewlyMissed = window.LateCount - initialLate };
+            latestLate = rem;
+            lateCount++;
+            scanned++;
+            next = CalendarMath.NextCron(cron, TimeZoneInfo.Utc, rem, preserveCronosTransitions: schedule.PortableCronTransitions);
         }
-
-        if (!window.LateSettled && definition.Missed == MissedOccurrencePolicy.Coalesce && window.LatestLate is { } latest)
-        {
-            occurrences.Add(Occurrence(state.Schedule, latest, now));
-        }
-
-        window = window with { LateSettled = true };
-        (next, _) = CalendarMath.Scan(next, ScanLimit - scanned,
-            candidate => candidate is { } due && due <= window.Through && occurrences.Count < BatchLimit,
-            candidate =>
-            {
-                var due = candidate!.Value;
-                occurrences.Add(Occurrence(state.Schedule, due, now));
-                return Next(state.Schedule, cadence, due, registered);
-            });
-
-        var pending = next is { } remaining && remaining <= window.Through ? window : null;
-        return new WorkflowSchedulePlan(state with { NextAt = next, Window = pending }, occurrences.ToImmutable())
-        { NewlyMissed = window.LateCount - initialLate };
-
-        bool CanSkipIntervals() => definition.Cadence.Kind == CadenceKind.Interval &&
-            (definition.Missed != MissedOccurrencePolicy.Replay || window.LateCount >= definition.ReplayLimit);
     }
 
     /// <summary>Returns the canonical UTC microsecond used by all provider identities.</summary>
@@ -155,8 +340,41 @@ public static class ScheduleOccurrenceCalculator
         CheckScope(scope);
         PortablePlatform.ThrowIfLessThan(generation, 1, nameof(generation));
         PortablePlatform.ThrowIfGreaterThan(generation, MaxGeneration, nameof(generation));
+        long canonicalTicks = CanonicalUtc(nominal).UtcTicks;
+
+#if !STRATEGOS_ANALYZER
+        ReadOnlySpan<byte> prefix = "bifrost-schedule-v2\0"u8;
+        int maxBytes = prefix.Length
+            + Encoding.UTF8.GetMaxByteCount(scope.Service.Length)
+            + Encoding.UTF8.GetMaxByteCount(scope.Tenant.Length)
+            + Encoding.UTF8.GetMaxByteCount(scope.Key.Length)
+            + 48;
+
+        if (maxBytes <= 512)
+        {
+            Span<byte> utf8 = stackalloc byte[512];
+            prefix.CopyTo(utf8);
+            int pos = prefix.Length;
+            pos += Encoding.UTF8.GetBytes(scope.Service.AsSpan(), utf8.Slice(pos));
+            utf8[pos++] = 0;
+            pos += Encoding.UTF8.GetBytes(scope.Tenant.AsSpan(), utf8.Slice(pos));
+            utf8[pos++] = 0;
+            pos += Encoding.UTF8.GetBytes(scope.Key.AsSpan(), utf8.Slice(pos));
+            utf8[pos++] = 0;
+            _ = generation.TryFormat(utf8.Slice(pos), out int genWritten, default, CultureInfo.InvariantCulture);
+            pos += genWritten;
+            utf8[pos++] = 0;
+            _ = canonicalTicks.TryFormat(utf8.Slice(pos), out int ticksWritten, default, CultureInfo.InvariantCulture);
+            pos += ticksWritten;
+
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(utf8.Slice(0, pos), hash);
+            return Convert.ToHexStringLower(hash);
+        }
+#endif
+
         var input = FormattableString.Invariant(
-            $"bifrost-schedule-v2\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{generation}\0{CanonicalUtc(nominal).UtcTicks}");
+            $"bifrost-schedule-v2\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{generation}\0{canonicalTicks}");
         return PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(input));
     }
 
@@ -169,6 +387,33 @@ public static class ScheduleOccurrenceCalculator
         {
             throw new ArgumentException("Use at most 512 UTF-8 bytes without NUL.", nameof(requestId));
         }
+
+#if !STRATEGOS_ANALYZER
+        ReadOnlySpan<byte> prefix = "bifrost-manual-schedule-v2\0"u8;
+        int maxBytes = prefix.Length
+            + Encoding.UTF8.GetMaxByteCount(scope.Service.Length)
+            + Encoding.UTF8.GetMaxByteCount(scope.Tenant.Length)
+            + Encoding.UTF8.GetMaxByteCount(scope.Key.Length)
+            + 520;
+
+        if (maxBytes <= 1024)
+        {
+            Span<byte> utf8 = stackalloc byte[1024];
+            prefix.CopyTo(utf8);
+            int pos = prefix.Length;
+            pos += ManualRequestEncoding.GetBytes(scope.Service.AsSpan(), utf8.Slice(pos));
+            utf8[pos++] = 0;
+            pos += ManualRequestEncoding.GetBytes(scope.Tenant.AsSpan(), utf8.Slice(pos));
+            utf8[pos++] = 0;
+            pos += ManualRequestEncoding.GetBytes(scope.Key.AsSpan(), utf8.Slice(pos));
+            utf8[pos++] = 0;
+            pos += ManualRequestEncoding.GetBytes(requestId.AsSpan(), utf8.Slice(pos));
+
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(utf8.Slice(0, pos), hash);
+            return Convert.ToHexStringLower(hash);
+        }
+#endif
 
         return PortablePlatform.Sha256Hex(ManualRequestEncoding.GetBytes(
             $"bifrost-manual-schedule-v2\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{requestId}"));
@@ -246,33 +491,235 @@ public static class ScheduleOccurrenceCalculator
     }
 
     /// <summary>Encodes the exact installed generation settings for same-generation conflict detection.</summary>
-    public static string RegistrationFingerprint(WorkflowSchedule schedule) =>
-        PortablePlatform.Sha256Hex(JsonSerializer.SerializeToUtf8Bytes(schedule, ScheduleJsonContext.Default.WorkflowSchedule));
+    public static string RegistrationFingerprint(WorkflowSchedule schedule)
+    {
+#if !STRATEGOS_ANALYZER
+        var buffer = t_fingerprintBuffer ??= new ArrayBufferWriter<byte>(512);
+        buffer.Clear();
+        var writer = t_fingerprintWriter;
+        if (writer is null)
+        {
+            writer = new Utf8JsonWriter(buffer);
+            t_fingerprintWriter = writer;
+        }
+        else
+        {
+            writer.Reset(buffer);
+        }
 
-    private static (CronExpression? Cron, TimeZoneInfo Zone) Prepare(ScheduleDefinition definition)
+        try
+        {
+            JsonSerializer.Serialize(writer, schedule, ScheduleJsonContext.Default.WorkflowSchedule);
+            writer.Flush();
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(buffer.WrittenSpan, hash);
+            return Convert.ToHexStringLower(hash);
+        }
+        finally
+        {
+            writer.Reset(Stream.Null);
+            if (buffer.Capacity > MaxPooledFingerprintBytes)
+            {
+                t_fingerprintBuffer = null;
+            }
+            else
+            {
+                buffer.Clear();
+            }
+        }
+#else
+        return PortablePlatform.Sha256Hex(JsonSerializer.SerializeToUtf8Bytes(schedule, ScheduleJsonContext.Default.WorkflowSchedule));
+#endif
+    }
+
+    private static bool HasValidMetadata(ScheduleDefinition definition) =>
+        definition.Generation is >= 1 and <= MaxGeneration
+        && PortablePlatform.IsDefined(definition.Missed)
+        && (definition.Missed == MissedOccurrencePolicy.Replay
+            ? definition.ReplayLimit is > 0
+            : definition.ReplayLimit is null);
+
+    private static PreparedCadence Prepare(ScheduleDefinition definition)
     {
         PortablePlatform.ThrowIfNull(definition, nameof(definition));
         PortablePlatform.ThrowIfNullOrWhiteSpace(definition.TimeZone, nameof(definition.TimeZone));
-        var zone = definition.TimeZone == "UTC"
-            ? TimeZoneInfo.Utc
-            : PortablePlatform.IsIanaTimeZone(definition.TimeZone)
-                ? TimeZoneInfo.FindSystemTimeZoneById(definition.TimeZone)
-                : throw new ArgumentException("Use an IANA timezone identifier.", nameof(definition));
+        var zone = ResolveTimeZone(definition);
+
         return definition.Cadence switch
         {
             { Kind: CadenceKind.Cron, Cron: { } expression, Interval: null, At: null, Jitter: null, Registration: null }
-                when expression.Length <= 256 && expression.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length == 5
-                    => (CronExpression.Parse(expression, CronFormat.Standard), zone),
+                when expression.Length <= 256 => PrepareCron(expression, zone, definition),
             { Kind: CadenceKind.Interval, Cron: null, Interval: { } interval, At: null, Registration: null } candidate
                 when interval.Ticks >= PortablePlatform.TicksPerMicrosecond && interval.Ticks % PortablePlatform.TicksPerMicrosecond == 0 &&
                     IntervalScheduleJitter.IsValid(candidate.Jitter, interval)
-                    => (null, zone),
+                    => new PreparedCadence(null, zone, null),
             { Kind: CadenceKind.OneShot, Cron: null, Interval: null, At: { } at, Jitter: null, Registration: null }
-                when at.Offset == TimeSpan.Zero => (null, zone),
+                when at.Offset == TimeSpan.Zero => new PreparedCadence(null, zone, null),
             { Kind: CadenceKind.Custom, Cron: null, Interval: null, At: null, Jitter: null, Registration: { } registration }
-                when definition.TimeZone == "UTC" && IsValidRegistration(registration) => (null, zone),
+                when definition.TimeZone == "UTC" && IsValidRegistration(registration) => new PreparedCadence(null, zone, null),
             _ => throw new ArgumentException("The schedule has an invalid portable cadence.", nameof(definition)),
         };
+    }
+
+    private static TimeZoneInfo ResolveTimeZone(ScheduleDefinition definition)
+    {
+        if (string.Equals(definition.TimeZone, "UTC", StringComparison.Ordinal))
+        {
+            return TimeZoneInfo.Utc;
+        }
+
+#if !STRATEGOS_ANALYZER
+        if (TimeZoneCache.TryGetValue(definition.TimeZone, out var cachedZone))
+        {
+            return cachedZone;
+        }
+#endif
+
+        if (!PortablePlatform.IsIanaTimeZone(definition.TimeZone))
+        {
+            throw new ArgumentException("Use an IANA timezone identifier.", nameof(definition));
+        }
+
+        var resolved = TimeZoneInfo.FindSystemTimeZoneById(definition.TimeZone);
+#if !STRATEGOS_ANALYZER
+        if (TimeZoneCache.Count < MaxCachedExpressions)
+        {
+            TimeZoneCache.TryAdd(definition.TimeZone, resolved);
+        }
+#endif
+        return resolved;
+    }
+
+    private static PreparedCadence PrepareCron(string expression, TimeZoneInfo zone, ScheduleDefinition definition)
+    {
+#if !STRATEGOS_ANALYZER
+        if (CronCache.TryGetValue(expression, out var cached))
+        {
+            return new PreparedCadence(cached.Expression, zone, cached.UtcExactPeriod);
+        }
+#endif
+
+        if (!TryAnalyzeFiveCronFields(expression, out var utcPeriod))
+        {
+            throw new ArgumentException("The schedule has an invalid portable cadence.", nameof(definition));
+        }
+
+        var parsed = CronExpression.Parse(expression, CronFormat.Standard);
+#if !STRATEGOS_ANALYZER
+        if (CronCache.Count < MaxCachedExpressions)
+        {
+            CronCache.TryAdd(expression, new CachedCron(parsed, utcPeriod));
+        }
+#endif
+        return new PreparedCadence(parsed, zone, utcPeriod);
+    }
+
+    private static bool TryAnalyzeFiveCronFields(string expression, out TimeSpan? utcPeriod)
+    {
+        utcPeriod = null;
+        int f0Start = -1;
+        int f0Len = 0;
+        int f1Start = -1;
+        int f1Len = 0;
+        int f2Start = -1;
+        int f2Len = 0;
+        int f3Start = -1;
+        int f3Len = 0;
+        int f4Start = -1;
+        int f4Len = 0;
+
+        int fieldCount = 0;
+        int index = 0;
+        int length = expression.Length;
+
+        while (index < length)
+        {
+            while (index < length && char.IsWhiteSpace(expression[index]))
+            {
+                index++;
+            }
+
+            if (index >= length)
+            {
+                break;
+            }
+
+            int start = index;
+            while (index < length && !char.IsWhiteSpace(expression[index]))
+            {
+                index++;
+            }
+
+            int tokenLen = index - start;
+            switch (fieldCount)
+            {
+                case 0:
+                    f0Start = start;
+                    f0Len = tokenLen;
+                    break;
+                case 1:
+                    f1Start = start;
+                    f1Len = tokenLen;
+                    break;
+                case 2:
+                    f2Start = start;
+                    f2Len = tokenLen;
+                    break;
+                case 3:
+                    f3Start = start;
+                    f3Len = tokenLen;
+                    break;
+                case 4:
+                    f4Start = start;
+                    f4Len = tokenLen;
+                    break;
+                default:
+                    return false;
+            }
+
+            fieldCount++;
+        }
+
+        if (fieldCount != 5)
+        {
+            return false;
+        }
+
+        bool domStar = f2Len == 1 && expression[f2Start] == '*';
+        bool monthStar = f3Len == 1 && expression[f3Start] == '*';
+        if (domStar && monthStar)
+        {
+            bool dowStar = f4Len == 1 && expression[f4Start] == '*';
+            if (dowStar)
+            {
+                bool hourStar = f1Len == 1 && expression[f1Start] == '*';
+                bool minStar = f0Len == 1 && expression[f0Start] == '*';
+                utcPeriod = hourStar
+                    ? (minStar ? TimeSpan.FromMinutes(1) : TimeSpan.FromHours(1))
+                    : TimeSpan.FromDays(1);
+            }
+            else if (!HasMonthRelativeDowModifier(expression, f4Start, f4Len))
+            {
+                utcPeriod = TimeSpan.FromDays(7);
+            }
+        }
+
+        return true;
+    }
+
+    private static bool HasMonthRelativeDowModifier(string expression, int start, int length)
+    {
+        int end = start + length;
+        for (int i = start; i < end; i++)
+        {
+            char c = expression[i];
+            if (c is '#' or 'L' or 'l')
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsValidRegistration(RegisteredCadence registration)
@@ -289,7 +736,7 @@ public static class ScheduleOccurrenceCalculator
     }
 
     private static DateTimeOffset? Next(
-        WorkflowSchedule schedule, (CronExpression? Cron, TimeZoneInfo Zone) cadence, DateTimeOffset after,
+        WorkflowSchedule schedule, PreparedCadence cadence, DateTimeOffset after,
         Func<DateTimeOffset, DateTimeOffset?>? registered, bool checkSpacing = true) =>
         schedule.Definition.Cadence.Kind switch
         {
@@ -310,7 +757,7 @@ public static class ScheduleOccurrenceCalculator
         }
 
         var instant = CanonicalUtc(proposed);
-        if (instant <= after || checkSpacing && instant - after < registration.MinimumSpacing)
+        if (instant <= after || (checkSpacing && instant - after < registration.MinimumSpacing))
         {
             throw new ArgumentException("The custom cadence must advance with its compiled minimum spacing.");
         }
@@ -342,6 +789,19 @@ public static class ScheduleOccurrenceCalculator
         _ = new OperationKey(scope.Tenant);
         _ = new OperationKey(scope.Key);
     }
+
+    private readonly struct PreparedCadence(CronExpression? cron, TimeZoneInfo zone, TimeSpan? utcExactPeriod)
+    {
+        public CronExpression? Cron => cron;
+
+        public TimeZoneInfo Zone => zone;
+
+        public TimeSpan? UtcExactPeriod => utcExactPeriod;
+    }
+
+#if !STRATEGOS_ANALYZER
+    private readonly record struct CachedCron(CronExpression Expression, TimeSpan? UtcExactPeriod);
+#endif
 }
 
 /// <summary>JSON metadata for schedules stored by an external journal.</summary>

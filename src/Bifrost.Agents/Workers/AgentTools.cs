@@ -1,5 +1,12 @@
+// =============================================================================
+// <copyright file="AgentTools.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Frozen;
 using System.Collections.Immutable;
-using System.Text;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -99,18 +106,21 @@ public sealed record AgentToolCall(AgentToolStatus Status, JsonElement? Output =
 public sealed class AgentToolSession
 {
     private readonly AgentAttempt attempt;
-    private readonly ImmutableDictionary<string, AgentTool> tools;
+    private readonly FrozenDictionary<string, AgentTool> tools;
     private readonly AgentLimits limits;
     private readonly IAgentToolAuthorizer? authorizer;
     private readonly IAgentToolAudit? audit;
     private readonly CancellationToken attemptCancellation;
+#pragma warning disable CA2213 // SemaphoreSlim without AvailableWaitHandle holds no unmanaged handle
     private readonly SemaphoreSlim gate = new(1, 1);
+#pragma warning restore CA2213
     private bool closed;
     private int calls;
 
     internal AgentToolSession(
         AgentAttempt attempt,
-        ImmutableDictionary<string, AgentTool> tools,
+        FrozenDictionary<string, AgentTool> tools,
+        AgentTool[] sortedTools,
         AgentLimits limits,
         IAgentToolAuthorizer? authorizer,
         IAgentToolAudit? audit,
@@ -122,8 +132,26 @@ public sealed class AgentToolSession
         this.authorizer = authorizer;
         this.audit = audit;
         this.attemptCancellation = cancellationToken;
-        this.Available = [.. tools.Values.Where(tool => attempt.Authority.Grants.Contains(tool.RequiredGrant))
-            .Select(tool => tool.Name).Order(StringComparer.Ordinal)];
+
+        if (sortedTools.Length == 0)
+        {
+            this.Available = [];
+        }
+        else
+        {
+            var grants = attempt.Authority.Grants;
+            var builder = ImmutableArray.CreateBuilder<string>(sortedTools.Length);
+            for (int i = 0; i < sortedTools.Length; i++)
+            {
+                var tool = sortedTools[i];
+                if (grants.Contains(tool.RequiredGrant))
+                {
+                    builder.Add(tool.Name);
+                }
+            }
+
+            this.Available = builder.Count == builder.Capacity ? builder.MoveToImmutable() : builder.ToImmutable();
+        }
     }
 
     /// <summary>The subset of registered tools eligible for this actor's grants.</summary>
@@ -133,60 +161,82 @@ public sealed class AgentToolSession
     public async ValueTask<AgentToolCall> InvokeAsync(string name, JsonElement arguments, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(this.attemptCancellation, cancellationToken);
-        await this.gate.WaitAsync(cancellation.Token).ConfigureAwait(false);
+        CancellationTokenSource? linkedCts = null;
+        CancellationToken effectiveToken;
+        if (!cancellationToken.CanBeCanceled || cancellationToken == this.attemptCancellation)
+        {
+            effectiveToken = this.attemptCancellation;
+        }
+        else if (!this.attemptCancellation.CanBeCanceled)
+        {
+            effectiveToken = cancellationToken;
+        }
+        else
+        {
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(this.attemptCancellation, cancellationToken);
+            effectiveToken = linkedCts.Token;
+        }
+
         try
         {
-            if (Volatile.Read(ref this.closed))
+            await this.gate.WaitAsync(effectiveToken).ConfigureAwait(false);
+            try
             {
-                return new(AgentToolStatus.Closed);
-            }
-
-            this.tools.TryGetValue(name, out var tool);
-            if (tool is null || !this.attempt.Authority.Grants.Contains(tool.RequiredGrant) ||
-                this.authorizer is null ||
-                !await this.authorizer.IsAllowedAsync(this.attempt, tool.RequiredGrant, cancellation.Token).ConfigureAwait(false))
-            {
-                await this.RecordAsync(tool?.Name, AgentToolStatus.Denied, cancellation.Token).ConfigureAwait(false);
-                return new(AgentToolStatus.Denied);
-            }
-
-            if (this.calls >= this.limits.ToolCalls || arguments.ValueKind == JsonValueKind.Undefined ||
-                Encoding.UTF8.GetByteCount(arguments.GetRawText()) > this.limits.ToolInputBytes)
-            {
-                await this.RecordAsync(tool.Name, AgentToolStatus.BudgetExceeded, cancellation.Token).ConfigureAwait(false);
-                return new(AgentToolStatus.BudgetExceeded);
-            }
-
-            if (this.audit is not null)
-            {
-                await this.RecordAsync(tool.Name, AgentToolStatus.Allowed, cancellation.Token).ConfigureAwait(false);
-                if (!await this.authorizer!.IsAllowedAsync(this.attempt, tool.RequiredGrant, cancellation.Token).ConfigureAwait(false))
+                if (Volatile.Read(ref this.closed))
                 {
-                    await this.RecordAsync(tool.Name, AgentToolStatus.Denied, cancellation.Token).ConfigureAwait(false);
+                    return new(AgentToolStatus.Closed);
+                }
+
+                this.tools.TryGetValue(name, out var tool);
+                if (tool is null || !this.attempt.Authority.Grants.Contains(tool.RequiredGrant) ||
+                    this.authorizer is null ||
+                    !await this.authorizer.IsAllowedAsync(this.attempt, tool.RequiredGrant, effectiveToken).ConfigureAwait(false))
+                {
+                    await this.RecordAsync(tool?.Name, AgentToolStatus.Denied, effectiveToken).ConfigureAwait(false);
                     return new(AgentToolStatus.Denied);
                 }
-            }
 
-            if (Volatile.Read(ref this.closed))
+                if (this.calls >= this.limits.ToolCalls || arguments.ValueKind == JsonValueKind.Undefined ||
+                    JsonMarshal.GetRawUtf8Value(arguments).Length > this.limits.ToolInputBytes)
+                {
+                    await this.RecordAsync(tool.Name, AgentToolStatus.BudgetExceeded, effectiveToken).ConfigureAwait(false);
+                    return new(AgentToolStatus.BudgetExceeded);
+                }
+
+                if (this.audit is not null)
+                {
+                    await this.RecordAsync(tool.Name, AgentToolStatus.Allowed, effectiveToken).ConfigureAwait(false);
+                    if (!await this.authorizer!.IsAllowedAsync(this.attempt, tool.RequiredGrant, effectiveToken).ConfigureAwait(false))
+                    {
+                        await this.RecordAsync(tool.Name, AgentToolStatus.Denied, effectiveToken).ConfigureAwait(false);
+                        return new(AgentToolStatus.Denied);
+                    }
+                }
+
+                if (Volatile.Read(ref this.closed))
+                {
+                    return new(AgentToolStatus.Closed);
+                }
+
+                effectiveToken.ThrowIfCancellationRequested();
+                this.calls++;
+                var output = await tool.InvokeAsync(this.attempt, arguments, effectiveToken).ConfigureAwait(false);
+                if (JsonMarshal.GetRawUtf8Value(output).Length > this.limits.ToolOutputBytes)
+                {
+                    await this.RecordAsync(tool.Name, AgentToolStatus.OutputLimitExceeded, effectiveToken).ConfigureAwait(false);
+                    return new(AgentToolStatus.OutputLimitExceeded);
+                }
+
+                return new(AgentToolStatus.Allowed, output);
+            }
+            finally
             {
-                return new(AgentToolStatus.Closed);
+                this.gate.Release();
             }
-
-            cancellation.Token.ThrowIfCancellationRequested();
-            this.calls++;
-            var output = await tool.InvokeAsync(this.attempt, arguments, cancellation.Token).ConfigureAwait(false);
-            if (Encoding.UTF8.GetByteCount(output.GetRawText()) > this.limits.ToolOutputBytes)
-            {
-                await this.RecordAsync(tool.Name, AgentToolStatus.OutputLimitExceeded, cancellation.Token).ConfigureAwait(false);
-                return new(AgentToolStatus.OutputLimitExceeded);
-            }
-
-            return new(AgentToolStatus.Allowed, output);
         }
         finally
         {
-            this.gate.Release();
+            linkedCts?.Dispose();
         }
     }
 
