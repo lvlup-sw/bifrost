@@ -120,7 +120,6 @@ public sealed partial class PostgresRecoveryCatalog
         }
 
         var storedPayload = await row.GetFieldValueAsync<byte[]>(0, ct);
-        // A corrupt registration row must not throw through supervisor polling: it simply does not match.
         var decodedPayload = this.TryDecodeCatalogBlob(storedPayload);
         return decodedPayload is not null && decodedPayload.AsSpan().SequenceEqual(
                 JsonSerializer.SerializeToUtf8Bytes(

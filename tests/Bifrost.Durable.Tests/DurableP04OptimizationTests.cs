@@ -90,10 +90,8 @@ public sealed class DurableP04OptimizationTests
             await Assert.That(resolved!.Image).IsEqualTo(image);
             await Assert.That(resolved.WorkerIdentity).IsEqualTo("worker-id-1");
 
-            // Wrong hash is rejected.
             await Assert.ThrowsAsync<InvalidDataException>(() => PinnedWorkerIsolationDeployments.LoadAsync(path, new string('f', 64)));
 
-            // Oversize manifest (> 4 MiB) is rejected without loading unboundedly.
             string oversizePath = Path.Combine(dir.FullName, "oversize.json");
             await File.WriteAllBytesAsync(oversizePath, new byte[(4 * 1024 * 1024) + 128]);
             await Assert.ThrowsAsync<InvalidDataException>(() => PinnedWorkerIsolationDeployments.LoadAsync(oversizePath, expectedHash));

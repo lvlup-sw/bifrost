@@ -113,11 +113,9 @@ public sealed class RecoveryBlobCompressionTests
         byte[] legacyJson = JsonSerializer.SerializeToUtf8Bytes(
             reference, DurableDefaultJsonContext.Default.RecoveryReference);
 
-        // Both default and compression-enabled catalogs read legacy untagged JSON.
         await Assert.That(compressedCatalog.DecodeCatalogBlob(legacyJson).AsSpan().SequenceEqual(legacyJson)).IsTrue();
         await Assert.That(defaultCatalog.DecodeCatalogBlob(legacyJson).AsSpan().SequenceEqual(legacyJson)).IsTrue();
 
-        // Corrupt 1-byte '\x00' sentinel (as used in RecoveryInventoryAssemblyTests) yields empty payload and never matches reference JSON.
         byte[] decodedSentinel = compressedCatalog.DecodeCatalogBlob([0x00]);
         await Assert.That(decodedSentinel.Length).IsEqualTo(0);
         await Assert.That(decodedSentinel.AsSpan().SequenceEqual(legacyJson)).IsFalse();
@@ -134,11 +132,9 @@ public sealed class RecoveryBlobCompressionTests
         byte[] rawJson = JsonSerializer.SerializeToUtf8Bytes(
             snapshot, DurableDefaultJsonContext.Default.CatalogPayload);
 
-        // Simulate a peer node writing 0x01 Brotli (identical wire format on net10.0 and net11.0).
         byte[] peerBrotliEnvelope = EncodeWithBrotliPeer(rawJson);
         await Assert.That(peerBrotliEnvelope[0]).IsEqualTo((byte)BlobCompressionCodecKind.Brotli);
 
-        // Both default (uncompressed-write) and compressed catalogs can decode 0x01 Brotli and 0x00 raw.
         await Assert.That(defaultCatalog.DecodeCatalogBlob(peerBrotliEnvelope).AsSpan().SequenceEqual(rawJson)).IsTrue();
         await Assert.That(brotliCatalog.DecodeCatalogBlob(peerBrotliEnvelope).AsSpan().SequenceEqual(rawJson)).IsTrue();
 
@@ -186,7 +182,6 @@ public sealed class RecoveryBlobCompressionTests
                 },
             });
 
-        // 1) Large snapshot (> 512 B) compresses with 0x02 + dictId and achieves high ratio.
         var snapshot = CreateLargeCatalogPayload(referenceCount: 24);
         byte[] rawSnapshotJson = JsonSerializer.SerializeToUtf8Bytes(
             snapshot, DurableDefaultJsonContext.Default.CatalogPayload);
@@ -202,7 +197,6 @@ public sealed class RecoveryBlobCompressionTests
         var roundTripSnapshot = JsonSerializer.Deserialize(decodedSnapshot, DurableDefaultJsonContext.Default.CatalogPayload);
         await Assert.That(roundTripSnapshot!.Inventory.References.Length).IsEqualTo(24);
 
-        // 2) Small artifact registration (< 512 B) stays raw 0x00 under default 512 B threshold.
         var artifactRef = CreateReference(7);
         byte[] rawArtifactJson = JsonSerializer.SerializeToUtf8Bytes(
             artifactRef, DurableDefaultJsonContext.Default.RecoveryReference);
@@ -212,7 +206,6 @@ public sealed class RecoveryBlobCompressionTests
         await Assert.That(encodedArtifact[0]).IsEqualTo((byte)BlobCompressionCodecKind.Raw);
         await Assert.That(catalog.DecodeCatalogBlob(encodedArtifact).AsSpan().SequenceEqual(rawArtifactJson)).IsTrue();
 
-        // 3) Large artifact registration (> 512 B) compresses with 0x02 + dictId.
         var largeArtifactRef = new RecoveryReference(
             "tenant-prod/orders/2026-12",
             RecoveryReferenceKind.Object,

@@ -322,8 +322,6 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
                     poolState.Disposed = true;
                     poolState.SubscriptionRequested = false;
 
-                    // The library keeps a registered handler across disconnects, so clean up every
-                    // registration, not only the ones currently marked subscribed.
                     if (poolState.Subscribed || poolState.HandlerRegistered)
                     {
                         (channelsToUnsubscribe ??= []).Add((poolState, true));
@@ -488,7 +486,6 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
 
         if (toUnsubscribe is { Count: > 0 })
         {
-            // Unsubscribe even while disconnected: removing the local registration needs no server.
             var subscriber = this.directSubscriber ?? TryGetSubscriberSafe(Volatile.Read(ref this.multiplexer));
             if (subscriber is not null)
             {
@@ -539,7 +536,7 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
     {
         try
         {
-#pragma warning disable VSTHRD003 // The pending connect was started by this notifier's connect loop and is only drained here for disposal.
+#pragma warning disable VSTHRD003
             await DisposeQuietlyAsync(await pending.ConfigureAwait(false));
 #pragma warning restore VSTHRD003
         }
@@ -592,12 +589,10 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
                 IConnectionMultiplexer mux;
                 try
                 {
-                    // Shutdown must not wait for a connection that never completes.
                     mux = await pending.WaitAsync(this.disposeToken);
                 }
                 catch (OperationCanceledException) when (this.disposeToken.IsCancellationRequested)
                 {
-                    // A factory that ignores shutdown may still return a multiplexer later: dispose it.
                     _ = DisposeLateResultAsync(pending);
                     return;
                 }
@@ -667,8 +662,6 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
     {
         this.EnsureConnectionStarted();
 
-        // Record the request under lifecycleGate then state.Sync (the order ReleaseScopeAsync uses), so a
-        // final scope release that races this call always sees, and clears, the request.
         lock (this.lifecycleGate)
         {
             if (this.disposed)
@@ -746,8 +739,6 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
                     alreadyRegistered = state.HandlerRegistered;
                 }
 
-                // StackExchange.Redis keeps a handler across reconnects and adds it before awaiting the
-                // server, so drop an earlier registration first: retries stay idempotent.
                 if (alreadyRegistered)
                 {
                     await subscriber.UnsubscribeAsync(state.Channel, state.Handler);
@@ -777,8 +768,6 @@ public sealed partial class RedisAdvisoryWakeNotifier : IPoolWakeNotifier
                     }
                     else if (Interlocked.Read(ref this.connectionGeneration) != generation)
                     {
-                        // The connection failed after this subscribe was issued: keep the catch-up pending
-                        // so restoration resubscribes and pulses.
                         interrupted = true;
                         state.Subscribed = false;
                         state.NeedsCatchUpPulse = true;

@@ -131,7 +131,7 @@ internal sealed class InMemoryRedisBus
                 if (Interlocked.Exchange(ref this.pendingGate, null) is { } gate)
                 {
                     Interlocked.Exchange(ref this.pendingGateEntered, null)?.TrySetResult();
-#pragma warning disable VSTHRD003 // test-controlled gate task
+#pragma warning disable VSTHRD003
                     await gate.Task;
 #pragma warning restore VSTHRD003
                 }
@@ -166,7 +166,6 @@ internal sealed class InMemoryRedisBus
             setConnected: value => Volatile.Write(ref connected, value),
             dropServerSubscriptions: () =>
             {
-                // A broken connection loses this node's server-side subscriptions.
                 foreach (var (channelName, handler) in nodeHandlers.Keys)
                 {
                     if (this.subscriptions.TryGetValue(channelName, out var handlers))

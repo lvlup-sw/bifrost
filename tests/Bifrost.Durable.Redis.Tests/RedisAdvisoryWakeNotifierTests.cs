@@ -42,8 +42,6 @@ public sealed class RedisAdvisoryWakeNotifierTests
             notifier.ScheduleNotify("pool-beta");
         }
 
-        // Advance only once both pools' coalescing timers exist; otherwise a late flush would register its
-        // timer after the advance and never fire.
         await Assert.That(await WaitUntilAsync(() => fakeTime.TimersCreated >= 2)).IsTrue();
         await Assert.That(bus.PublishCount).IsEqualTo(0L);
 
@@ -70,13 +68,11 @@ public sealed class RedisAdvisoryWakeNotifierTests
                 CoalesceWindow = TimeSpan.Zero,
             });
 
-        // Hold the first publish open inside Redis.
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstPublishEntered = bus.GateNextPublish(release.Task);
         var first = notifier.NotifyAsync("pool-concurrent").AsTask();
         await firstPublishEntered.WaitAsync(TimeSpan.FromSeconds(10));
 
-        // Wakes submitted while that publish is in flight must not join it: they share one trailing publish.
         var trailing = Enumerable.Range(0, 63)
             .Select(_ => notifier.NotifyAsync("pool-concurrent").AsTask())
             .ToArray();
@@ -225,8 +221,6 @@ public sealed class RedisAdvisoryWakeNotifierTests
         bool restoreCatchUp = await notifier.WaitForWakeAsync("pool-recover", beforeDisconnectEpoch, TimeSpan.FromSeconds(2));
         await Assert.That(restoreCatchUp).IsTrue();
 
-        // The catch-up pulse alone is not enough: Redis delivery itself must be restored, with exactly one
-        // handler registration (no duplicate callbacks after the reconnect).
         await Assert.That(await WaitUntilAsync(() => bus.HandlerCount("bifrost:wake:pool-recover") == 1)).IsTrue();
         var otherNode = bus.CreateNode();
         await using var producer = new RedisAdvisoryWakeNotifier(
@@ -244,7 +238,6 @@ public sealed class RedisAdvisoryWakeNotifierTests
         var node = bus.CreateNode();
         int attempts = 0;
 
-        // The retry stays pending until the startup failure has been observed.
         var secondAttempt = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using var notifier = new RedisAdvisoryWakeNotifier(
@@ -260,7 +253,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
                             new RedisConnectionException(ConnectionFailureType.UnableToConnect, "Startup Redis down"));
                     }
 
-#pragma warning disable VSTHRD003 // test-controlled gate task
+#pragma warning disable VSTHRD003
                     return secondAttempt.Task;
 #pragma warning restore VSTHRD003
                 },
@@ -300,7 +293,6 @@ public sealed class RedisAdvisoryWakeNotifierTests
 
             await using (notifier.AcquireScope())
             {
-                // Release the scope only once the subscription exists, so the unsubscribe fault path runs.
                 long subscribesBefore = bus.SubscribeCount;
                 long epoch = notifier.ReadEpoch("pool-dispose");
                 var waitTask = notifier.WaitForWakeAsync("pool-dispose", epoch, TimeSpan.FromSeconds(30)).AsTask();
@@ -309,7 +301,6 @@ public sealed class RedisAdvisoryWakeNotifierTests
                 await waitTask;
             }
 
-            // Start disposal while a publish is in flight inside Redis, with more wakes queued behind it.
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var publishEntered = bus.GateNextPublish(release.Task);
             var inFlight = notifier.NotifyAsync("pool-dispose").AsTask();
@@ -324,7 +315,6 @@ public sealed class RedisAdvisoryWakeNotifierTests
             await NotifyIgnoringShutdownAsync(inFlight);
             await Task.WhenAll(queued);
 
-            // No queued publish starts after disposal began.
             await Assert.That(bus.PublishStartedCount).IsEqualTo(startedBeforeDispose);
             await Assert.That(() => notifier.NotifyAsync("pool-dispose").AsTask()).Throws<ObjectDisposedException>();
             notifier.ScheduleNotify("pool-dispose");
@@ -349,7 +339,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
     {
         try
         {
-#pragma warning disable VSTHRD003 // test-controlled gate task
+#pragma warning disable VSTHRD003
             await pending;
 #pragma warning restore VSTHRD003
         }
@@ -415,7 +405,6 @@ public sealed class RedisAdvisoryWakeNotifierTests
         {
             options.CoalesceWindow = TimeSpan.Zero;
         });
-        // The real fallback registration UseBifrostDurableWorkflow performs.
         DurableWorkflowRegistration.AddDefaultPoolWakeNotifier(services);
 
         await using var provider = services.BuildServiceProvider();

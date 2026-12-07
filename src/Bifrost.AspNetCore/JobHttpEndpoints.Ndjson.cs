@@ -78,8 +78,6 @@ public static partial class JobHttpEndpoints
         string? cursor,
         CancellationToken cancellationToken)
     {
-        // Check every record against its wire contract, as the JSON page is checked, before the
-        // status and headers commit the response (for example, a pending row with revision 0).
         for (int i = 0; i < items.Count; i++)
         {
             _ = Bifrost.Contracts.WireJson.Serialize(items[i]);

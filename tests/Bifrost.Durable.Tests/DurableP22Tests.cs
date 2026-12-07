@@ -68,7 +68,6 @@ public sealed class DurableP22Tests
             await Assert.That(output).IsEqualTo("ok-p22");
         }
 
-        // If the pre-resume attachment hook throws, the launcher cleans up without leaking a process.
         var failingStart = new ProcessStartInfo("/bin/sh", ["-c", "sleep 30"])
         {
             UseShellExecute = false,

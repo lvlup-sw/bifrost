@@ -287,8 +287,6 @@ public sealed partial class BifrostClient
             throw new HttpRequestException("The server did not return the expected Bifrost NDJSON response.");
         }
 
-        // One line reader on every target: it bounds the bytes retained for one record, which a
-        // top-level-values deserializer cannot do for an unterminated record.
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         await foreach (var item in ReadNdjsonLinesAsync(stream, itemTypeInfo, cancellationToken))
         {
@@ -321,7 +319,6 @@ public sealed partial class BifrostClient
                     }
                 }
 
-                // Whatever remains is one incomplete record; never retain more than the limit.
                 ThrowIfRecordTooLarge(buffer.Length);
 
                 if (result.IsCompleted)

@@ -46,7 +46,6 @@ public static class RedisDurableWakeServiceCollectionExtensions
             var logger = provider.GetService<ILogger<RedisAdvisoryWakeNotifier>>();
             var timeProvider = provider.GetService<TimeProvider>();
 
-            // Precedence: factory, then the registered multiplexer, then the connection string.
             if (options.ConnectionMultiplexerFactory is null
                 && provider.GetService<IConnectionMultiplexer>() is { } registeredMultiplexer)
             {

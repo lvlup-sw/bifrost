@@ -115,7 +115,6 @@ public sealed partial class PostgresRecoveryCatalog
         var digest = Convert.ToHexStringLower(SHA256.HashData(rawPayload));
         if (this.ExceedsReadLimit(rawPayload.Length))
         {
-            // Readers would reject the decoded payload, so never seal a point nobody can read back.
             return Failure("recovery-payload-too-large");
         }
 

@@ -79,7 +79,6 @@ public sealed partial class NdjsonStreamingTests
         var poolQuery = new JobPoolSearchV1(1, jobKey, "tenant-a", "shared", from, before, 10);
         var scopeQuery = new JobScopeSearchV1(1, jobKey, "tenant-a", "scope-a", 7, from, before, 10);
 
-        // 1. Empty stream
         using (var emptyResp = await PostRawAsync(http, "bifrost/v1/jobs/search/pool", WireJson.Serialize(poolQuery), "application/x-ndjson"))
         {
             await Assert.That(emptyResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -92,14 +91,12 @@ public sealed partial class NdjsonStreamingTests
         var emptyJsonPage = await client.SearchPoolAsync(poolQuery);
         await Assert.That(emptyJsonPage!.Items).IsEmpty();
 
-        // 2. Single item
         var first = Dispatch("first", "scope-a", 7);
         var singleNdjson = await CollectAsync(client.StreamPoolAsync(poolQuery));
         await Assert.That(singleNdjson.Count).IsEqualTo(1);
         await Assert.That(singleNdjson[0].Receipt.WorkId).IsEqualTo(first.ToString("N"));
         await Assert.That((await CollectAsync(client.StreamScopeAsync(scopeQuery))).Single().Receipt.WorkId).IsEqualTo(first.ToString("N"));
 
-        // 3. Multi-item + class filter + cursor header + JSON parity
         var second = Dispatch("second", "scope-a", 7, WorkflowWorkClass.Interactive);
         var third = Dispatch("third", "scope-a", 7);
 
@@ -114,7 +111,6 @@ public sealed partial class NdjsonStreamingTests
         var interactiveStream = await CollectAsync(client.StreamPoolByClassAsync(poolQuery, WorkflowWorkClass.Interactive));
         await Assert.That(interactiveStream.Single().Receipt.WorkId).IsEqualTo(second.ToString("N"));
 
-        // Verify raw NDJSON framing, cursor header when truncated, and Accept negotiation
         using (var pagedNdjson = await PostRawAsync(http, "bifrost/v1/jobs/search/pool",
             WireJson.Serialize(poolQuery with { Limit = 2 }), "application/x-ndjson, application/json;q=0.8"))
         {
@@ -131,7 +127,6 @@ public sealed partial class NdjsonStreamingTests
             await Assert.That(parsed1).IsEqualTo(jsonPoolPage.Items[1]);
         }
 
-        // Default Accept: */* and rejected ndjson q=0 must return exact application/json wrapper
         foreach (string? accept in new[] { null, "*/*", "application/json", "application/json, application/x-ndjson;q=0.5", "application/x-ndjson;q=0" })
         {
             using var jsonResp = await PostRawAsync(http, "bifrost/v1/jobs/search/pool", WireJson.Serialize(poolQuery), accept);
@@ -141,7 +136,6 @@ public sealed partial class NdjsonStreamingTests
             await Assert.That(decoded.Items).IsEquivalentTo(jsonPoolPage.Items);
         }
 
-        // Verify error status codes remain intact under Accept: application/x-ndjson
         using (var badResp = await PostRawAsync(http, "bifrost/v1/jobs/search/pool",
             WireJson.Serialize(poolQuery with { AdmittedBefore = poolQuery.AdmittedFrom }), "application/x-ndjson"))
         {
@@ -198,17 +192,14 @@ public sealed partial class NdjsonStreamingTests
         var client = new BifrostClient(http);
         var query = new ArchivedWorkSearchV1(1, "legacy", "tenant-a", "pool-a", BaseInstant.AddMinutes(-10), BaseInstant, 10);
 
-        // 1. Empty
         discovery.Items = [];
         await Assert.That(await CollectAsync(client.StreamArchivedWorkAsync(query))).IsEmpty();
         await Assert.That((await client.SearchArchivedWorkAsync(query))!.Items).IsEmpty();
 
-        // 2. Single
         var item1 = new ArchivedWorkSummaryV1(Guid.NewGuid().ToString("D"), BaseInstant.AddMinutes(-1), 0, 2, 4, "import");
         discovery.Items = [item1];
         await Assert.That((await CollectAsync(client.StreamArchivedWorkAsync(query))).Single()).IsEqualTo(item1);
 
-        // 3. Multi-item + JSON parity
         var item2 = new ArchivedWorkSummaryV1(Guid.NewGuid().ToString("D"), BaseInstant.AddMinutes(-2), 1, 3, 2, "export");
         var item3 = new ArchivedWorkSummaryV1(Guid.NewGuid().ToString("D"), BaseInstant.AddMinutes(-3), 0, 2, 1, null);
         discovery.Items = [item1, item2, item3];
@@ -217,7 +208,6 @@ public sealed partial class NdjsonStreamingTests
         var ndjsonItems = await CollectAsync(client.StreamArchivedWorkAsync(query));
         await Assert.That(ndjsonItems).IsEquivalentTo(jsonPage.Items);
 
-        // Verify Accept: */* returns exact application/json page bytes
         using var defaultResp = await PostRawAsync(http, "bifrost/v1/archive/search", WireJson.Serialize(query), "*/*");
         await Assert.That(defaultResp.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(defaultResp.Content.Headers.ContentType?.MediaType).IsEqualTo("application/json");
@@ -232,7 +222,6 @@ public sealed partial class NdjsonStreamingTests
             .Select(i => new NdjsonPayload($"item-{i}-{new string('x', 1500)}", i))
             .ToArray();
 
-        // Build NDJSON with CRLF, blank lines, and no trailing newline
         var sb = new StringBuilder();
         for (int i = 0; i < items.Length; i++)
         {
@@ -256,7 +245,6 @@ public sealed partial class NdjsonStreamingTests
         await Assert.That(roundTripped).IsEquivalentTo(items);
         await Assert.That(handler.CapturedAccept).Contains("application/x-ndjson");
 
-        // Wrong Content-Type must be rejected
         using var wrongTypeHandler = new ChunkedNdjsonHandler(payload, chunkSize: 512, "application/json");
         using var wrongTypeHttp = new HttpClient(wrongTypeHandler) { BaseAddress = new Uri("https://example.invalid/") };
         await Assert.ThrowsAsync<HttpRequestException>(async () =>
@@ -266,7 +254,6 @@ public sealed partial class NdjsonStreamingTests
                 NdjsonTestJsonContext.Default.NdjsonPayload,
                 NdjsonTestJsonContext.Default.NdjsonPayload)));
 
-        // Out-of-scope item returned to StreamScopeAsync must be rejected
         var job = new JobKeyV1("svc", "job", 1);
         var query = new JobScopeSearchV1(1, job, "tenant-a", "scope-a", 1, BaseInstant.AddMinutes(-5), BaseInstant, 10);
         var foreignStatus = new JobStatusV1(
@@ -284,7 +271,6 @@ public sealed partial class NdjsonStreamingTests
     [Test]
     public async Task ClientNdjsonReader_RejectsOversizedUnterminatedRecordDeliveredInChunks()
     {
-        // An unterminated JSON string with no line feed, larger than the record limit.
         var oversized = new byte[(8 * 1024 * 1024) + 4096];
         Array.Fill(oversized, (byte)'a');
         "{\"name\":\""u8.CopyTo(oversized);

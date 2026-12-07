@@ -78,8 +78,6 @@ internal static class SuspendedProcessLauncher
         }
         catch
         {
-            // Dispose releases handles only; a started child would keep running outside the
-            // isolation the hook was meant to attach, so terminate it first.
             TryKill(process);
             process.Dispose();
             throw;
@@ -99,8 +97,6 @@ internal static class SuspendedProcessLauncher
         }
         catch
         {
-            // Dispose releases handles only; a started child would keep running outside the
-            // isolation the hook was meant to attach, so terminate it first.
             TryKill(process);
             process.Dispose();
             throw;
