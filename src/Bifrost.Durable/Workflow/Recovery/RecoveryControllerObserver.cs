@@ -1,5 +1,6 @@
-using System.ComponentModel;
 using System.Diagnostics;
+using Bifrost.Durable.Workflow.Supervisor.Runner;
+using CommunityToolkit.HighPerformance.Buffers;
 
 namespace Bifrost.Durable.Workflow.Recovery;
 
@@ -8,8 +9,13 @@ internal sealed class RecoveryControllerObserver
     private readonly string executable;
     private readonly string[] arguments;
     private readonly TimeSpan timeout;
+    private readonly Action<Process>? beforeResume;
 
-    internal RecoveryControllerObserver(string executable, IEnumerable<string>? arguments, TimeSpan? timeout)
+    internal RecoveryControllerObserver(
+        string executable,
+        IEnumerable<string>? arguments,
+        TimeSpan? timeout,
+        Action<Process>? beforeResume = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         if (!Path.IsPathFullyQualified(executable))
@@ -20,6 +26,7 @@ internal sealed class RecoveryControllerObserver
         this.executable = executable;
         this.arguments = arguments?.ToArray() ?? [];
         this.timeout = timeout ?? TimeSpan.FromSeconds(15);
+        this.beforeResume = beforeResume;
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(this.timeout, TimeSpan.Zero, nameof(timeout));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(this.timeout, TimeSpan.FromMinutes(1), nameof(timeout));
     }
@@ -40,13 +47,14 @@ internal sealed class RecoveryControllerObserver
         }
 
         start.ArgumentList.Add(verb);
-        using var process = new Process { StartInfo = start };
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(this.timeout);
-        if (!TryStart(process))
+        if (!SuspendedProcessLauncher.TryStart(start, this.beforeResume, out var startedProcess) || startedProcess is null)
         {
             return null;
         }
+
+        using var process = startedProcess;
 
         try
         {
@@ -67,18 +75,6 @@ internal sealed class RecoveryControllerObserver
         }
     }
 
-    private static bool TryStart(Process process)
-    {
-        try
-        {
-            return process.Start();
-        }
-        catch (Win32Exception)
-        {
-            return false;
-        }
-    }
-
     private static async Task WriteRequestAsync(Process process, byte[] input, CancellationToken cancellationToken)
     {
         await using var stream = process.StandardInput.BaseStream;
@@ -87,21 +83,26 @@ internal sealed class RecoveryControllerObserver
 
     private static async Task<byte[]?> ReadResponseAsync(Stream output, int maximumResponseBytes, CancellationTokenSource deadline)
     {
-        using var response = new MemoryStream();
-        var buffer = new byte[8192];
-        int size;
-        while ((size = await output.ReadAsync(buffer.AsMemory(), deadline.Token)) != 0)
+        using var response = new ArrayPoolBufferWriter<byte>();
+        while (true)
         {
-            if (response.Length + size > maximumResponseBytes)
+            var memory = response.GetMemory(8192);
+            int size = await output.ReadAsync(memory, deadline.Token);
+            if (size == 0)
+            {
+                break;
+            }
+
+            if (response.WrittenCount + size > maximumResponseBytes)
             {
                 await deadline.CancelAsync();
                 return null;
             }
 
-            response.Write(buffer.AsSpan(0, size));
+            response.Advance(size);
         }
 
-        return response.ToArray();
+        return response.WrittenSpan.ToArray();
     }
 
     private static async Task StopAsync(Process process)

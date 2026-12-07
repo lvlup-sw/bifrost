@@ -75,19 +75,32 @@ internal static class JobHttpProtocol
         var seen = new HashSet<Guid>();
         foreach (var item in page.Items)
         {
-            if (item is null || !Guid.TryParseExact(item.WorkId, "D", out var id) || id == Guid.Empty || !seen.Add(id) ||
-                item.AcceptedAt < query.AcceptedFrom || item.AcceptedAt >= query.AcceptedBefore ||
-                (query.State.HasValue && item.State != query.State) || (query.WorkClass.HasValue && item.WorkClass != query.WorkClass) ||
-                (query.JobType is not null && item.JobType != query.JobType) || (previous is not null &&
-                (item.AcceptedAt > previous.AcceptedAt || (item.AcceptedAt == previous.AcceptedAt &&
-                string.CompareOrdinal(item.WorkId, previous.WorkId) >= 0))))
+            if (!IsValidArchiveSearchItem(query, item, seen, ref previous))
             {
                 return false;
             }
-
-            previous = item;
         }
 
+        return true;
+    }
+
+    internal static bool IsValidArchiveSearchItem(
+        ArchivedWorkSearchV1 query,
+        ArchivedWorkSummaryV1? item,
+        HashSet<Guid> seen,
+        ref ArchivedWorkSummaryV1? previous)
+    {
+        if (item is null || !Guid.TryParseExact(item.WorkId, "D", out var id) || id == Guid.Empty || !seen.Add(id) ||
+            item.AcceptedAt < query.AcceptedFrom || item.AcceptedAt >= query.AcceptedBefore ||
+            (query.State.HasValue && item.State != query.State) || (query.WorkClass.HasValue && item.WorkClass != query.WorkClass) ||
+            (query.JobType is not null && item.JobType != query.JobType) || (previous is not null &&
+            (item.AcceptedAt > previous.AcceptedAt || (item.AcceptedAt == previous.AcceptedAt &&
+            string.CompareOrdinal(item.WorkId, previous.WorkId) >= 0))))
+        {
+            return false;
+        }
+
+        previous = item;
         return true;
     }
 
@@ -323,19 +336,32 @@ internal static class JobHttpProtocol
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in page.Items)
         {
-            if (item?.Receipt is not { } receipt || !Guid.TryParseExact(receipt.WorkId, "N", out Guid workId) ||
-                workId == Guid.Empty || !Matches(query.Job, workId, item) || receipt.TenantId != query.TenantId ||
-                receipt.Generation != query.Generation || receipt.AcceptedAt < query.AdmittedFrom ||
-                receipt.AcceptedAt >= query.AdmittedBefore || (query.State is { } state && item.State != state) ||
-                !seen.Add(receipt.WorkId) || (previous is not null && (receipt.AcceptedAt < previous.AcceptedAt ||
-                    (receipt.AcceptedAt == previous.AcceptedAt && string.CompareOrdinal(receipt.WorkId, previous.WorkId) <= 0))))
+            if (!IsValidScopeSearchItem(query, item, seen, ref previous))
             {
                 return false;
             }
-
-            previous = receipt;
         }
 
+        return true;
+    }
+
+    internal static bool IsValidScopeSearchItem(
+        JobScopeSearchV1 query,
+        JobStatusV1? item,
+        HashSet<string> seen,
+        ref ReceiptV1? previous)
+    {
+        if (item?.SchemaVersion != 1 || item.Receipt is not { } receipt || !Guid.TryParseExact(receipt.WorkId, "N", out Guid workId) ||
+            workId == Guid.Empty || !Matches(query.Job, workId, item) || receipt.TenantId != query.TenantId ||
+            receipt.Generation != query.Generation || receipt.AcceptedAt < query.AdmittedFrom ||
+            receipt.AcceptedAt >= query.AdmittedBefore || (query.State is { } state && item.State != state) ||
+            !seen.Add(receipt.WorkId) || (previous is not null && (receipt.AcceptedAt < previous.AcceptedAt ||
+                (receipt.AcceptedAt == previous.AcceptedAt && string.CompareOrdinal(receipt.WorkId, previous.WorkId) <= 0))))
+        {
+            return false;
+        }
+
+        previous = receipt;
         return true;
     }
 
@@ -356,19 +382,32 @@ internal static class JobHttpProtocol
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in page.Items)
         {
-            if (item?.Receipt is not { } receipt || !Guid.TryParseExact(receipt.WorkId, "N", out Guid workId) ||
-                workId == Guid.Empty || !Matches(query.Job, workId, item) || receipt.TenantId != query.TenantId ||
-                receipt.AcceptedAt < query.AdmittedFrom || receipt.AcceptedAt >= query.AdmittedBefore ||
-                (query.State is { } state && item.State != state) || !seen.Add(receipt.WorkId) ||
-                (previous is not null && (receipt.AcceptedAt > previous.AcceptedAt ||
-                    (receipt.AcceptedAt == previous.AcceptedAt && string.CompareOrdinal(receipt.WorkId, previous.WorkId) >= 0))))
+            if (!IsValidPoolSearchItem(query, item, seen, ref previous))
             {
                 return false;
             }
-
-            previous = receipt;
         }
 
+        return true;
+    }
+
+    internal static bool IsValidPoolSearchItem(
+        JobPoolSearchV1 query,
+        JobStatusV1? item,
+        HashSet<string> seen,
+        ref ReceiptV1? previous)
+    {
+        if (item?.SchemaVersion != 1 || item.Receipt is not { } receipt || !Guid.TryParseExact(receipt.WorkId, "N", out Guid workId) ||
+            workId == Guid.Empty || !Matches(query.Job, workId, item) || receipt.TenantId != query.TenantId ||
+            receipt.AcceptedAt < query.AdmittedFrom || receipt.AcceptedAt >= query.AdmittedBefore ||
+            (query.State is { } state && item.State != state) || !seen.Add(receipt.WorkId) ||
+            (previous is not null && (receipt.AcceptedAt > previous.AcceptedAt ||
+                (receipt.AcceptedAt == previous.AcceptedAt && string.CompareOrdinal(receipt.WorkId, previous.WorkId) >= 0))))
+        {
+            return false;
+        }
+
+        previous = receipt;
         return true;
     }
 

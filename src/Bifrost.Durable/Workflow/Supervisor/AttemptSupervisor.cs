@@ -432,7 +432,9 @@ public sealed class AttemptSupervisor
         }
 
         var result = outcome.Kind == AllocationOutcomeKind.Succeeded && launch.ResultJson is { } json
-            ? new DurableTypedResult(launch.Request.ResultSchema, JsonSerializer.Deserialize<JsonElement>(json))
+            ? new DurableTypedResult(
+                launch.Request.ResultSchema,
+                JsonSerializer.Deserialize(json, DurableDefaultJsonContext.Default.JsonElement))
             : null;
         OutcomeResult recorded;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded && this.RequiresInference(launch))

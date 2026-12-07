@@ -49,6 +49,14 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Durable.Redis",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Durable.Redis",
+      "kind": "symbols"
+    },
+    {
       "id": "LevelUp.Bifrost.Inspector",
       "kind": "nuget"
     },

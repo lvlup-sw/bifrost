@@ -16,7 +16,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Arguments(true)]
     public async Task WolverineApprovedInvoiceReopensItsOriginalReviewAfterRestart(bool prune)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        using var timeout = new CancellationTokenSource(ProducerProcessDeadline);
         var ct = timeout.Token;
         var compiled = Compile(approvalFirst: true, jobName: "send-invoice");
         await using var fixture = await Fixture.StartAsync(service: compiled,

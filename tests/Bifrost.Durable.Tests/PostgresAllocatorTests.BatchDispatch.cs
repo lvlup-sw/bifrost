@@ -425,13 +425,17 @@ public sealed partial class PostgresAllocatorTests
             return true;
         });
 
-        var grants = await InTransactionAsync(
+        var reviewGrants = await InTransactionAsync(
             connection,
-            tx => this.allocator.GrantBatchAsync(tx, pool, 2, limits, TimeSpan.FromMilliseconds(50)));
-        await Assert.That(grants.Count).IsEqualTo(2);
+            tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits, TimeSpan.FromMinutes(1)));
+        var expiringGrants = await InTransactionAsync(
+            connection,
+            tx => this.allocator.GrantBatchAsync(tx, pool, 1, limits, TimeSpan.FromMilliseconds(50)));
+        await Assert.That(reviewGrants.Count).IsEqualTo(1);
+        await Assert.That(expiringGrants.Count).IsEqualTo(1);
 
-        Guid expiredWork = grants[0].WorkId;
-        Guid reviewWork = grants[1].WorkId;
+        Guid reviewWork = reviewGrants[0].WorkId;
+        Guid expiredWork = expiringGrants[0].WorkId;
 
         var reviewRes = await InTransactionAsync(
             connection,
@@ -439,7 +443,7 @@ public sealed partial class PostgresAllocatorTests
                 tx,
                 "tenant",
                 reviewWork,
-                grants[1].Lease!.LeaseId,
+                reviewGrants[0].Lease!.LeaseId,
                 new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "needs-operator")));
         await Assert.That(reviewRes.Status).IsEqualTo(OutcomeStatus.Applied);
 

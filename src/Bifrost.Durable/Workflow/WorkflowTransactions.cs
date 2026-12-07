@@ -37,7 +37,9 @@ public sealed partial class WorkflowTransactions
 
     internal DurableEagerCoordinatorBridge? EagerBridge => this.runtime.Services.GetService<DurableEagerCoordinatorBridge>();
 
-    internal PostgresWakeNotifier? WakeNotifier => this.runtime.Services.GetService<PostgresWakeNotifier>();
+    internal IPoolWakeNotifier? WakeNotifier =>
+        this.runtime.Services.GetService<IPoolWakeNotifier>()
+        ?? this.runtime.Services.GetService<PostgresWakeNotifier>();
 
     internal bool FastPathEnabled => this.observer is null && this.recovery is null;
 

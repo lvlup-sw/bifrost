@@ -8,7 +8,7 @@ using NpgsqlTypes;
 namespace Bifrost.Durable.Allocation;
 
 /// <summary>Multiplexes coalesced PostgreSQL <c>LISTEN</c>/<c>NOTIFY</c> pool wake signals across dispatchers sharing a data source.</summary>
-public sealed class PostgresWakeNotifier : IAsyncDisposable
+public sealed class PostgresWakeNotifier : IPoolWakeNotifier
 {
     /// <summary>PostgreSQL asynchronous notification channel used for pool wake signals.</summary>
     public const string ChannelName = "bifrost_pool_wake";
@@ -303,6 +303,9 @@ public sealed class PostgresWakeNotifier : IAsyncDisposable
             }
         }
     }
+
+    /// <inheritdoc />
+    IAsyncDisposable IPoolWakeNotifier.AcquireScope() => this.AcquireScope();
 
     internal ListenerScope AcquireScope()
     {

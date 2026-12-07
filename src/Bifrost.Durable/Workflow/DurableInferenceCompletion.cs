@@ -149,8 +149,9 @@ internal sealed record InferenceCompletion(
 
         var proof = new WorkerInferenceProvenance(
             this.Candidate.Actor, this.Candidate.ModelId, retrieval, this.Candidate.Evidence);
-        var json = JsonSerializer.Serialize(proof);
-        return Encoding.UTF8.GetByteCount(json) <= 65_536 ? proof : null;
+        var json = JsonSerializer.SerializeToUtf8Bytes(
+            proof, DurableDefaultJsonContext.Default.WorkerInferenceProvenance);
+        return json.Length <= 65_536 ? proof : null;
     }
 
     private bool MatchesPinnedSettings(

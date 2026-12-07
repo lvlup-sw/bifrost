@@ -22,7 +22,7 @@ public sealed partial class WorkflowCoordinatorTests
     [Test]
     public async Task WolverineInvoiceAdoptsAnAlreadyIssuedReplacementAndRestartsItsPoll()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var timeout = new CancellationTokenSource(ProducerProcessDeadline);
         var ct = timeout.Token;
         var compiled = Compile(approvalFirst: true, jobName: "send-invoice");
         var runner = new SupervisorRunner { LoseResponse = false };

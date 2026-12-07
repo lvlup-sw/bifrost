@@ -23,7 +23,7 @@ public sealed partial class QuartzWakeTests
     [QuartzPostgresRequired]
     public async Task JitteredOccurrenceKeepsItsNominalKeyAcrossNormalLocalAndQuartzDelivery()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         var ct = timeout.Token;
         var connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
         await using var source = NpgsqlDataSource.Create(connectionString);

@@ -540,7 +540,7 @@ public sealed partial class WorkflowEffectJournal(
         }
     }
 
-    private sealed record ObservationValue(short Kind, string Value, long? ProofRevision = null);
+    internal sealed record ObservationValue(short Kind, string Value, long? ProofRevision = null);
 
     private sealed record StoredCase(short Kind, WorkflowEffectCase Case);
 }

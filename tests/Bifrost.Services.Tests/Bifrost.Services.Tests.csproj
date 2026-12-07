@@ -9,6 +9,8 @@
     <PackageReference Include="TUnit" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../../src/Bifrost/Bifrost.csproj" />
+    <ProjectReference Include="../../src/Bifrost.AspNetCore/Bifrost.AspNetCore.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Client/Bifrost.Client.csproj" />
     <ProjectReference Include="../../src/Bifrost.Testing/Bifrost.Testing.csproj" />
     <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
   </ItemGroup>

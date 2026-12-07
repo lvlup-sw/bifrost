@@ -108,6 +108,421 @@ function bundle(name, schema) {
 const serialize = (value) => JSON.stringify(value, null, 2);
 const pascalCase = (value) => value[0].toUpperCase() + value.slice(1);
 const apiSchemas = [...schemas].filter(([, schema]) => schema.type === 'object' || schema.enum);
+const scalarSchemas = [...schemas].filter(([, schema]) => schema.type !== 'object' && !schema.enum);
+
+const patternIndex = new Map();
+function registerPattern(pattern) {
+  if (!patternIndex.has(pattern)) {
+    patternIndex.set(pattern, `Pattern${patternIndex.size}`);
+  }
+
+  return patternIndex.get(pattern);
+}
+
+function collectPatterns(shape) {
+  if (shape.pattern) {
+    registerPattern(shape.pattern);
+  }
+
+  if (shape.items) {
+    collectPatterns(shape.items);
+  }
+
+  if (shape.properties) {
+    for (const prop of Object.values(shape.properties)) {
+      collectPatterns(prop);
+    }
+  }
+}
+
+for (const [, schema] of schemas) {
+  collectPatterns(schema);
+}
+
+function csharpStringLiteral(value) {
+  return JSON.stringify(value);
+}
+
+function csharpUtf8Literal(value) {
+  return `${JSON.stringify(value)}u8`;
+}
+
+function propertyPresenceExpr(name, field, shape) {
+  const prop = shape.properties[field];
+  const type = csharpType(prop);
+  const propName = pascalCase(field);
+  if (type === 'JsonElement') {
+    return `value.${propName}.ValueKind != JsonValueKind.Undefined`;
+  }
+
+  if (shape.required.includes(field)) {
+    if (type === 'long' || type === 'bool' || type === 'DateTimeOffset' || schemas.get(type)?.enum) {
+      return 'true';
+    }
+
+    return `value.${propName} is not null`;
+  }
+
+  if (type === 'long' || type === 'bool' || type === 'DateTimeOffset' || schemas.get(type)?.enum) {
+    return `value.${propName}.HasValue`;
+  }
+
+  return `value.${propName} is not null`;
+}
+
+function emitValidateExpr(valExpr, shape, pathVar, indent) {
+  if (shape.$ref) {
+    const refName = schemaReference(shape.$ref);
+    const referenced = schemas.get(refName);
+    if (refName === 'UtcInstant') {
+      return '';
+    }
+
+    if (referenced.type === 'object' || referenced.enum) {
+      return `${indent}Validate_${refName}(${valExpr}, ${pathVar});\n`;
+    }
+
+    return `${indent}ValidateScalar_${refName}(${valExpr}, ${pathVar});\n`;
+  }
+
+  if (Object.keys(shape).length === 0) {
+    return '';
+  }
+
+  if (shape.type === 'boolean') {
+    return '';
+  }
+
+  if (shape.type === 'integer' || shape.type === 'number') {
+    let code = `${indent}if (${valExpr} is < -9_007_199_254_740_991L or > 9_007_199_254_740_991L)\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "must be a JSON safe integer");\n${indent}}\n`;
+    if (shape.const !== undefined) {
+      code += `${indent}if (${valExpr} != ${shape.const}L)\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "specifies an unsupported schema version");\n${indent}}\n`;
+    }
+
+    const bounds = [];
+    if (shape.minimum !== undefined) {
+      bounds.push(`${valExpr} < ${shape.minimum}L`);
+    }
+
+    if (shape.maximum !== undefined) {
+      bounds.push(`${valExpr} > ${shape.maximum}L`);
+    }
+
+    if (bounds.length > 0) {
+      code += `${indent}if (${bounds.join(' || ')})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "is outside the declared numeric range");\n${indent}}\n`;
+    }
+
+    return code;
+  }
+
+  if (shape.type === 'string') {
+    let code = '';
+    if (shape.const !== undefined) {
+      code += `${indent}if (${valExpr} != ${csharpStringLiteral(shape.const)})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an unknown wire value");\n${indent}}\n`;
+    }
+
+    if (shape.enum) {
+      const checks = shape.enum.map((v) => `${valExpr} == ${csharpStringLiteral(v)}`).join(' || ');
+      code += `${indent}if (!(${checks}))\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an unknown wire value");\n${indent}}\n`;
+    }
+
+    if (shape.pattern) {
+      const method = registerPattern(shape.pattern);
+      code += `${indent}if (!${method}().IsMatch(${valExpr}))\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has an invalid representation");\n${indent}}\n`;
+    }
+
+    if (shape.format === 'date-time') {
+      code += `${indent}if (!WireUtcInstantConverter.TryParse(${valExpr}, out _))\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "must specify a valid calendar instant");\n${indent}}\n`;
+    }
+
+    if (shape.minLength !== undefined || shape.maxLength !== undefined) {
+      code += `${indent}int length_${pathVar} = WireJson.CountRunes(${valExpr});\n`;
+      const lenBounds = [];
+      if (shape.minLength !== undefined) {
+        lenBounds.push(`length_${pathVar} < ${shape.minLength}`);
+      }
+
+      if (shape.maxLength !== undefined) {
+        lenBounds.push(`length_${pathVar} > ${shape.maxLength}`);
+      }
+
+      code += `${indent}if (${lenBounds.join(' || ')})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "has a length outside the declared range");\n${indent}}\n`;
+    }
+
+    return code;
+  }
+
+  if (shape.type === 'array') {
+    let code = '';
+    if (shape.maxItems !== undefined) {
+      code += `${indent}if (${valExpr}.Length > ${shape.maxItems})\n${indent}{\n${indent}    throw WireJson.Invalid(${pathVar}, "exceeds the declared item limit");\n${indent}}\n`;
+    }
+
+    const itemType = csharpType(shape.items);
+    const isRefOrObj = itemType === 'string' || itemType.endsWith('[]') || (schemas.get(itemType)?.type === 'object');
+    const itemVar = `item_${pathVar}`;
+    const itemPathVar = `itemPath_${pathVar}`;
+    code += `${indent}for (int i = 0; i < ${valExpr}.Length; i++)\n${indent}{\n`;
+    code += `${indent}    var ${itemVar} = ${valExpr}[i];\n`;
+    code += `${indent}    var ${itemPathVar} = new WirePath(${pathVar}, i);\n`;
+    if (isRefOrObj) {
+      const nullReason = itemType === 'string' ? 'must be a string' : itemType.endsWith('[]') ? 'must be an array' : 'must be an object';
+      code += `${indent}    if (${itemVar} is null)\n${indent}    {\n${indent}        throw WireJson.Invalid(${itemPathVar}, "${nullReason}");\n${indent}    }\n`;
+    }
+
+    code += emitValidateExpr(itemVar, shape.items, itemPathVar, `${indent}    `);
+    code += `${indent}}\n`;
+    return code;
+  }
+
+  throw new Error(`Unsupported validation shape ${JSON.stringify(shape)}.`);
+}
+
+function emitReadExpr(shape, pathVar) {
+  if (shape.$ref) {
+    const refName = schemaReference(shape.$ref);
+    const referenced = schemas.get(refName);
+    if (refName === 'UtcInstant') {
+      return `WireJson.ReadUtcInstant(ref reader, ${pathVar})`;
+    }
+
+    if (referenced.type === 'object' || referenced.enum) {
+      return `Read_${refName}(ref reader, ${pathVar})`;
+    }
+
+    return `ReadScalar_${refName}(ref reader, ${pathVar})`;
+  }
+
+  if (Object.keys(shape).length === 0) {
+    return 'WireJson.ReadOpaqueElement(ref reader)';
+  }
+
+  if (shape.type === 'boolean') {
+    return `WireJson.ReadBoolean(ref reader, ${pathVar})`;
+  }
+
+  if (shape.type === 'integer' || shape.type === 'number') {
+    const args = [`ref reader`, `in ${pathVar}`];
+    if (shape.const !== undefined) {
+      return `ReadConstInt64(ref reader, ${pathVar}, ${shape.const}L)`;
+    }
+
+    if (shape.minimum !== undefined || shape.maximum !== undefined) {
+      const min = shape.minimum !== undefined ? `${shape.minimum}L` : '-9_007_199_254_740_991L';
+      const max = shape.maximum !== undefined ? `${shape.maximum}L` : '9_007_199_254_740_991L';
+      return `ReadBoundedInt64(ref reader, ${pathVar}, ${min}, ${max})`;
+    }
+
+    return `WireJson.ReadSafeInt64(ref reader, ${pathVar})`;
+  }
+
+  if (shape.type === 'string') {
+    if (shape.const !== undefined && !shape.pattern && !shape.format && shape.minLength === undefined && shape.maxLength === undefined) {
+      return `ReadConstString(ref reader, ${pathVar}, ${csharpUtf8Literal(shape.const)}, ${csharpStringLiteral(shape.const)})`;
+    }
+
+    if (!shape.const && !shape.enum && !shape.pattern && !shape.format && shape.minLength === undefined && shape.maxLength === undefined) {
+      return `ReadPlainString(ref reader, ${pathVar})`;
+    }
+
+    if (!shape.const && !shape.enum && !shape.pattern && !shape.format && (shape.minLength !== undefined || shape.maxLength !== undefined)) {
+      const min = shape.minLength ?? 0;
+      const max = shape.maxLength ?? 2147483647;
+      return `ReadBoundedString(ref reader, ${pathVar}, ${min}, ${max})`;
+    }
+
+    if (!shape.const && !shape.enum && shape.pattern && !shape.format) {
+      const method = registerPattern(shape.pattern);
+      const min = shape.minLength ?? 0;
+      const max = shape.maxLength ?? 2147483647;
+      return `ReadPatternString(ref reader, ${pathVar}, ${method}(), ${min}, ${max})`;
+    }
+
+    throw new Error(`Unsupported inline string read shape ${JSON.stringify(shape)}.`);
+  }
+
+  if (shape.type === 'array') {
+    const elemType = csharpType(shape.items);
+    const maxItems = shape.maxItems !== undefined ? shape.maxItems : 2147483647;
+    const itemRead = emitReadExpr(shape.items, 'itemPath');
+    return `ReadArray(ref reader, ${pathVar}, ${maxItems}, static (ref Utf8JsonReader reader, scoped WirePath itemPath) => ${itemRead})`;
+  }
+
+  throw new Error(`Unsupported read shape ${JSON.stringify(shape)}.`);
+}
+
+function emitScalarValidator([name, shape]) {
+  if (name === 'UtcInstant') {
+    return '';
+  }
+
+  const csType = csharpType(shape);
+  let code = `    private static void ValidateScalar_${name}(${csType} value, scoped WirePath path)\n    {\n`;
+  code += emitValidateExpr('value', shape, 'path', '        ');
+  code += `    }\n\n`;
+  code += `    private static ${csType} ReadScalar_${name}(ref Utf8JsonReader reader, scoped WirePath path)\n    {\n`;
+  if (shape.type === 'string') {
+    code += `        if (reader.TokenType != JsonTokenType.String)\n        {\n            throw WireJson.Invalid(path, "must be a string");\n        }\n\n`;
+    code += `        string text = reader.GetString()!;\n`;
+    code += emitValidateExpr('text', shape, 'path', '        ');
+    code += `        return text;\n`;
+  } else {
+    code += `        long value = WireJson.ReadSafeInt64(ref reader, path);\n`;
+    code += emitValidateExpr('value', shape, 'path', '        ');
+    code += `        return value;\n`;
+  }
+  code += `    }\n`;
+  return code;
+}
+
+function emitApiValidator([name, shape]) {
+  if (shape.enum) {
+    const allowed = shape.enum.map((v) => `${name}.${pascalCase(v)}`).join(' or ');
+    let code = `    private static void Validate_${name}(${name} value, scoped WirePath path)\n    {\n`;
+    code += `        if (value is not (${allowed}))\n        {\n            throw WireJson.Invalid(path, "has an unknown wire value");\n        }\n    }\n\n`;
+    code += `    private static ${name} Read_${name}(ref Utf8JsonReader reader, scoped WirePath path)\n    {\n`;
+    code += `        if (reader.TokenType != JsonTokenType.String)\n        {\n            throw WireJson.Invalid(path, "must be a string");\n        }\n\n`;
+    for (let i = 0; i < shape.enum.length; i++) {
+      const v = shape.enum[i];
+      const kw = i === 0 ? 'if' : 'else if';
+      code += `        ${kw} (reader.ValueTextEquals(${csharpUtf8Literal(v)}))\n        {\n            return ${name}.${pascalCase(v)};\n        }\n`;
+    }
+    code += `\n        throw WireJson.Invalid(path, "has an unknown wire value");\n    }\n`;
+    return code;
+  }
+
+  const propEntries = Object.entries(shape.properties);
+  if (propEntries.length > 32) {
+    throw new Error(`Schema ${name} exceeds 32 properties (${propEntries.length}).`);
+  }
+
+  let vCode = `    private static void Validate_${name}(${name}? value, scoped WirePath path)\n    {\n`;
+  vCode += `        if (value is null)\n        {\n            throw WireJson.Invalid(path, "must be an object");\n        }\n`;
+
+  for (const [field, prop] of propEntries) {
+    const csType = csharpType(prop);
+    const propName = pascalCase(field);
+    const isRequired = shape.required.includes(field);
+    const isNullableValue = !isRequired && (csType === 'long' || csType === 'bool' || csType === 'DateTimeOffset' || Boolean(schemas.get(csType)?.enum));
+
+    if (csType === 'JsonElement') {
+      if (isRequired) {
+        vCode += `\n        if (value.${propName}.ValueKind == JsonValueKind.Undefined)\n        {\n            throw WireJson.Invalid(path, ${csharpStringLiteral(field)}, "is required");\n        }\n        WireJson.ValidateOpaqueElement(value.${propName});\n`;
+      } else {
+        vCode += `\n        if (value.${propName}.ValueKind != JsonValueKind.Undefined)\n        {\n            WireJson.ValidateOpaqueElement(value.${propName});\n        }\n`;
+      }
+      continue;
+    }
+
+    if (isRequired) {
+      const isNullableRef = csType === 'string' || csType.endsWith('[]') || Boolean(schemas.get(csType)?.type === 'object');
+      if (isNullableRef) {
+        vCode += `\n        if (value.${propName} is null)\n        {\n            throw WireJson.Invalid(path, ${csharpStringLiteral(field)}, "is required");\n        }\n`;
+      }
+
+      const body = emitValidateExpr(`value.${propName}`, prop, 'childPath', '            ');
+      if (body) {
+        vCode += `\n        {\n            var childPath = new WirePath(path, ${csharpStringLiteral(field)});\n${body}        }\n`;
+      }
+    } else if (isNullableValue) {
+      const body = emitValidateExpr(`v_${field}`, prop, 'childPath', '            ');
+      if (body) {
+        vCode += `\n        if (value.${propName} is { } v_${field})\n        {\n            var childPath = new WirePath(path, ${csharpStringLiteral(field)});\n${body}        }\n`;
+      }
+    } else {
+      const body = emitValidateExpr(`v_${field}`, prop, 'childPath', '            ');
+      if (body) {
+        vCode += `\n        if (value.${propName} is { } v_${field})\n        {\n            var childPath = new WirePath(path, ${csharpStringLiteral(field)});\n${body}        }\n`;
+      }
+    }
+  }
+
+  if (shape.dependentRequired) {
+    for (const [trigger, deps] of Object.entries(shape.dependentRequired)) {
+      const triggerExpr = propertyPresenceExpr(name, trigger, shape);
+      for (const dep of deps) {
+        const depExpr = propertyPresenceExpr(name, dep, shape);
+        vCode += `\n        if (${triggerExpr} && !(${depExpr}))\n        {\n            throw WireJson.Invalid(path, ${csharpStringLiteral(dep)}, ${csharpStringLiteral(`is required with ${trigger}`)});\n        }\n`;
+      }
+    }
+  }
+
+  vCode += `    }\n\n`;
+
+  let rCode = `    private static ${name} Read_${name}(ref Utf8JsonReader reader, scoped WirePath path)\n    {\n`;
+  rCode += `        if (reader.TokenType != JsonTokenType.StartObject)\n        {\n            throw WireJson.Invalid(path, "must be an object");\n        }\n\n`;
+  rCode += `        uint seenMask = 0;\n`;
+
+  const propBit = new Map();
+  let requiredMask = 0;
+  propEntries.forEach(([field, prop], index) => {
+    propBit.set(field, index);
+    if (shape.required.includes(field)) {
+      requiredMask |= (1 << index);
+    }
+
+    const csType = csharpType(prop);
+    const isRequired = shape.required.includes(field);
+    if (csType === 'JsonElement') {
+      rCode += `        JsonElement p_${field} = default;\n`;
+    } else if (isRequired) {
+      if (csType === 'long') {
+        rCode += `        long p_${field} = 0;\n`;
+      } else if (csType === 'bool') {
+        rCode += `        bool p_${field} = false;\n`;
+      } else if (csType === 'DateTimeOffset' || schemas.get(csType)?.enum) {
+        rCode += `        ${csType} p_${field} = default;\n`;
+      } else {
+        rCode += `        ${csType} p_${field} = null!;\n`;
+      }
+    } else {
+      rCode += `        ${csType}? p_${field} = null;\n`;
+    }
+  });
+
+  rCode += `\n        while (reader.Read())\n        {\n`;
+  rCode += `            if (reader.TokenType == JsonTokenType.EndObject)\n            {\n                break;\n            }\n\n`;
+
+  propEntries.forEach(([field, prop], index) => {
+    const kw = index === 0 ? 'if' : 'else if';
+    const bitExpr = `1u << ${index}`;
+    rCode += `            ${kw} (reader.ValueTextEquals(${csharpUtf8Literal(field)}))\n            {\n`;
+    rCode += `                if ((seenMask & (${bitExpr})) != 0)\n                {\n                    throw new JsonException(${csharpStringLiteral(`Duplicate JSON property '${field}'.`)});\n                }\n\n`;
+    rCode += `                seenMask |= ${bitExpr};\n`;
+    rCode += `                if (!reader.Read())\n                {\n                    throw new JsonException("Unexpected end of JSON.");\n                }\n\n`;
+    rCode += `                var childPath = new WirePath(path, ${csharpStringLiteral(field)});\n`;
+    rCode += `                p_${field} = ${emitReadExpr(prop, 'childPath')};\n`;
+    rCode += `            }\n`;
+  });
+
+  rCode += `            else\n            {\n                throw WireJson.Invalid(path, reader.GetString()!, "is an unknown property");\n            }\n`;
+  rCode += `        }\n`;
+
+  if (requiredMask !== 0) {
+    const hexMask = `0x${(requiredMask >>> 0).toString(16)}u`;
+    rCode += `\n        if ((seenMask & ${hexMask}) != ${hexMask})\n        {\n`;
+    for (const reqField of shape.required) {
+      const idx = propBit.get(reqField);
+      rCode += `            if ((seenMask & (1u << ${idx})) == 0)\n            {\n                throw WireJson.Invalid(path, ${csharpStringLiteral(reqField)}, "is required");\n            }\n`;
+    }
+    rCode += `        }\n`;
+  }
+
+  if (shape.dependentRequired) {
+    for (const [trigger, deps] of Object.entries(shape.dependentRequired)) {
+      const tIdx = propBit.get(trigger);
+      for (const dep of deps) {
+        const dIdx = propBit.get(dep);
+        rCode += `\n        if ((seenMask & (1u << ${tIdx})) != 0 && (seenMask & (1u << ${dIdx})) == 0)\n        {\n            throw WireJson.Invalid(path, ${csharpStringLiteral(dep)}, ${csharpStringLiteral(`is required with ${trigger}`)});\n        }\n`;
+      }
+    }
+  }
+
+  const reqArgs = propEntries.filter(([f]) => shape.required.includes(f)).map(([f]) => `p_${f}`);
+  const optArgs = propEntries.filter(([f]) => !shape.required.includes(f)).map(([f]) => `p_${f}`);
+  rCode += `\n        return new ${name}(${[...reqArgs, ...optArgs].join(', ')});\n    }\n`;
+  return vCode + rCode;
+}
 
 function csharpType(shape) {
   if (shape.$ref) {
@@ -233,6 +648,210 @@ internal sealed partial class WireJsonContext : JsonSerializerContext;
 `);
 
 const schemaIds = apiSchemas.map(([name, schema]) => `  ${name}: "${schema.$id}",`).join('\n');
+
+const utcInstantPattern = schemas.get('UtcInstant')?.pattern;
+if (!utcInstantPattern) {
+  throw new Error('UtcInstant pattern is required.');
+}
+const utcInstantMethod = registerPattern(utcInstantPattern);
+
+const regexDeclarations = [...patternIndex.entries()]
+  .map(([pattern, method]) => `    [GeneratedRegex(${csharpStringLiteral(pattern)}, RegexOptions.CultureInvariant)]\n    private static partial Regex ${method}();`)
+  .join('\n\n');
+
+const deserializeBranches = apiSchemas.map(([name], index) => {
+  const kw = index === 0 ? 'if' : 'else if';
+  return `        ${kw} (typeof(T) == typeof(${name}))\n        {\n            var value = Read_${name}(ref reader, root);\n            result = Unsafe.As<${name}, T>(ref value);\n        }`;
+}).join('\n');
+
+const serializeBranches = apiSchemas.map(([name], index) => {
+  const kw = index === 0 ? 'if' : 'else if';
+  return `        ${kw} (typeof(T) == typeof(${name}))\n        {\n            var typed = Unsafe.As<T, ${name}>(ref value);\n            Validate_${name}(typed, root);\n            return JsonSerializer.SerializeToUtf8Bytes(typed, WireJsonContext.Default.${name});\n        }`;
+}).join('\n');
+
+outputs.set('Generated/WireValidators.g.cs', `// <auto-generated />
+// ${generatedBanner}
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Bifrost.Contracts;
+
+internal static partial class WireValidators
+{
+    private delegate TItem ArrayItemReader<out TItem>(ref Utf8JsonReader reader, scoped WirePath path);
+
+    internal static bool IsValidUtcInstantPattern(ReadOnlySpan<char> value) =>
+        ${utcInstantMethod}().IsMatch(value);
+
+    internal static T Deserialize<T>(ReadOnlySpan<byte> utf8Json)
+    {
+        var reader = new Utf8JsonReader(utf8Json, new JsonReaderOptions
+        {
+            CommentHandling = JsonCommentHandling.Disallow,
+            AllowTrailingCommas = false,
+        });
+        if (!reader.Read())
+        {
+            throw new JsonException("Expected a JSON value.");
+        }
+
+        WirePathBuffer buffer = default;
+        var root = new WirePath(buffer);
+        T result;
+${deserializeBranches}
+        else
+        {
+            throw new NotSupportedException($"No Bifrost wire contract exists for {typeof(T).FullName}.");
+        }
+
+        if (reader.Read())
+        {
+            throw new JsonException("Unexpected trailing JSON content.");
+        }
+
+        return result;
+    }
+
+    internal static byte[] Serialize<T>(T value)
+    {
+        WirePathBuffer buffer = default;
+        var root = new WirePath(buffer);
+${serializeBranches}
+        else
+        {
+            throw new NotSupportedException($"No Bifrost wire contract exists for {typeof(T).FullName}.");
+        }
+    }
+
+    private static string ReadPlainString(ref Utf8JsonReader reader, scoped WirePath path)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw WireJson.Invalid(path, "must be a string");
+        }
+
+        return reader.GetString()!;
+    }
+
+    private static string ReadConstString(ref Utf8JsonReader reader, scoped WirePath path, ReadOnlySpan<byte> expectedUtf8, string expected)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw WireJson.Invalid(path, "must be a string");
+        }
+
+        if (!reader.ValueTextEquals(expectedUtf8))
+        {
+            throw WireJson.Invalid(path, "has an unknown wire value");
+        }
+
+        return expected;
+    }
+
+    private static string ReadBoundedString(ref Utf8JsonReader reader, scoped WirePath path, int minLength, int maxLength)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw WireJson.Invalid(path, "must be a string");
+        }
+
+        string text = reader.GetString()!;
+        int length = WireJson.CountRunes(text);
+        if (length < minLength || length > maxLength)
+        {
+            throw WireJson.Invalid(path, "has a length outside the declared range");
+        }
+
+        return text;
+    }
+
+    private static string ReadPatternString(ref Utf8JsonReader reader, scoped WirePath path, Regex regex, int minLength, int maxLength)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw WireJson.Invalid(path, "must be a string");
+        }
+
+        string text = reader.GetString()!;
+        if (!regex.IsMatch(text))
+        {
+            throw WireJson.Invalid(path, "has an invalid representation");
+        }
+
+        if (minLength > 0 || maxLength < int.MaxValue)
+        {
+            int length = WireJson.CountRunes(text);
+            if (length < minLength || length > maxLength)
+            {
+                throw WireJson.Invalid(path, "has a length outside the declared range");
+            }
+        }
+
+        return text;
+    }
+
+    private static long ReadConstInt64(ref Utf8JsonReader reader, scoped WirePath path, long expected)
+    {
+        long value = WireJson.ReadSafeInt64(ref reader, path);
+        if (value != expected)
+        {
+            throw WireJson.Invalid(path, "specifies an unsupported schema version");
+        }
+
+        return value;
+    }
+
+    private static long ReadBoundedInt64(ref Utf8JsonReader reader, scoped WirePath path, long minimum, long maximum)
+    {
+        long value = WireJson.ReadSafeInt64(ref reader, path);
+        if (value < minimum || value > maximum)
+        {
+            throw WireJson.Invalid(path, "is outside the declared numeric range");
+        }
+
+        return value;
+    }
+
+    private static TItem[] ReadArray<TItem>(ref Utf8JsonReader reader, scoped WirePath path, int maxItems, ArrayItemReader<TItem> readItem)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray)
+        {
+            throw WireJson.Invalid(path, "must be an array");
+        }
+
+        var items = new List<TItem>();
+        int index = 0;
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndArray)
+            {
+                break;
+            }
+
+            if (index >= maxItems)
+            {
+                throw WireJson.Invalid(path, "exceeds the declared item limit");
+            }
+
+            var itemPath = new WirePath(path, index++);
+            items.Add(readItem(ref reader, itemPath));
+        }
+
+        return items.Count == 0 ? [] : items.ToArray();
+    }
+
+${scalarSchemas.map(emitScalarValidator).filter(Boolean).join('\n')}
+
+${apiSchemas.map(emitApiValidator).join('\n')}
+
+${regexDeclarations}
+}
+`);
+
 outputs.set('typescript/generated.ts', `// ${generatedBanner}
 import type { JsonValue } from "./json-value.js";
 

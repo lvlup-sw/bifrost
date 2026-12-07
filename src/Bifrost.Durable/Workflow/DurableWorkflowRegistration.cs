@@ -107,7 +107,7 @@ public static class DurableWorkflowRegistration
             connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure);
         options.Discovery.DisableConventionalDiscovery();
         options.Services.TryAddSingleton<DurableCapacityWakes>();
-        options.Services.TryAddSingleton(services => PostgresWakeNotifier.SharedFor(DataSource(services)));
+        AddDefaultPoolWakeNotifier(options.Services);
         options.Services.TryAddSingleton(services => new DurableEagerCoordinatorBridge(
             services.GetServices<HostActivationCheck>(),
             services.GetRequiredService<IServiceScopeFactory>(),
@@ -307,5 +307,15 @@ public static class DurableWorkflowRegistration
         {
             throw new ArgumentException("Use a PostgreSQL identifier with lowercase ASCII letters, digits, and underscore.", nameof(schema));
         }
+    }
+
+    /// <summary>
+    /// Registers PostgreSQL <c>LISTEN</c>/<c>NOTIFY</c> as the fallback <see cref="IPoolWakeNotifier"/>; a notifier
+    /// registered earlier (for example, the Redis backplane) keeps precedence.
+    /// </summary>
+    internal static void AddDefaultPoolWakeNotifier(IServiceCollection services)
+    {
+        services.TryAddSingleton(provider => PostgresWakeNotifier.SharedFor(DataSource(provider)));
+        services.TryAddSingleton<IPoolWakeNotifier>(provider => provider.GetRequiredService<PostgresWakeNotifier>());
     }
 }

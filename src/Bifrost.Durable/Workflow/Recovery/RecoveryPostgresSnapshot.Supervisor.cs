@@ -10,8 +10,6 @@ namespace Bifrost.Durable.Workflow.Recovery;
 
 internal static partial class RecoveryPostgresSnapshot
 {
-    private static readonly JsonSerializerOptions SupervisorArtifactJson = new() { PropertyNameCaseInsensitive = true };
-
     private static async Task ReadSupervisorArtifactsAsync(NpgsqlTransaction snapshot, string schema,
         ImmutableArray<RecoveryArtifactRegistration>.Builder output, CancellationToken ct)
     {
@@ -43,9 +41,9 @@ internal static partial class RecoveryPostgresSnapshot
             {
                 var request = ReadMember(document.RootElement, "Request", diagnostic, insensitive: true);
                 var addressJson = ReadMember(request, "Address", diagnostic, insensitive: true);
-                var address = addressJson.Deserialize<DispatchAddress>(SupervisorArtifactJson);
-                var artifact = artifactJson.Deserialize<WorkerResultArtifact>(SupervisorArtifactJson);
-                var registration = registrationJson.Deserialize<RecoveryArtifactRegistration>(SupervisorArtifactJson);
+                var address = addressJson.Deserialize(SupervisorArtifactJsonContext.Default.DispatchAddress);
+                var artifact = artifactJson.Deserialize(SupervisorArtifactJsonContext.Default.WorkerResultArtifact);
+                var registration = registrationJson.Deserialize(SupervisorArtifactJsonContext.Default.RecoveryArtifactRegistration);
                 if (address is null || artifact?.Reference is null || registration?.Reference is not { } reference ||
                     !RecoveryReference.IsSha256(registration.Id) || registration.RegisteredAt == default ||
                     registration.RetainUntil <= registration.RegisteredAt || !RecoveryWorkerArtifactRegistrar.Matches(address, artifact, reference))

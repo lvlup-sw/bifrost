@@ -44,19 +44,20 @@ public sealed class BifrostWorkStopClient
         }
 
         _ = WireJson.Serialize(job);
-        using var body = new MemoryStream();
+        using var body = new PooledByteBufferWriter(256);
         using (var writer = new Utf8JsonWriter(body))
         {
             writer.WriteStringValue(reason);
         }
 
+        using var content = new ReadOnlyMemoryContent(body.WrittenMemory);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         using var request = new HttpRequestMessage(HttpMethod.Post,
             JobHttpProtocol.Prefix.TrimStart('/') + WorkActionAuditHttpProtocol.Path(job, workId, decisionId) +
             (expectedRevision is { } revision ? FormattableString.Invariant($"/revisions/{revision}/stop") : "/stop"))
         {
-            Content = new ByteArrayContent(body.ToArray()),
+            Content = content,
         };
-        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict)
         {

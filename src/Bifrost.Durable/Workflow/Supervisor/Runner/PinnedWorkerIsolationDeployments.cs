@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CommunityToolkit.HighPerformance.Buffers;
 
 using Bifrost.Durable.Workflow.Recovery;
 using Bifrost.Services;
@@ -57,28 +58,34 @@ public sealed class PinnedWorkerIsolationDeployments : IWorkerIsolationDeploymen
         }
 
         await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, useAsync: true);
-        using var output = new MemoryStream();
-        var buffer = new byte[8192];
-        int length;
-        while ((length = await input.ReadAsync(buffer.AsMemory(), cancellationToken)) != 0)
+        using var output = new ArrayPoolBufferWriter<byte>();
+        while (true)
         {
-            if (output.Length + length > MaximumManifestBytes)
+            var memory = output.GetMemory(8192);
+            int length = await input.ReadAsync(memory, cancellationToken);
+            if (length == 0)
+            {
+                break;
+            }
+
+            if (output.WrittenCount + length > MaximumManifestBytes)
             {
                 throw new InvalidDataException("The worker deployment manifest exceeds its size limit.");
             }
 
-            output.Write(buffer.AsSpan(0, length));
+            output.Advance(length);
         }
 
-        var bytes = output.ToArray();
-        if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedSha256)
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(output.WrittenSpan, digest);
+        if (Convert.ToHexStringLower(digest) != expectedSha256)
         {
             throw new InvalidDataException("The worker deployment manifest bytes do not match the approved digest.");
         }
 
         try
         {
-            var manifest = JsonSerializer.Deserialize(bytes, WorkerDeploymentManifestJson.Default.WorkerDeploymentManifest)
+            var manifest = JsonSerializer.Deserialize(output.WrittenSpan, WorkerDeploymentManifestJson.Default.WorkerDeploymentManifest)
                 ?? throw new InvalidDataException("The worker deployment manifest is empty.");
             return new(manifest);
         }

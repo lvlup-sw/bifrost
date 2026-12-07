@@ -170,17 +170,17 @@ public sealed partial class WorkflowEffectJournal
             return Task.FromResult(new WorkflowEffectDecisionReceipt(WorkflowEffectDisposition.Conflict));
         }
 
-        var fingerprint = DurableOutcomeWriter.Digest(JsonSerializer.Serialize(new
-        {
-            caseId,
-            decision.ExpectedRevision,
-            decision.Actor,
-            decision.Reason,
-            decision.Owner,
-            evidence,
-            completion,
-            closure,
-        }));
+        var fingerprint = DurableOutcomeWriter.Digest(JsonSerializer.Serialize(
+            new EffectDecisionFingerprintPayload(
+                caseId,
+                decision.ExpectedRevision,
+                decision.Actor,
+                decision.Reason,
+                decision.Owner,
+                evidence,
+                completion,
+                closure),
+            DurableDefaultJsonContext.Default.EffectDecisionFingerprintPayload));
 
         var step = closure is null ? ExecutionTransaction.Outcome : ExecutionTransaction.Resume;
         return transactions.ExecuteScopedAsync(step, address.InvocationId, null,
