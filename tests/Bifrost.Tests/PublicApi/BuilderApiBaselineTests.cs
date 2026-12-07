@@ -624,6 +624,11 @@ public sealed class BuilderApiBaselineTests
 
     private static string FormatUnboundGenericName(Type type)
     {
+        if (!type.IsGenericType)
+        {
+            return type.Name;
+        }
+
         var simpleName = type.Name.Split('`')[0];
         var arguments = type.GetGenericArguments()
             .Select(static argument => argument.Name);
