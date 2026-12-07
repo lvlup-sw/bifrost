@@ -476,14 +476,16 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
 
                 IF NOT p_skip_precheck THEN
                     SELECT p.* INTO rotation
-                    FROM strategos_allocation.pool AS p
-                    WHERE p.pool = p_pool
-                      AND coalesce(p.virtual_policy, '') = p_ordering
-                      AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) =
-                          (p_relaxed_version, p_relaxed_sizing, p_relaxed_explicit, p_relaxed_stripes)
-                      AND coalesce(p.fairness_pending, 0) = p_key_pending
-                      AND coalesce(p.fairness_concurrency, 0) = p_key_cap;
+                    FROM bifrost_allocation.pool AS p
+                    WHERE p.pool = p_pool;
                     IF NOT FOUND THEN
+                        RETURN;
+                    END IF;
+                    IF (coalesce(rotation.virtual_policy, ''), rotation.relaxed_version, rotation.relaxed_sizing_input,
+                        rotation.relaxed_explicit, rotation.relaxed_stripes, coalesce(rotation.fairness_pending, 0),
+                        coalesce(rotation.fairness_concurrency, 0))
+                        IS DISTINCT FROM (p_ordering, p_relaxed_version, p_relaxed_sizing, p_relaxed_explicit,
+                            p_relaxed_stripes, p_key_pending, p_key_cap) THEN
                         RAISE EXCEPTION 'The physical pool is configured with a different priority topology.';
                     END IF;
 
@@ -496,15 +498,17 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                 END IF;
 
                 SELECT p.* INTO rotation
-                FROM strategos_allocation.pool AS p
+                FROM bifrost_allocation.pool AS p
                 WHERE p.pool = p_pool
-                  AND coalesce(p.virtual_policy, '') = p_ordering
-                  AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) =
-                      (p_relaxed_version, p_relaxed_sizing, p_relaxed_explicit, p_relaxed_stripes)
-                  AND coalesce(p.fairness_pending, 0) = p_key_pending
-                  AND coalesce(p.fairness_concurrency, 0) = p_key_cap
                 FOR UPDATE;
                 IF NOT FOUND THEN
+                    RETURN;
+                END IF;
+                IF (coalesce(rotation.virtual_policy, ''), rotation.relaxed_version, rotation.relaxed_sizing_input,
+                    rotation.relaxed_explicit, rotation.relaxed_stripes, coalesce(rotation.fairness_pending, 0),
+                    coalesce(rotation.fairness_concurrency, 0))
+                    IS DISTINCT FROM (p_ordering, p_relaxed_version, p_relaxed_sizing, p_relaxed_explicit,
+                        p_relaxed_stripes, p_key_pending, p_key_cap) THEN
                     RAISE EXCEPTION 'The physical pool is configured with a different priority topology.';
                 END IF;
 
@@ -1734,9 +1738,9 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         ORDER BY i.tenant, i.work_id
                         FOR NO KEY UPDATE OF i
                     ), comp_prior AS MATERIALIZED (
-                        SELECT intent_tid, tenant, work_id, dispatch_shard, fast_claim, kind, result_ref, reason, lease_id
-                        FROM comp_prior_locked
-                        WHERE lease_expires_at > clock_timestamp()
+                        SELECT c.intent_tid, c.tenant, c.work_id, c.dispatch_shard, c.fast_claim, c.kind, c.result_ref, c.reason, c.lease_id
+                        FROM comp_prior_locked AS c
+                        WHERE c.lease_expires_at > clock_timestamp()
                     ), grant_room AS MATERIALIZED (
                         SELECT CASE
                             WHEN (SELECT count(*) FROM comp_prior) = 0 THEN 0
@@ -1973,9 +1977,9 @@ internal sealed class CompactDispatchWal : Microsoft.EntityFrameworkCore.Migrati
                         ORDER BY i.tenant, i.work_id
                         FOR NO KEY UPDATE OF i
                     ), comp_prior AS MATERIALIZED (
-                        SELECT intent_tid, tenant, work_id, dispatch_shard, key, fast_claim, kind, result_ref, reason, lease_id
-                        FROM comp_prior_locked
-                        WHERE lease_expires_at > clock_timestamp()
+                        SELECT c.intent_tid, c.tenant, c.work_id, c.dispatch_shard, c.key, c.fast_claim, c.kind, c.result_ref, c.reason, c.lease_id
+                        FROM comp_prior_locked AS c
+                        WHERE c.lease_expires_at > clock_timestamp()
                     ), comp_key_dec AS MATERIALIZED (
                         SELECT pr.tenant, pr.key, count(*)::integer AS cnt
                         FROM comp_prior AS pr

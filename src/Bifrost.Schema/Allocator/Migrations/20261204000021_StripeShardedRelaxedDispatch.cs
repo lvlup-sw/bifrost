@@ -2202,9 +2202,9 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                         ORDER BY i.tenant, i.work_id
                         FOR NO KEY UPDATE OF i
                     ), comp_prior AS MATERIALIZED (
-                        SELECT intent_tid, tenant, work_id, dispatch_shard, fast_claim, kind, result_ref, reason, lease_id
-                        FROM comp_prior_locked
-                        WHERE lease_expires_at > clock_timestamp()
+                        SELECT c.intent_tid, c.tenant, c.work_id, c.dispatch_shard, c.fast_claim, c.kind, c.result_ref, c.reason, c.lease_id
+                        FROM comp_prior_locked AS c
+                        WHERE c.lease_expires_at > clock_timestamp()
                     ), grant_room AS MATERIALIZED (
                         SELECT CASE
                             WHEN (SELECT count(*) FROM comp_prior) = 0 THEN 0
@@ -2441,9 +2441,9 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                         ORDER BY i.tenant, i.work_id
                         FOR NO KEY UPDATE OF i
                     ), comp_prior AS MATERIALIZED (
-                        SELECT intent_tid, tenant, work_id, dispatch_shard, key, fast_claim, kind, result_ref, reason, lease_id
-                        FROM comp_prior_locked
-                        WHERE lease_expires_at > clock_timestamp()
+                        SELECT c.intent_tid, c.tenant, c.work_id, c.dispatch_shard, c.key, c.fast_claim, c.kind, c.result_ref, c.reason, c.lease_id
+                        FROM comp_prior_locked AS c
+                        WHERE c.lease_expires_at > clock_timestamp()
                     ), comp_key_dec AS MATERIALIZED (
                         SELECT pr.tenant, pr.key, count(*)::integer AS cnt
                         FROM comp_prior AS pr
