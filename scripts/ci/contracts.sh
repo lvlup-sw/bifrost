@@ -7,7 +7,7 @@ full_history
 (cd src/Bifrost.Platform.Contracts && npm ci)
 (cd contracts && npm ci)
 bash scripts/contracts-codegen.sh
-drift=$(git status --porcelain -- src/Bifrost.Platform.Contracts/Generated src/Bifrost.Platform.Contracts/schemas \
+drift=$(git status --porcelain --untracked-files=all -- src/Bifrost.Platform.Contracts/Generated src/Bifrost.Platform.Contracts/schemas \
   src/Bifrost.Ontology/Contracts/Generated docs/diagnostics)
 if [[ -n "$drift" ]]; then
   echo "$drift" >&2
