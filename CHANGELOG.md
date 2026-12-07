@@ -12,6 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **4.0 workflow authoring.** Replace `Workflow<TState>.Create(...)` with a `StepPlan<TState>` and `Service.Create(...)` with a property catalog. The public workflow builders and their interfaces are retired.
 - Runtime composition uses `StepPlan<TState>.Compile(name)` for typed workflows and `ServiceCompiler.Compile(ServiceDefinition)` for portable services. Keep the original keys, versions, schemas, and ordered routes when migrating persisted runs.
 
+### Upgrading a 4.0.0 database
+
+- `bifrost-schema apply` renames each 4.0.0 `strategos_*` store to its `bifrost_*` name and keeps its data. Stop all 4.0.0 hosts, drain the `strategos_workflow_admit` and `strategos_workflow_outcome` queues (now `bifrost_workflow_*`), then apply `allocator`, `effects`, `scheduler`, `control`, `catalog` and `runner` in that order. The `StepRuntime` wire value `"strategos"` is now `"bifrost"`. The full procedure is in the [consumer-upgrade notice](docs/handoffs/2026-12-07-rc-after-4.0.0-consumer-upgrade.md).
+
+### Durable runtime
+
+- Typed admission can run inside a caller-owned PostgreSQL transaction through `IPostgresRemoteJobAdmission` (#337, admission only).
+- Isolated worker launchers can return an `ExternalReference` that the supervisor stores and passes back to lookup and stop, and launches can be routed to a per-job launcher with `AddBifrostIsolatedWorkerLauncher`. The `Failed` and `Unknown` worker states document the retry and review behavior they cause.
+- The durable runtime emits traces on the `Bifrost.Durable` activity source, and the Aspire integration lists exactly the meters and activity sources the runtime emits.
+- `AddBifrostDurableHealth` reports storage reachability, pending store migrations and the wake listener.
+- `WorkflowPendingLimits.ClassWatermarks` refuses lower work classes at a fraction of the pool's pending capacity.
+- Durable scope and pool search accept an admission window of up to 31 days.
+- A supervisor host still refuses the worker role; the minimum supervised topology is documented as two replica sets from one image.
+
 ### Bifrost 0.7.3 migration
 
 The unified producer APIs use a versioned job, tenant and work ID for operations.
