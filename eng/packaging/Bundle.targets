@@ -14,10 +14,39 @@
     <MSBuild Projects="@(_MissingBundle)" Targets="Restore" RemoveProperties="TargetFramework;RuntimeIdentifier" />
   </Target>
   <Target DependsOnTargets="RestoreMissingBundleProjects" Name="IncludeRoleAssemblies" Condition="'@(BundleProject)' != ''">
-    <MSBuild Projects="@(BundleProject)" Targets="Build" RemoveProperties="TargetFramework;RuntimeIdentifier" Condition="'$(NoBuild)' != 'true'">
+    <MSBuild Projects="@(BundleProject)" Targets="GetTargetFrameworks" RemoveProperties="TargetFramework;RuntimeIdentifier">
+      <Output TaskParameter="TargetOutputs" ItemName="_BundleTargetInfo" />
+    </MSBuild>
+    <ItemGroup>
+      <_BundleWithFullPath Include="@(BundleProject->'%(FullPath)')" />
+      <_MultiTfmInfo Include="@(_BundleTargetInfo)" Condition="'%(HasSingleTargetFramework)' != 'true'" />
+      <_SingleTfmBundle Include="@(_BundleWithFullPath)" Exclude="@(_MultiTfmInfo)" />
+      <_MultiTfmBundle Include="@(_BundleWithFullPath)" Exclude="@(_SingleTfmBundle)" />
+    </ItemGroup>
+    <MSBuild Projects="@(_SingleTfmBundle)"
+             Targets="Build"
+             RemoveProperties="TargetFramework;RuntimeIdentifier"
+             Condition="'@(_SingleTfmBundle)' != '' and '$(NoBuild)' != 'true'">
       <Output TaskParameter="TargetOutputs" ItemName="_RoleAssembly" />
     </MSBuild>
-    <MSBuild Projects="@(BundleProject)" Targets="GetTargetPath" RemoveProperties="TargetFramework;RuntimeIdentifier" Condition="'$(NoBuild)' == 'true'">
+    <MSBuild Projects="@(_SingleTfmBundle)"
+             Targets="GetTargetPath"
+             RemoveProperties="TargetFramework;RuntimeIdentifier"
+             Condition="'@(_SingleTfmBundle)' != '' and '$(NoBuild)' == 'true'">
+      <Output TaskParameter="TargetOutputs" ItemName="_RoleAssembly" />
+    </MSBuild>
+    <MSBuild Projects="@(_MultiTfmBundle)"
+             Targets="Build"
+             Properties="TargetFramework=$(TargetFramework)"
+             RemoveProperties="RuntimeIdentifier"
+             Condition="'@(_MultiTfmBundle)' != '' and '$(NoBuild)' != 'true'">
+      <Output TaskParameter="TargetOutputs" ItemName="_RoleAssembly" />
+    </MSBuild>
+    <MSBuild Projects="@(_MultiTfmBundle)"
+             Targets="GetTargetPath"
+             Properties="TargetFramework=$(TargetFramework)"
+             RemoveProperties="RuntimeIdentifier"
+             Condition="'@(_MultiTfmBundle)' != '' and '$(NoBuild)' == 'true'">
       <Output TaskParameter="TargetOutputs" ItemName="_RoleAssembly" />
     </MSBuild>
     <ItemGroup>
@@ -25,7 +54,9 @@
       <BuildOutputInPackage Include="@(_RoleAssembly->'%(RootDir)%(Directory)%(Filename).pdb')" />
     </ItemGroup>
   </Target>
-  <Target DependsOnTargets="RestoreMissingBundleProjects" Name="IncludeRoleAnalyzer" Condition="'@(BundleAnalyzer)' != ''">
+  <Target DependsOnTargets="RestoreMissingBundleProjects"
+          Name="IncludeRoleAnalyzer"
+          Condition="'@(BundleAnalyzer)' != '' And ('$(TargetFrameworks)' == '' Or '$(TargetFramework)' == '' Or '$(TargetFramework)' == '$([System.String]::Copy(&quot;$(TargetFrameworks)&quot;).Split(&quot;;&quot;)[0])')">
     <MSBuild Projects="@(BundleAnalyzer)" Targets="GetBifrostAnalyzerFiles" Properties="NoBuild=$(NoBuild)" RemoveProperties="TargetFramework;RuntimeIdentifier">
       <Output TaskParameter="TargetOutputs" ItemName="_RoleAnalyzerFile" />
     </MSBuild>

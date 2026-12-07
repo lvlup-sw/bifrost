@@ -47,6 +47,10 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <AdditionalFiles Include="PublicAPI/net10.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Shipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <AdditionalFiles Include="PublicAPI/net11.0/PublicAPI.Unshipped.txt" Condition="'$(TargetFramework)' == 'net11.0'" />
   </ItemGroup>
 
   <ItemGroup>

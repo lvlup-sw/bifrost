@@ -125,6 +125,25 @@ internal static partial class GraphValidator
     internal static void Validate(ServiceDefinition graph, List<CompilerDiagnostic> errors)
     {
         var emits = false;
+#if NET11_0_OR_GREATER
+    workflowScan:
+        foreach (var flow in graph.Workflows)
+        {
+            if (flow is null)
+            {
+                continue;
+            }
+
+            foreach (var node in Items(flow.Nodes))
+            {
+                if (node?.Emit is not null)
+                {
+                    emits = true;
+                    break workflowScan;
+                }
+            }
+        }
+#else
         foreach (var flow in graph.Workflows)
         {
             if (flow is null)
@@ -146,6 +165,7 @@ internal static partial class GraphValidator
                 break;
             }
         }
+#endif
 
         if (graph.FormatVersion != (emits ? 2 : 1))
         {

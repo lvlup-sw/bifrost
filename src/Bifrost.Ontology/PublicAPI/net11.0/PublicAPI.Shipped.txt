@@ -1,0 +1,1712 @@
+#nullable enable
+abstract Bifrost.Ontology.Descriptors.ActionPredicate.CanonicalToken.get -> string!
+abstract Bifrost.Ontology.Descriptors.ActionPredicate.ContainsCustom.get -> bool
+abstract Bifrost.Ontology.Descriptors.ActionPredicate.ContainsRelation.get -> bool
+abstract Bifrost.Ontology.Descriptors.ActionPredicate.Expression.get -> string!
+abstract Bifrost.Ontology.Descriptors.ActionPredicate.ReferencedResources.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+abstract Bifrost.Ontology.DomainOntology.Define(Bifrost.Ontology.Builder.IOntologyBuilder! builder) -> void
+abstract Bifrost.Ontology.DomainOntology.DomainName.get -> string!
+const Bifrost.Ontology.Identity.ObjectIdentityProjector.CompositeKeySeparator = "\u001f" -> string!
+override sealed Bifrost.Ontology.Descriptors.ActionPredicate.Equals(object? obj) -> bool
+override sealed Bifrost.Ontology.Descriptors.ActionPredicate.GetHashCode() -> int
+override sealed Bifrost.Ontology.Descriptors.ActionPredicate.ToString() -> string!
+override Bifrost.Ontology.Descriptors.ActionSubject.ToString() -> string!
+override Bifrost.Ontology.Descriptors.AllPredicate.CanonicalToken.get -> string!
+override Bifrost.Ontology.Descriptors.AllPredicate.ContainsCustom.get -> bool
+override Bifrost.Ontology.Descriptors.AllPredicate.ContainsRelation.get -> bool
+override Bifrost.Ontology.Descriptors.AllPredicate.Expression.get -> string!
+override Bifrost.Ontology.Descriptors.AllPredicate.ReferencedResources.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+override Bifrost.Ontology.Descriptors.AnyPredicate.CanonicalToken.get -> string!
+override Bifrost.Ontology.Descriptors.AnyPredicate.ContainsCustom.get -> bool
+override Bifrost.Ontology.Descriptors.AnyPredicate.ContainsRelation.get -> bool
+override Bifrost.Ontology.Descriptors.AnyPredicate.Expression.get -> string!
+override Bifrost.Ontology.Descriptors.AnyPredicate.ReferencedResources.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+override Bifrost.Ontology.Descriptors.ConstantActionPredicate.CanonicalToken.get -> string!
+override Bifrost.Ontology.Descriptors.ConstantActionPredicate.ContainsCustom.get -> bool
+override Bifrost.Ontology.Descriptors.ConstantActionPredicate.ContainsRelation.get -> bool
+override Bifrost.Ontology.Descriptors.ConstantActionPredicate.Expression.get -> string!
+override Bifrost.Ontology.Descriptors.ConstantActionPredicate.ReferencedResources.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+override Bifrost.Ontology.Descriptors.CustomPredicate.CanonicalToken.get -> string!
+override Bifrost.Ontology.Descriptors.CustomPredicate.ContainsCustom.get -> bool
+override Bifrost.Ontology.Descriptors.CustomPredicate.ContainsRelation.get -> bool
+override Bifrost.Ontology.Descriptors.CustomPredicate.Expression.get -> string!
+override Bifrost.Ontology.Descriptors.CustomPredicate.ReferencedResources.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+override Bifrost.Ontology.Descriptors.LinkExistsPredicate.CanonicalToken.get -> string!
+override Bifrost.Ontology.Descriptors.LinkExistsPredicate.ContainsCustom.get -> bool
+override Bifrost.Ontology.Descriptors.LinkExistsPredicate.ContainsRelation.get -> bool
+override Bifrost.Ontology.Descriptors.LinkExistsPredicate.Expression.get -> string!
+override Bifrost.Ontology.Descriptors.LinkExistsPredicate.ReferencedResources.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+override Bifrost.Ontology.Descriptors.NotPredicate.CanonicalToken.get -> string!
+override Bifrost.Ontology.Descriptors.NotPredicate.ContainsCustom.get -> bool
+override Bifrost.Ontology.Descriptors.NotPredicate.ContainsRelation.get -> bool
+override Bifrost.Ontology.Descriptors.NotPredicate.Expression.get -> string!
+override Bifrost.Ontology.Descriptors.NotPredicate.ReferencedResources.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+override Bifrost.Ontology.Descriptors.PredicateDecimal.Equals(object? obj) -> bool
+override Bifrost.Ontology.Descriptors.PredicateDecimal.GetHashCode() -> int
+override Bifrost.Ontology.Descriptors.PredicateDecimal.ToString() -> string!
+override Bifrost.Ontology.Descriptors.PredicateLiteral.ToString() -> string!
+override Bifrost.Ontology.Descriptors.PropertyComparisonPredicate.CanonicalToken.get -> string!
+override Bifrost.Ontology.Descriptors.PropertyComparisonPredicate.ContainsCustom.get -> bool
+override Bifrost.Ontology.Descriptors.PropertyComparisonPredicate.ContainsRelation.get -> bool
+override Bifrost.Ontology.Descriptors.PropertyComparisonPredicate.Expression.get -> string!
+override Bifrost.Ontology.Descriptors.PropertyComparisonPredicate.ReferencedResources.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+override Bifrost.Ontology.Descriptors.RelationHoldsPredicate.CanonicalToken.get -> string!
+override Bifrost.Ontology.Descriptors.RelationHoldsPredicate.ContainsCustom.get -> bool
+override Bifrost.Ontology.Descriptors.RelationHoldsPredicate.ContainsRelation.get -> bool
+override Bifrost.Ontology.Descriptors.RelationHoldsPredicate.Expression.get -> string!
+override Bifrost.Ontology.Descriptors.RelationHoldsPredicate.ReferencedResources.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+override Bifrost.Ontology.ObjectSets.TraverseLinkExpression.RootObjectTypeName.get -> string!
+override Bifrost.Ontology.Provenance.AssociationProvenance.GetHashCode() -> int
+static readonly Bifrost.Ontology.Actions.ActionDispatchOptions.Default -> Bifrost.Ontology.Actions.ActionDispatchOptions!
+static Bifrost.Ontology.Actions.ActionFacts.Empty.get -> Bifrost.Ontology.Actions.ActionFacts!
+static Bifrost.Ontology.Configuration.OntologyDispatcherDecoratorExtensions.AddConstraintReporting(this Bifrost.Ontology.Configuration.OntologyOptions! options) -> Bifrost.Ontology.Configuration.OntologyOptions!
+static Bifrost.Ontology.Configuration.OntologyDispatcherDecoratorExtensions.AddDispatchObservation(this Bifrost.Ontology.Configuration.OntologyOptions! options) -> Bifrost.Ontology.Configuration.OntologyOptions!
+static Bifrost.Ontology.Configuration.OntologyServiceCollectionExtensions.AddOntology(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Bifrost.Ontology.Configuration.OntologyOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeRefinement(Bifrost.Ontology.Descriptors.ActionDescriptor! specification, Bifrost.Ontology.Descriptors.ActionDescriptor! implementation, Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Bifrost.Ontology.Descriptors.ActionRefinementAnalysis!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeRefinement(Bifrost.Ontology.Descriptors.ActionDescriptor! specification, Bifrost.Ontology.Descriptors.CompositeActionContract! implementation, Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Bifrost.Ontology.Descriptors.ActionRefinementAnalysis!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeSequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, params Bifrost.Ontology.Descriptors.ActionCompositionOperand![]! operands) -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysis!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeSequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionCompositionOperand!>! operands) -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysis!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeSequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Threading.CancellationToken cancellationToken, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionCompositionOperand!>! operands) -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysis!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeSequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Threading.CancellationToken cancellationToken, params Bifrost.Ontology.Descriptors.ActionCompositionOperand![]! operands) -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysis!
+static Bifrost.Ontology.Descriptors.ActionCalculus.Identity(Bifrost.Ontology.Descriptors.ActionSubject! subject) -> Bifrost.Ontology.Descriptors.ActionCompositionOperand!
+static Bifrost.Ontology.Descriptors.ActionCalculus.Sequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, params Bifrost.Ontology.Descriptors.ActionCompositionOperand![]! operands) -> Bifrost.Ontology.Descriptors.CompositeActionContract!
+static Bifrost.Ontology.Descriptors.ActionCalculus.Sequential(Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionCompositionOperand!>! operands) -> Bifrost.Ontology.Descriptors.CompositeActionContract!
+static Bifrost.Ontology.Descriptors.ActionCompositionOperand.From(Bifrost.Ontology.Descriptors.ActionDescriptor! action) -> Bifrost.Ontology.Descriptors.ActionCompositionOperand!
+static Bifrost.Ontology.Descriptors.ActionCompositionOperand.From(Bifrost.Ontology.Descriptors.CompositeActionContract! composite) -> Bifrost.Ontology.Descriptors.ActionCompositionOperand!
+static Bifrost.Ontology.Descriptors.ActionCompositionOperand.implicit operator Bifrost.Ontology.Descriptors.ActionCompositionOperand!(Bifrost.Ontology.Descriptors.ActionDescriptor! action) -> Bifrost.Ontology.Descriptors.ActionCompositionOperand!
+static Bifrost.Ontology.Descriptors.ActionCompositionOperand.implicit operator Bifrost.Ontology.Descriptors.ActionCompositionOperand!(Bifrost.Ontology.Descriptors.CompositeActionContract! composite) -> Bifrost.Ontology.Descriptors.ActionCompositionOperand!
+static Bifrost.Ontology.Descriptors.ActionPredicate.All(params Bifrost.Ontology.Descriptors.ActionPredicate![]! operands) -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.ActionPredicate.All(System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionPredicate!>! operands) -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.ActionPredicate.Any(params Bifrost.Ontology.Descriptors.ActionPredicate![]! operands) -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.ActionPredicate.Any(System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionPredicate!>! operands) -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.ActionPredicate.Custom(string! evaluatorKey, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.PredicateLiteral!>? arguments = null, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionResource!>? readSet = null) -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.ActionPredicate.False.get -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.ActionPredicate.LinkExists(string! linkName) -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.ActionPredicate.Not(Bifrost.Ontology.Descriptors.ActionPredicate! operand) -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.ActionPredicate.operator !=(Bifrost.Ontology.Descriptors.ActionPredicate? left, Bifrost.Ontology.Descriptors.ActionPredicate? right) -> bool
+static Bifrost.Ontology.Descriptors.ActionPredicate.operator ==(Bifrost.Ontology.Descriptors.ActionPredicate? left, Bifrost.Ontology.Descriptors.ActionPredicate? right) -> bool
+static Bifrost.Ontology.Descriptors.ActionPredicate.Property(Bifrost.Ontology.Descriptors.PredicatePropertyReference! property, Bifrost.Ontology.Descriptors.PredicateComparisonOperator comparison, Bifrost.Ontology.Descriptors.PredicateLiteral! value) -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.ActionPredicate.RelationHolds(string! relationName, params string![]! linkPath) -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.ActionPredicate.True.get -> Bifrost.Ontology.Descriptors.ActionPredicate!
+static Bifrost.Ontology.Descriptors.PredicateDecimal.FromDecimal(decimal value) -> Bifrost.Ontology.Descriptors.PredicateDecimal
+static Bifrost.Ontology.Descriptors.PredicateDecimal.operator !=(Bifrost.Ontology.Descriptors.PredicateDecimal left, Bifrost.Ontology.Descriptors.PredicateDecimal right) -> bool
+static Bifrost.Ontology.Descriptors.PredicateDecimal.operator <(Bifrost.Ontology.Descriptors.PredicateDecimal left, Bifrost.Ontology.Descriptors.PredicateDecimal right) -> bool
+static Bifrost.Ontology.Descriptors.PredicateDecimal.operator <=(Bifrost.Ontology.Descriptors.PredicateDecimal left, Bifrost.Ontology.Descriptors.PredicateDecimal right) -> bool
+static Bifrost.Ontology.Descriptors.PredicateDecimal.operator ==(Bifrost.Ontology.Descriptors.PredicateDecimal left, Bifrost.Ontology.Descriptors.PredicateDecimal right) -> bool
+static Bifrost.Ontology.Descriptors.PredicateDecimal.operator >(Bifrost.Ontology.Descriptors.PredicateDecimal left, Bifrost.Ontology.Descriptors.PredicateDecimal right) -> bool
+static Bifrost.Ontology.Descriptors.PredicateDecimal.operator >=(Bifrost.Ontology.Descriptors.PredicateDecimal left, Bifrost.Ontology.Descriptors.PredicateDecimal right) -> bool
+static Bifrost.Ontology.Descriptors.PredicateDecimal.Parse(string! text) -> Bifrost.Ontology.Descriptors.PredicateDecimal
+static Bifrost.Ontology.Descriptors.PredicateDecimal.TryParse(string? text, out Bifrost.Ontology.Descriptors.PredicateDecimal value) -> bool
+static Bifrost.Ontology.Descriptors.PredicateLiteral.Boolean(bool value) -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+static Bifrost.Ontology.Descriptors.PredicateLiteral.Decimal(decimal value) -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+static Bifrost.Ontology.Descriptors.PredicateLiteral.Decimal(Bifrost.Ontology.Descriptors.PredicateDecimal value) -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+static Bifrost.Ontology.Descriptors.PredicateLiteral.Decimal(string! value) -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+static Bifrost.Ontology.Descriptors.PredicateLiteral.Enum(string! typeName, string! memberName) -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+static Bifrost.Ontology.Descriptors.PredicateLiteral.Enum<TEnum>(TEnum value) -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+static Bifrost.Ontology.Descriptors.PredicateLiteral.Integer(System.Numerics.BigInteger value) -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+static Bifrost.Ontology.Descriptors.PredicateLiteral.Null.get -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+static Bifrost.Ontology.Descriptors.PredicateLiteral.String(string! value) -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+static Bifrost.Ontology.Descriptors.PredicateLiteral.Symbol(string! value) -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+static Bifrost.Ontology.Ingestion.IngestionPipeline<T>.Create() -> Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T!>!
+static Bifrost.Ontology.Merge.MergeTwo.Merge(Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! hand, Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! ingested) -> Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!
+static Bifrost.Ontology.Merge.MergeTwo.MergeLinks(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.LinkDescriptor!>! hand, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.LinkDescriptor!>! ingested) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.LinkDescriptor!>!
+static Bifrost.Ontology.Merge.MergeTwo.MergeProperties(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.PropertyDescriptor!>! hand, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.PropertyDescriptor!>! ingested) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.PropertyDescriptor!>!
+static Bifrost.Ontology.Retrieval.RankFusion.DistributionBased(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Retrieval.ScoredCandidate!>!>! scoredLists, System.Collections.Generic.IReadOnlyList<double>? weights = null, int topK = 10) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Retrieval.FusedResult!>!
+static Bifrost.Ontology.Retrieval.RankFusion.Reciprocal(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Retrieval.RankedCandidate!>!>! rankedLists, System.Collections.Generic.IReadOnlyList<double>? weights = null, int k = 60, int topK = 10) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Retrieval.FusedResult!>!
+static Bifrost.Ontology.Temporal.AssociationTemporalEvent.Assert(string! associationId, string! sourceId, string! targetId, System.DateTimeOffset validFrom, System.DateTimeOffset? validTo, System.DateTimeOffset systemFrom, string? assertingAgent = null) -> Bifrost.Ontology.Temporal.AssociationTemporalEvent!
+static Bifrost.Ontology.Temporal.AssociationTemporalEvent.Retract(string! associationId, System.DateTimeOffset systemTo, string? retractingAgent = null) -> Bifrost.Ontology.Temporal.AssociationTemporalEvent!
+static Bifrost.Ontology.Temporal.TemporalAssociationProjection.Replay(System.Collections.Generic.IEnumerable<Bifrost.Ontology.Temporal.AssociationTemporalEvent!>! events) -> Bifrost.Ontology.Temporal.TemporalAssociationProjection!
+Bifrost.Ontology.Actions.ActionAvailability
+Bifrost.Ontology.Actions.ActionAvailability.Available = 0 -> Bifrost.Ontology.Actions.ActionAvailability
+Bifrost.Ontology.Actions.ActionAvailability.Indeterminate = 2 -> Bifrost.Ontology.Actions.ActionAvailability
+Bifrost.Ontology.Actions.ActionAvailability.Unavailable = 1 -> Bifrost.Ontology.Actions.ActionAvailability
+Bifrost.Ontology.Actions.ActionContext
+Bifrost.Ontology.Actions.ActionContext.ActionContext(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! domain, string! objectType, string! objectId, string! actionName, Bifrost.Ontology.Actions.ActionDispatchOptions? options = null) -> void
+Bifrost.Ontology.Actions.ActionContext.ActionDescriptor.get -> Bifrost.Ontology.Descriptors.ActionDescriptor?
+Bifrost.Ontology.Actions.ActionContext.ActionDescriptor.init -> void
+Bifrost.Ontology.Actions.ActionContext.ActionName.get -> string!
+Bifrost.Ontology.Actions.ActionContext.ActionName.init -> void
+Bifrost.Ontology.Actions.ActionContext.Domain.get -> string!
+Bifrost.Ontology.Actions.ActionContext.Domain.init -> void
+Bifrost.Ontology.Actions.ActionContext.ObjectId.get -> string!
+Bifrost.Ontology.Actions.ActionContext.ObjectId.init -> void
+Bifrost.Ontology.Actions.ActionContext.ObjectType.get -> string!
+Bifrost.Ontology.Actions.ActionContext.ObjectType.init -> void
+Bifrost.Ontology.Actions.ActionContext.Options.get -> Bifrost.Ontology.Actions.ActionDispatchOptions?
+Bifrost.Ontology.Actions.ActionContext.Options.init -> void
+Bifrost.Ontology.Actions.ActionContext.Principal.get -> Bifrost.Ontology.Actions.ActionPrincipal!
+Bifrost.Ontology.Actions.ActionContext.Principal.init -> void
+Bifrost.Ontology.Actions.ActionFacts
+Bifrost.Ontology.Actions.ActionFacts.ActionFacts(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string!, Bifrost.Ontology.Descriptors.PredicateLiteral!>>? properties = null, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string!, bool>>? links = null) -> void
+Bifrost.Ontology.Actions.ActionFacts.Links.get -> System.Collections.Immutable.ImmutableDictionary<string!, bool>!
+Bifrost.Ontology.Actions.ActionFacts.Properties.get -> System.Collections.Immutable.ImmutableDictionary<string!, Bifrost.Ontology.Descriptors.PredicateLiteral!>!
+Bifrost.Ontology.Actions.ActionPrincipal
+Bifrost.Ontology.Actions.ActionPrincipal.ActionPrincipal(string! principalType, string! principalId) -> void
+Bifrost.Ontology.Actions.ActionPrincipal.PrincipalId.get -> string!
+Bifrost.Ontology.Actions.ActionPrincipal.PrincipalType.get -> string!
+Bifrost.Ontology.Actions.ActionPrincipal.GrantedAuthorities.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Ontology.Actions.ActionPrincipal.GrantedAuthorities.init -> void
+Bifrost.Ontology.Actions.AuthorityAuthorizationActionDispatcher
+Bifrost.Ontology.Actions.AuthorityAuthorizationActionDispatcher.AuthorityAuthorizationActionDispatcher(Bifrost.Ontology.Actions.IActionDispatcher! inner, Bifrost.Ontology.OntologyGraph! graph) -> void
+Bifrost.Ontology.Actions.AuthorityAuthorizationActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.ActionDispatchOptions
+Bifrost.Ontology.Actions.ActionDispatchOptions.EnforcePreconditions.get -> bool
+Bifrost.Ontology.Actions.ActionDispatchOptions.EnforcePreconditions.init -> void
+Bifrost.Ontology.Actions.ActionResult
+Bifrost.Ontology.Actions.ActionResult.ActionResult(bool IsSuccess, object? Result = null, string? Error = null, Bifrost.Ontology.Actions.ConstraintViolationReport? Violations = null) -> void
+Bifrost.Ontology.Actions.ActionResult.ActionResult(bool isSuccess, object? result, string? error) -> void
+Bifrost.Ontology.Actions.ActionResult.Error.get -> string?
+Bifrost.Ontology.Actions.ActionResult.Error.init -> void
+Bifrost.Ontology.Actions.ActionResult.IsSuccess.get -> bool
+Bifrost.Ontology.Actions.ActionResult.IsSuccess.init -> void
+Bifrost.Ontology.Actions.ActionResult.Result.get -> object?
+Bifrost.Ontology.Actions.ActionResult.Result.init -> void
+Bifrost.Ontology.Actions.ActionResult.Violations.get -> Bifrost.Ontology.Actions.ConstraintViolationReport?
+Bifrost.Ontology.Actions.ActionResult.Violations.init -> void
+Bifrost.Ontology.Actions.ConstraintEvaluation
+Bifrost.Ontology.Actions.ConstraintEvaluation.ConstraintEvaluation(Bifrost.Ontology.Descriptors.ActionPrecondition! Precondition, Bifrost.Ontology.Actions.PredicateTruthValue TruthValue, Bifrost.Ontology.Descriptors.ConstraintStrength Strength, string? FailureReason, System.Collections.Generic.IReadOnlyDictionary<string!, object?>? ExpectedShape) -> void
+Bifrost.Ontology.Actions.ConstraintEvaluation.ExpectedShape.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>?
+Bifrost.Ontology.Actions.ConstraintEvaluation.ExpectedShape.init -> void
+Bifrost.Ontology.Actions.ConstraintEvaluation.FailureReason.get -> string?
+Bifrost.Ontology.Actions.ConstraintEvaluation.FailureReason.init -> void
+Bifrost.Ontology.Actions.ConstraintEvaluation.IsSatisfied.get -> bool
+Bifrost.Ontology.Actions.ConstraintEvaluation.Precondition.get -> Bifrost.Ontology.Descriptors.ActionPrecondition!
+Bifrost.Ontology.Actions.ConstraintEvaluation.Precondition.init -> void
+Bifrost.Ontology.Actions.ConstraintEvaluation.Strength.get -> Bifrost.Ontology.Descriptors.ConstraintStrength
+Bifrost.Ontology.Actions.ConstraintEvaluation.Strength.init -> void
+Bifrost.Ontology.Actions.ConstraintEvaluation.TruthValue.get -> Bifrost.Ontology.Actions.PredicateTruthValue
+Bifrost.Ontology.Actions.ConstraintEvaluation.TruthValue.init -> void
+Bifrost.Ontology.Actions.ConstraintReportingActionDispatcher
+Bifrost.Ontology.Actions.ConstraintReportingActionDispatcher.ConstraintReportingActionDispatcher(Bifrost.Ontology.Actions.IActionDispatcher! inner, Bifrost.Ontology.Query.IOntologyQuery! query, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.Actions.ConstraintReportingActionDispatcher!>! logger) -> void
+Bifrost.Ontology.Actions.ConstraintReportingActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.ConstraintViolationReport
+Bifrost.Ontology.Actions.ConstraintViolationReport.ActionName.get -> string!
+Bifrost.Ontology.Actions.ConstraintViolationReport.ActionName.init -> void
+Bifrost.Ontology.Actions.ConstraintViolationReport.ConstraintViolationReport(string! ActionName, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>! Hard, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>! Soft, string? SuggestedCorrection) -> void
+Bifrost.Ontology.Actions.ConstraintViolationReport.Hard.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>!
+Bifrost.Ontology.Actions.ConstraintViolationReport.Hard.init -> void
+Bifrost.Ontology.Actions.ConstraintViolationReport.Soft.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>!
+Bifrost.Ontology.Actions.ConstraintViolationReport.Soft.init -> void
+Bifrost.Ontology.Actions.ConstraintViolationReport.SuggestedCorrection.get -> string?
+Bifrost.Ontology.Actions.ConstraintViolationReport.SuggestedCorrection.init -> void
+Bifrost.Ontology.Actions.CustomActionPredicateContext
+Bifrost.Ontology.Actions.CustomActionPredicateContext.ActionContext.get -> Bifrost.Ontology.Actions.ActionContext!
+Bifrost.Ontology.Actions.CustomActionPredicateContext.ActionContext.init -> void
+Bifrost.Ontology.Actions.CustomActionPredicateContext.CustomActionPredicateContext(Bifrost.Ontology.Actions.ActionContext! ActionContext, Bifrost.Ontology.Descriptors.CustomPredicate! Predicate, Bifrost.Ontology.Actions.ActionFacts! Facts, object? Request) -> void
+Bifrost.Ontology.Actions.CustomActionPredicateContext.Facts.get -> Bifrost.Ontology.Actions.ActionFacts!
+Bifrost.Ontology.Actions.CustomActionPredicateContext.Facts.init -> void
+Bifrost.Ontology.Actions.CustomActionPredicateContext.Predicate.get -> Bifrost.Ontology.Descriptors.CustomPredicate!
+Bifrost.Ontology.Actions.CustomActionPredicateContext.Predicate.init -> void
+Bifrost.Ontology.Actions.CustomActionPredicateContext.Request.get -> object?
+Bifrost.Ontology.Actions.CustomActionPredicateContext.Request.init -> void
+Bifrost.Ontology.Actions.IActionDispatcher
+Bifrost.Ontology.Actions.IActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.IActionDispatcher.DispatchReadOnlyAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.IActionDispatchObserver
+Bifrost.Ontology.Actions.IActionDispatchObserver.OnDispatchedAsync(Bifrost.Ontology.Actions.ActionContext! context, Bifrost.Ontology.Actions.ActionResult! result, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.Actions.IActionFactResolver
+Bifrost.Ontology.Actions.IActionFactResolver.ResolveAsync(Bifrost.Ontology.Actions.ActionContext! context, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Ontology.Actions.ActionFacts?>
+Bifrost.Ontology.Actions.IActionRelationResolver
+Bifrost.Ontology.Actions.IActionRelationResolver.HoldsAsync(Bifrost.Ontology.Actions.ActionContext! context, Bifrost.Ontology.Descriptors.ActionPrecondition! precondition, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Ontology.Actions.ICustomActionPredicateEvaluator
+Bifrost.Ontology.Actions.ICustomActionPredicateEvaluator.EvaluateAsync(Bifrost.Ontology.Actions.CustomActionPredicateContext! context, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Bifrost.Ontology.Actions.PredicateTruthValue>
+Bifrost.Ontology.Actions.ICustomActionPredicateEvaluator.EvaluatorKey.get -> string!
+Bifrost.Ontology.Actions.ObjectSetActionRelationResolver
+Bifrost.Ontology.Actions.ObjectSetActionRelationResolver.HoldsAsync(Bifrost.Ontology.Actions.ActionContext! context, Bifrost.Ontology.Descriptors.ActionPrecondition! precondition, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Bifrost.Ontology.Actions.ObjectSetActionRelationResolver.ObjectSetActionRelationResolver(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.ObjectSets.IObjectSetProvider! provider) -> void
+Bifrost.Ontology.Actions.ObservableActionDispatcher
+Bifrost.Ontology.Actions.ObservableActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.ObservableActionDispatcher.ObservableActionDispatcher(Bifrost.Ontology.Actions.IActionDispatcher! inner, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Actions.IActionDispatchObserver!>! observers, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.Actions.ObservableActionDispatcher!>! logger) -> void
+Bifrost.Ontology.Actions.PredicateTruthValue
+Bifrost.Ontology.Actions.PredicateTruthValue.Indeterminate = 2 -> Bifrost.Ontology.Actions.PredicateTruthValue
+Bifrost.Ontology.Actions.PredicateTruthValue.Satisfied = 0 -> Bifrost.Ontology.Actions.PredicateTruthValue
+Bifrost.Ontology.Actions.PredicateTruthValue.Unsatisfied = 1 -> Bifrost.Ontology.Actions.PredicateTruthValue
+Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher
+Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher.DispatchAsync(Bifrost.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Actions.ActionResult!>!
+Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher.RelationAuthorizationActionDispatcher(Bifrost.Ontology.Actions.IActionDispatcher! inner, Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionRelationResolver! relationResolver) -> void
+Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher.RelationAuthorizationActionDispatcher(Bifrost.Ontology.Actions.IActionDispatcher! inner, Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Actions.IActionRelationResolver! relationResolver, Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.Actions.RelationAuthorizationActionDispatcher!>! logger) -> void
+Bifrost.Ontology.AssemblyMarker
+Bifrost.Ontology.AssociationEdge
+Bifrost.Ontology.AssociationEdge.AssociationEdge(string! AssociationName, string! DomainName, string! SourceDescriptorName, string! DestinationDescriptorName) -> void
+Bifrost.Ontology.AssociationEdge.AssociationName.get -> string!
+Bifrost.Ontology.AssociationEdge.AssociationName.init -> void
+Bifrost.Ontology.AssociationEdge.DestinationDescriptorName.get -> string!
+Bifrost.Ontology.AssociationEdge.DestinationDescriptorName.init -> void
+Bifrost.Ontology.AssociationEdge.DomainName.get -> string!
+Bifrost.Ontology.AssociationEdge.DomainName.init -> void
+Bifrost.Ontology.AssociationEdge.SourceDescriptorName.get -> string!
+Bifrost.Ontology.AssociationEdge.SourceDescriptorName.init -> void
+Bifrost.Ontology.Builder.IActionBuilder
+Bifrost.Ontology.Builder.IActionBuilder.Accepts<T>() -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.BoundToTool(string! toolName, string! methodName) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.BoundToWorkflow(Bifrost.Ontology.Descriptors.WorkflowBindingReference! workflow) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.BoundToWorkflow(string! workflowName) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.Description(string! description) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.Ensures(Bifrost.Ontology.Descriptors.ActionPredicate! predicate, string? description = null) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.EnsuresLink(string! linkName) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.EnsuresRelation(string! relationName, params string![]! linkPath) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.Idempotent() -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.Requires(Bifrost.Ontology.Descriptors.ActionPredicate! predicate, string? description = null) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.RequiresAuthority(string! authorityName) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.ReadOnly() -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.RequiresLink(string! linkName) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.RequiresLinkSoft(string! linkName) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.RequiresRelation(string! relationName, params string![]! linkPath) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.RequiresSoft(Bifrost.Ontology.Descriptors.ActionPredicate! predicate, string? description = null) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.Returns<T>() -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder<T>
+Bifrost.Ontology.Builder.IActionBuilder<T>.Accepts<TAccepts>() -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.BoundToTool(string! toolName, string! methodName) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.BoundToTool<TTool>(System.Linq.Expressions.Expression<System.Func<TTool, System.Delegate!>!>! methodSelector) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.BoundToWorkflow(Bifrost.Ontology.Descriptors.WorkflowBindingReference! workflow) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.BoundToWorkflow(string! workflowName) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.CreatesLinked<TTarget>(string! linkName) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.Description(string! description) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.EmitsEvent<TEvent>() -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.Ensures(Bifrost.Ontology.Descriptors.ActionPredicate! predicate, string? description = null) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.Ensures(System.Linq.Expressions.Expression<System.Func<T!, bool>!>! predicate) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.EnsuresLink(string! linkName) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.EnsuresRelation(string! relationName, params string![]! linkPath) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.Idempotent() -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.Modifies(System.Linq.Expressions.Expression<System.Func<T!, object!>!>! propertySelector) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.ReadOnly() -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.Requires(Bifrost.Ontology.Descriptors.ActionPredicate! predicate, string? description = null) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.RequiresAuthority(string! authorityName) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.Requires(System.Linq.Expressions.Expression<System.Func<T!, bool>!>! predicate) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.RequiresLink(string! linkName) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.RequiresLinkSoft(string! linkName) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.RequiresRelation(string! relationName, params string![]! linkPath) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.RequiresSoft(Bifrost.Ontology.Descriptors.ActionPredicate! predicate, string? description = null) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.RequiresSoft(System.Linq.Expressions.Expression<System.Func<T!, bool>!>! predicate) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.Returns<TReturns>() -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.ValidFromState<TEnum>(TEnum state) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IAssociationBuilder<TRel>
+Bifrost.Ontology.Builder.IAssociationBuilder<TRel>.Between<TLeft>(System.Linq.Expressions.Expression<System.Func<TRel!, TLeft>!>! endpoint) -> Bifrost.Ontology.Builder.IAssociationEndpointBuilder<TRel!>!
+Bifrost.Ontology.Builder.IAssociationBuilder<TRel>.Key(System.Linq.Expressions.Expression<System.Func<TRel!, object!>!>! keySelector) -> void
+Bifrost.Ontology.Builder.IAssociationBuilder<TRel>.Property(System.Linq.Expressions.Expression<System.Func<TRel!, object!>!>! propertySelector) -> Bifrost.Ontology.Builder.IPropertyBuilder<TRel!>!
+Bifrost.Ontology.Builder.IAssociationBuilder<TRel>.Property<TProp>(string! name) -> Bifrost.Ontology.Builder.IAssociationBuilder<TRel!>!
+Bifrost.Ontology.Builder.IAssociationEndpointBuilder<TRel>
+Bifrost.Ontology.Builder.IAssociationEndpointBuilder<TRel>.And<TRight>(System.Linq.Expressions.Expression<System.Func<TRel!, TRight>!>! endpoint) -> Bifrost.Ontology.Builder.IAssociationRightEndpointBuilder<TRel!>!
+Bifrost.Ontology.Builder.IAssociationEndpointBuilder<TRel>.WithCardinality(Bifrost.Ontology.Descriptors.EndpointCardinality cardinality) -> Bifrost.Ontology.Builder.IAssociationEndpointBuilder<TRel!>!
+Bifrost.Ontology.Builder.IAssociationRightEndpointBuilder<TRel>
+Bifrost.Ontology.Builder.IAssociationRightEndpointBuilder<TRel>.WithCardinality(Bifrost.Ontology.Descriptors.EndpointCardinality cardinality) -> Bifrost.Ontology.Builder.IAssociationRightEndpointBuilder<TRel!>!
+Bifrost.Ontology.Builder.ICrossDomainLinkBuilder
+Bifrost.Ontology.Builder.ICrossDomainLinkBuilder.Description(string! description) -> Bifrost.Ontology.Builder.ICrossDomainLinkBuilder!
+Bifrost.Ontology.Builder.ICrossDomainLinkBuilder.From<T>() -> Bifrost.Ontology.Builder.ICrossDomainLinkBuilder!
+Bifrost.Ontology.Builder.ICrossDomainLinkBuilder.ManyToMany() -> Bifrost.Ontology.Builder.ICrossDomainLinkBuilder!
+Bifrost.Ontology.Builder.ICrossDomainLinkBuilder.ToExternal(string! domain, string! typeName) -> Bifrost.Ontology.Builder.ICrossDomainLinkBuilder!
+Bifrost.Ontology.Builder.IEventBuilder<TEvent>
+Bifrost.Ontology.Builder.IEventBuilder<TEvent>.Description(string! description) -> Bifrost.Ontology.Builder.IEventBuilder<TEvent>!
+Bifrost.Ontology.Builder.IEventBuilder<TEvent>.MaterializesLink<TOwner>(string! linkName, System.Linq.Expressions.Expression<System.Func<TEvent, object!>!>! keySelector) -> Bifrost.Ontology.Builder.IEventBuilder<TEvent>!
+Bifrost.Ontology.Builder.IEventBuilder<TEvent>.Severity(Bifrost.Ontology.Descriptors.EventSeverity severity) -> Bifrost.Ontology.Builder.IEventBuilder<TEvent>!
+Bifrost.Ontology.Builder.IEventBuilder<TEvent>.UpdatesProperty<TOwner>(System.Linq.Expressions.Expression<System.Func<TOwner, object!>!>! property, System.Linq.Expressions.Expression<System.Func<TEvent, object!>!>! valueSelector) -> Bifrost.Ontology.Builder.IEventBuilder<TEvent>!
+Bifrost.Ontology.Builder.IExtensionPointBuilder
+Bifrost.Ontology.Builder.IExtensionPointBuilder.Description(string! description) -> Bifrost.Ontology.Builder.IExtensionPointBuilder!
+Bifrost.Ontology.Builder.IExtensionPointBuilder.FromDomain(string! domain) -> Bifrost.Ontology.Builder.IExtensionPointBuilder!
+Bifrost.Ontology.Builder.IExtensionPointBuilder.FromInterface<T>() -> Bifrost.Ontology.Builder.IExtensionPointBuilder!
+Bifrost.Ontology.Builder.IExtensionPointBuilder.MaxLinks(int max) -> Bifrost.Ontology.Builder.IExtensionPointBuilder!
+Bifrost.Ontology.Builder.IInterfaceBuilder<TInterface>
+Bifrost.Ontology.Builder.IInterfaceBuilder<TInterface>.Action(string! name) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IAuthorityBuilder
+Bifrost.Ontology.Builder.IAuthorityBuilder.At(string! axisName, string! levelName) -> Bifrost.Ontology.Builder.IAuthorityBuilder!
+Bifrost.Ontology.Builder.IAuthorityBuilder.Implies(string! weakerAuthority) -> Bifrost.Ontology.Builder.IAuthorityBuilder!
+Bifrost.Ontology.Builder.IInterfaceBuilder<TInterface>.Property(System.Linq.Expressions.Expression<System.Func<TInterface, object!>!>! propertySelector) -> Bifrost.Ontology.Builder.IInterfaceBuilder<TInterface>!
+Bifrost.Ontology.Builder.IInterfaceMapping<TObject, TInterface>
+Bifrost.Ontology.Builder.IInterfaceMapping<TObject, TInterface>.ActionDefault(string! interfaceActionName, System.Action<Bifrost.Ontology.Builder.IActionBuilder!>! configure) -> Bifrost.Ontology.Builder.IInterfaceMapping<TObject, TInterface>!
+Bifrost.Ontology.Builder.IInterfaceMapping<TObject, TInterface>.ActionVia(string! interfaceActionName, string! concreteActionName) -> Bifrost.Ontology.Builder.IInterfaceMapping<TObject, TInterface>!
+Bifrost.Ontology.Builder.IInterfaceMapping<TObject, TInterface>.Via(System.Linq.Expressions.Expression<System.Func<TObject, object!>!>! source, System.Linq.Expressions.Expression<System.Func<TInterface, object!>!>! target) -> Bifrost.Ontology.Builder.IInterfaceMapping<TObject, TInterface>!
+Bifrost.Ontology.Builder.ILifecycleBuilder<TEnum>
+Bifrost.Ontology.Builder.ILifecycleBuilder<TEnum>.InitialState(TEnum state) -> Bifrost.Ontology.Builder.ILifecycleStateBuilder!
+Bifrost.Ontology.Builder.ILifecycleBuilder<TEnum>.State(TEnum state) -> Bifrost.Ontology.Builder.ILifecycleStateBuilder!
+Bifrost.Ontology.Builder.ILifecycleBuilder<TEnum>.TerminalState(TEnum state) -> Bifrost.Ontology.Builder.ILifecycleStateBuilder!
+Bifrost.Ontology.Builder.ILifecycleBuilder<TEnum>.Transition(TEnum from, TEnum to) -> Bifrost.Ontology.Builder.ILifecycleTransitionBuilder!
+Bifrost.Ontology.Builder.ILifecycleBuilder<TEnum>.Transition(TEnum from, TEnum to, string! trigger) -> Bifrost.Ontology.Builder.ILifecycleTransitionBuilder!
+Bifrost.Ontology.Builder.ILifecycleStateBuilder
+Bifrost.Ontology.Builder.ILifecycleStateBuilder.Description(string! description) -> Bifrost.Ontology.Builder.ILifecycleStateBuilder!
+Bifrost.Ontology.Builder.ILifecycleStateBuilder.Initial() -> Bifrost.Ontology.Builder.ILifecycleStateBuilder!
+Bifrost.Ontology.Builder.ILifecycleStateBuilder.Terminal() -> Bifrost.Ontology.Builder.ILifecycleStateBuilder!
+Bifrost.Ontology.Builder.ILifecycleTransitionBuilder
+Bifrost.Ontology.Builder.ILifecycleTransitionBuilder.Description(string! description) -> Bifrost.Ontology.Builder.ILifecycleTransitionBuilder!
+Bifrost.Ontology.Builder.ILifecycleTransitionBuilder.TriggeredByAction(string! actionName) -> Bifrost.Ontology.Builder.ILifecycleTransitionBuilder!
+Bifrost.Ontology.Builder.ILifecycleTransitionBuilder.TriggeredByEvent<T>() -> Bifrost.Ontology.Builder.ILifecycleTransitionBuilder!
+Bifrost.Ontology.Builder.ILinkBuilder
+Bifrost.Ontology.Builder.ILinkBuilder.Description(string! description) -> Bifrost.Ontology.Builder.ILinkBuilder!
+Bifrost.Ontology.Builder.ILinkBuilder.Inverse(string! inverseLinkName) -> Bifrost.Ontology.Builder.ILinkBuilder!
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.AcceptsExternalLinks(string! name, System.Action<Bifrost.Ontology.Builder.IExtensionPointBuilder!>! configure) -> void
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.Action(string! actionName) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.Event<TEvent>(System.Action<Bifrost.Ontology.Builder.IEventBuilder<TEvent>!>! configure) -> void
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.HasMany<TLinked>(string! linkName) -> Bifrost.Ontology.Builder.ILinkBuilder!
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.HasOne<TLinked>(string! linkName) -> Bifrost.Ontology.Builder.ILinkBuilder!
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.Implements<TInterface>(System.Action<Bifrost.Ontology.Builder.IInterfaceMapping<T!, TInterface>!>! configure) -> void
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.IsA<TParent>() -> void
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.Key(System.Linq.Expressions.Expression<System.Func<T!, object!>!>! keySelector) -> void
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.Kind(Bifrost.Ontology.Descriptors.ObjectKind kind) -> void
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.Lifecycle<TEnum>(System.Linq.Expressions.Expression<System.Func<T!, object!>!>! propertySelector, System.Action<Bifrost.Ontology.Builder.ILifecycleBuilder<TEnum>!>! configure) -> void
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.ManyToMany<TLinked>(string! linkName) -> void
+Bifrost.Ontology.Builder.IObjectTypeBuilder<T>.Property(System.Linq.Expressions.Expression<System.Func<T!, object!>!>! propertySelector) -> Bifrost.Ontology.Builder.IPropertyBuilder<T!>!
+Bifrost.Ontology.Builder.IOntologyBuilder
+Bifrost.Ontology.Builder.IOntologyBuilder.Authority(string! name) -> Bifrost.Ontology.Builder.IAuthorityBuilder!
+Bifrost.Ontology.Builder.IOntologyBuilder.AuthorityAxis(string! name, params string![]! levels) -> void
+Bifrost.Ontology.Builder.IOntologyBuilder.ApplyDelta(Bifrost.Ontology.OntologyDelta! delta) -> void
+Bifrost.Ontology.Builder.IOntologyBuilder.Association<TRel>(string! name, System.Action<Bifrost.Ontology.Builder.IAssociationBuilder<TRel!>!>! configure) -> void
+Bifrost.Ontology.Builder.IOntologyBuilder.CrossDomainLink(string! name) -> Bifrost.Ontology.Builder.ICrossDomainLinkBuilder!
+Bifrost.Ontology.Builder.IOntologyBuilder.Interface<T>(string! name, System.Action<Bifrost.Ontology.Builder.IInterfaceBuilder<T!>!>! configure) -> void
+Bifrost.Ontology.Builder.IOntologyBuilder.Object<T>(string? name, System.Action<Bifrost.Ontology.Builder.IObjectTypeBuilder<T!>!>! configure) -> void
+Bifrost.Ontology.Builder.IOntologyBuilder.Object<T>(System.Action<Bifrost.Ontology.Builder.IObjectTypeBuilder<T!>!>! configure) -> void
+Bifrost.Ontology.Builder.IOntologyBuilder.ObjectTypeFromDescriptor(Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! descriptor) -> void
+Bifrost.Ontology.Builder.IPropertyBuilder
+Bifrost.Ontology.Builder.IPropertyBuilder.Computed() -> Bifrost.Ontology.Builder.IPropertyBuilder!
+Bifrost.Ontology.Builder.IPropertyBuilder.Required() -> Bifrost.Ontology.Builder.IPropertyBuilder!
+Bifrost.Ontology.Builder.IPropertyBuilder.Vector(int dimensions) -> Bifrost.Ontology.Builder.IPropertyBuilder!
+Bifrost.Ontology.Builder.IPropertyBuilder<T>
+Bifrost.Ontology.Builder.IPropertyBuilder<T>.Computed() -> Bifrost.Ontology.Builder.IPropertyBuilder<T!>!
+Bifrost.Ontology.Builder.IPropertyBuilder<T>.DerivedFrom(params System.Linq.Expressions.Expression<System.Func<T!, object!>!>![]! sources) -> Bifrost.Ontology.Builder.IPropertyBuilder<T!>!
+Bifrost.Ontology.Builder.IPropertyBuilder<T>.DerivedFromExternal(string! domain, string! objectType, string! property) -> Bifrost.Ontology.Builder.IPropertyBuilder<T!>!
+Bifrost.Ontology.Builder.IPropertyBuilder<T>.Required() -> Bifrost.Ontology.Builder.IPropertyBuilder<T!>!
+Bifrost.Ontology.Builder.IPropertyBuilder<T>.Vector(int dimensions) -> Bifrost.Ontology.Builder.IPropertyBuilder<T!>!
+Bifrost.Ontology.Chunking.ChunkOptions
+Bifrost.Ontology.Chunking.ChunkOptions.MaxTokens.get -> int
+Bifrost.Ontology.Chunking.ChunkOptions.MaxTokens.init -> void
+Bifrost.Ontology.Chunking.ChunkOptions.OverlapTokens.get -> int
+Bifrost.Ontology.Chunking.ChunkOptions.OverlapTokens.init -> void
+Bifrost.Ontology.Chunking.FixedSizeChunker
+Bifrost.Ontology.Chunking.FixedSizeChunker.Chunk(string! text, Bifrost.Ontology.Chunking.ChunkOptions? options = null) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Chunking.TextChunk>!
+Bifrost.Ontology.Chunking.FixedSizeChunker.FixedSizeChunker() -> void
+Bifrost.Ontology.Chunking.ITextChunker
+Bifrost.Ontology.Chunking.ITextChunker.Chunk(string! text, Bifrost.Ontology.Chunking.ChunkOptions? options = null) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Chunking.TextChunk>!
+Bifrost.Ontology.Chunking.ParagraphChunker
+Bifrost.Ontology.Chunking.ParagraphChunker.Chunk(string! text, Bifrost.Ontology.Chunking.ChunkOptions? options = null) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Chunking.TextChunk>!
+Bifrost.Ontology.Chunking.ParagraphChunker.ParagraphChunker(Bifrost.Ontology.Chunking.SentenceBoundaryChunker? sentenceChunker = null) -> void
+Bifrost.Ontology.Chunking.SentenceBoundaryChunker
+Bifrost.Ontology.Chunking.SentenceBoundaryChunker.Chunk(string! text, Bifrost.Ontology.Chunking.ChunkOptions? options = null) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Chunking.TextChunk>!
+Bifrost.Ontology.Chunking.SentenceBoundaryChunker.SentenceBoundaryChunker() -> void
+Bifrost.Ontology.Chunking.TextChunk
+Bifrost.Ontology.Chunking.TextChunk.Content.get -> string!
+Bifrost.Ontology.Chunking.TextChunk.Content.init -> void
+Bifrost.Ontology.Chunking.TextChunk.EndOffset.get -> int
+Bifrost.Ontology.Chunking.TextChunk.EndOffset.init -> void
+Bifrost.Ontology.Chunking.TextChunk.Index.get -> int
+Bifrost.Ontology.Chunking.TextChunk.Index.init -> void
+Bifrost.Ontology.Chunking.TextChunk.StartOffset.get -> int
+Bifrost.Ontology.Chunking.TextChunk.StartOffset.init -> void
+Bifrost.Ontology.Chunking.TextChunk.TextChunk() -> void
+Bifrost.Ontology.Chunking.TextChunk.TextChunk(string! Content, int Index, int StartOffset, int EndOffset) -> void
+Bifrost.Ontology.Configuration.OntologyDispatcherDecoratorExtensions
+Bifrost.Ontology.Configuration.OntologyOptions
+Bifrost.Ontology.Configuration.OntologyOptions.AddCustomActionPredicateEvaluator<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyOptions.AddDomain<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyOptions.AddServiceRegistration(System.Action<Microsoft.Extensions.DependencyInjection.IServiceCollection!>! registration) -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyOptions.AddSource<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyOptions.AddWorkflow(string! workflowName, System.Action<Bifrost.Ontology.Extensions.WorkflowMetadataBuilder!>! configure) -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyOptions.EnableHygieneHints.get -> bool
+Bifrost.Ontology.Configuration.OntologyOptions.EnableHygieneHints.init -> void
+Bifrost.Ontology.Configuration.OntologyOptions.OntologyOptions() -> void
+Bifrost.Ontology.Configuration.OntologyOptions.UseActionDispatcher<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyOptions.UseActionFactResolver<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyOptions.UseEmbeddingProvider<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyOptions.UseEventStreamProvider<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyOptions.UseObjectSetProvider<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyOptions.UseObjectSetWriter<T>() -> Bifrost.Ontology.Configuration.OntologyOptions!
+Bifrost.Ontology.Configuration.OntologyServiceCollectionExtensions
+Bifrost.Ontology.Descriptors.ActionBindingType
+Bifrost.Ontology.Descriptors.ActionBindingType.Tool = 2 -> Bifrost.Ontology.Descriptors.ActionBindingType
+Bifrost.Ontology.Descriptors.ActionBindingType.Unbound = 0 -> Bifrost.Ontology.Descriptors.ActionBindingType
+Bifrost.Ontology.Descriptors.ActionBindingType.Workflow = 1 -> Bifrost.Ontology.Descriptors.ActionBindingType
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysis
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysis.CanCompose.get -> bool
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysis.Contract.get -> Bifrost.Ontology.Descriptors.CompositeActionContract?
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysis.Errors.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysis.Seams.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionCompositionSeamResult!>
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysis.Status.get -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysisStatus.Invalid = 3 -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysisStatus.PartiallyVerified = 1 -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysisStatus.Proven = 0 -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionCompositionAnalysisStatus.Refuted = 2 -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionCompositionException
+Bifrost.Ontology.Descriptors.ActionCompositionException.ActionCompositionException(Bifrost.Ontology.Descriptors.ActionCompositionAnalysis! analysis) -> void
+Bifrost.Ontology.Descriptors.ActionCompositionException.Analysis.get -> Bifrost.Ontology.Descriptors.ActionCompositionAnalysis!
+Bifrost.Ontology.Descriptors.ActionCompositionExclusion
+Bifrost.Ontology.Descriptors.ActionCompositionExclusion.ActionCompositionExclusion(Bifrost.Ontology.Descriptors.ActionSubject! subject, string! actionName, System.Collections.Generic.IEnumerable<string!>! evaluatorKeys) -> void
+Bifrost.Ontology.Descriptors.ActionCompositionExclusion.ActionName.get -> string!
+Bifrost.Ontology.Descriptors.ActionCompositionExclusion.EvaluatorKeys.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Ontology.Descriptors.ActionCompositionExclusion.Subject.get -> Bifrost.Ontology.Descriptors.ActionSubject!
+Bifrost.Ontology.Descriptors.ActionCompositionOperand
+Bifrost.Ontology.Descriptors.ActionCompositionSeamResult
+Bifrost.Ontology.Descriptors.ActionCompositionSeamResult.ActionCompositionSeamResult(Bifrost.Ontology.Descriptors.ActionDescriptor! upstream, Bifrost.Ontology.Descriptors.ActionDescriptor! downstream, Bifrost.Ontology.Descriptors.ActionCompositionSeamStatus status, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionCounterexampleFact!>? counterexample = null, string? message = null) -> void
+Bifrost.Ontology.Descriptors.ActionCompositionSeamResult.Counterexample.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionCounterexampleFact!>
+Bifrost.Ontology.Descriptors.ActionCompositionSeamResult.Downstream.get -> Bifrost.Ontology.Descriptors.ActionDescriptor!
+Bifrost.Ontology.Descriptors.ActionCompositionSeamResult.Message.get -> string?
+Bifrost.Ontology.Descriptors.ActionCompositionSeamResult.Status.get -> Bifrost.Ontology.Descriptors.ActionCompositionSeamStatus
+Bifrost.Ontology.Descriptors.ActionCompositionSeamResult.Upstream.get -> Bifrost.Ontology.Descriptors.ActionDescriptor!
+Bifrost.Ontology.Descriptors.ActionCompositionSeamStatus
+Bifrost.Ontology.Descriptors.ActionCompositionSeamStatus.Opaque = 2 -> Bifrost.Ontology.Descriptors.ActionCompositionSeamStatus
+Bifrost.Ontology.Descriptors.ActionCompositionSeamStatus.Proven = 0 -> Bifrost.Ontology.Descriptors.ActionCompositionSeamStatus
+Bifrost.Ontology.Descriptors.ActionCompositionSeamStatus.Refuted = 1 -> Bifrost.Ontology.Descriptors.ActionCompositionSeamStatus
+Bifrost.Ontology.Descriptors.ActionContractVerificationStatus
+Bifrost.Ontology.Descriptors.ActionContractVerificationStatus.Identity = 0 -> Bifrost.Ontology.Descriptors.ActionContractVerificationStatus
+Bifrost.Ontology.Descriptors.ActionContractVerificationStatus.PartiallyVerified = 2 -> Bifrost.Ontology.Descriptors.ActionContractVerificationStatus
+Bifrost.Ontology.Descriptors.ActionContractVerificationStatus.Proven = 1 -> Bifrost.Ontology.Descriptors.ActionContractVerificationStatus
+Bifrost.Ontology.Descriptors.ActionContractVerificationStatus.Refuted = 3 -> Bifrost.Ontology.Descriptors.ActionContractVerificationStatus
+Bifrost.Ontology.Descriptors.ActionCounterexampleFact
+Bifrost.Ontology.Descriptors.ActionCounterexampleFact.ActionCounterexampleFact(string! Resource, string! Value) -> void
+Bifrost.Ontology.Descriptors.ActionCounterexampleFact.Resource.get -> string!
+Bifrost.Ontology.Descriptors.ActionCounterexampleFact.Resource.init -> void
+Bifrost.Ontology.Descriptors.ActionCounterexampleFact.Value.get -> string!
+Bifrost.Ontology.Descriptors.ActionCounterexampleFact.Value.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor
+Bifrost.Ontology.Descriptors.ActionDescriptor.AcceptsType.get -> System.Type?
+Bifrost.Ontology.Descriptors.ActionDescriptor.AcceptsType.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.ActionDescriptor(Bifrost.Ontology.Descriptors.ActionSubject! subject, string! name, string! description) -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.AllowedClients.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Ontology.Descriptors.ActionDescriptor.AllowedClients.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.BindingType.get -> Bifrost.Ontology.Descriptors.ActionBindingType
+Bifrost.Ontology.Descriptors.ActionDescriptor.BindingType.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.BoundToolMethod.get -> string?
+Bifrost.Ontology.Descriptors.ActionDescriptor.BoundToolMethod.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.BoundToolName.get -> string?
+Bifrost.Ontology.Descriptors.ActionDescriptor.BoundToolName.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.BoundWorkflow.get -> Bifrost.Ontology.Descriptors.WorkflowBindingReference?
+Bifrost.Ontology.Descriptors.ActionDescriptor.BoundWorkflow.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.Description.get -> string!
+Bifrost.Ontology.Descriptors.ActionDescriptor.Ensures.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionGuarantee!>!
+Bifrost.Ontology.Descriptors.ActionDescriptor.Ensures.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.Idempotent.get -> bool
+Bifrost.Ontology.Descriptors.ActionDescriptor.Idempotent.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.IsReadOnly.get -> bool
+Bifrost.Ontology.Descriptors.ActionDescriptor.IsReadOnly.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.Name.get -> string!
+Bifrost.Ontology.Descriptors.ActionDescriptor.Postconditions.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionPostcondition!>!
+Bifrost.Ontology.Descriptors.ActionDescriptor.Postconditions.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.Preconditions.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionPrecondition!>!
+Bifrost.Ontology.Descriptors.ActionDescriptor.Preconditions.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.RequiredAuthority.get -> string?
+Bifrost.Ontology.Descriptors.ActionDescriptor.RequiredAuthority.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.RequiresConfirmation.get -> bool
+Bifrost.Ontology.Descriptors.ActionDescriptor.RequiresConfirmation.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.ReturnsType.get -> System.Type?
+Bifrost.Ontology.Descriptors.ActionDescriptor.ReturnsType.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.Subject.get -> Bifrost.Ontology.Descriptors.ActionSubject!
+Bifrost.Ontology.Descriptors.ActionGuarantee
+Bifrost.Ontology.Descriptors.ActionGuarantee.ActionGuarantee(Bifrost.Ontology.Descriptors.ActionPredicate! predicate, string? description = null) -> void
+Bifrost.Ontology.Descriptors.ActionGuarantee.Description.get -> string?
+Bifrost.Ontology.Descriptors.ActionGuarantee.Expression.get -> string!
+Bifrost.Ontology.Descriptors.ActionGuarantee.IsOpaque.get -> bool
+Bifrost.Ontology.Descriptors.ActionGuarantee.Predicate.get -> Bifrost.Ontology.Descriptors.ActionPredicate!
+Bifrost.Ontology.Descriptors.ActionPostcondition
+Bifrost.Ontology.Descriptors.ActionPostcondition.EventTypeName.get -> string?
+Bifrost.Ontology.Descriptors.ActionPostcondition.EventTypeName.init -> void
+Bifrost.Ontology.Descriptors.ActionPostcondition.Kind.get -> Bifrost.Ontology.Descriptors.PostconditionKind
+Bifrost.Ontology.Descriptors.ActionPostcondition.Kind.init -> void
+Bifrost.Ontology.Descriptors.ActionPostcondition.LinkName.get -> string?
+Bifrost.Ontology.Descriptors.ActionPostcondition.LinkName.init -> void
+Bifrost.Ontology.Descriptors.ActionPostcondition.PropertyName.get -> string?
+Bifrost.Ontology.Descriptors.ActionPostcondition.PropertyName.init -> void
+Bifrost.Ontology.Descriptors.ActionPostcondition.TargetTypeName.get -> string?
+Bifrost.Ontology.Descriptors.ActionPostcondition.TargetTypeName.init -> void
+Bifrost.Ontology.Descriptors.ActionPrecondition
+Bifrost.Ontology.Descriptors.ActionPrecondition.ActionPrecondition(Bifrost.Ontology.Descriptors.ActionPredicate! predicate, string! description, Bifrost.Ontology.Descriptors.ConstraintStrength strength = Bifrost.Ontology.Descriptors.ConstraintStrength.Hard) -> void
+Bifrost.Ontology.Descriptors.ActionPrecondition.Description.get -> string!
+Bifrost.Ontology.Descriptors.ActionPrecondition.Expression.get -> string!
+Bifrost.Ontology.Descriptors.ActionPrecondition.IsOpaque.get -> bool
+Bifrost.Ontology.Descriptors.ActionPrecondition.Predicate.get -> Bifrost.Ontology.Descriptors.ActionPredicate!
+Bifrost.Ontology.Descriptors.ActionPrecondition.Strength.get -> Bifrost.Ontology.Descriptors.ConstraintStrength
+Bifrost.Ontology.Descriptors.ActionPredicate
+Bifrost.Ontology.Descriptors.ActionPredicate.Equals(Bifrost.Ontology.Descriptors.ActionPredicate? other) -> bool
+Bifrost.Ontology.Descriptors.ActionRefinementAnalysis
+Bifrost.Ontology.Descriptors.ActionRefinementAnalysis.ActionRefinementAnalysis(Bifrost.Ontology.Descriptors.ActionRefinementStatus status, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionRefinementFailure!>? failures = null) -> void
+Bifrost.Ontology.Descriptors.ActionRefinementAnalysis.Failures.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionRefinementFailure!>
+Bifrost.Ontology.Descriptors.ActionRefinementAnalysis.IsRefinement.get -> bool
+Bifrost.Ontology.Descriptors.ActionRefinementAnalysis.Status.get -> Bifrost.Ontology.Descriptors.ActionRefinementStatus
+Bifrost.Ontology.Descriptors.ActionRefinementFailure
+Bifrost.Ontology.Descriptors.ActionRefinementFailure.ActionRefinementFailure(Bifrost.Ontology.Descriptors.ActionRefinementObligation obligation, string! message, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionCounterexampleFact!>? counterexample = null) -> void
+Bifrost.Ontology.Descriptors.ActionRefinementFailure.Counterexample.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionCounterexampleFact!>
+Bifrost.Ontology.Descriptors.ActionRefinementFailure.Message.get -> string!
+Bifrost.Ontology.Descriptors.ActionRefinementFailure.Obligation.get -> Bifrost.Ontology.Descriptors.ActionRefinementObligation
+Bifrost.Ontology.Descriptors.ActionRefinementObligation
+Bifrost.Ontology.Descriptors.ActionRefinementObligation.Authority = 3 -> Bifrost.Ontology.Descriptors.ActionRefinementObligation
+Bifrost.Ontology.Descriptors.ActionRefinementObligation.Frame = 4 -> Bifrost.Ontology.Descriptors.ActionRefinementObligation
+Bifrost.Ontology.Descriptors.ActionRefinementObligation.Guarantees = 2 -> Bifrost.Ontology.Descriptors.ActionRefinementObligation
+Bifrost.Ontology.Descriptors.ActionRefinementObligation.ImplementationContract = 6 -> Bifrost.Ontology.Descriptors.ActionRefinementObligation
+Bifrost.Ontology.Descriptors.ActionRefinementObligation.Requirements = 1 -> Bifrost.Ontology.Descriptors.ActionRefinementObligation
+Bifrost.Ontology.Descriptors.ActionRefinementObligation.SpecificationContract = 5 -> Bifrost.Ontology.Descriptors.ActionRefinementObligation
+Bifrost.Ontology.Descriptors.ActionRefinementObligation.Subject = 0 -> Bifrost.Ontology.Descriptors.ActionRefinementObligation
+Bifrost.Ontology.Descriptors.ActionRefinementStatus
+Bifrost.Ontology.Descriptors.ActionRefinementStatus.Invalid = 3 -> Bifrost.Ontology.Descriptors.ActionRefinementStatus
+Bifrost.Ontology.Descriptors.ActionRefinementStatus.Opaque = 2 -> Bifrost.Ontology.Descriptors.ActionRefinementStatus
+Bifrost.Ontology.Descriptors.ActionRefinementStatus.Proven = 0 -> Bifrost.Ontology.Descriptors.ActionRefinementStatus
+Bifrost.Ontology.Descriptors.ActionRefinementStatus.Refuted = 1 -> Bifrost.Ontology.Descriptors.ActionRefinementStatus
+Bifrost.Ontology.Descriptors.ActionSubject
+Bifrost.Ontology.Descriptors.ActionSubject.ActionSubject(string! domainName, string! objectTypeName) -> void
+Bifrost.Ontology.Descriptors.ActionSubject.DomainName.get -> string!
+Bifrost.Ontology.Descriptors.ActionSubject.ObjectTypeName.get -> string!
+Bifrost.Ontology.Descriptors.AllPredicate
+Bifrost.Ontology.Descriptors.AllPredicate.Operands.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionPredicate!>
+Bifrost.Ontology.Descriptors.AnyPredicate
+Bifrost.Ontology.Descriptors.AnyPredicate.Operands.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionPredicate!>
+Bifrost.Ontology.Descriptors.AssociationEndpoint
+Bifrost.Ontology.Descriptors.AssociationEndpoint.AssociationEndpoint(string! Role, string! DescriptorName, Bifrost.Ontology.Descriptors.EndpointCardinality Cardinality = Bifrost.Ontology.Descriptors.EndpointCardinality.ManyToOne) -> void
+Bifrost.Ontology.Descriptors.AssociationEndpoint.Cardinality.get -> Bifrost.Ontology.Descriptors.EndpointCardinality
+Bifrost.Ontology.Descriptors.AssociationEndpoint.Cardinality.init -> void
+Bifrost.Ontology.Descriptors.AssociationEndpoint.DescriptorName.get -> string!
+Bifrost.Ontology.Descriptors.AssociationEndpoint.DescriptorName.init -> void
+Bifrost.Ontology.Descriptors.AssociationEndpoint.Role.get -> string!
+Bifrost.Ontology.Descriptors.AssociationEndpoint.Role.init -> void
+Bifrost.Ontology.Descriptors.CompositeActionContract.FinalGuarantee.get -> Bifrost.Ontology.Descriptors.ActionPredicate?
+Bifrost.Ontology.Descriptors.CompositeActionContract.FirstRequirement.get -> Bifrost.Ontology.Descriptors.ActionPredicate!
+Bifrost.Ontology.Descriptors.CompositeActionContract.IsIdentity.get -> bool
+Bifrost.Ontology.Descriptors.CompositeActionContract.OpaqueExclusions.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionCompositionExclusion!>
+Bifrost.Ontology.Descriptors.CompositeActionContract.Seams.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionCompositionSeamResult!>
+Bifrost.Ontology.Descriptors.CompositeActionContract.Subject.get -> Bifrost.Ontology.Descriptors.ActionSubject!
+Bifrost.Ontology.Descriptors.CompositeActionContract.VerificationStatus.get -> Bifrost.Ontology.Descriptors.ActionContractVerificationStatus
+Bifrost.Ontology.Descriptors.ConstantActionPredicate
+Bifrost.Ontology.Descriptors.ConstantActionPredicate.Value.get -> bool
+Bifrost.Ontology.Descriptors.ConstraintStrength
+Bifrost.Ontology.Descriptors.ConstraintStrength.Hard = 0 -> Bifrost.Ontology.Descriptors.ConstraintStrength
+Bifrost.Ontology.Descriptors.ConstraintStrength.Soft = 1 -> Bifrost.Ontology.Descriptors.ConstraintStrength
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.Cardinality.get -> Bifrost.Ontology.Descriptors.LinkCardinality
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.Cardinality.init -> void
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.CrossDomainLinkDescriptor(string! Name, System.Type! SourceType, string! TargetDomain, string! TargetTypeName, Bifrost.Ontology.Descriptors.LinkCardinality Cardinality) -> void
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.Description.get -> string?
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.Description.init -> void
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.Name.get -> string!
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.Name.init -> void
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.SourceType.get -> System.Type!
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.SourceType.init -> void
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.TargetDomain.get -> string!
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.TargetDomain.init -> void
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.TargetTypeName.get -> string!
+Bifrost.Ontology.Descriptors.CrossDomainLinkDescriptor.TargetTypeName.init -> void
+Bifrost.Ontology.Descriptors.CustomPredicate
+Bifrost.Ontology.Descriptors.CustomPredicate.Arguments.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.PredicateLiteral!>
+Bifrost.Ontology.Descriptors.CustomPredicate.EvaluatorKey.get -> string!
+Bifrost.Ontology.Descriptors.CustomPredicate.ReadSet.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+Bifrost.Ontology.Descriptors.DerivationSource
+Bifrost.Ontology.Descriptors.DerivationSource.ExternalDomain.get -> string?
+Bifrost.Ontology.Descriptors.DerivationSource.ExternalDomain.init -> void
+Bifrost.Ontology.Descriptors.DerivationSource.ExternalObjectType.get -> string?
+Bifrost.Ontology.Descriptors.DerivationSource.ExternalObjectType.init -> void
+Bifrost.Ontology.Descriptors.DerivationSource.ExternalPropertyName.get -> string?
+Bifrost.Ontology.Descriptors.DerivationSource.ExternalPropertyName.init -> void
+Bifrost.Ontology.Descriptors.DerivationSource.Kind.get -> Bifrost.Ontology.Descriptors.DerivationSourceKind
+Bifrost.Ontology.Descriptors.DerivationSource.Kind.init -> void
+Bifrost.Ontology.Descriptors.DerivationSource.PropertyName.get -> string?
+Bifrost.Ontology.Descriptors.DerivationSource.PropertyName.init -> void
+Bifrost.Ontology.Descriptors.DerivationSourceKind
+Bifrost.Ontology.Descriptors.DerivationSourceKind.External = 1 -> Bifrost.Ontology.Descriptors.DerivationSourceKind
+Bifrost.Ontology.Descriptors.DerivationSourceKind.Local = 0 -> Bifrost.Ontology.Descriptors.DerivationSourceKind
+Bifrost.Ontology.Descriptors.DescriptorSource
+Bifrost.Ontology.Descriptors.DescriptorSource.HandAuthored = 0 -> Bifrost.Ontology.Descriptors.DescriptorSource
+Bifrost.Ontology.Descriptors.DescriptorSource.HandAuthoredContract = 2 -> Bifrost.Ontology.Descriptors.DescriptorSource
+Bifrost.Ontology.Descriptors.DescriptorSource.Ingested = 1 -> Bifrost.Ontology.Descriptors.DescriptorSource
+Bifrost.Ontology.Descriptors.DomainDescriptor
+Bifrost.Ontology.Descriptors.AuthorityAxisDescriptor
+Bifrost.Ontology.Descriptors.AuthorityAxisDescriptor.AuthorityAxisDescriptor(string! Name, System.Collections.Immutable.ImmutableArray<string!> Levels) -> void
+Bifrost.Ontology.Descriptors.AuthorityAxisDescriptor.Levels.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Ontology.Descriptors.AuthorityAxisDescriptor.Levels.init -> void
+Bifrost.Ontology.Descriptors.AuthorityAxisDescriptor.Name.get -> string!
+Bifrost.Ontology.Descriptors.AuthorityAxisDescriptor.Name.init -> void
+Bifrost.Ontology.Descriptors.AuthorityDescriptor
+Bifrost.Ontology.Descriptors.AuthorityDescriptor.AuthorityDescriptor(string! Name) -> void
+Bifrost.Ontology.Descriptors.AuthorityDescriptor.Coordinates.get -> System.Collections.Immutable.ImmutableDictionary<string!, string!>!
+Bifrost.Ontology.Descriptors.AuthorityDescriptor.Coordinates.init -> void
+Bifrost.Ontology.Descriptors.AuthorityDescriptor.ExplicitImplications.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Ontology.Descriptors.AuthorityDescriptor.ExplicitImplications.init -> void
+Bifrost.Ontology.Descriptors.AuthorityDescriptor.Name.get -> string!
+Bifrost.Ontology.Descriptors.AuthorityDescriptor.Name.init -> void
+Bifrost.Ontology.Descriptors.AuthorityLattice
+Bifrost.Ontology.Descriptors.AuthorityLattice.Authorities.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.AuthorityDescriptor!>
+Bifrost.Ontology.Descriptors.AuthorityLattice.AuthorityLattice(System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.AuthorityAxisDescriptor!>! axes, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.AuthorityDescriptor!>! authorities) -> void
+Bifrost.Ontology.Descriptors.AuthorityLattice.Axes.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.AuthorityAxisDescriptor!>
+Bifrost.Ontology.Descriptors.AuthorityLattice.IsAtMost(Bifrost.Ontology.Descriptors.AuthorityRequirement! candidate, Bifrost.Ontology.Descriptors.AuthorityRequirement! limit) -> bool
+Bifrost.Ontology.Descriptors.AuthorityLattice.Join(params string![]! authorityNames) -> Bifrost.Ontology.Descriptors.AuthorityRequirement!
+Bifrost.Ontology.Descriptors.AuthorityLattice.Join(System.Collections.Generic.IEnumerable<string!>! authorityNames) -> Bifrost.Ontology.Descriptors.AuthorityRequirement!
+Bifrost.Ontology.Descriptors.AuthorityLattice.Resolve(string! authorityName) -> Bifrost.Ontology.Descriptors.AuthorityDescriptor!
+Bifrost.Ontology.Descriptors.AuthorityLattice.Satisfies(string! grantedAuthority, string! requiredAuthority) -> bool
+Bifrost.Ontology.Descriptors.AuthorityLattice.Satisfies(string! grantedAuthority, Bifrost.Ontology.Descriptors.AuthorityRequirement! requirement) -> bool
+Bifrost.Ontology.Descriptors.AuthorityRequirement
+Bifrost.Ontology.Descriptors.AuthorityRequirement.Coordinates.get -> System.Collections.Immutable.ImmutableDictionary<string!, string!>!
+Bifrost.Ontology.Descriptors.AuthorityRequirement.Coordinates.init -> void
+Bifrost.Ontology.Descriptors.AuthorityRequirement.SourceAuthorities.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Ontology.Descriptors.AuthorityRequirement.SourceAuthorities.init -> void
+Bifrost.Ontology.Descriptors.DomainDescriptor.DomainDescriptor(string! DomainName) -> void
+Bifrost.Ontology.Descriptors.DomainDescriptor.Authorities.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.AuthorityDescriptor!>!
+Bifrost.Ontology.Descriptors.DomainDescriptor.Authorities.init -> void
+Bifrost.Ontology.Descriptors.DomainDescriptor.AuthorityAxes.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.AuthorityAxisDescriptor!>!
+Bifrost.Ontology.Descriptors.DomainDescriptor.AuthorityAxes.init -> void
+Bifrost.Ontology.Descriptors.DomainDescriptor.DomainName.get -> string!
+Bifrost.Ontology.Descriptors.DomainDescriptor.DomainName.init -> void
+Bifrost.Ontology.Descriptors.DomainDescriptor.ObjectTypes.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!>!
+Bifrost.Ontology.Descriptors.DomainDescriptor.ObjectTypes.init -> void
+Bifrost.Ontology.Descriptors.DomainEntityAttribute
+Bifrost.Ontology.Descriptors.DomainEntityAttribute.DomainEntityAttribute() -> void
+Bifrost.Ontology.Descriptors.DomainEntityAttribute.Strict.get -> bool
+Bifrost.Ontology.Descriptors.DomainEntityAttribute.Strict.init -> void
+Bifrost.Ontology.Descriptors.EndpointCardinality
+Bifrost.Ontology.Descriptors.EndpointCardinality.ManyToMany = 3 -> Bifrost.Ontology.Descriptors.EndpointCardinality
+Bifrost.Ontology.Descriptors.EndpointCardinality.ManyToOne = 0 -> Bifrost.Ontology.Descriptors.EndpointCardinality
+Bifrost.Ontology.Descriptors.EndpointCardinality.OneToMany = 2 -> Bifrost.Ontology.Descriptors.EndpointCardinality
+Bifrost.Ontology.Descriptors.EndpointCardinality.OneToOne = 1 -> Bifrost.Ontology.Descriptors.EndpointCardinality
+Bifrost.Ontology.Descriptors.EventDescriptor
+Bifrost.Ontology.Descriptors.EventDescriptor.Description.get -> string!
+Bifrost.Ontology.Descriptors.EventDescriptor.Description.init -> void
+Bifrost.Ontology.Descriptors.EventDescriptor.EventDescriptor(System.Type! EventType, string! Description) -> void
+Bifrost.Ontology.Descriptors.EventDescriptor.EventType.get -> System.Type!
+Bifrost.Ontology.Descriptors.EventDescriptor.EventType.init -> void
+Bifrost.Ontology.Descriptors.EventDescriptor.MaterializedLinks.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Ontology.Descriptors.EventDescriptor.MaterializedLinks.init -> void
+Bifrost.Ontology.Descriptors.EventDescriptor.Severity.get -> Bifrost.Ontology.Descriptors.EventSeverity
+Bifrost.Ontology.Descriptors.EventDescriptor.Severity.init -> void
+Bifrost.Ontology.Descriptors.EventDescriptor.UpdatedProperties.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Ontology.Descriptors.EventDescriptor.UpdatedProperties.init -> void
+Bifrost.Ontology.Descriptors.EventSeverity
+Bifrost.Ontology.Descriptors.EventSeverity.Alert = 2 -> Bifrost.Ontology.Descriptors.EventSeverity
+Bifrost.Ontology.Descriptors.EventSeverity.Critical = 3 -> Bifrost.Ontology.Descriptors.EventSeverity
+Bifrost.Ontology.Descriptors.EventSeverity.Info = 0 -> Bifrost.Ontology.Descriptors.EventSeverity
+Bifrost.Ontology.Descriptors.EventSeverity.Warning = 1 -> Bifrost.Ontology.Descriptors.EventSeverity
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.Description.get -> string?
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.Description.init -> void
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.MatchedLinkNames.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.MatchedLinkNames.init -> void
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.MaxLinks.get -> int?
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.MaxLinks.init -> void
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.Name.get -> string!
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.Name.init -> void
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.RequiredSourceDomain.get -> string?
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.RequiredSourceDomain.init -> void
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.RequiredSourceInterface.get -> string?
+Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint.RequiredSourceInterface.init -> void
+Bifrost.Ontology.Descriptors.InterfaceActionDescriptor
+Bifrost.Ontology.Descriptors.InterfaceActionDescriptor.AcceptsTypeName.get -> string?
+Bifrost.Ontology.Descriptors.InterfaceActionDescriptor.AcceptsTypeName.init -> void
+Bifrost.Ontology.Descriptors.InterfaceActionDescriptor.Description.get -> string?
+Bifrost.Ontology.Descriptors.InterfaceActionDescriptor.Description.init -> void
+Bifrost.Ontology.Descriptors.InterfaceActionDescriptor.Name.get -> string!
+Bifrost.Ontology.Descriptors.InterfaceActionDescriptor.Name.init -> void
+Bifrost.Ontology.Descriptors.InterfaceActionDescriptor.ReturnsTypeName.get -> string?
+Bifrost.Ontology.Descriptors.InterfaceActionDescriptor.ReturnsTypeName.init -> void
+Bifrost.Ontology.Descriptors.InterfaceActionMapping
+Bifrost.Ontology.Descriptors.InterfaceActionMapping.ConcreteActionName.get -> string!
+Bifrost.Ontology.Descriptors.InterfaceActionMapping.ConcreteActionName.init -> void
+Bifrost.Ontology.Descriptors.InterfaceActionMapping.InterfaceActionName.get -> string!
+Bifrost.Ontology.Descriptors.InterfaceActionMapping.InterfaceActionName.init -> void
+Bifrost.Ontology.Descriptors.InterfaceDescriptor
+Bifrost.Ontology.Descriptors.InterfaceDescriptor.Actions.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.InterfaceActionDescriptor!>!
+Bifrost.Ontology.Descriptors.InterfaceDescriptor.Actions.init -> void
+Bifrost.Ontology.Descriptors.InterfaceDescriptor.InterfaceDescriptor(string! Name, System.Type! InterfaceType, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.PropertyDescriptor!>? Properties = null) -> void
+Bifrost.Ontology.Descriptors.InterfaceDescriptor.InterfaceType.get -> System.Type!
+Bifrost.Ontology.Descriptors.InterfaceDescriptor.InterfaceType.init -> void
+Bifrost.Ontology.Descriptors.InterfaceDescriptor.Name.get -> string!
+Bifrost.Ontology.Descriptors.InterfaceDescriptor.Name.init -> void
+Bifrost.Ontology.Descriptors.InterfaceDescriptor.Properties.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.PropertyDescriptor!>!
+Bifrost.Ontology.Descriptors.InterfaceDescriptor.Properties.init -> void
+Bifrost.Ontology.Descriptors.InterfacePropertyMapping
+Bifrost.Ontology.Descriptors.InterfacePropertyMapping.InterfaceName.get -> string!
+Bifrost.Ontology.Descriptors.InterfacePropertyMapping.InterfaceName.init -> void
+Bifrost.Ontology.Descriptors.InterfacePropertyMapping.InterfacePropertyMapping(string! SourcePropertyName, string! TargetPropertyName, string! InterfaceName) -> void
+Bifrost.Ontology.Descriptors.InterfacePropertyMapping.SourcePropertyName.get -> string!
+Bifrost.Ontology.Descriptors.InterfacePropertyMapping.SourcePropertyName.init -> void
+Bifrost.Ontology.Descriptors.InterfacePropertyMapping.TargetPropertyName.get -> string!
+Bifrost.Ontology.Descriptors.InterfacePropertyMapping.TargetPropertyName.init -> void
+Bifrost.Ontology.Descriptors.LifecycleDescriptor
+Bifrost.Ontology.Descriptors.LifecycleDescriptor.PropertyName.get -> string!
+Bifrost.Ontology.Descriptors.LifecycleDescriptor.PropertyName.init -> void
+Bifrost.Ontology.Descriptors.LifecycleDescriptor.StateEnumTypeName.get -> string!
+Bifrost.Ontology.Descriptors.LifecycleDescriptor.StateEnumTypeName.init -> void
+Bifrost.Ontology.Descriptors.LifecycleDescriptor.States.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.LifecycleStateDescriptor!>!
+Bifrost.Ontology.Descriptors.LifecycleDescriptor.States.init -> void
+Bifrost.Ontology.Descriptors.LifecycleDescriptor.Transitions.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor!>!
+Bifrost.Ontology.Descriptors.LifecycleDescriptor.Transitions.init -> void
+Bifrost.Ontology.Descriptors.LifecycleStateDescriptor
+Bifrost.Ontology.Descriptors.LifecycleStateDescriptor.Description.get -> string?
+Bifrost.Ontology.Descriptors.LifecycleStateDescriptor.Description.init -> void
+Bifrost.Ontology.Descriptors.LifecycleStateDescriptor.IsInitial.get -> bool
+Bifrost.Ontology.Descriptors.LifecycleStateDescriptor.IsInitial.init -> void
+Bifrost.Ontology.Descriptors.LifecycleStateDescriptor.IsTerminal.get -> bool
+Bifrost.Ontology.Descriptors.LifecycleStateDescriptor.IsTerminal.init -> void
+Bifrost.Ontology.Descriptors.LifecycleStateDescriptor.Name.get -> string!
+Bifrost.Ontology.Descriptors.LifecycleStateDescriptor.Name.init -> void
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor.Description.get -> string?
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor.Description.init -> void
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor.FromState.get -> string!
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor.FromState.init -> void
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor.ToState.get -> string!
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor.ToState.init -> void
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor.TriggerActionName.get -> string?
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor.TriggerActionName.init -> void
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor.TriggerEventTypeName.get -> string?
+Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor.TriggerEventTypeName.init -> void
+Bifrost.Ontology.Descriptors.LinkCardinality
+Bifrost.Ontology.Descriptors.LinkCardinality.ManyToMany = 2 -> Bifrost.Ontology.Descriptors.LinkCardinality
+Bifrost.Ontology.Descriptors.LinkCardinality.OneToMany = 1 -> Bifrost.Ontology.Descriptors.LinkCardinality
+Bifrost.Ontology.Descriptors.LinkCardinality.OneToOne = 0 -> Bifrost.Ontology.Descriptors.LinkCardinality
+Bifrost.Ontology.Descriptors.LinkDescriptor
+Bifrost.Ontology.Descriptors.LinkDescriptor.AllowsSelfLoop.get -> bool
+Bifrost.Ontology.Descriptors.LinkDescriptor.AllowsSelfLoop.init -> void
+Bifrost.Ontology.Descriptors.LinkDescriptor.Cardinality.get -> Bifrost.Ontology.Descriptors.LinkCardinality
+Bifrost.Ontology.Descriptors.LinkDescriptor.Cardinality.init -> void
+Bifrost.Ontology.Descriptors.LinkDescriptor.Description.get -> string?
+Bifrost.Ontology.Descriptors.LinkDescriptor.Description.init -> void
+Bifrost.Ontology.Descriptors.LinkDescriptor.InverseLinkName.get -> string?
+Bifrost.Ontology.Descriptors.LinkDescriptor.InverseLinkName.init -> void
+Bifrost.Ontology.Descriptors.LinkDescriptor.LinkDescriptor(string! Name, string! TargetTypeName, Bifrost.Ontology.Descriptors.LinkCardinality Cardinality) -> void
+Bifrost.Ontology.Descriptors.LinkDescriptor.Name.get -> string!
+Bifrost.Ontology.Descriptors.LinkDescriptor.Name.init -> void
+Bifrost.Ontology.Descriptors.LinkDescriptor.Source.get -> Bifrost.Ontology.Descriptors.DescriptorSource
+Bifrost.Ontology.Descriptors.LinkDescriptor.Source.init -> void
+Bifrost.Ontology.Descriptors.LinkDescriptor.TargetSymbolKey.get -> string?
+Bifrost.Ontology.Descriptors.LinkDescriptor.TargetSymbolKey.init -> void
+Bifrost.Ontology.Descriptors.LinkDescriptor.TargetTypeName.get -> string!
+Bifrost.Ontology.Descriptors.LinkDescriptor.TargetTypeName.init -> void
+Bifrost.Ontology.Descriptors.LinkExistsPredicate
+Bifrost.Ontology.Descriptors.LinkExistsPredicate.LinkName.get -> string!
+Bifrost.Ontology.Descriptors.NotPredicate
+Bifrost.Ontology.Descriptors.NotPredicate.Operand.get -> Bifrost.Ontology.Descriptors.ActionPredicate!
+Bifrost.Ontology.Descriptors.ObjectKind
+Bifrost.Ontology.Descriptors.ObjectKind.Association = 2 -> Bifrost.Ontology.Descriptors.ObjectKind
+Bifrost.Ontology.Descriptors.ObjectKind.Entity = 0 -> Bifrost.Ontology.Descriptors.ObjectKind
+Bifrost.Ontology.Descriptors.ObjectKind.Process = 1 -> Bifrost.Ontology.Descriptors.ObjectKind
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Actions.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionDescriptor!>!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Actions.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.AssociationEndpoints.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.AssociationEndpoint!>!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.AssociationEndpoints.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ClrType.get -> System.Type?
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ClrType.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.DomainName.get -> string!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.DomainName.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Events.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.EventDescriptor!>!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Events.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ExternalLinkExtensionPoints.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint!>!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ExternalLinkExtensionPoints.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.IdAccessor.get -> System.Func<object!, object?>?
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.IdAccessor.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ImplementedInterfaces.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.InterfaceDescriptor!>!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ImplementedInterfaces.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.IngestedAt.get -> System.DateTimeOffset?
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.IngestedAt.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.InterfaceActionMappings.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.InterfaceActionMapping!>!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.InterfaceActionMappings.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.InterfacePropertyMappings.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.InterfacePropertyMapping!>!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.InterfacePropertyMappings.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.KeyProperty.get -> Bifrost.Ontology.Descriptors.PropertyDescriptor?
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.KeyProperty.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Kind.get -> Bifrost.Ontology.Descriptors.ObjectKind
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Kind.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.LanguageId.get -> string!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.LanguageId.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Lifecycle.get -> Bifrost.Ontology.Descriptors.LifecycleDescriptor?
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Lifecycle.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Links.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.LinkDescriptor!>!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Links.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Name.get -> string!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Name.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ObjectTypeDescriptor() -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ObjectTypeDescriptor(string! name, System.Type! clrType, string! domainName) -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ParentType.get -> System.Type?
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ParentType.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ParentTypeName.get -> string?
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.ParentTypeName.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Properties.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.PropertyDescriptor!>!
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Properties.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Source.get -> Bifrost.Ontology.Descriptors.DescriptorSource
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.Source.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.SourceId.get -> string?
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.SourceId.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.SymbolFqn.get -> string?
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.SymbolFqn.init -> void
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.SymbolKey.get -> string?
+Bifrost.Ontology.Descriptors.ObjectTypeDescriptor.SymbolKey.init -> void
+Bifrost.Ontology.Descriptors.PostconditionKind
+Bifrost.Ontology.Descriptors.PostconditionKind.CreatesLink = 1 -> Bifrost.Ontology.Descriptors.PostconditionKind
+Bifrost.Ontology.Descriptors.PostconditionKind.EmitsEvent = 2 -> Bifrost.Ontology.Descriptors.PostconditionKind
+Bifrost.Ontology.Descriptors.PostconditionKind.ModifiesProperty = 0 -> Bifrost.Ontology.Descriptors.PostconditionKind
+Bifrost.Ontology.Descriptors.PredicateComparisonOperator
+Bifrost.Ontology.Descriptors.PredicateComparisonOperator.Equal = 0 -> Bifrost.Ontology.Descriptors.PredicateComparisonOperator
+Bifrost.Ontology.Descriptors.PredicateComparisonOperator.GreaterThan = 4 -> Bifrost.Ontology.Descriptors.PredicateComparisonOperator
+Bifrost.Ontology.Descriptors.PredicateComparisonOperator.GreaterThanOrEqual = 5 -> Bifrost.Ontology.Descriptors.PredicateComparisonOperator
+Bifrost.Ontology.Descriptors.PredicateComparisonOperator.LessThan = 2 -> Bifrost.Ontology.Descriptors.PredicateComparisonOperator
+Bifrost.Ontology.Descriptors.PredicateComparisonOperator.LessThanOrEqual = 3 -> Bifrost.Ontology.Descriptors.PredicateComparisonOperator
+Bifrost.Ontology.Descriptors.PredicateComparisonOperator.NotEqual = 1 -> Bifrost.Ontology.Descriptors.PredicateComparisonOperator
+Bifrost.Ontology.Descriptors.PredicateDecimal
+Bifrost.Ontology.Descriptors.PredicateDecimal.CompareTo(Bifrost.Ontology.Descriptors.PredicateDecimal other) -> int
+Bifrost.Ontology.Descriptors.PredicateDecimal.Equals(Bifrost.Ontology.Descriptors.PredicateDecimal other) -> bool
+Bifrost.Ontology.Descriptors.PredicateDecimal.PredicateDecimal() -> void
+Bifrost.Ontology.Descriptors.PredicateDecimal.PredicateDecimal(System.Numerics.BigInteger unscaledValue, int scale) -> void
+Bifrost.Ontology.Descriptors.PredicateDecimal.Scale.get -> int
+Bifrost.Ontology.Descriptors.PredicateDecimal.UnscaledValue.get -> System.Numerics.BigInteger
+Bifrost.Ontology.Descriptors.PredicateLiteral
+Bifrost.Ontology.Descriptors.PredicateLiteral.BooleanValue.get -> bool
+Bifrost.Ontology.Descriptors.PredicateLiteral.CanonicalToken.get -> string!
+Bifrost.Ontology.Descriptors.PredicateLiteral.CanonicalValue.get -> string!
+Bifrost.Ontology.Descriptors.PredicateLiteral.DecimalValue.get -> Bifrost.Ontology.Descriptors.PredicateDecimal
+Bifrost.Ontology.Descriptors.PredicateLiteral.EnumMemberName.get -> string!
+Bifrost.Ontology.Descriptors.PredicateLiteral.IntegerValue.get -> System.Numerics.BigInteger
+Bifrost.Ontology.Descriptors.PredicateLiteral.Kind.get -> Bifrost.Ontology.Descriptors.PredicateLiteralKind
+Bifrost.Ontology.Descriptors.PredicateLiteral.StringValue.get -> string!
+Bifrost.Ontology.Descriptors.PredicateLiteral.TypeName.get -> string?
+Bifrost.Ontology.Descriptors.PredicateLiteralKind
+Bifrost.Ontology.Descriptors.PredicateLiteralKind.Boolean = 1 -> Bifrost.Ontology.Descriptors.PredicateLiteralKind
+Bifrost.Ontology.Descriptors.PredicateLiteralKind.Decimal = 3 -> Bifrost.Ontology.Descriptors.PredicateLiteralKind
+Bifrost.Ontology.Descriptors.PredicateLiteralKind.Enum = 5 -> Bifrost.Ontology.Descriptors.PredicateLiteralKind
+Bifrost.Ontology.Descriptors.PredicateLiteralKind.Integer = 2 -> Bifrost.Ontology.Descriptors.PredicateLiteralKind
+Bifrost.Ontology.Descriptors.PredicateLiteralKind.Null = 0 -> Bifrost.Ontology.Descriptors.PredicateLiteralKind
+Bifrost.Ontology.Descriptors.PredicateLiteralKind.String = 4 -> Bifrost.Ontology.Descriptors.PredicateLiteralKind
+Bifrost.Ontology.Descriptors.PredicateLiteralKind.Symbol = 6 -> Bifrost.Ontology.Descriptors.PredicateLiteralKind
+Bifrost.Ontology.Descriptors.PredicatePropertyReference
+Bifrost.Ontology.Descriptors.PredicatePropertyReference.EnumTypeName.get -> string?
+Bifrost.Ontology.Descriptors.PredicatePropertyReference.IsNullable.get -> bool
+Bifrost.Ontology.Descriptors.PredicatePropertyReference.Name.get -> string!
+Bifrost.Ontology.Descriptors.PredicatePropertyReference.PredicatePropertyReference(string! name, Bifrost.Ontology.Descriptors.PredicateScalarKind scalarKind, bool isNullable = false, string? enumTypeName = null) -> void
+Bifrost.Ontology.Descriptors.PredicatePropertyReference.ScalarKind.get -> Bifrost.Ontology.Descriptors.PredicateScalarKind
+Bifrost.Ontology.Descriptors.PredicateScalarKind
+Bifrost.Ontology.Descriptors.PredicateScalarKind.Boolean = 0 -> Bifrost.Ontology.Descriptors.PredicateScalarKind
+Bifrost.Ontology.Descriptors.PredicateScalarKind.Decimal = 2 -> Bifrost.Ontology.Descriptors.PredicateScalarKind
+Bifrost.Ontology.Descriptors.PredicateScalarKind.Enum = 4 -> Bifrost.Ontology.Descriptors.PredicateScalarKind
+Bifrost.Ontology.Descriptors.PredicateScalarKind.Integer = 1 -> Bifrost.Ontology.Descriptors.PredicateScalarKind
+Bifrost.Ontology.Descriptors.PredicateScalarKind.String = 3 -> Bifrost.Ontology.Descriptors.PredicateScalarKind
+Bifrost.Ontology.Descriptors.PredicateScalarKind.Symbol = 5 -> Bifrost.Ontology.Descriptors.PredicateScalarKind
+Bifrost.Ontology.Descriptors.PropertyComparisonPredicate
+Bifrost.Ontology.Descriptors.PropertyComparisonPredicate.Operator.get -> Bifrost.Ontology.Descriptors.PredicateComparisonOperator
+Bifrost.Ontology.Descriptors.PropertyComparisonPredicate.PropertyReference.get -> Bifrost.Ontology.Descriptors.PredicatePropertyReference!
+Bifrost.Ontology.Descriptors.PropertyComparisonPredicate.Value.get -> Bifrost.Ontology.Descriptors.PredicateLiteral!
+Bifrost.Ontology.Descriptors.PropertyDescriptor
+Bifrost.Ontology.Descriptors.PropertyDescriptor.DerivedFrom.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.DerivationSource!>!
+Bifrost.Ontology.Descriptors.PropertyDescriptor.DerivedFrom.init -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.ExpressionPath.get -> string?
+Bifrost.Ontology.Descriptors.PropertyDescriptor.ExpressionPath.init -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.IsComputed.get -> bool
+Bifrost.Ontology.Descriptors.PropertyDescriptor.IsComputed.init -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.IsRequired.get -> bool
+Bifrost.Ontology.Descriptors.PropertyDescriptor.IsRequired.init -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.Kind.get -> Bifrost.Ontology.Descriptors.PropertyKind
+Bifrost.Ontology.Descriptors.PropertyDescriptor.Kind.init -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.Name.get -> string!
+Bifrost.Ontology.Descriptors.PropertyDescriptor.Name.init -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.PropertyDescriptor(string! Name, System.Type! PropertyType, bool IsRequired = false, bool IsComputed = false, string? ExpressionPath = null) -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.PropertyType.get -> System.Type!
+Bifrost.Ontology.Descriptors.PropertyDescriptor.PropertyType.init -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.ReferenceSymbolKey.get -> string?
+Bifrost.Ontology.Descriptors.PropertyDescriptor.ReferenceSymbolKey.init -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.Source.get -> Bifrost.Ontology.Descriptors.DescriptorSource
+Bifrost.Ontology.Descriptors.PropertyDescriptor.Source.init -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.TransitiveDerivedFrom.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.DerivationSource!>!
+Bifrost.Ontology.Descriptors.PropertyDescriptor.TransitiveDerivedFrom.init -> void
+Bifrost.Ontology.Descriptors.PropertyDescriptor.VectorDimensions.get -> int?
+Bifrost.Ontology.Descriptors.PropertyDescriptor.VectorDimensions.init -> void
+Bifrost.Ontology.Descriptors.PropertyKind
+Bifrost.Ontology.Descriptors.PropertyKind.Computed = 2 -> Bifrost.Ontology.Descriptors.PropertyKind
+Bifrost.Ontology.Descriptors.PropertyKind.Reference = 1 -> Bifrost.Ontology.Descriptors.PropertyKind
+Bifrost.Ontology.Descriptors.PropertyKind.Scalar = 0 -> Bifrost.Ontology.Descriptors.PropertyKind
+Bifrost.Ontology.Descriptors.PropertyKind.Vector = 3 -> Bifrost.Ontology.Descriptors.PropertyKind
+Bifrost.Ontology.Descriptors.RelationHoldsPredicate
+Bifrost.Ontology.Descriptors.RelationHoldsPredicate.LinkPath.get -> System.Collections.Immutable.ImmutableArray<string!>
+Bifrost.Ontology.Descriptors.RelationHoldsPredicate.RelationName.get -> string!
+Bifrost.Ontology.Descriptors.WorkflowBindingReference
+Bifrost.Ontology.Descriptors.WorkflowBindingReference.WorkflowBindingReference(string! workflowId) -> void
+Bifrost.Ontology.Descriptors.WorkflowBindingReference.WorkflowId.get -> string!
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.DomainName.get -> string?
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.DomainName.init -> void
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.Id.get -> string!
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.Id.init -> void
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.Message.get -> string!
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.Message.init -> void
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.OntologyDiagnostic(string! Id, string! Message, Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity Severity, string? DomainName = null, string? TypeName = null, string? PropertyName = null) -> void
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.PropertyName.get -> string?
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.PropertyName.init -> void
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.Severity.get -> Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.Severity.init -> void
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.TypeName.get -> string?
+Bifrost.Ontology.Diagnostics.OntologyDiagnostic.TypeName.init -> void
+Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity
+Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity.Error = 2 -> Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity
+Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity.Info = 0 -> Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity
+Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity.Warning = 1 -> Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity
+Bifrost.Ontology.DomainOntology
+Bifrost.Ontology.DomainOntology.DomainOntology() -> void
+Bifrost.Ontology.Embeddings.IEmbeddingProvider
+Bifrost.Ontology.Embeddings.IEmbeddingProvider.Dimensions.get -> int
+Bifrost.Ontology.Embeddings.IEmbeddingProvider.EmbedAsync(string! text, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<float[]!>!
+Bifrost.Ontology.Embeddings.IEmbeddingProvider.EmbedBatchAsync(System.Collections.Generic.IReadOnlyList<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<float[]!>!>!
+Bifrost.Ontology.Events.EventQuery
+Bifrost.Ontology.Events.EventQuery.Domain.get -> string!
+Bifrost.Ontology.Events.EventQuery.Domain.init -> void
+Bifrost.Ontology.Events.EventQuery.EventQuery(string! Domain, string! ObjectTypeName, string? ObjectId = null, System.DateTimeOffset? Since = null, System.Collections.Generic.IReadOnlyList<string!>? EventTypes = null) -> void
+Bifrost.Ontology.Events.EventQuery.EventTypes.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Bifrost.Ontology.Events.EventQuery.EventTypes.init -> void
+Bifrost.Ontology.Events.EventQuery.ObjectId.get -> string?
+Bifrost.Ontology.Events.EventQuery.ObjectId.init -> void
+Bifrost.Ontology.Events.EventQuery.ObjectTypeName.get -> string!
+Bifrost.Ontology.Events.EventQuery.ObjectTypeName.init -> void
+Bifrost.Ontology.Events.EventQuery.Since.get -> System.DateTimeOffset?
+Bifrost.Ontology.Events.EventQuery.Since.init -> void
+Bifrost.Ontology.Events.IEventStreamProvider
+Bifrost.Ontology.Events.IEventStreamProvider.QueryEventsAsync(Bifrost.Ontology.Events.EventQuery! query, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.Events.OntologyEvent!>!
+Bifrost.Ontology.Events.IOntologyProjection
+Bifrost.Ontology.Events.OntologyEvent
+Bifrost.Ontology.Events.OntologyEvent.Domain.get -> string!
+Bifrost.Ontology.Events.OntologyEvent.Domain.init -> void
+Bifrost.Ontology.Events.OntologyEvent.EventType.get -> string!
+Bifrost.Ontology.Events.OntologyEvent.EventType.init -> void
+Bifrost.Ontology.Events.OntologyEvent.ObjectId.get -> string!
+Bifrost.Ontology.Events.OntologyEvent.ObjectId.init -> void
+Bifrost.Ontology.Events.OntologyEvent.ObjectType.get -> string!
+Bifrost.Ontology.Events.OntologyEvent.ObjectType.init -> void
+Bifrost.Ontology.Events.OntologyEvent.OntologyEvent(string! Domain, string! ObjectType, string! ObjectId, string! EventType, System.DateTimeOffset Timestamp, object? Payload) -> void
+Bifrost.Ontology.Events.OntologyEvent.Payload.get -> object?
+Bifrost.Ontology.Events.OntologyEvent.Payload.init -> void
+Bifrost.Ontology.Events.OntologyEvent.Timestamp.get -> System.DateTimeOffset
+Bifrost.Ontology.Events.OntologyEvent.Timestamp.init -> void
+Bifrost.Ontology.Extensions.WorkflowMetadataBuilder
+Bifrost.Ontology.Extensions.WorkflowMetadataBuilder.ConsumedTypeName.get -> string?
+Bifrost.Ontology.Extensions.WorkflowMetadataBuilder.Consumes<T>() -> Bifrost.Ontology.Extensions.WorkflowMetadataBuilder!
+Bifrost.Ontology.Extensions.WorkflowMetadataBuilder.DomainName.get -> string?
+Bifrost.Ontology.Extensions.WorkflowMetadataBuilder.InDomain(string! domainName) -> Bifrost.Ontology.Extensions.WorkflowMetadataBuilder!
+Bifrost.Ontology.Extensions.WorkflowMetadataBuilder.ProducedTypeName.get -> string?
+Bifrost.Ontology.Extensions.WorkflowMetadataBuilder.Produces<T>() -> Bifrost.Ontology.Extensions.WorkflowMetadataBuilder!
+Bifrost.Ontology.Extensions.WorkflowMetadataBuilder.WorkflowMetadataBuilder(string! workflowName) -> void
+Bifrost.Ontology.Extensions.WorkflowMetadataBuilder.WorkflowName.get -> string!
+Bifrost.Ontology.Identity.IObjectIdentityProjector
+Bifrost.Ontology.Identity.IObjectIdentityProjector.ProjectId(Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! descriptor, object! instance) -> string!
+Bifrost.Ontology.Identity.MissingIdAccessorException
+Bifrost.Ontology.Identity.MissingIdAccessorException.DescriptorName.get -> string!
+Bifrost.Ontology.Identity.MissingIdAccessorException.MissingIdAccessorException(string! descriptorName) -> void
+Bifrost.Ontology.Identity.NullKeyValueException
+Bifrost.Ontology.Identity.NullKeyValueException.DescriptorName.get -> string!
+Bifrost.Ontology.Identity.NullKeyValueException.NullKeyValueException(string! descriptorName) -> void
+Bifrost.Ontology.Identity.ObjectIdentityProjector
+Bifrost.Ontology.Identity.ObjectIdentityProjector.ObjectIdentityProjector() -> void
+Bifrost.Ontology.Identity.ObjectIdentityProjector.ProjectId(Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! descriptor, object! instance) -> string!
+Bifrost.Ontology.Ingestion.IIngestionPipeline<T>
+Bifrost.Ontology.Ingestion.IIngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IAsyncEnumerable<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
+Bifrost.Ontology.Ingestion.IIngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IEnumerable<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
+Bifrost.Ontology.Ingestion.IngestionPipeline<T>
+Bifrost.Ontology.Ingestion.IngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IAsyncEnumerable<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
+Bifrost.Ontology.Ingestion.IngestionPipeline<T>.ExecuteAsync(System.Collections.Generic.IEnumerable<string!>! texts, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.Ingestion.IngestionResult!>!
+Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>
+Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.Build() -> Bifrost.Ontology.Ingestion.IngestionPipeline<T!>!
+Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.Chunk(Bifrost.Ontology.Chunking.ChunkOptions! options) -> Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T!>!
+Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.Chunk(Bifrost.Ontology.Chunking.ITextChunker! chunker) -> Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T!>!
+Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.Embed(Bifrost.Ontology.Embeddings.IEmbeddingProvider! provider) -> Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T!>!
+Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.IngestionPipelineBuilder() -> void
+Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.Map(System.Func<Bifrost.Ontology.Chunking.TextChunk, float[]!, T!>! mapper) -> Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T!>!
+Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.OnProgress(System.IProgress<Bifrost.Ontology.Ingestion.IngestionProgress!>! progress) -> Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T!>!
+Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.WriteTo(Bifrost.Ontology.ObjectSets.IObjectSetWriter! writer) -> Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T!>!
+Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T>.WriteTo(Bifrost.Ontology.ObjectSets.IObjectSetWriter! writer, string! descriptorName) -> Bifrost.Ontology.Ingestion.IngestionPipelineBuilder<T!>!
+Bifrost.Ontology.Ingestion.IngestionProgress
+Bifrost.Ontology.Ingestion.IngestionProgress.ChunksProcessed.get -> int
+Bifrost.Ontology.Ingestion.IngestionProgress.ChunksProcessed.init -> void
+Bifrost.Ontology.Ingestion.IngestionProgress.IngestionProgress(int ChunksProcessed, int TotalChunks, string! Phase) -> void
+Bifrost.Ontology.Ingestion.IngestionProgress.Phase.get -> string!
+Bifrost.Ontology.Ingestion.IngestionProgress.Phase.init -> void
+Bifrost.Ontology.Ingestion.IngestionProgress.TotalChunks.get -> int
+Bifrost.Ontology.Ingestion.IngestionProgress.TotalChunks.init -> void
+Bifrost.Ontology.Ingestion.IngestionResult
+Bifrost.Ontology.Ingestion.IngestionResult.ChunksProcessed.get -> int
+Bifrost.Ontology.Ingestion.IngestionResult.ChunksProcessed.init -> void
+Bifrost.Ontology.Ingestion.IngestionResult.Duration.get -> System.TimeSpan
+Bifrost.Ontology.Ingestion.IngestionResult.Duration.init -> void
+Bifrost.Ontology.Ingestion.IngestionResult.IngestionResult(int ChunksProcessed, int ItemsStored, System.TimeSpan Duration) -> void
+Bifrost.Ontology.Ingestion.IngestionResult.ItemsStored.get -> int
+Bifrost.Ontology.Ingestion.IngestionResult.ItemsStored.init -> void
+Bifrost.Ontology.IOntologySource
+Bifrost.Ontology.IOntologySource.LoadAsync(System.Threading.CancellationToken ct) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.OntologyDelta!>!
+Bifrost.Ontology.IOntologySource.SourceId.get -> string!
+Bifrost.Ontology.IOntologySource.SubscribeAsync(System.Threading.CancellationToken ct) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.OntologyDelta!>!
+Bifrost.Ontology.LinkTraversalResult
+Bifrost.Ontology.LinkTraversalResult.Depth.get -> int
+Bifrost.Ontology.LinkTraversalResult.Depth.init -> void
+Bifrost.Ontology.LinkTraversalResult.Description.get -> string?
+Bifrost.Ontology.LinkTraversalResult.Description.init -> void
+Bifrost.Ontology.LinkTraversalResult.LinkName.get -> string!
+Bifrost.Ontology.LinkTraversalResult.LinkName.init -> void
+Bifrost.Ontology.LinkTraversalResult.LinkTraversalResult(Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! ObjectType, string! LinkName, int Depth, string? Description = null) -> void
+Bifrost.Ontology.LinkTraversalResult.ObjectType.get -> Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!
+Bifrost.Ontology.LinkTraversalResult.ObjectType.init -> void
+Bifrost.Ontology.Merge.MergeTwo
+Bifrost.Ontology.ObjectSets.DistanceMetric
+Bifrost.Ontology.ObjectSets.DistanceMetric.Cosine = 0 -> Bifrost.Ontology.ObjectSets.DistanceMetric
+Bifrost.Ontology.ObjectSets.DistanceMetric.InnerProduct = 2 -> Bifrost.Ontology.ObjectSets.DistanceMetric
+Bifrost.Ontology.ObjectSets.DistanceMetric.L2 = 1 -> Bifrost.Ontology.ObjectSets.DistanceMetric
+Bifrost.Ontology.ObjectSets.FilterExpression
+Bifrost.Ontology.ObjectSets.FilterExpression.FilterExpression(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, System.Linq.Expressions.LambdaExpression! predicate) -> void
+Bifrost.Ontology.ObjectSets.FilterExpression.Predicate.get -> System.Linq.Expressions.LambdaExpression!
+Bifrost.Ontology.ObjectSets.FilterExpression.Source.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
+Bifrost.Ontology.ObjectSets.IncludeExpression
+Bifrost.Ontology.ObjectSets.IncludeExpression.IncludeExpression(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, Bifrost.Ontology.ObjectSets.ObjectSetInclusion inclusion) -> void
+Bifrost.Ontology.ObjectSets.IncludeExpression.Inclusion.get -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.IncludeExpression.Source.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
+Bifrost.Ontology.ObjectSets.InMemoryExpressionEvaluator
+Bifrost.Ontology.ObjectSets.InMemoryExpressionEvaluator.Evaluate<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Func<string!, System.Collections.Generic.IReadOnlyList<object!>!>! itemResolver) -> System.Collections.Generic.List<T!>!
+Bifrost.Ontology.ObjectSets.InMemoryExpressionEvaluator.InMemoryExpressionEvaluator(Bifrost.Ontology.OntologyGraph! graph) -> void
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.EnsureAllSchemasAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.EnsureSchemaAsync<T>(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.ExecuteAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.ExecuteSimilarityAsync<T>(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.InMemoryObjectSetProvider() -> void
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.InMemoryObjectSetProvider(Bifrost.Ontology.Embeddings.IEmbeddingProvider? embeddingProvider) -> void
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.InMemoryObjectSetProvider(Bifrost.Ontology.OntologyGraph! graph) -> void
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.InMemoryObjectSetProvider(Bifrost.Ontology.OntologyGraph! graph, Bifrost.Ontology.Embeddings.IEmbeddingProvider? embeddingProvider) -> void
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.RelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.RelateAsync<TRel>(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, TRel! association, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.RelateBatchAsync(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.ObjectSets.RelateRequest!>! requests, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.Seed<T>(T! item, string! searchableContent, string? descriptorName = null) -> void
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreAsync<T>(string! descriptorName, T! item, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreAsync<T>(T! item, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreBatchAsync<T>(string! descriptorName, System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StoreBatchAsync<T>(System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.StreamAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, string! associationId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InMemoryObjectSetProvider.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.InterfaceNarrowExpression
+Bifrost.Ontology.ObjectSets.InterfaceNarrowExpression.InterfaceNarrowExpression(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, System.Type! interfaceType) -> void
+Bifrost.Ontology.ObjectSets.InterfaceNarrowExpression.InterfaceType.get -> System.Type!
+Bifrost.Ontology.ObjectSets.InterfaceNarrowExpression.Source.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
+Bifrost.Ontology.ObjectSets.IObjectSetProvider
+Bifrost.Ontology.ObjectSets.IObjectSetProvider.EnsureAllSchemasAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetProvider.EnsureSchemaAsync<T>(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetProvider.ExecuteAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.IObjectSetProvider.ExecuteSimilarityAsync<T>(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.IObjectSetProvider.StreamAsync<T>(Bifrost.Ontology.ObjectSets.ObjectSetExpression! expression, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.RelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.RelateAsync<TRel>(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, TRel! association, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.RelateBatchAsync(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.ObjectSets.RelateRequest!>! requests, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreAsync<T>(string! descriptorName, T! item, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreAsync<T>(T! item, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreBatchAsync<T>(string! descriptorName, System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.StoreBatchAsync<T>(System.Collections.Generic.IReadOnlyList<T!>! items, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, string! associationDescriptor, string! associationId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.IObjectSetWriter.UnrelateAsync(string! srcDescriptor, string! srcId, string! linkName, string! tgtDescriptor, string! tgtId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Bifrost.Ontology.ObjectSets.ISearchable
+Bifrost.Ontology.ObjectSets.ISearchable.Embedding.get -> float[]!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.ApplyAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! actionName, object! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ActionResult!>!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.ApplyAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! actionName, object! request, Bifrost.Ontology.Actions.ActionDispatchOptions! options, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ActionResult!>!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.EventsAsync(System.TimeSpan? since = null, System.Collections.Generic.IReadOnlyList<string!>? eventTypes = null) -> System.Collections.Generic.IAsyncEnumerable<Bifrost.Ontology.Events.OntologyEvent!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.ExecuteAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.Expression.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.Include(Bifrost.Ontology.ObjectSets.ObjectSetInclusion inclusion) -> Bifrost.Ontology.ObjectSets.ObjectSet<T!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.ObjectSet(Bifrost.Ontology.Descriptors.ActionSubject! subject, Bifrost.Ontology.ObjectSets.IObjectSetProvider! provider, Bifrost.Ontology.Actions.IActionDispatcher! actionDispatcher, Bifrost.Ontology.Events.IEventStreamProvider! eventStreamProvider) -> void
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.OfInterface<TInterface>() -> Bifrost.Ontology.ObjectSets.ObjectSet<TInterface!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.SimilarTo(string! queryText) -> Bifrost.Ontology.ObjectSets.SimilarObjectSet<T!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.StreamAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<T!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.TraverseLink<TLinked>(string! linkName) -> Bifrost.Ontology.ObjectSets.ObjectSet<TLinked!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.TraverseLink<TLinked>(string! linkName, string! descriptorName) -> Bifrost.Ontology.ObjectSets.ObjectSet<TLinked!>!
+Bifrost.Ontology.ObjectSets.ObjectSet<T>.Where(System.Linq.Expressions.Expression<System.Func<T!, bool>!>! predicate) -> Bifrost.Ontology.ObjectSets.ObjectSet<T!>!
+Bifrost.Ontology.ObjectSets.ObjectSetExpression
+Bifrost.Ontology.ObjectSets.ObjectSetExpression.ObjectSetExpression(System.Type! objectType) -> void
+Bifrost.Ontology.ObjectSets.ObjectSetExpression.ObjectType.get -> System.Type!
+Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Actions = 2 -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Events = 8 -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Full = Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Events | Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Schema | Bifrost.Ontology.ObjectSets.ObjectSetInclusion.LinkedObjects -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Interfaces = 16 -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ObjectSetInclusion.LinkedObjects = 32 -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Links = 4 -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Properties = 1 -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Schema = Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Properties | Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Actions | Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Links | Bifrost.Ontology.ObjectSets.ObjectSetInclusion.Interfaces -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ObjectSetResult<T>
+Bifrost.Ontology.ObjectSets.ObjectSetResult<T>.Inclusion.get -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ObjectSetResult<T>.Inclusion.init -> void
+Bifrost.Ontology.ObjectSets.ObjectSetResult<T>.Items.get -> System.Collections.Generic.IReadOnlyList<T>!
+Bifrost.Ontology.ObjectSets.ObjectSetResult<T>.Items.init -> void
+Bifrost.Ontology.ObjectSets.ObjectSetResult<T>.ObjectSetResult(System.Collections.Generic.IReadOnlyList<T>! Items, int TotalCount, Bifrost.Ontology.ObjectSets.ObjectSetInclusion Inclusion) -> void
+Bifrost.Ontology.ObjectSets.ObjectSetResult<T>.TotalCount.get -> int
+Bifrost.Ontology.ObjectSets.ObjectSetResult<T>.TotalCount.init -> void
+Bifrost.Ontology.ObjectSets.RawFilterExpression
+Bifrost.Ontology.ObjectSets.RawFilterExpression.FilterText.get -> string!
+Bifrost.Ontology.ObjectSets.RawFilterExpression.RawFilterExpression(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, string! filterText) -> void
+Bifrost.Ontology.ObjectSets.RawFilterExpression.Source.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
+Bifrost.Ontology.ObjectSets.RelateRequest
+Bifrost.Ontology.ObjectSets.RelateRequest.LinkName.get -> string!
+Bifrost.Ontology.ObjectSets.RelateRequest.LinkName.init -> void
+Bifrost.Ontology.ObjectSets.RelateRequest.SourceDescriptor.get -> string!
+Bifrost.Ontology.ObjectSets.RelateRequest.SourceDescriptor.init -> void
+Bifrost.Ontology.ObjectSets.RelateRequest.SourceId.get -> string!
+Bifrost.Ontology.ObjectSets.RelateRequest.SourceId.init -> void
+Bifrost.Ontology.ObjectSets.RelateRequest.TargetDescriptor.get -> string!
+Bifrost.Ontology.ObjectSets.RelateRequest.TargetDescriptor.init -> void
+Bifrost.Ontology.ObjectSets.RelateRequest.TargetId.get -> string!
+Bifrost.Ontology.ObjectSets.RelateRequest.TargetId.init -> void
+Bifrost.Ontology.ObjectSets.RelationEndpointNotFoundException
+Bifrost.Ontology.ObjectSets.RelationEndpointNotFoundException.DescriptorName.get -> string!
+Bifrost.Ontology.ObjectSets.RelationEndpointNotFoundException.Id.get -> string!
+Bifrost.Ontology.ObjectSets.RelationEndpointNotFoundException.RelationEndpointNotFoundException(string! descriptorName, string! id) -> void
+Bifrost.Ontology.ObjectSets.RelationRow
+Bifrost.Ontology.ObjectSets.RelationRow.AssociationObjectId.get -> string?
+Bifrost.Ontology.ObjectSets.RelationRow.AssociationObjectId.init -> void
+Bifrost.Ontology.ObjectSets.RelationRow.RelationRow(string! TargetDescriptor, string! TargetId, string? AssociationObjectId = null) -> void
+Bifrost.Ontology.ObjectSets.RelationRow.TargetDescriptor.get -> string!
+Bifrost.Ontology.ObjectSets.RelationRow.TargetDescriptor.init -> void
+Bifrost.Ontology.ObjectSets.RelationRow.TargetId.get -> string!
+Bifrost.Ontology.ObjectSets.RelationRow.TargetId.init -> void
+Bifrost.Ontology.ObjectSets.RootExpression
+Bifrost.Ontology.ObjectSets.RootExpression.ObjectTypeName.get -> string!
+Bifrost.Ontology.ObjectSets.RootExpression.RootExpression(System.Type! objectType, string! objectTypeName) -> void
+Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T>
+Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T>.Inclusion.get -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion
+Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T>.Items.get -> System.Collections.Generic.IReadOnlyList<T>!
+Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T>.ScoredObjectSetResult(System.Collections.Generic.IReadOnlyList<T>! items, int totalCount, Bifrost.Ontology.ObjectSets.ObjectSetInclusion inclusion, System.Collections.Generic.IReadOnlyList<double>! scores) -> void
+Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T>.Scores.get -> System.Collections.Generic.IReadOnlyList<double>!
+Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T>.TotalCount.get -> int
+Bifrost.Ontology.ObjectSets.SelfLoopNotAllowedException
+Bifrost.Ontology.ObjectSets.SelfLoopNotAllowedException.DescriptorName.get -> string!
+Bifrost.Ontology.ObjectSets.SelfLoopNotAllowedException.Id.get -> string!
+Bifrost.Ontology.ObjectSets.SelfLoopNotAllowedException.LinkName.get -> string!
+Bifrost.Ontology.ObjectSets.SelfLoopNotAllowedException.SelfLoopNotAllowedException(string! descriptorName, string! id, string! linkName) -> void
+Bifrost.Ontology.ObjectSets.SimilarityExpression
+Bifrost.Ontology.ObjectSets.SimilarityExpression.EmbeddingPropertyName.get -> string?
+Bifrost.Ontology.ObjectSets.SimilarityExpression.Filters.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object!>?
+Bifrost.Ontology.ObjectSets.SimilarityExpression.Metric.get -> Bifrost.Ontology.ObjectSets.DistanceMetric
+Bifrost.Ontology.ObjectSets.SimilarityExpression.MinRelevance.get -> double
+Bifrost.Ontology.ObjectSets.SimilarityExpression.QueryText.get -> string!
+Bifrost.Ontology.ObjectSets.SimilarityExpression.QueryVector.get -> float[]?
+Bifrost.Ontology.ObjectSets.SimilarityExpression.SimilarityExpression(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, string! queryText, int topK, double minRelevance, Bifrost.Ontology.ObjectSets.DistanceMetric metric = Bifrost.Ontology.ObjectSets.DistanceMetric.Cosine, string? embeddingPropertyName = null, float[]? queryVector = null, System.Collections.Generic.IReadOnlyDictionary<string!, object!>? filters = null) -> void
+Bifrost.Ontology.ObjectSets.SimilarityExpression.Source.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
+Bifrost.Ontology.ObjectSets.SimilarityExpression.TopK.get -> int
+Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>
+Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.ExecuteAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Bifrost.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.Expression.get -> Bifrost.Ontology.ObjectSets.SimilarityExpression!
+Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.SimilarObjectSet(Bifrost.Ontology.ObjectSets.SimilarityExpression! expression, Bifrost.Ontology.ObjectSets.IObjectSetProvider! provider) -> void
+Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.Take(int topK) -> Bifrost.Ontology.ObjectSets.SimilarObjectSet<T!>!
+Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.WithMetric(Bifrost.Ontology.ObjectSets.DistanceMetric metric) -> Bifrost.Ontology.ObjectSets.SimilarObjectSet<T!>!
+Bifrost.Ontology.ObjectSets.SimilarObjectSet<T>.WithMinRelevance(double minRelevance) -> Bifrost.Ontology.ObjectSets.SimilarObjectSet<T!>!
+Bifrost.Ontology.ObjectSets.TraverseLinkExpression
+Bifrost.Ontology.ObjectSets.TraverseLinkExpression.LinkName.get -> string!
+Bifrost.Ontology.ObjectSets.TraverseLinkExpression.Source.get -> Bifrost.Ontology.ObjectSets.ObjectSetExpression!
+Bifrost.Ontology.ObjectSets.TraverseLinkExpression.TargetDescriptorName.get -> string?
+Bifrost.Ontology.ObjectSets.TraverseLinkExpression.TraverseLinkExpression(Bifrost.Ontology.ObjectSets.ObjectSetExpression! source, string! linkName, System.Type! linkedType, string? targetDescriptorName = null) -> void
+Bifrost.Ontology.OntologyCompositionException
+Bifrost.Ontology.OntologyCompositionException.Diagnostics.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Diagnostics.OntologyDiagnostic!>
+Bifrost.Ontology.OntologyCompositionException.NonFatalDiagnostics.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Diagnostics.OntologyDiagnostic!>
+Bifrost.Ontology.OntologyCompositionException.OntologyCompositionException(string! message) -> void
+Bifrost.Ontology.OntologyCompositionException.OntologyCompositionException(string! message, System.Exception! innerException) -> void
+Bifrost.Ontology.OntologyCompositionException.OntologyCompositionException(System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Diagnostics.OntologyDiagnostic!> diagnostics) -> void
+Bifrost.Ontology.OntologyCompositionException.OntologyCompositionException(System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Diagnostics.OntologyDiagnostic!> diagnostics, System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Diagnostics.OntologyDiagnostic!> nonFatalDiagnostics) -> void
+Bifrost.Ontology.OntologyDelta
+Bifrost.Ontology.OntologyDelta.AddLink
+Bifrost.Ontology.OntologyDelta.AddLink.AddLink(string! DomainName, string! SourceTypeName, Bifrost.Ontology.Descriptors.LinkDescriptor! Descriptor) -> void
+Bifrost.Ontology.OntologyDelta.AddLink.Descriptor.get -> Bifrost.Ontology.Descriptors.LinkDescriptor!
+Bifrost.Ontology.OntologyDelta.AddLink.Descriptor.init -> void
+Bifrost.Ontology.OntologyDelta.AddLink.DomainName.get -> string!
+Bifrost.Ontology.OntologyDelta.AddLink.DomainName.init -> void
+Bifrost.Ontology.OntologyDelta.AddLink.SourceTypeName.get -> string!
+Bifrost.Ontology.OntologyDelta.AddLink.SourceTypeName.init -> void
+Bifrost.Ontology.OntologyDelta.AddObjectType
+Bifrost.Ontology.OntologyDelta.AddObjectType.AddObjectType(Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! Descriptor) -> void
+Bifrost.Ontology.OntologyDelta.AddObjectType.Descriptor.get -> Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!
+Bifrost.Ontology.OntologyDelta.AddObjectType.Descriptor.init -> void
+Bifrost.Ontology.OntologyDelta.AddProperty
+Bifrost.Ontology.OntologyDelta.AddProperty.AddProperty(string! DomainName, string! TypeName, Bifrost.Ontology.Descriptors.PropertyDescriptor! Descriptor) -> void
+Bifrost.Ontology.OntologyDelta.AddProperty.Descriptor.get -> Bifrost.Ontology.Descriptors.PropertyDescriptor!
+Bifrost.Ontology.OntologyDelta.AddProperty.Descriptor.init -> void
+Bifrost.Ontology.OntologyDelta.AddProperty.DomainName.get -> string!
+Bifrost.Ontology.OntologyDelta.AddProperty.DomainName.init -> void
+Bifrost.Ontology.OntologyDelta.AddProperty.TypeName.get -> string!
+Bifrost.Ontology.OntologyDelta.AddProperty.TypeName.init -> void
+Bifrost.Ontology.OntologyDelta.RemoveLink
+Bifrost.Ontology.OntologyDelta.RemoveLink.DomainName.get -> string!
+Bifrost.Ontology.OntologyDelta.RemoveLink.DomainName.init -> void
+Bifrost.Ontology.OntologyDelta.RemoveLink.LinkName.get -> string!
+Bifrost.Ontology.OntologyDelta.RemoveLink.LinkName.init -> void
+Bifrost.Ontology.OntologyDelta.RemoveLink.RemoveLink(string! DomainName, string! SourceTypeName, string! LinkName) -> void
+Bifrost.Ontology.OntologyDelta.RemoveLink.SourceTypeName.get -> string!
+Bifrost.Ontology.OntologyDelta.RemoveLink.SourceTypeName.init -> void
+Bifrost.Ontology.OntologyDelta.RemoveObjectType
+Bifrost.Ontology.OntologyDelta.RemoveObjectType.DomainName.get -> string!
+Bifrost.Ontology.OntologyDelta.RemoveObjectType.DomainName.init -> void
+Bifrost.Ontology.OntologyDelta.RemoveObjectType.RemoveObjectType(string! DomainName, string! TypeName) -> void
+Bifrost.Ontology.OntologyDelta.RemoveObjectType.TypeName.get -> string!
+Bifrost.Ontology.OntologyDelta.RemoveObjectType.TypeName.init -> void
+Bifrost.Ontology.OntologyDelta.RemoveProperty
+Bifrost.Ontology.OntologyDelta.RemoveProperty.DomainName.get -> string!
+Bifrost.Ontology.OntologyDelta.RemoveProperty.DomainName.init -> void
+Bifrost.Ontology.OntologyDelta.RemoveProperty.PropertyName.get -> string!
+Bifrost.Ontology.OntologyDelta.RemoveProperty.PropertyName.init -> void
+Bifrost.Ontology.OntologyDelta.RemoveProperty.RemoveProperty(string! DomainName, string! TypeName, string! PropertyName) -> void
+Bifrost.Ontology.OntologyDelta.RemoveProperty.TypeName.get -> string!
+Bifrost.Ontology.OntologyDelta.RemoveProperty.TypeName.init -> void
+Bifrost.Ontology.OntologyDelta.RenameProperty
+Bifrost.Ontology.OntologyDelta.RenameProperty.DomainName.get -> string!
+Bifrost.Ontology.OntologyDelta.RenameProperty.DomainName.init -> void
+Bifrost.Ontology.OntologyDelta.RenameProperty.FromName.get -> string!
+Bifrost.Ontology.OntologyDelta.RenameProperty.FromName.init -> void
+Bifrost.Ontology.OntologyDelta.RenameProperty.RenameProperty(string! DomainName, string! TypeName, string! FromName, string! ToName) -> void
+Bifrost.Ontology.OntologyDelta.RenameProperty.ToName.get -> string!
+Bifrost.Ontology.OntologyDelta.RenameProperty.ToName.init -> void
+Bifrost.Ontology.OntologyDelta.RenameProperty.TypeName.get -> string!
+Bifrost.Ontology.OntologyDelta.RenameProperty.TypeName.init -> void
+Bifrost.Ontology.OntologyDelta.SourceId.get -> string!
+Bifrost.Ontology.OntologyDelta.SourceId.init -> void
+Bifrost.Ontology.OntologyDelta.Timestamp.get -> System.DateTimeOffset
+Bifrost.Ontology.OntologyDelta.Timestamp.init -> void
+Bifrost.Ontology.OntologyDelta.UpdateObjectType
+Bifrost.Ontology.OntologyDelta.UpdateObjectType.Descriptor.get -> Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!
+Bifrost.Ontology.OntologyDelta.UpdateObjectType.Descriptor.init -> void
+Bifrost.Ontology.OntologyDelta.UpdateObjectType.UpdateObjectType(Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! Descriptor) -> void
+Bifrost.Ontology.OntologyGraph
+Bifrost.Ontology.OntologyGraph.CrossDomainLinks.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.ResolvedCrossDomainLink!>!
+Bifrost.Ontology.OntologyGraph.Domains.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.DomainDescriptor!>!
+Bifrost.Ontology.OntologyGraph.FindWorkflowChains(string! targetWorkflow) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.WorkflowChain!>!
+Bifrost.Ontology.OntologyGraph.GetAssociationEdges() -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.AssociationEdge!>!
+Bifrost.Ontology.OntologyGraph.GetAuthorityLattice(string! domainName) -> Bifrost.Ontology.Descriptors.AuthorityLattice!
+Bifrost.Ontology.OntologyGraph.GetImplementors(string! interfaceName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!>!
+Bifrost.Ontology.OntologyGraph.GetObjectType(string! domain, string! name) -> Bifrost.Ontology.Descriptors.ObjectTypeDescriptor?
+Bifrost.Ontology.OntologyGraph.GetSubtypes(string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!>!
+Bifrost.Ontology.OntologyGraph.Interfaces.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.InterfaceDescriptor!>!
+Bifrost.Ontology.OntologyGraph.NonFatalDiagnostics.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Diagnostics.OntologyDiagnostic!>
+Bifrost.Ontology.OntologyGraph.ObjectTypeNamesByType.get -> System.Collections.Generic.IReadOnlyDictionary<System.Type!, System.Collections.Generic.IReadOnlyList<string!>!>!
+Bifrost.Ontology.OntologyGraph.ObjectTypes.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!>!
+Bifrost.Ontology.OntologyGraph.TraverseLinks(string! domain, string! objectTypeName, int maxDepth = 2) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.LinkTraversalResult!>!
+Bifrost.Ontology.OntologyGraph.Version.get -> string!
+Bifrost.Ontology.OntologyGraph.Warnings.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Ontology.OntologyGraph.WorkflowChains.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.WorkflowChain!>!
+Bifrost.Ontology.OntologyGraphBuilder
+Bifrost.Ontology.OntologyGraphBuilder.AddDomain<T>() -> Bifrost.Ontology.OntologyGraphBuilder!
+Bifrost.Ontology.OntologyGraphBuilder.AddSources(System.Collections.Generic.IEnumerable<Bifrost.Ontology.IOntologySource!>! sources) -> Bifrost.Ontology.OntologyGraphBuilder!
+Bifrost.Ontology.OntologyGraphBuilder.Build() -> Bifrost.Ontology.OntologyGraph!
+Bifrost.Ontology.OntologyGraphBuilder.Build(System.Threading.CancellationToken cancellationToken) -> Bifrost.Ontology.OntologyGraph!
+Bifrost.Ontology.OntologyGraphBuilder.OntologyGraphBuilder() -> void
+Bifrost.Ontology.OntologyGraphBuilder.WithLogger(Microsoft.Extensions.Logging.ILogger<Bifrost.Ontology.OntologyGraphBuilder!>! logger) -> Bifrost.Ontology.OntologyGraphBuilder!
+Bifrost.Ontology.OntologyGraphBuilder.WithOptions(Bifrost.Ontology.Configuration.OntologyOptions! options) -> Bifrost.Ontology.OntologyGraphBuilder!
+Bifrost.Ontology.Provenance.AssociationProvenance
+Bifrost.Ontology.Provenance.AssociationProvenance.Activity.get -> Bifrost.Ontology.Provenance.ProvActivity!
+Bifrost.Ontology.Provenance.AssociationProvenance.Activity.init -> void
+Bifrost.Ontology.Provenance.AssociationProvenance.Agent.get -> Bifrost.Ontology.Provenance.ProvAgent?
+Bifrost.Ontology.Provenance.AssociationProvenance.Agent.init -> void
+Bifrost.Ontology.Provenance.AssociationProvenance.Entity.get -> Bifrost.Ontology.Provenance.ProvEntity!
+Bifrost.Ontology.Provenance.AssociationProvenance.Entity.init -> void
+Bifrost.Ontology.Provenance.AssociationProvenance.Equals(Bifrost.Ontology.Provenance.AssociationProvenance? other) -> bool
+Bifrost.Ontology.Provenance.AssociationProvenance.Influences.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Provenance.ProvInfluence!>!
+Bifrost.Ontology.Provenance.AssociationProvenance.Influences.init -> void
+Bifrost.Ontology.Provenance.AssociationProvenance.Reason.get -> string!
+Bifrost.Ontology.Provenance.AssociationProvenance.Reason.init -> void
+Bifrost.Ontology.Provenance.AssociationProvenanceRecorder
+Bifrost.Ontology.Provenance.AssociationProvenanceRecorder.AssociationProvenanceRecorder(System.Func<string?>! currentAgent) -> void
+Bifrost.Ontology.Provenance.AssociationProvenanceRecorder.Attach(string! associationId, string! activityId, string! reason) -> Bifrost.Ontology.Provenance.AssociationProvenance!
+Bifrost.Ontology.Provenance.ProvActivity
+Bifrost.Ontology.Provenance.ProvActivity.Id.get -> string!
+Bifrost.Ontology.Provenance.ProvActivity.Id.init -> void
+Bifrost.Ontology.Provenance.ProvActivity.ProvActivity(string! Id) -> void
+Bifrost.Ontology.Provenance.ProvAgent
+Bifrost.Ontology.Provenance.ProvAgent.Id.get -> string!
+Bifrost.Ontology.Provenance.ProvAgent.Id.init -> void
+Bifrost.Ontology.Provenance.ProvAgent.ProvAgent(string! Id) -> void
+Bifrost.Ontology.Provenance.ProvEntity
+Bifrost.Ontology.Provenance.ProvEntity.Id.get -> string!
+Bifrost.Ontology.Provenance.ProvEntity.Id.init -> void
+Bifrost.Ontology.Provenance.ProvEntity.ProvEntity(string! Id) -> void
+Bifrost.Ontology.Provenance.ProvInfluence
+Bifrost.Ontology.Provenance.ProvInfluence.Object.get -> string!
+Bifrost.Ontology.Provenance.ProvInfluence.Object.init -> void
+Bifrost.Ontology.Provenance.ProvInfluence.ProvInfluence(string! Subject, Bifrost.Ontology.Provenance.ProvRelation Relation, string! Object) -> void
+Bifrost.Ontology.Provenance.ProvInfluence.Relation.get -> Bifrost.Ontology.Provenance.ProvRelation
+Bifrost.Ontology.Provenance.ProvInfluence.Relation.init -> void
+Bifrost.Ontology.Provenance.ProvInfluence.Subject.get -> string!
+Bifrost.Ontology.Provenance.ProvInfluence.Subject.init -> void
+Bifrost.Ontology.Provenance.ProvRelation
+Bifrost.Ontology.Provenance.ProvRelation.ActedOnBehalfOf = 6 -> Bifrost.Ontology.Provenance.ProvRelation
+Bifrost.Ontology.Provenance.ProvRelation.Used = 1 -> Bifrost.Ontology.Provenance.ProvRelation
+Bifrost.Ontology.Provenance.ProvRelation.WasAssociatedWith = 5 -> Bifrost.Ontology.Provenance.ProvRelation
+Bifrost.Ontology.Provenance.ProvRelation.WasAttributedTo = 4 -> Bifrost.Ontology.Provenance.ProvRelation
+Bifrost.Ontology.Provenance.ProvRelation.WasDerivedFrom = 3 -> Bifrost.Ontology.Provenance.ProvRelation
+Bifrost.Ontology.Provenance.ProvRelation.WasGeneratedBy = 0 -> Bifrost.Ontology.Provenance.ProvRelation
+Bifrost.Ontology.Provenance.ProvRelation.WasInformedBy = 2 -> Bifrost.Ontology.Provenance.ProvRelation
+Bifrost.Ontology.Query.ActionCandidateEvaluation
+Bifrost.Ontology.Query.ActionCandidateEvaluation.Action.get -> Bifrost.Ontology.Descriptors.ActionDescriptor!
+Bifrost.Ontology.Query.ActionCandidateEvaluation.Action.init -> void
+Bifrost.Ontology.Query.ActionCandidateEvaluation.ActionCandidateEvaluation(Bifrost.Ontology.Descriptors.ActionDescriptor! Action, Bifrost.Ontology.Actions.ActionAvailability Availability, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>! Constraints) -> void
+Bifrost.Ontology.Query.ActionCandidateEvaluation.Availability.get -> Bifrost.Ontology.Actions.ActionAvailability
+Bifrost.Ontology.Query.ActionCandidateEvaluation.Availability.init -> void
+Bifrost.Ontology.Query.ActionCandidateEvaluation.Constraints.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>!
+Bifrost.Ontology.Query.ActionCandidateEvaluation.Constraints.init -> void
+Bifrost.Ontology.Query.ActionConstraintReport
+Bifrost.Ontology.Query.ActionConstraintReport.Action.get -> Bifrost.Ontology.Descriptors.ActionDescriptor!
+Bifrost.Ontology.Query.ActionConstraintReport.Action.init -> void
+Bifrost.Ontology.Query.ActionConstraintReport.ActionConstraintReport(Bifrost.Ontology.Descriptors.ActionDescriptor! Action, Bifrost.Ontology.Actions.ActionAvailability Availability, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>! Constraints) -> void
+Bifrost.Ontology.Query.ActionConstraintReport.Availability.get -> Bifrost.Ontology.Actions.ActionAvailability
+Bifrost.Ontology.Query.ActionConstraintReport.Availability.init -> void
+Bifrost.Ontology.Query.ActionConstraintReport.Constraints.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Actions.ConstraintEvaluation!>!
+Bifrost.Ontology.Query.ActionConstraintReport.Constraints.init -> void
+Bifrost.Ontology.Query.ActionConstraintReport.IsAvailable.get -> bool
+Bifrost.Ontology.Query.AffectedProperty
+Bifrost.Ontology.Query.AffectedProperty.AffectedProperty(string! Domain, string! ObjectTypeName, string! PropertyName, bool IsDirect) -> void
+Bifrost.Ontology.Query.AffectedProperty.Domain.get -> string!
+Bifrost.Ontology.Query.AffectedProperty.Domain.init -> void
+Bifrost.Ontology.Query.AffectedProperty.IsDirect.get -> bool
+Bifrost.Ontology.Query.AffectedProperty.IsDirect.init -> void
+Bifrost.Ontology.Query.AffectedProperty.ObjectTypeName.get -> string!
+Bifrost.Ontology.Query.AffectedProperty.ObjectTypeName.init -> void
+Bifrost.Ontology.Query.AffectedProperty.PropertyName.get -> string!
+Bifrost.Ontology.Query.AffectedProperty.PropertyName.init -> void
+Bifrost.Ontology.Query.BlastRadius
+Bifrost.Ontology.Query.BlastRadius.BlastRadius(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.OntologyNodeRef!>! DirectlyAffected, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.OntologyNodeRef!>! TransitivelyAffected, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.CrossDomainHop!>! CrossDomainHops, Bifrost.Ontology.Query.BlastRadiusScope Scope) -> void
+Bifrost.Ontology.Query.BlastRadius.CrossDomainHops.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.CrossDomainHop!>!
+Bifrost.Ontology.Query.BlastRadius.CrossDomainHops.init -> void
+Bifrost.Ontology.Query.BlastRadius.DirectlyAffected.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.OntologyNodeRef!>!
+Bifrost.Ontology.Query.BlastRadius.DirectlyAffected.init -> void
+Bifrost.Ontology.Query.BlastRadius.Scope.get -> Bifrost.Ontology.Query.BlastRadiusScope
+Bifrost.Ontology.Query.BlastRadius.Scope.init -> void
+Bifrost.Ontology.Query.BlastRadius.TransitivelyAffected.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.OntologyNodeRef!>!
+Bifrost.Ontology.Query.BlastRadius.TransitivelyAffected.init -> void
+Bifrost.Ontology.Query.BlastRadiusOptions
+Bifrost.Ontology.Query.BlastRadiusOptions.BlastRadiusOptions(int MaxExpansionDegree = 16) -> void
+Bifrost.Ontology.Query.BlastRadiusOptions.MaxExpansionDegree.get -> int
+Bifrost.Ontology.Query.BlastRadiusScope
+Bifrost.Ontology.Query.BlastRadiusScope.CrossDomain = 2 -> Bifrost.Ontology.Query.BlastRadiusScope
+Bifrost.Ontology.Query.BlastRadiusScope.Domain = 1 -> Bifrost.Ontology.Query.BlastRadiusScope
+Bifrost.Ontology.Query.BlastRadiusScope.Global = 3 -> Bifrost.Ontology.Query.BlastRadiusScope
+Bifrost.Ontology.Query.BlastRadiusScope.Local = 0 -> Bifrost.Ontology.Query.BlastRadiusScope
+Bifrost.Ontology.Query.CoverageReport
+Bifrost.Ontology.Query.CoverageReport.CoverageReport(int CoveredNodes, int TotalNodes, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.OntologyNodeRef!>! Uncovered) -> void
+Bifrost.Ontology.Query.CoverageReport.CoveredNodes.get -> int
+Bifrost.Ontology.Query.CoverageReport.CoveredNodes.init -> void
+Bifrost.Ontology.Query.CoverageReport.TotalNodes.get -> int
+Bifrost.Ontology.Query.CoverageReport.TotalNodes.init -> void
+Bifrost.Ontology.Query.CoverageReport.Uncovered.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.OntologyNodeRef!>!
+Bifrost.Ontology.Query.CoverageReport.Uncovered.init -> void
+Bifrost.Ontology.Query.CrossDomainHop
+Bifrost.Ontology.Query.CrossDomainHop.CrossDomainHop(string! FromDomain, string! ToDomain, Bifrost.Ontology.Query.OntologyNodeRef! SourceNode, Bifrost.Ontology.Query.OntologyNodeRef! TargetNode) -> void
+Bifrost.Ontology.Query.CrossDomainHop.FromDomain.get -> string!
+Bifrost.Ontology.Query.CrossDomainHop.FromDomain.init -> void
+Bifrost.Ontology.Query.CrossDomainHop.SourceNode.get -> Bifrost.Ontology.Query.OntologyNodeRef!
+Bifrost.Ontology.Query.CrossDomainHop.SourceNode.init -> void
+Bifrost.Ontology.Query.CrossDomainHop.TargetNode.get -> Bifrost.Ontology.Query.OntologyNodeRef!
+Bifrost.Ontology.Query.CrossDomainHop.TargetNode.init -> void
+Bifrost.Ontology.Query.CrossDomainHop.ToDomain.get -> string!
+Bifrost.Ontology.Query.CrossDomainHop.ToDomain.init -> void
+Bifrost.Ontology.Query.DesignIntent
+Bifrost.Ontology.Query.DesignIntent.Actions.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ProposedAction!>!
+Bifrost.Ontology.Query.DesignIntent.Actions.init -> void
+Bifrost.Ontology.Query.DesignIntent.AffectedNodes.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.OntologyNodeRef!>!
+Bifrost.Ontology.Query.DesignIntent.AffectedNodes.init -> void
+Bifrost.Ontology.Query.DesignIntent.DesignIntent(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.OntologyNodeRef!>! AffectedNodes, System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ProposedAction!>! Actions, System.Collections.Generic.IReadOnlyDictionary<string!, object?>? KnownProperties) -> void
+Bifrost.Ontology.Query.DesignIntent.KnownProperties.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>?
+Bifrost.Ontology.Query.DesignIntent.KnownProperties.init -> void
+Bifrost.Ontology.Query.IOntologyCoverageProvider
+Bifrost.Ontology.Query.IOntologyCoverageProvider.GetCoverage(Bifrost.Ontology.Query.DesignIntent! intent) -> Bifrost.Ontology.Query.CoverageReport?
+Bifrost.Ontology.Query.IOntologyQuery
+Bifrost.Ontology.Query.IOntologyQuery.DetectPatternViolations(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.OntologyNodeRef!>! affectedNodes, Bifrost.Ontology.Query.DesignIntent! intent) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.PatternViolation!>!
+Bifrost.Ontology.Query.IOntologyQuery.EstimateBlastRadius(System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.OntologyNodeRef!>! touchedNodes, Bifrost.Ontology.Query.BlastRadiusOptions? options = null) -> Bifrost.Ontology.Query.BlastRadius!
+Bifrost.Ontology.Query.IOntologyQuery.GetActionConstraintReport(string! domain, string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionConstraintReport!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetActionConstraintReport(string! domain, string! objectType, Bifrost.Ontology.Actions.ActionFacts? facts) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionConstraintReport!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetActionConstraintReport(string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionConstraintReport!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetActionConstraintReport(string! objectType, Bifrost.Ontology.Actions.ActionFacts? facts) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionConstraintReport!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetActions(string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionDescriptor!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetActionsForState(string! objectType, string! stateName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionDescriptor!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetAffectedProperties(string! objectType, string! propertyName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.AffectedProperty!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActions(string! domain, string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionCandidateEvaluation!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActions(string! domain, string! objectType, Bifrost.Ontology.Actions.ActionFacts? facts) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionCandidateEvaluation!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActions(string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionCandidateEvaluation!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActions(string! objectType, Bifrost.Ontology.Actions.ActionFacts? facts) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionCandidateEvaluation!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetCandidateActionsAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! domain, string! objectType, string! objectId, Bifrost.Ontology.Actions.ActionFacts? facts = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.ActionCandidateEvaluation!>!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetDerivationChain(string! objectType, string! propertyName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.DerivationSource!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetExtensionPoints(string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ExternalLinkExtensionPoint!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetImplementors(string! interfaceName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetIncomingCrossDomainLinks(string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.ResolvedCrossDomainLink!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetInterfaceActions(string! interfaceName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.InterfaceActionDescriptor!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetInverseLinks(string! objectType, string! linkName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.LinkDescriptor!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetLinks(string! objectType) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.LinkDescriptor!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetObjectSet<T>(string! objectType) -> Bifrost.Ontology.ObjectSets.ObjectSet<T!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetObjectTypeNames<T>() -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetObjectTypes(string? domain = null, string? implementsInterface = null, bool includeSubtypes = false) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetTransitionsFrom(string! objectType, string! stateName) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.LifecycleTransitionDescriptor!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetValidActions(string! objectType, Bifrost.Ontology.Actions.ActionFacts? facts = null) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionDescriptor!>!
+Bifrost.Ontology.Query.IOntologyQuery.GetValidActionsAsync(Bifrost.Ontology.Actions.ActionPrincipal! principal, string! domain, string! objectType, string! objectId, Bifrost.Ontology.Actions.ActionFacts? facts = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionDescriptor!>!>!
+Bifrost.Ontology.Query.IOntologyQuery.ResolveInterfaceAction(string! objectType, string! interfaceActionName) -> Bifrost.Ontology.Descriptors.ActionDescriptor?
+Bifrost.Ontology.Query.IOntologyQuery.TracePostconditions(string! objectType, string! actionName, int maxDepth = 1) -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Query.PostconditionTrace!>!
+Bifrost.Ontology.Query.OntologyNodeRef
+Bifrost.Ontology.Query.OntologyNodeRef.Domain.get -> string!
+Bifrost.Ontology.Query.OntologyNodeRef.Domain.init -> void
+Bifrost.Ontology.Query.OntologyNodeRef.Key.get -> string?
+Bifrost.Ontology.Query.OntologyNodeRef.Key.init -> void
+Bifrost.Ontology.Query.OntologyNodeRef.ObjectTypeName.get -> string!
+Bifrost.Ontology.Query.OntologyNodeRef.ObjectTypeName.init -> void
+Bifrost.Ontology.Query.OntologyNodeRef.OntologyNodeRef(string! Domain, string! ObjectTypeName, string? Key = null) -> void
+Bifrost.Ontology.Query.PatternViolation
+Bifrost.Ontology.Query.PatternViolation.Description.get -> string!
+Bifrost.Ontology.Query.PatternViolation.Description.init -> void
+Bifrost.Ontology.Query.PatternViolation.PatternName.get -> string!
+Bifrost.Ontology.Query.PatternViolation.PatternName.init -> void
+Bifrost.Ontology.Query.PatternViolation.PatternViolation(string! PatternName, string! Description, Bifrost.Ontology.Query.OntologyNodeRef! Subject, Bifrost.Ontology.Query.ViolationSeverity Severity) -> void
+Bifrost.Ontology.Query.PatternViolation.Severity.get -> Bifrost.Ontology.Query.ViolationSeverity
+Bifrost.Ontology.Query.PatternViolation.Severity.init -> void
+Bifrost.Ontology.Query.PatternViolation.Subject.get -> Bifrost.Ontology.Query.OntologyNodeRef!
+Bifrost.Ontology.Query.PatternViolation.Subject.init -> void
+Bifrost.Ontology.Query.PostconditionTrace
+Bifrost.Ontology.Query.PostconditionTrace.ActionName.get -> string!
+Bifrost.Ontology.Query.PostconditionTrace.ActionName.init -> void
+Bifrost.Ontology.Query.PostconditionTrace.AffectedObjectType.get -> string?
+Bifrost.Ontology.Query.PostconditionTrace.AffectedObjectType.init -> void
+Bifrost.Ontology.Query.PostconditionTrace.Postcondition.get -> Bifrost.Ontology.Descriptors.ActionPostcondition!
+Bifrost.Ontology.Query.PostconditionTrace.Postcondition.init -> void
+Bifrost.Ontology.Query.PostconditionTrace.PostconditionTrace(string! ActionName, Bifrost.Ontology.Descriptors.ActionPostcondition! Postcondition, string? AffectedObjectType = null) -> void
+Bifrost.Ontology.Query.ProposedAction
+Bifrost.Ontology.Query.ProposedAction.ActionName.get -> string!
+Bifrost.Ontology.Query.ProposedAction.ActionName.init -> void
+Bifrost.Ontology.Query.ProposedAction.Arguments.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object?>?
+Bifrost.Ontology.Query.ProposedAction.Arguments.init -> void
+Bifrost.Ontology.Query.ProposedAction.ProposedAction(string! ActionName, Bifrost.Ontology.Query.OntologyNodeRef! Subject, System.Collections.Generic.IReadOnlyDictionary<string!, object?>? Arguments) -> void
+Bifrost.Ontology.Query.ProposedAction.Subject.get -> Bifrost.Ontology.Query.OntologyNodeRef!
+Bifrost.Ontology.Query.ProposedAction.Subject.init -> void
+Bifrost.Ontology.Query.ViolationSeverity
+Bifrost.Ontology.Query.ViolationSeverity.Error = 1 -> Bifrost.Ontology.Query.ViolationSeverity
+Bifrost.Ontology.Query.ViolationSeverity.Warning = 0 -> Bifrost.Ontology.Query.ViolationSeverity
+Bifrost.Ontology.ResolvedCrossDomainLink
+Bifrost.Ontology.ResolvedCrossDomainLink.Cardinality.get -> Bifrost.Ontology.Descriptors.LinkCardinality
+Bifrost.Ontology.ResolvedCrossDomainLink.Cardinality.init -> void
+Bifrost.Ontology.ResolvedCrossDomainLink.Description.get -> string?
+Bifrost.Ontology.ResolvedCrossDomainLink.Description.init -> void
+Bifrost.Ontology.ResolvedCrossDomainLink.Name.get -> string!
+Bifrost.Ontology.ResolvedCrossDomainLink.Name.init -> void
+Bifrost.Ontology.ResolvedCrossDomainLink.ResolvedCrossDomainLink(string! Name, string! SourceDomain, Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! SourceObjectType, string! TargetDomain, Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! TargetObjectType, Bifrost.Ontology.Descriptors.LinkCardinality Cardinality, string? Description = null) -> void
+Bifrost.Ontology.ResolvedCrossDomainLink.SourceDomain.get -> string!
+Bifrost.Ontology.ResolvedCrossDomainLink.SourceDomain.init -> void
+Bifrost.Ontology.ResolvedCrossDomainLink.SourceObjectType.get -> Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!
+Bifrost.Ontology.ResolvedCrossDomainLink.SourceObjectType.init -> void
+Bifrost.Ontology.ResolvedCrossDomainLink.TargetDomain.get -> string!
+Bifrost.Ontology.ResolvedCrossDomainLink.TargetDomain.init -> void
+Bifrost.Ontology.ResolvedCrossDomainLink.TargetObjectType.get -> Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!
+Bifrost.Ontology.ResolvedCrossDomainLink.TargetObjectType.init -> void
+Bifrost.Ontology.Retrieval.FusedResult
+Bifrost.Ontology.Retrieval.FusedResult.DocumentId.get -> string!
+Bifrost.Ontology.Retrieval.FusedResult.DocumentId.init -> void
+Bifrost.Ontology.Retrieval.FusedResult.FusedResult(string! DocumentId, double FusedScore, int Rank) -> void
+Bifrost.Ontology.Retrieval.FusedResult.FusedScore.get -> double
+Bifrost.Ontology.Retrieval.FusedResult.FusedScore.init -> void
+Bifrost.Ontology.Retrieval.FusedResult.Rank.get -> int
+Bifrost.Ontology.Retrieval.FusedResult.Rank.init -> void
+Bifrost.Ontology.Retrieval.FusionMethod
+Bifrost.Ontology.Retrieval.FusionMethod.DistributionBased = 1 -> Bifrost.Ontology.Retrieval.FusionMethod
+Bifrost.Ontology.Retrieval.FusionMethod.Reciprocal = 0 -> Bifrost.Ontology.Retrieval.FusionMethod
+Bifrost.Ontology.Retrieval.HybridQueryOptions
+Bifrost.Ontology.Retrieval.HybridQueryOptions.BmSaturationThreshold.get -> double
+Bifrost.Ontology.Retrieval.HybridQueryOptions.BmSaturationThreshold.init -> void
+Bifrost.Ontology.Retrieval.HybridQueryOptions.DenseTopK.get -> int
+Bifrost.Ontology.Retrieval.HybridQueryOptions.DenseTopK.init -> void
+Bifrost.Ontology.Retrieval.HybridQueryOptions.EnableKeyword.get -> bool
+Bifrost.Ontology.Retrieval.HybridQueryOptions.EnableKeyword.init -> void
+Bifrost.Ontology.Retrieval.HybridQueryOptions.FusionMethod.get -> Bifrost.Ontology.Retrieval.FusionMethod
+Bifrost.Ontology.Retrieval.HybridQueryOptions.FusionMethod.init -> void
+Bifrost.Ontology.Retrieval.HybridQueryOptions.RrfK.get -> int
+Bifrost.Ontology.Retrieval.HybridQueryOptions.RrfK.init -> void
+Bifrost.Ontology.Retrieval.HybridQueryOptions.SourceWeights.get -> System.Collections.Generic.IReadOnlyList<double>?
+Bifrost.Ontology.Retrieval.HybridQueryOptions.SourceWeights.init -> void
+Bifrost.Ontology.Retrieval.HybridQueryOptions.SparseTopK.get -> int
+Bifrost.Ontology.Retrieval.HybridQueryOptions.SparseTopK.init -> void
+Bifrost.Ontology.Retrieval.HybridQueryOptions.Validate() -> void
+Bifrost.Ontology.Retrieval.IKeywordSearchProvider
+Bifrost.Ontology.Retrieval.IKeywordSearchProvider.SearchAsync(Bifrost.Ontology.Retrieval.KeywordSearchRequest! request, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Retrieval.KeywordSearchResult!>!>!
+Bifrost.Ontology.Retrieval.KeywordSearchException
+Bifrost.Ontology.Retrieval.KeywordSearchException.KeywordSearchException(string! message, System.Exception? inner = null) -> void
+Bifrost.Ontology.Retrieval.KeywordSearchRequest
+Bifrost.Ontology.Retrieval.KeywordSearchRequest.CollectionName.get -> string!
+Bifrost.Ontology.Retrieval.KeywordSearchRequest.CollectionName.init -> void
+Bifrost.Ontology.Retrieval.KeywordSearchRequest.KeywordSearchRequest(string! Query, string! CollectionName, int TopK, System.Collections.Generic.IReadOnlyDictionary<string!, string!>? MetadataFilters = null) -> void
+Bifrost.Ontology.Retrieval.KeywordSearchRequest.MetadataFilters.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>?
+Bifrost.Ontology.Retrieval.KeywordSearchRequest.MetadataFilters.init -> void
+Bifrost.Ontology.Retrieval.KeywordSearchRequest.Query.get -> string!
+Bifrost.Ontology.Retrieval.KeywordSearchRequest.Query.init -> void
+Bifrost.Ontology.Retrieval.KeywordSearchRequest.TopK.get -> int
+Bifrost.Ontology.Retrieval.KeywordSearchRequest.TopK.init -> void
+Bifrost.Ontology.Retrieval.KeywordSearchResult
+Bifrost.Ontology.Retrieval.KeywordSearchResult.DocumentId.get -> string!
+Bifrost.Ontology.Retrieval.KeywordSearchResult.DocumentId.init -> void
+Bifrost.Ontology.Retrieval.KeywordSearchResult.KeywordSearchResult(string! DocumentId, double Score, int Rank) -> void
+Bifrost.Ontology.Retrieval.KeywordSearchResult.Rank.get -> int
+Bifrost.Ontology.Retrieval.KeywordSearchResult.Rank.init -> void
+Bifrost.Ontology.Retrieval.KeywordSearchResult.Score.get -> double
+Bifrost.Ontology.Retrieval.KeywordSearchResult.Score.init -> void
+Bifrost.Ontology.Retrieval.RankedCandidate
+Bifrost.Ontology.Retrieval.RankedCandidate.DocumentId.get -> string!
+Bifrost.Ontology.Retrieval.RankedCandidate.DocumentId.init -> void
+Bifrost.Ontology.Retrieval.RankedCandidate.Rank.get -> int
+Bifrost.Ontology.Retrieval.RankedCandidate.Rank.init -> void
+Bifrost.Ontology.Retrieval.RankedCandidate.RankedCandidate(string! DocumentId, int Rank) -> void
+Bifrost.Ontology.Retrieval.RankFusion
+Bifrost.Ontology.Retrieval.ScoredCandidate
+Bifrost.Ontology.Retrieval.ScoredCandidate.DocumentId.get -> string!
+Bifrost.Ontology.Retrieval.ScoredCandidate.DocumentId.init -> void
+Bifrost.Ontology.Retrieval.ScoredCandidate.Score.get -> double
+Bifrost.Ontology.Retrieval.ScoredCandidate.Score.init -> void
+Bifrost.Ontology.Retrieval.ScoredCandidate.ScoredCandidate(string! DocumentId, double Score) -> void
+Bifrost.Ontology.Telemetry.IOntologyMetrics
+Bifrost.Ontology.Telemetry.IOntologyMetrics.RecordAction(Bifrost.Ontology.Telemetry.OntologyTelemetryContext! context, System.TimeSpan duration) -> void
+Bifrost.Ontology.Telemetry.IOntologyMetrics.RecordQuery(Bifrost.Ontology.Telemetry.OntologyTelemetryContext! context) -> void
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.ActionName.get -> string?
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.ActionName.init -> void
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.Domain.get -> string!
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.Domain.init -> void
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.InclusionLevel.get -> Bifrost.Ontology.ObjectSets.ObjectSetInclusion?
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.InclusionLevel.init -> void
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.ObjectType.get -> string!
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.ObjectType.init -> void
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.OntologyTelemetryContext(string! Domain, string! ObjectType, string? ActionName = null, System.Collections.Generic.IReadOnlyList<string!>? TraversedLinks = null, System.Collections.Generic.IReadOnlyList<string!>? ProducedEvents = null, int QueryDepth = 0, Bifrost.Ontology.ObjectSets.ObjectSetInclusion? InclusionLevel = null) -> void
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.ProducedEvents.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.ProducedEvents.init -> void
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.QueryDepth.get -> int
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.QueryDepth.init -> void
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.TraversedLinks.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Bifrost.Ontology.Telemetry.OntologyTelemetryContext.TraversedLinks.init -> void
+Bifrost.Ontology.Temporal.AssociationTemporalEvent
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.AssertingAgent.get -> string?
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.AssertingAgent.init -> void
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.AssociationId.get -> string!
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.AssociationId.init -> void
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.Kind.get -> Bifrost.Ontology.Temporal.AssociationTemporalEventKind
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.Kind.init -> void
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.OccurredAt.get -> System.DateTimeOffset
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.OccurredAt.init -> void
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.SourceId.get -> string?
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.SourceId.init -> void
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.TargetId.get -> string?
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.TargetId.init -> void
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.ValidFrom.get -> System.DateTimeOffset?
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.ValidFrom.init -> void
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.ValidTo.get -> System.DateTimeOffset?
+Bifrost.Ontology.Temporal.AssociationTemporalEvent.ValidTo.init -> void
+Bifrost.Ontology.Temporal.AssociationTemporalEventKind
+Bifrost.Ontology.Temporal.AssociationTemporalEventKind.Assert = 0 -> Bifrost.Ontology.Temporal.AssociationTemporalEventKind
+Bifrost.Ontology.Temporal.AssociationTemporalEventKind.Retract = 1 -> Bifrost.Ontology.Temporal.AssociationTemporalEventKind
+Bifrost.Ontology.Temporal.TemporalAssociationProjection
+Bifrost.Ontology.Temporal.TemporalAssociationProjection.Rows.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Temporal.TemporalRow!>!
+Bifrost.Ontology.Temporal.TemporalRow
+Bifrost.Ontology.Temporal.TemporalRow.AssociationId.get -> string!
+Bifrost.Ontology.Temporal.TemporalRow.AssociationId.init -> void
+Bifrost.Ontology.Temporal.TemporalRow.SourceId.get -> string!
+Bifrost.Ontology.Temporal.TemporalRow.SourceId.init -> void
+Bifrost.Ontology.Temporal.TemporalRow.SystemFrom.get -> System.DateTimeOffset
+Bifrost.Ontology.Temporal.TemporalRow.SystemFrom.init -> void
+Bifrost.Ontology.Temporal.TemporalRow.SystemTo.get -> System.DateTimeOffset?
+Bifrost.Ontology.Temporal.TemporalRow.SystemTo.init -> void
+Bifrost.Ontology.Temporal.TemporalRow.TargetId.get -> string!
+Bifrost.Ontology.Temporal.TemporalRow.TargetId.init -> void
+Bifrost.Ontology.Temporal.TemporalRow.ValidFrom.get -> System.DateTimeOffset
+Bifrost.Ontology.Temporal.TemporalRow.ValidFrom.init -> void
+Bifrost.Ontology.Temporal.TemporalRow.ValidTo.get -> System.DateTimeOffset?
+Bifrost.Ontology.Temporal.TemporalRow.ValidTo.init -> void
+Bifrost.Ontology.WorkflowChain
+Bifrost.Ontology.WorkflowChain.ConsumedType.get -> Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!
+Bifrost.Ontology.WorkflowChain.ConsumedType.init -> void
+Bifrost.Ontology.WorkflowChain.ProducedType.get -> Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!
+Bifrost.Ontology.WorkflowChain.ProducedType.init -> void
+Bifrost.Ontology.WorkflowChain.WorkflowChain(string! WorkflowName, Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! ConsumedType, Bifrost.Ontology.Descriptors.ObjectTypeDescriptor! ProducedType) -> void
+Bifrost.Ontology.WorkflowChain.WorkflowName.get -> string!
+Bifrost.Ontology.WorkflowChain.WorkflowName.init -> void
+virtual Bifrost.Ontology.ObjectSets.ObjectSetExpression.RootObjectTypeName.get -> string!
+static Bifrost.Ontology.Contracts.ContractOntologyCatalog.ObjectTypes.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ObjectTypeDescriptor!>
+static Bifrost.Ontology.Descriptors.ActionFrame.Empty.get -> Bifrost.Ontology.Descriptors.ActionFrame!
+static Bifrost.Ontology.Descriptors.ActionResource.Event(string! eventTypeName) -> Bifrost.Ontology.Descriptors.ActionResource!
+static Bifrost.Ontology.Descriptors.ActionResource.External(string! resourceName) -> Bifrost.Ontology.Descriptors.ActionResource!
+static Bifrost.Ontology.Descriptors.ActionResource.Link(string! linkName) -> Bifrost.Ontology.Descriptors.ActionResource!
+static Bifrost.Ontology.Descriptors.ActionResource.Property(string! propertyName) -> Bifrost.Ontology.Descriptors.ActionResource!
+Bifrost.Ontology.Builder.IActionBuilder.CompensatedBy(string! actionName) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder.Touches(Bifrost.Ontology.Descriptors.ActionResource! resource) -> Bifrost.Ontology.Builder.IActionBuilder!
+Bifrost.Ontology.Builder.IActionBuilder<T>.CompensatedBy(string! actionName) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Builder.IActionBuilder<T>.Touches(Bifrost.Ontology.Descriptors.ActionResource! resource) -> Bifrost.Ontology.Builder.IActionBuilder<T!>!
+Bifrost.Ontology.Descriptors.ActionCalculus
+Bifrost.Ontology.Contracts.ContractOntologyCatalog
+Bifrost.Ontology.Descriptors.ActionDescriptor.CompensatingActionName.get -> string?
+Bifrost.Ontology.Descriptors.ActionDescriptor.CompensatingActionName.init -> void
+Bifrost.Ontology.Descriptors.ActionDescriptor.TouchedResources.get -> System.Collections.Generic.IReadOnlyList<Bifrost.Ontology.Descriptors.ActionResource!>!
+Bifrost.Ontology.Descriptors.ActionDescriptor.TouchedResources.init -> void
+Bifrost.Ontology.Descriptors.ActionFrame
+Bifrost.Ontology.Descriptors.ActionFrame.ActionFrame(System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionResource!>! resources) -> void
+Bifrost.Ontology.Descriptors.ActionFrame.Contains(Bifrost.Ontology.Descriptors.ActionResource! resource) -> bool
+Bifrost.Ontology.Descriptors.ActionFrame.IsDisjointFrom(Bifrost.Ontology.Descriptors.ActionFrame! other) -> bool
+Bifrost.Ontology.Descriptors.ActionFrame.Resources.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionResource!>
+Bifrost.Ontology.Descriptors.ActionFrame.Union(Bifrost.Ontology.Descriptors.ActionFrame! other) -> Bifrost.Ontology.Descriptors.ActionFrame!
+Bifrost.Ontology.Descriptors.ActionResource
+Bifrost.Ontology.Descriptors.ActionResource.ActionResource(Bifrost.Ontology.Descriptors.ActionResourceKind Kind, string! Name) -> void
+Bifrost.Ontology.Descriptors.ActionResource.Kind.get -> Bifrost.Ontology.Descriptors.ActionResourceKind
+Bifrost.Ontology.Descriptors.ActionResource.Kind.init -> void
+Bifrost.Ontology.Descriptors.ActionResource.Name.get -> string!
+Bifrost.Ontology.Descriptors.ActionResource.Name.init -> void
+Bifrost.Ontology.Descriptors.ActionResourceKind
+Bifrost.Ontology.Descriptors.ActionResourceKind.Event = 2 -> Bifrost.Ontology.Descriptors.ActionResourceKind
+Bifrost.Ontology.Descriptors.ActionResourceKind.External = 3 -> Bifrost.Ontology.Descriptors.ActionResourceKind
+Bifrost.Ontology.Descriptors.ActionResourceKind.Link = 1 -> Bifrost.Ontology.Descriptors.ActionResourceKind
+Bifrost.Ontology.Descriptors.ActionResourceKind.Property = 0 -> Bifrost.Ontology.Descriptors.ActionResourceKind
+Bifrost.Ontology.Descriptors.CompositeActionContract
+Bifrost.Ontology.Descriptors.CompositeActionContract.Actions.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionDescriptor!>
+Bifrost.Ontology.Descriptors.CompositeActionContract.Frame.get -> Bifrost.Ontology.Descriptors.ActionFrame!
+Bifrost.Ontology.Descriptors.CompositeActionContract.RequiredAuthority.get -> Bifrost.Ontology.Descriptors.AuthorityRequirement!
+override Bifrost.Ontology.Descriptors.ActionContractIdentity.ToString() -> string!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeInverse(Bifrost.Ontology.Descriptors.ActionDescriptor! forwardAction, Bifrost.Ontology.Descriptors.ActionDescriptor? authoredInverse, Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice) -> Bifrost.Ontology.Descriptors.ActionInverseAnalysis!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeInverse(Bifrost.Ontology.Descriptors.ActionDescriptor! forwardAction, Bifrost.Ontology.Descriptors.ActionDescriptor? authoredInverse, Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Threading.CancellationToken cancellationToken) -> Bifrost.Ontology.Descriptors.ActionInverseAnalysis!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeInverse(Bifrost.Ontology.Descriptors.ActionDescriptor! forwardAction, Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice) -> Bifrost.Ontology.Descriptors.ActionInverseAnalysis!
+static Bifrost.Ontology.Descriptors.ActionCalculus.AnalyzeInverse(Bifrost.Ontology.Descriptors.ActionDescriptor! forwardAction, Bifrost.Ontology.Descriptors.AuthorityLattice! authorityLattice, System.Threading.CancellationToken cancellationToken) -> Bifrost.Ontology.Descriptors.ActionInverseAnalysis!
+static Bifrost.Ontology.Descriptors.ActionCalculus.DeriveParallelRollbackPlan(Bifrost.Ontology.Descriptors.ActionSubject! subject, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionRollbackPlan!>! completedForwardBranches) -> Bifrost.Ontology.Descriptors.ActionRollbackPlan!
+static Bifrost.Ontology.Descriptors.ActionCalculus.DeriveRollbackPlan(Bifrost.Ontology.Descriptors.ActionInverseAnalysis! inverse) -> Bifrost.Ontology.Descriptors.ActionRollbackPlan!
+static Bifrost.Ontology.Descriptors.ActionCalculus.DeriveRollbackPlan(Bifrost.Ontology.Descriptors.ActionSubject! subject, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionInverseAnalysis!>! completedForwardPrefix) -> Bifrost.Ontology.Descriptors.ActionRollbackPlan!
+static Bifrost.Ontology.Descriptors.ActionCalculus.DeriveScopedRollbackPlan(Bifrost.Ontology.Descriptors.ActionRollbackPlan! completedBody) -> Bifrost.Ontology.Descriptors.ActionRollbackPlan!
+static Bifrost.Ontology.Descriptors.ActionCalculus.DeriveSequentialRollbackPlan(Bifrost.Ontology.Descriptors.ActionSubject! subject, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionRollbackPlan!>! completedForwardChildren) -> Bifrost.Ontology.Descriptors.ActionRollbackPlan!
+static Bifrost.Ontology.Descriptors.ActionCalculus.RollbackIdentity(Bifrost.Ontology.Descriptors.ActionSubject! subject) -> Bifrost.Ontology.Descriptors.ActionRollbackPlan!
+Bifrost.Ontology.Descriptors.ActionContractIdentity
+Bifrost.Ontology.Descriptors.ActionContractIdentity.ActionContractIdentity(Bifrost.Ontology.Descriptors.ActionSubject! subject, string! actionName) -> void
+Bifrost.Ontology.Descriptors.ActionContractIdentity.ActionName.get -> string!
+Bifrost.Ontology.Descriptors.ActionContractIdentity.Subject.get -> Bifrost.Ontology.Descriptors.ActionSubject!
+Bifrost.Ontology.Descriptors.ActionInverseAnalysis
+Bifrost.Ontology.Descriptors.ActionInverseAnalysis.AuthoredInverse.get -> Bifrost.Ontology.Descriptors.ActionDescriptor?
+Bifrost.Ontology.Descriptors.ActionInverseAnalysis.DerivedContract.get -> Bifrost.Ontology.Descriptors.ActionInverseContract?
+Bifrost.Ontology.Descriptors.ActionInverseAnalysis.Failures.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionInverseFailure!>
+Bifrost.Ontology.Descriptors.ActionInverseAnalysis.ForwardAction.get -> Bifrost.Ontology.Descriptors.ActionDescriptor!
+Bifrost.Ontology.Descriptors.ActionInverseAnalysis.IsCompensable.get -> bool
+Bifrost.Ontology.Descriptors.ActionInverseAnalysis.Status.get -> Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionInverseAnalysis.UsesIdentityInverse.get -> bool
+Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus.Invalid = 4 -> Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus.Missing = 1 -> Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus.Opaque = 3 -> Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus.Proven = 0 -> Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus.Refuted = 2 -> Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionInverseContract
+Bifrost.Ontology.Descriptors.ActionInverseContract.ForwardAction.get -> Bifrost.Ontology.Descriptors.ActionContractIdentity!
+Bifrost.Ontology.Descriptors.ActionInverseContract.Frame.get -> Bifrost.Ontology.Descriptors.ActionFrame!
+Bifrost.Ontology.Descriptors.ActionInverseContract.Guarantee.get -> Bifrost.Ontology.Descriptors.ActionPredicate!
+Bifrost.Ontology.Descriptors.ActionInverseContract.RequiredAuthority.get -> Bifrost.Ontology.Descriptors.AuthorityRequirement!
+Bifrost.Ontology.Descriptors.ActionInverseContract.Requirement.get -> Bifrost.Ontology.Descriptors.ActionPredicate!
+Bifrost.Ontology.Descriptors.ActionInverseFailure
+Bifrost.Ontology.Descriptors.ActionInverseFailure.ActionInverseFailure(Bifrost.Ontology.Descriptors.ActionInverseObligation obligation, string! message, System.Collections.Generic.IEnumerable<Bifrost.Ontology.Descriptors.ActionCounterexampleFact!>? counterexample = null) -> void
+Bifrost.Ontology.Descriptors.ActionInverseFailure.Counterexample.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionCounterexampleFact!>
+Bifrost.Ontology.Descriptors.ActionInverseFailure.Message.get -> string!
+Bifrost.Ontology.Descriptors.ActionInverseFailure.Obligation.get -> Bifrost.Ontology.Descriptors.ActionInverseObligation
+Bifrost.Ontology.Descriptors.ActionInverseObligation
+Bifrost.Ontology.Descriptors.ActionInverseObligation.AuthoredContract = 2 -> Bifrost.Ontology.Descriptors.ActionInverseObligation
+Bifrost.Ontology.Descriptors.ActionInverseObligation.Authority = 6 -> Bifrost.Ontology.Descriptors.ActionInverseObligation
+Bifrost.Ontology.Descriptors.ActionInverseObligation.ExecutableInverse = 1 -> Bifrost.Ontology.Descriptors.ActionInverseObligation
+Bifrost.Ontology.Descriptors.ActionInverseObligation.ForwardContract = 0 -> Bifrost.Ontology.Descriptors.ActionInverseObligation
+Bifrost.Ontology.Descriptors.ActionInverseObligation.Frame = 7 -> Bifrost.Ontology.Descriptors.ActionInverseObligation
+Bifrost.Ontology.Descriptors.ActionInverseObligation.Guarantees = 5 -> Bifrost.Ontology.Descriptors.ActionInverseObligation
+Bifrost.Ontology.Descriptors.ActionInverseObligation.Requirements = 4 -> Bifrost.Ontology.Descriptors.ActionInverseObligation
+Bifrost.Ontology.Descriptors.ActionInverseObligation.Subject = 3 -> Bifrost.Ontology.Descriptors.ActionInverseObligation
+Bifrost.Ontology.Descriptors.ActionRollbackLeaf
+Bifrost.Ontology.Descriptors.ActionRollbackLeaf.Failures.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionInverseFailure!>
+Bifrost.Ontology.Descriptors.ActionRollbackLeaf.Frame.get -> Bifrost.Ontology.Descriptors.ActionFrame!
+Bifrost.Ontology.Descriptors.ActionRollbackLeaf.ForwardAction.get -> Bifrost.Ontology.Descriptors.ActionContractIdentity!
+Bifrost.Ontology.Descriptors.ActionRollbackLeaf.InverseAction.get -> Bifrost.Ontology.Descriptors.ActionContractIdentity?
+Bifrost.Ontology.Descriptors.ActionRollbackLeaf.IsCompensable.get -> bool
+Bifrost.Ontology.Descriptors.ActionRollbackLeaf.Status.get -> Bifrost.Ontology.Descriptors.ActionInverseAnalysisStatus
+Bifrost.Ontology.Descriptors.ActionRollbackLeaf.UsesIdentityInverse.get -> bool
+Bifrost.Ontology.Descriptors.ActionRollbackPlan
+Bifrost.Ontology.Descriptors.ActionRollbackPlan.Children.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionRollbackPlan!>
+Bifrost.Ontology.Descriptors.ActionRollbackPlan.Frame.get -> Bifrost.Ontology.Descriptors.ActionFrame!
+Bifrost.Ontology.Descriptors.ActionRollbackPlan.IsCompensable.get -> bool
+Bifrost.Ontology.Descriptors.ActionRollbackPlan.Kind.get -> Bifrost.Ontology.Descriptors.ActionRollbackPlanKind
+Bifrost.Ontology.Descriptors.ActionRollbackPlan.Leaf.get -> Bifrost.Ontology.Descriptors.ActionRollbackLeaf?
+Bifrost.Ontology.Descriptors.ActionRollbackPlan.NonCompensableLeaves.get -> System.Collections.Immutable.ImmutableArray<Bifrost.Ontology.Descriptors.ActionRollbackLeaf!>
+Bifrost.Ontology.Descriptors.ActionRollbackPlan.Subject.get -> Bifrost.Ontology.Descriptors.ActionSubject!
+Bifrost.Ontology.Descriptors.ActionRollbackPlanKind
+Bifrost.Ontology.Descriptors.ActionRollbackPlanKind.Identity = 0 -> Bifrost.Ontology.Descriptors.ActionRollbackPlanKind
+Bifrost.Ontology.Descriptors.ActionRollbackPlanKind.Leaf = 1 -> Bifrost.Ontology.Descriptors.ActionRollbackPlanKind
+Bifrost.Ontology.Descriptors.ActionRollbackPlanKind.Parallel = 3 -> Bifrost.Ontology.Descriptors.ActionRollbackPlanKind
+Bifrost.Ontology.Descriptors.ActionRollbackPlanKind.Scope = 4 -> Bifrost.Ontology.Descriptors.ActionRollbackPlanKind
+Bifrost.Ontology.Descriptors.ActionRollbackPlanKind.Sequence = 2 -> Bifrost.Ontology.Descriptors.ActionRollbackPlanKind

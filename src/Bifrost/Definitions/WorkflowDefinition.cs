@@ -112,7 +112,13 @@ public sealed record WorkflowDefinition<TState>
     {
         ArgumentNullException.ThrowIfNull(step, nameof(step));
 
-        var newSteps = new List<StepDefinition>(Steps) { step };
+#if NET11_0_OR_GREATER
+        List<StepDefinition> newSteps = [with(capacity: Steps.Count + 1), .. Steps, step];
+#else
+        var newSteps = new List<StepDefinition>(Steps.Count + 1);
+        newSteps.AddRange(Steps);
+        newSteps.Add(step);
+#endif
         return this with { Steps = newSteps };
     }
 
@@ -182,7 +188,13 @@ public sealed record WorkflowDefinition<TState>
     {
         ArgumentNullException.ThrowIfNull(loop, nameof(loop));
 
-        var newLoops = new List<LoopDefinition>(Loops) { loop };
+#if NET11_0_OR_GREATER
+        List<LoopDefinition> newLoops = [with(capacity: Loops.Count + 1), .. Loops, loop];
+#else
+        var newLoops = new List<LoopDefinition>(Loops.Count + 1);
+        newLoops.AddRange(Loops);
+        newLoops.Add(loop);
+#endif
         return this with { Loops = newLoops };
     }
 

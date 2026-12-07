@@ -30,7 +30,13 @@ public class StructuralUnionEmitterTests
             await Assert.That(zod.ExitCode).IsNotEqualTo(0).Because(zod.Output);
             await Assert.That(zod.Output).Contains("overlapping oneOf");
             var project = Path.Combine(RepoLayout.RepoRoot, "src", "Bifrost.Contracts.Codegen", "Bifrost.Contracts.Codegen.csproj");
-            var csharp = await Cli.RunAsync("dotnet", $"run --project \"{project}\" -- \"{schemas}\" \"{Path.Combine(root, "generated")}\"");
+            var tfm =
+#if NET11_0_OR_GREATER
+                "net11.0";
+#else
+                "net10.0";
+#endif
+            var csharp = await Cli.RunAsync("dotnet", $"run --framework {tfm} --project \"{project}\" -- \"{schemas}\" \"{Path.Combine(root, "generated")}\"");
             await Assert.That(csharp.ExitCode).IsNotEqualTo(0).Because(csharp.Output);
             await Assert.That(csharp.Output).Contains("overlapping oneOf");
         }

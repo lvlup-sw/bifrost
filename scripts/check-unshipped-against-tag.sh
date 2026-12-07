@@ -24,43 +24,41 @@
 #
 # Usage: check-unshipped-against-tag.sh [tag]
 #   tag defaults to the newest v* tag reachable from HEAD (git describe).
-# Exit 0 = every Unshipped line is genuinely unshipped; 1 = misplaced line(s);
-# 2 = indeterminate (no tag, or the baseline files are unreadable).
+# Exit 0 = every Unshipped line is genuinely unshipped;
+# 1 = misplaced line(s) or missing local baseline files;
+# 2 = indeterminate (no tag, or the tag's baseline file is unreadable).
 # -----------------------------------------------------------------------
 set -uo pipefail
 
-UNSHIPPED='src/Bifrost/PublicAPI/PublicAPI.Unshipped.txt'
-SHIPPED='src/Bifrost/PublicAPI/PublicAPI.Shipped.txt'
+TFMS=(
+  'net10.0'
+  'net11.0'
+)
 SCOPED_SOURCES=(
   'src/Bifrost/Steps/StepContext.cs'
   'src/Bifrost/Definitions/CompensationConfiguration.cs'
   'src/Bifrost/Definitions/StepDefinition.cs'
 )
 
+for tfm in "${TFMS[@]}"; do
+  unshipped="src/Bifrost/PublicAPI/${tfm}/PublicAPI.Unshipped.txt"
+  shipped="src/Bifrost/PublicAPI/${tfm}/PublicAPI.Shipped.txt"
+  if [ ! -f "${unshipped}" ] || [ ! -f "${shipped}" ]; then
+    echo "::error::check-unshipped-against-tag: baseline files missing for ${tfm} (${unshipped}, ${shipped})." >&2
+    exit 1
+  fi
+done
+
 tag="${1:-$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)}"
 if [ -z "${tag}" ]; then
   echo "::error::check-unshipped-against-tag: no v* tag reachable from HEAD; result indeterminate." >&2
-  exit 2
-fi
-if [ ! -f "${UNSHIPPED}" ] || [ ! -f "${SHIPPED}" ]; then
-  echo "::error::check-unshipped-against-tag: baseline files missing; result indeterminate." >&2
-  exit 2
-fi
-
-tag_root=src/Bifrost
-if ! git cat-file -e "${tag}:${SHIPPED}" 2>/dev/null; then
-  tag_root=src/Bifrost
-fi
-tag_shipped="$(git show "${tag}:${tag_root}/PublicAPI/PublicAPI.Shipped.txt" 2>/dev/null || true)"
-if [ -z "${tag_shipped}" ]; then
-  echo "::error::check-unshipped-against-tag: ${SHIPPED} not found at ${tag}; result indeterminate." >&2
   exit 2
 fi
 
 # Concatenate the tag's re-enabled sources (a file absent at the tag is simply empty).
 tag_sources=""
 for src in "${SCOPED_SOURCES[@]}"; do
-  tag_sources+="$(git show "${tag}:${tag_root}/${src#src/Bifrost/}" 2>/dev/null || true)"$'\n'
+  tag_sources+="$(git show "${tag}:${src}" 2>/dev/null || true)"$'\n'
 done
 
 # Map a baseline type name to the source file it lives in at the tag; only the
@@ -88,63 +86,86 @@ simple_type() {
 }
 
 status=0
-while IFS= read -r line; do
-  [ -z "${line}" ] && continue
-  case "${line}" in \#*) continue ;; esac
+for tfm in "${TFMS[@]}"; do
+  unshipped="src/Bifrost/PublicAPI/${tfm}/PublicAPI.Unshipped.txt"
 
-  if grep -qxF -- "${line}" <<<"${tag_shipped}"; then
-    echo "::error file=${UNSHIPPED}::already shipped at ${tag} (present in that tag's PublicAPI.Shipped.txt): ${line}"
-    status=1
-    continue
-  fi
-
-  decl="${line#static }"
-  decl="${decl%% -> *}"
-  if [[ "${decl}" == *'('* ]]; then
-    # Method: Type.Name<...>(params)
-    head="${decl%%(*}"
-    params="${decl#*(}"; params="${params%)}"
-    member="${head##*.}"; member="${member%%<*}"
-    type="${head%.*}"
-    type="${type%%<*}"
-    type_in_scope "${type}" || continue
-    # Build a regex: Name( <type1> ident , <type2> ident ... )
-    regex="[[:space:]]${member}[[:space:]]*(<[^>]*>)?[[:space:]]*\\("
-    if [ -n "${params}" ]; then
-      first=1
-      IFS=',' read -ra parts <<<"${params}"
-      for part in "${parts[@]}"; do
-        part="${part# }"
-        ptype="${part%% *}"
-        [ "${ptype}" = "out" ] && { part="${part#out }"; ptype="${part%% *}"; }
-        stype="$(simple_type "${ptype}")"
-        if [ "${first}" -eq 1 ]; then first=0; else regex+="[[:space:]]*,"; fi
-        regex+="[[:space:]]*(out[[:space:]]+)?(this[[:space:]]+)?([A-Za-z_.]*\\.)?${stype}[^,)]*"
-      done
-    else
-      regex+="[[:space:]]*"
+  tag_shipped=""
+  found_tag_shipped=0
+  for candidate in \
+    "src/Bifrost/PublicAPI/${tfm}/PublicAPI.Shipped.txt" \
+    "src/Bifrost/PublicAPI/PublicAPI.Shipped.txt"; do
+    if git cat-file -e "${tag}:${candidate}" 2>/dev/null; then
+      tag_shipped="$(git show "${tag}:${candidate}" 2>/dev/null || true)"
+      tag_shipped="${tag_shipped//$'\r'/}"
+      found_tag_shipped=1
+      break
     fi
-    regex+="\\)"
-  else
-    # Property accessor or type line: Type.Member.get / Type.Member.init / Type
-    accessor="${decl##*.}"
-    case "${accessor}" in
-      get|set|init) ;;
-      *) continue ;;   # bare type line: shipped-ness of a type is judged by its members
-    esac
-    memberpath="${decl%.*}"
-    member="${memberpath##*.}"
-    type="${memberpath%.*}"
-    type="${type%%<*}"
-    type_in_scope "${type}" || continue
-    regex="[[:space:]]${member}[[:space:]]*\\{"
+  done
+
+  if [ "${found_tag_shipped}" -eq 0 ]; then
+    echo "::error::check-unshipped-against-tag: PublicAPI.Shipped.txt not found at ${tag} for ${tfm}; result indeterminate." >&2
+    exit 2
   fi
 
-  if grep -qE -- "${regex}" <<<"${tag_sources}"; then
-    echo "::error file=${UNSHIPPED}::already shipped at ${tag} (declared in that tag's source): ${line}"
-    status=1
-  fi
-done < "${UNSHIPPED}"
+  while IFS= read -r line || [ -n "${line}" ]; do
+    line="${line%$'\r'}"
+    [ -z "${line}" ] && continue
+    case "${line}" in \#*) continue ;; esac
+
+    if grep -qxF -- "${line}" <<<"${tag_shipped}"; then
+      echo "::error file=${unshipped}::already shipped at ${tag} (present in that tag's PublicAPI.Shipped.txt): ${line}"
+      status=1
+      continue
+    fi
+
+    decl="${line#static }"
+    decl="${decl%% -> *}"
+    if [[ "${decl}" == *'('* ]]; then
+      # Method: Type.Name<...>(params)
+      head="${decl%%(*}"
+      params="${decl#*(}"; params="${params%)}"
+      member="${head##*.}"; member="${member%%<*}"
+      type="${head%.*}"
+      type="${type%%<*}"
+      type_in_scope "${type}" || continue
+      # Build a regex: Name( <type1> ident , <type2> ident ... )
+      regex="[[:space:]]${member}[[:space:]]*(<[^>]*>)?[[:space:]]*\\("
+      if [ -n "${params}" ]; then
+        first=1
+        IFS=',' read -ra parts <<<"${params}"
+        for part in "${parts[@]}"; do
+          part="${part# }"
+          ptype="${part%% *}"
+          [ "${ptype}" = "out" ] && { part="${part#out }"; ptype="${part%% *}"; }
+          stype="$(simple_type "${ptype}")"
+          if [ "${first}" -eq 1 ]; then first=0; else regex+="[[:space:]]*,"; fi
+          regex+="[[:space:]]*(out[[:space:]]+)?(this[[:space:]]+)?([A-Za-z_.]*\\.)?${stype}[^,)]*"
+        done
+      else
+        regex+="[[:space:]]*"
+      fi
+      regex+="\\)"
+    else
+      # Property accessor or type line: Type.Member.get / Type.Member.init / Type
+      accessor="${decl##*.}"
+      case "${accessor}" in
+        get|set|init) ;;
+        *) continue ;;   # bare type line: shipped-ness of a type is judged by its members
+      esac
+      memberpath="${decl%.*}"
+      member="${memberpath##*.}"
+      type="${memberpath%.*}"
+      type="${type%%<*}"
+      type_in_scope "${type}" || continue
+      regex="[[:space:]]${member}[[:space:]]*\\{"
+    fi
+
+    if grep -qE -- "${regex}" <<<"${tag_sources}"; then
+      echo "::error file=${unshipped}::already shipped at ${tag} (declared in that tag's source): ${line}"
+      status=1
+    fi
+  done < "${unshipped}"
+done
 
 if [ "${status}" -ne 0 ]; then
   echo "------------------------------------------------------------------"

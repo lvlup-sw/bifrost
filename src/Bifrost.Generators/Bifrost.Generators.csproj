@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <!-- Source generators MUST target netstandard2.0 -->
+    <TargetFrameworks></TargetFrameworks>
     <TargetFramework>netstandard2.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <DefineConstants>$(DefineConstants);BIFROST_ANALYZER</DefineConstants>

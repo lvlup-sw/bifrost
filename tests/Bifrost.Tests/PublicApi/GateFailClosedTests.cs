@@ -60,14 +60,21 @@ public sealed class GateFailClosedTests
     private const string OntologyDriftLineToRemove =
         "Bifrost.Ontology.OntologyGraphBuilder.Build() -> Bifrost.Ontology.OntologyGraph!";
 
+    private static string CurrentTfm =>
+#if NET11_0_OR_GREATER
+        "net11.0";
+#else
+        "net10.0";
+#endif
+
     private static string ShippedBaselinePath { get; } = Path.Combine(
-        FixturePaths.RepoRoot, "src", "Bifrost", "PublicAPI", "PublicAPI.Shipped.txt");
+        FixturePaths.RepoRoot, "src", "Bifrost", "PublicAPI", CurrentTfm, "PublicAPI.Shipped.txt");
 
     private static string UnshippedBaselinePath { get; } = Path.Combine(
-        FixturePaths.RepoRoot, "src", "Bifrost", "PublicAPI", "PublicAPI.Unshipped.txt");
+        FixturePaths.RepoRoot, "src", "Bifrost", "PublicAPI", CurrentTfm, "PublicAPI.Unshipped.txt");
 
     private static string OntologyShippedBaselinePath { get; } = Path.Combine(
-        FixturePaths.RepoRoot, "src", "Bifrost.Ontology", "PublicAPI.Shipped.txt");
+        FixturePaths.RepoRoot, "src", "Bifrost.Ontology", "PublicAPI", CurrentTfm, "PublicAPI.Shipped.txt");
 
     private static string GateScriptPath { get; } = Path.Combine(
         FixturePaths.RepoRoot, "scripts", "check-builder-api-stability.sh");
@@ -294,9 +301,9 @@ public sealed class GateFailClosedTests
 
     /// <summary>
     /// The committed baselines run through the same gate. Where this checkout can see the
-    /// last v* tag the gate must pass; where it cannot the gate must say so rather than
-    /// report a tree it never inspected. Either way a misplaced committed line (exit 1)
-    /// fails this test.
+    /// last v* tag the gate must pass; where it cannot (a tagless shallow checkout) the gate
+    /// must report missing tags specifically rather than passing when baseline files are missing.
+    /// Either way a misplaced committed line (exit 1) or missing committed baseline fails this test.
     /// </summary>
     [Test]
     public async Task PlacementGate_OnCommittedBaseline_PassesOrReportsIndeterminate_ButNeverMisplacement()
@@ -305,12 +312,49 @@ public sealed class GateFailClosedTests
 
         if (exitCode == 2)
         {
-            await Assert.That(output).Contains("indeterminate");
+            await Assert.That(output).Contains("no v* tag reachable from HEAD; result indeterminate");
             return;
         }
 
         await Assert.That(exitCode).IsEqualTo(0);
         await Assert.That(output).Contains("holds only members added since");
+    }
+
+    /// <summary>
+    /// Verifies that the placement gate falls back cleanly to the pre-TFM tag layout
+    /// (<c>src/Bifrost/PublicAPI/PublicAPI.Shipped.txt</c>) when comparing per-TFM
+    /// working-tree baselines against an older release tag.
+    /// </summary>
+    [Test]
+    public async Task PlacementGate_FailsClosed_WhenAnUnshippedLineIsInLegacyPreTfmTagsShippedBaseline()
+    {
+        using var fixture = await GitFixture.CreateAsync(tagged: true, legacyTagLayout: true);
+
+        await fixture.WriteUnshippedForTfmAsync("net11.0", FixtureBaselineHeader, FixtureTagShippedLine);
+
+        var (exitCode, output) = await RunScriptAsync(fixture.Root, PlacementScriptPath);
+
+        await Assert.That(exitCode).IsEqualTo(1);
+        await Assert.That(output).Contains("src/Bifrost/PublicAPI/net11.0/PublicAPI.Unshipped.txt");
+        await Assert.That(output).Contains($"already shipped at {FixtureTag} (present in that tag's PublicAPI.Shipped.txt)");
+        await Assert.That(output).Contains(FixtureTagShippedLine);
+    }
+
+    /// <summary>
+    /// Verifies that missing per-TFM baseline files fail closed (exit 1) rather than
+    /// reporting indeterminate (exit 2).
+    /// </summary>
+    [Test]
+    public async Task PlacementGate_FailsClosed_WhenLocalBaselineFilesAreMissing()
+    {
+        using var fixture = await GitFixture.CreateAsync(tagged: true);
+
+        File.Delete(Path.Combine(fixture.Root, "src", "Bifrost", "PublicAPI", "net11.0", "PublicAPI.Shipped.txt"));
+
+        var (exitCode, output) = await RunScriptAsync(fixture.Root, PlacementScriptPath);
+
+        await Assert.That(exitCode).IsEqualTo(1);
+        await Assert.That(output).Contains("baseline files missing for net11.0");
     }
 
     private static Task<(int ExitCode, string Output)> RunGateAsync(params string[] projects)
@@ -371,12 +415,14 @@ public sealed class GateFailClosedTests
     /// </summary>
     private sealed class GitFixture : IDisposable
     {
+        private static readonly string[] TargetFrameworks = ["net10.0", "net11.0"];
+
         private GitFixture(string root) => Root = root;
 
         /// <summary>The fixture repo's working-tree root; the gate runs with this as its cwd.</summary>
         public string Root { get; }
 
-        public static async Task<GitFixture> CreateAsync(bool tagged)
+        public static async Task<GitFixture> CreateAsync(bool tagged, bool legacyTagLayout = false)
         {
             var root = Path.Combine(
                 Path.GetTempPath(),
@@ -387,18 +433,45 @@ public sealed class GateFailClosedTests
             Directory.CreateDirectory(Path.Combine(root, "src", "Bifrost", "Steps"));
 
             await File.WriteAllTextAsync(
-                Path.Combine(root, "src", "Bifrost", "PublicAPI", "PublicAPI.Shipped.txt"),
-                FixtureBaselineHeader + "\n" + FixtureTagShippedLine + "\n");
-            await File.WriteAllTextAsync(
                 Path.Combine(root, "src", "Bifrost", "Steps", "StepContext.cs"),
                 FixtureScopedSource + "\n");
-            await fixture.WriteUnshippedAsync(FixtureBaselineHeader);
 
             await RunGitAsync(root, "init", "--quiet", "--initial-branch=main");
+
+            if (legacyTagLayout)
+            {
+                var legacyShipped = Path.Combine(root, "src", "Bifrost", "PublicAPI", "PublicAPI.Shipped.txt");
+                var legacyUnshipped = Path.Combine(root, "src", "Bifrost", "PublicAPI", "PublicAPI.Unshipped.txt");
+                await File.WriteAllTextAsync(legacyShipped, FixtureBaselineHeader + "\n" + FixtureTagShippedLine + "\n");
+                await File.WriteAllTextAsync(legacyUnshipped, FixtureBaselineHeader + "\n");
+
+                await RunGitAsync(root, "add", "--all");
+                await RunGitAsync(root, "commit", "--quiet", "--no-verify", "-m", "legacy tag baseline");
+
+                if (tagged)
+                {
+                    await RunGitAsync(root, "tag", FixtureTag);
+                }
+
+                File.Delete(legacyShipped);
+                File.Delete(legacyUnshipped);
+            }
+
+            foreach (var tfm in TargetFrameworks)
+            {
+                var tfmDir = Path.Combine(root, "src", "Bifrost", "PublicAPI", tfm);
+                Directory.CreateDirectory(tfmDir);
+                await File.WriteAllTextAsync(
+                    Path.Combine(tfmDir, "PublicAPI.Shipped.txt"),
+                    FixtureBaselineHeader + "\n" + FixtureTagShippedLine + "\n");
+            }
+
+            await fixture.WriteUnshippedAsync(FixtureBaselineHeader);
+
             await RunGitAsync(root, "add", "--all");
             await RunGitAsync(root, "commit", "--quiet", "--no-verify", "-m", "fixture baseline");
 
-            if (tagged)
+            if (tagged && !legacyTagLayout)
             {
                 await RunGitAsync(root, "tag", FixtureTag);
             }
@@ -406,11 +479,20 @@ public sealed class GateFailClosedTests
             return fixture;
         }
 
-        /// <summary>Rewrites the working-tree unshipped baseline the gate reads line by line.</summary>
-        public Task WriteUnshippedAsync(params string[] lines)
+        /// <summary>Rewrites the working-tree unshipped baseline across all TFMs.</summary>
+        public async Task WriteUnshippedAsync(params string[] lines)
+        {
+            foreach (var tfm in TargetFrameworks)
+            {
+                await WriteUnshippedForTfmAsync(tfm, lines);
+            }
+        }
+
+        /// <summary>Rewrites the working-tree unshipped baseline for a specific TFM.</summary>
+        public Task WriteUnshippedForTfmAsync(string tfm, params string[] lines)
         {
             return File.WriteAllTextAsync(
-                Path.Combine(Root, "src", "Bifrost", "PublicAPI", "PublicAPI.Unshipped.txt"),
+                Path.Combine(Root, "src", "Bifrost", "PublicAPI", tfm, "PublicAPI.Unshipped.txt"),
                 string.Join('\n', lines) + "\n");
         }
 

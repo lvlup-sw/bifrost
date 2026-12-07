@@ -53,6 +53,34 @@ internal sealed partial class LocalPool
                 while ((attempt = this.TryReuseSlot(worker!) ?? await this.RevalidateWorkerSlotAsync(worker!)) is not null);
 
                 completed = true;
+#if NET11_0_OR_GREATER
+                WorkTurn nextTurn;
+                using (this.EnterPool())
+                {
+                    var activeTenant = worker!.ActiveTenant;
+                    var activeKey = worker.ActiveKey;
+                    var mode = handoffs < MaximumOrderedHandoffs ? Handoff.Any : Handoff.None;
+                    nextTurn = this.ReleaseSlot(activeTenant, activeKey, lane.Dependency, mode);
+                    if (nextTurn is not DequeueTurn)
+                    {
+                        this.workerReuse.Workers.Remove(worker);
+                        worker = null;
+                    }
+                }
+
+                switch (nextTurn)
+                {
+                    case OrderedTurn orderedTurn:
+                        await this.RunAsync(orderedTurn.Tenant, orderedTurn.Key, orderedTurn.Attempt, handoffs + 1);
+                        return;
+                    case DequeueTurn turn:
+                        (tenant, key, lane, queue) = turn;
+                        ++handoffs;
+                        break;
+                    case NoWorkTurn:
+                        return;
+                }
+#else
                 OrderedTurn? ordered;
                 DequeueTurn? next;
                 await this.WaitForGateAsync();
@@ -78,6 +106,7 @@ internal sealed partial class LocalPool
                 if (next is not { } turn) return;
                 (tenant, key, lane, queue) = turn;
                 ++handoffs;
+#endif
             }
         }
         finally
@@ -910,6 +939,115 @@ internal sealed partial class LocalPool
         internal int ActiveReaders;
     }
 
+#if NET11_0_OR_GREATER
+    private readonly record struct DirectTenantReserved;
+
+    private readonly record struct DirectTenantBusy;
+
+    private readonly record struct DirectTenantRetired;
+
+    [Union]
+    private readonly struct DirectTenantResult
+    {
+        private readonly byte state;
+
+        public DirectTenantResult(DirectTenantReserved value) => this.state = 0;
+
+        public DirectTenantResult(DirectTenantBusy value) => this.state = 1;
+
+        public DirectTenantResult(DirectTenantRetired value) => this.state = 2;
+
+        public object Value => this.state switch
+        {
+            0 => default(DirectTenantReserved),
+            1 => default(DirectTenantBusy),
+            _ => default(DirectTenantRetired),
+        };
+
+        public bool HasValue => true;
+
+        internal static DirectTenantResult Reserved => new(default(DirectTenantReserved));
+
+        internal static DirectTenantResult Busy => new(default(DirectTenantBusy));
+
+        internal static DirectTenantResult Retired => new(default(DirectTenantRetired));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out DirectTenantReserved value)
+        {
+            value = default;
+            return this.state == 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out DirectTenantBusy value)
+        {
+            value = default;
+            return this.state == 1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out DirectTenantRetired value)
+        {
+            value = default;
+            return this.state == 2;
+        }
+    }
+
+    private readonly record struct TenantReserveAccepted;
+
+    private readonly record struct TenantReserveFull;
+
+    private readonly record struct TenantReserveRetired;
+
+    [Union]
+    private readonly struct TenantReserveResult
+    {
+        private readonly byte state;
+
+        public TenantReserveResult(TenantReserveAccepted value) => this.state = 0;
+
+        public TenantReserveResult(TenantReserveFull value) => this.state = 1;
+
+        public TenantReserveResult(TenantReserveRetired value) => this.state = 2;
+
+        public object Value => this.state switch
+        {
+            0 => default(TenantReserveAccepted),
+            1 => default(TenantReserveFull),
+            _ => default(TenantReserveRetired),
+        };
+
+        public bool HasValue => true;
+
+        internal static TenantReserveResult Accepted => new(default(TenantReserveAccepted));
+
+        internal static TenantReserveResult TenantFull => new(default(TenantReserveFull));
+
+        internal static TenantReserveResult Retired => new(default(TenantReserveRetired));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out TenantReserveAccepted value)
+        {
+            value = default;
+            return this.state == 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out TenantReserveFull value)
+        {
+            value = default;
+            return this.state == 1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(out TenantReserveRetired value)
+        {
+            value = default;
+            return this.state == 2;
+        }
+    }
+#else
     private enum DirectTenantResult
     {
         Reserved,
@@ -923,6 +1061,7 @@ internal sealed partial class LocalPool
         TenantFull,
         Retired,
     }
+#endif
 
     private sealed class FastTenantQueue
     {
@@ -2607,6 +2746,25 @@ internal sealed partial class LocalPool
 
                 if (tenant is not null)
                 {
+#if NET11_0_OR_GREATER
+                    bool retryDirect = false;
+                    switch (tenant.TryIncrementActiveForDirectStart(this.perTenantConcurrency, this.hasPerTenantActiveCap))
+                    {
+                        case DirectTenantReserved:
+                            break;
+                        case DirectTenantRetired:
+                            tenant = this.AddTenantSlow(tenantName);
+                            retryDirect = true;
+                            break;
+                        case DirectTenantBusy:
+                            return false;
+                    }
+
+                    if (retryDirect)
+                    {
+                        continue;
+                    }
+#else
                     var tenantStatus = tenant.TryIncrementActiveForDirectStart(this.perTenantConcurrency, this.hasPerTenantActiveCap);
                     if (tenantStatus == DirectTenantResult.Retired)
                     {
@@ -2618,6 +2776,7 @@ internal sealed partial class LocalPool
                     {
                         return false;
                     }
+#endif
 
                     if (!TryIncrementBounded(ref this.activeCounter.Value, avail, out _))
                     {
@@ -2691,6 +2850,23 @@ internal sealed partial class LocalPool
             if (tenant is not null)
             {
                 int tenantCeiling = request.Class == PoolWorkClass.Batch ? this.batchTenantCeiling : this.limits.PendingPerTenant;
+#if NET11_0_OR_GREATER
+                bool reserved = false;
+                while (!reserved)
+                {
+                    switch (tenant.TryIncrementReservedPending(tenantCeiling))
+                    {
+                        case TenantReserveAccepted:
+                            reserved = true;
+                            break;
+                        case TenantReserveFull:
+                            return LocalAdmissionOutcome.TenantFull;
+                        case TenantReserveRetired:
+                            tenant = this.AddTenantSlow(request.Tenant);
+                            break;
+                    }
+                }
+#else
                 while (true)
                 {
                     var tRes = tenant.TryIncrementReservedPending(tenantCeiling);
@@ -2706,6 +2882,7 @@ internal sealed partial class LocalPool
 
                     tenant = this.AddTenantSlow(request.Tenant);
                 }
+#endif
             }
 
             if (!TryIncrementBounded(ref this.reservedPendingCounter.Value, poolCeiling, out int observedPool))
@@ -3262,6 +3439,238 @@ internal sealed partial class LocalPool
             }
         }
 
+#if NET11_0_OR_GREATER
+        private PopAttemptResult TryPopNextAttempt()
+        {
+            if (Volatile.Read(ref this.pool.waitingProducers) == 0 && this.TryEnterFastSection(out int guardSlot))
+            {
+                PopAttemptResult result;
+                try
+                {
+                    result = this.TryPopNextCore();
+                }
+                finally
+                {
+                    this.ExitFastSection(guardSlot);
+                }
+
+                if (result is PoppedAttempt popped)
+                {
+                    popped.Attempt.LeaveQueue();
+                    this.NotifyPostPendingDecrement();
+                }
+
+                return result;
+            }
+
+            using (this.pool.EnterPool())
+            {
+                var result = this.TryPopNextCore();
+                if (result is PoppedAttempt popped)
+                {
+                    popped.Attempt.LeaveQueue();
+                    this.pool.SignalCapacity();
+                    if (Volatile.Read(ref this.needsDrainCheck) != 0 &&
+                        Volatile.Read(ref this.activeCounter.Value) == 0 &&
+                        Volatile.Read(ref this.reservedPendingCounter.Value) == 0)
+                    {
+                        this.pool.SignalDrained();
+                    }
+                }
+
+                return result;
+            }
+        }
+
+        private PopAttemptResult TryPopNextCore()
+        {
+            if (this.pool.aborting || Volatile.Read(ref this.activeCounter.Value) > this.AvailableSlots()
+                || Volatile.Read(ref this.publishedPendingCounter.Value) <= 0)
+            {
+                return default(NoAttempt);
+            }
+
+            if (this.uncappedPoolWideFifo)
+            {
+                var attempt = this.TryPopPoolFifo();
+                if (attempt is null)
+                {
+                    return default(NoAttempt);
+                }
+
+                Interlocked.Decrement(ref this.publishedPendingCounter.Value);
+                Interlocked.Decrement(ref this.reservedPendingCounter.Value);
+                ExecutionTelemetry.ChangePending(-1);
+                return new PoppedAttempt(null, attempt);
+            }
+
+            if (this.isFifo)
+            {
+                return this.TryPopMultiTenantFifo();
+            }
+
+            while (true)
+            {
+                var tenants = Volatile.Read(ref this.tenantList);
+                int count = tenants.Count;
+                if (count == 0)
+                {
+                    return default(NoAttempt);
+                }
+
+                if (count == 1)
+                {
+                    var sole = tenants[0];
+                    if (!sole.TryIncrementActiveForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
+                    {
+                        if (!ReferenceEquals(Volatile.Read(ref this.tenantList), tenants))
+                        {
+                            continue;
+                        }
+
+                        return default(NoAttempt);
+                    }
+
+                    var popped = sole.TryPopRelaxed(NextRandom());
+                    if (popped is null)
+                    {
+                        this.ReleaseTenantActive(sole);
+                        if (!ReferenceEquals(Volatile.Read(ref this.tenantList), tenants))
+                        {
+                            continue;
+                        }
+
+                        return default(NoAttempt);
+                    }
+
+                    Interlocked.Decrement(ref sole.ReservedPending.Value);
+                    sole.DecrementPublishedPending(1, this.perTenantConcurrency);
+                    Interlocked.Decrement(ref this.publishedPendingCounter.Value);
+                    Interlocked.Decrement(ref this.reservedPendingCounter.Value);
+                    ExecutionTelemetry.ChangePending(-1);
+                    return new PoppedAttempt(sole, popped);
+                }
+
+                ulong rng = NextRandom();
+                ulong ticket = (ulong)Interlocked.Increment(ref this.tenantTurnCursor) - 1;
+                int idx = BitOperations.IsPow2(count) ? (int)ticket & (count - 1) : (int)(ticket % (uint)count);
+                for (int step = 0; step < count; step++, idx = idx + 1 == count ? 0 : idx + 1)
+                {
+                    var candidate = tenants[idx];
+                    if (!candidate.TryIncrementActiveForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
+                    {
+                        continue;
+                    }
+
+                    var popped = candidate.TryPopRelaxed(rng);
+                    if (popped is not null)
+                    {
+                        Interlocked.Decrement(ref candidate.ReservedPending.Value);
+                        candidate.DecrementPublishedPending(1, this.perTenantConcurrency);
+                        Interlocked.Decrement(ref this.publishedPendingCounter.Value);
+                        Interlocked.Decrement(ref this.reservedPendingCounter.Value);
+                        ExecutionTelemetry.ChangePending(-1);
+                        return new PoppedAttempt(candidate, popped);
+                    }
+
+                    this.ReleaseTenantActive(candidate);
+                }
+
+                if (ReferenceEquals(Volatile.Read(ref this.tenantList), tenants))
+                {
+                    return default(NoAttempt);
+                }
+            }
+        }
+
+        private PopAttemptResult TryPopMultiTenantFifo()
+        {
+            while (true)
+            {
+                if (this.pool.aborting || Volatile.Read(ref this.publishedPendingCounter.Value) <= 0)
+                {
+                    return default(NoAttempt);
+                }
+
+                var tenants = Volatile.Read(ref this.tenantList);
+                int count = tenants.Count;
+                if (count == 0)
+                {
+                    return default(NoAttempt);
+                }
+
+                FastTenantQueue? bestTenant = null;
+                long bestSeq = long.MaxValue;
+                for (int i = 0; i < count; i++)
+                {
+                    var candidate = tenants[i];
+                    if (!candidate.IsEligibleForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
+                    {
+                        continue;
+                    }
+
+                    long seq = candidate.PeekBestSequenceHint();
+                    if (seq < bestSeq)
+                    {
+                        bestSeq = seq;
+                        bestTenant = candidate;
+                    }
+                }
+
+                if (bestTenant is null)
+                {
+                    if (!ReferenceEquals(Volatile.Read(ref this.tenantList), tenants))
+                    {
+                        continue;
+                    }
+
+                    return default(NoAttempt);
+                }
+
+                if (!bestTenant.TryIncrementActiveForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
+                {
+                    continue;
+                }
+
+                var verifyTenants = Volatile.Read(ref this.tenantList);
+                bool olderEligibleFound = false;
+                for (int i = 0; i < verifyTenants.Count; i++)
+                {
+                    var other = verifyTenants[i];
+                    if (ReferenceEquals(other, bestTenant) ||
+                        !other.IsEligibleForPop(this.perTenantConcurrency, this.hasPerTenantActiveCap))
+                    {
+                        continue;
+                    }
+
+                    if (other.PeekBestSequenceHint() < bestSeq)
+                    {
+                        olderEligibleFound = true;
+                        break;
+                    }
+                }
+
+                if (olderEligibleFound)
+                {
+                    this.ReleaseTenantActive(bestTenant);
+                    continue;
+                }
+
+                var popped = bestTenant.TryPopFifoBounded(bestSeq);
+                if (popped is not null)
+                {
+                    Interlocked.Decrement(ref bestTenant.ReservedPending.Value);
+                    bestTenant.DecrementPublishedPending(1, this.perTenantConcurrency);
+                    Interlocked.Decrement(ref this.publishedPendingCounter.Value);
+                    Interlocked.Decrement(ref this.reservedPendingCounter.Value);
+                    ExecutionTelemetry.ChangePending(-1);
+                    return new PoppedAttempt(bestTenant, popped);
+                }
+
+                this.ReleaseTenantActive(bestTenant);
+            }
+        }
+#else
         private bool TryPopNextAttempt(out FastTenantQueue? tenant, out QueuedAttempt? attempt)
         {
             if (Volatile.Read(ref this.pool.waitingProducers) == 0 && this.TryEnterFastSection(out int guardSlot))
@@ -3515,6 +3924,7 @@ internal sealed partial class LocalPool
                 this.ReleaseTenantActive(bestTenant);
             }
         }
+#endif
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool HasOlderPoolFifoStripe(ulong otherMask, long currentHead)
@@ -3690,6 +4100,57 @@ internal sealed partial class LocalPool
             }
         }
 
+#if NET11_0_OR_GREATER
+        private readonly record struct PoppedAttempt(FastTenantQueue? Tenant, QueuedAttempt Attempt);
+
+        private readonly record struct NoAttempt;
+
+        [Union]
+        private readonly struct PopAttemptResult
+        {
+            private readonly FastTenantQueue? tenant;
+            private readonly QueuedAttempt? attempt;
+
+            public PopAttemptResult(PoppedAttempt value)
+            {
+                this.tenant = value.Tenant;
+                this.attempt = value.Attempt;
+            }
+
+            public PopAttemptResult(NoAttempt value)
+            {
+                this.tenant = null;
+                this.attempt = null;
+            }
+
+            public object Value => this.attempt is not null
+                ? new PoppedAttempt(this.tenant, this.attempt)
+                : default(NoAttempt);
+
+            public bool HasValue => true;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool TryGetValue(out PoppedAttempt value)
+            {
+                if (this.attempt is not null)
+                {
+                    value = new PoppedAttempt(this.tenant, this.attempt);
+                    return true;
+                }
+
+                value = default;
+                return false;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool TryGetValue(out NoAttempt value)
+            {
+                value = default;
+                return this.attempt is null;
+            }
+        }
+#endif
+
         [StructLayout(LayoutKind.Sequential)]
         private struct WorkerPoolShard
         {
@@ -3734,6 +4195,23 @@ internal sealed partial class LocalPool
                             return;
                         }
 
+#if NET11_0_OR_GREATER
+                        switch (engine.TryPopNextAttempt())
+                        {
+                            case PoppedAttempt(var poppedTenant, var poppedAttempt):
+                                tenant = poppedTenant;
+                                attempt = poppedAttempt;
+                                break;
+                            case NoAttempt:
+                                if (engine.ReleaseOrReclaimWorkerSlot())
+                                {
+                                    continue;
+                                }
+
+                                engine.ReturnWorker(this);
+                                return;
+                        }
+#else
                         if (!engine.TryPopNextAttempt(out tenant, out attempt))
                         {
                             if (engine.ReleaseOrReclaimWorkerSlot())
@@ -3744,6 +4222,7 @@ internal sealed partial class LocalPool
                             engine.ReturnWorker(this);
                             return;
                         }
+#endif
                     }
 
                     ValueTask pendingRun;
