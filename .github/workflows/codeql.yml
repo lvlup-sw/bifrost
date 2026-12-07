@@ -1,8 +1,9 @@
 name: CodeQL
 
+# Weekly and on demand only. Pushes to main are not scanned: every change
+# reaches main through a PR that Buildkite already validated, and a scan per
+# merge repeated the weekly result.
 on:
-  push:
-    branches: [main]
   schedule:
     - cron: '0 7 * * 1'
   workflow_dispatch:

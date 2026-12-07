@@ -9,7 +9,7 @@ namespace Bifrost.Contracts.Tests.Pipeline;
 /// <summary>
 /// T5 — the codegen-guard. The emitted <c>Generated/*.g.cs</c> are emitter-owned;
 /// a hand-edit must be mechanically detected (DIM-6), never trusted by
-/// convention. These tests assert (a) the guard workflow checks both tracked
+/// convention. These tests assert (a) the Buildkite guard script checks both tracked
 /// diffs and newly emitted untracked files after regeneration, and (b) a hand-edit
 /// to a generated file diverges from freshly-emitted output, so CI fails.
 /// </summary>
@@ -17,55 +17,40 @@ namespace Bifrost.Contracts.Tests.Pipeline;
 [NotInParallel("tsp-compile")]
 public sealed class CodegenGuardTests
 {
+    private static readonly string ContractsGuardScript =
+        Path.Combine(RepoLayout.RepoRoot, "scripts", "ci", "contracts.sh");
+
     /// <summary>
-    /// Verifies the codegen-guard workflow exists and encodes the
+    /// Verifies the Buildkite codegen guard (<c>scripts/ci/contracts.sh</c>) encodes the
     /// regenerate-then-diff contract over <c>Generated/</c> and <c>schemas/</c>, including
     /// newly emitted files that are not yet tracked by Git.
     /// </summary>
     [Test]
-    public async Task CodegenGuard_Workflow_RunsRegenerateThenDiff()
+    public async Task CodegenGuard_Script_RunsRegenerateThenDiff()
     {
-        var workflow = Path.Combine(
-            RepoLayout.RepoRoot, ".github", "workflows", "contracts-codegen-guard.yml");
-        await Assert.That(File.Exists(workflow)).IsTrue()
-            .Because($"expected guard workflow at {workflow}");
-
-        var yaml = await File.ReadAllTextAsync(workflow);
-        var regenerate = yaml.IndexOf("contracts-codegen.sh", StringComparison.Ordinal);
-        var trackedDiff = yaml.IndexOf("git diff --exit-code", StringComparison.Ordinal);
-        var untrackedDiff = yaml.IndexOf(
+        var script = await File.ReadAllTextAsync(ContractsGuardScript);
+        var regenerate = script.IndexOf("bash scripts/contracts-codegen.sh", StringComparison.Ordinal);
+        var drift = script.IndexOf(
             "git status --porcelain --untracked-files=all",
             StringComparison.Ordinal);
+        var failure = script.IndexOf("die ", StringComparison.Ordinal);
 
         await Assert.That(regenerate >= 0).IsTrue();
-        await Assert.That(trackedDiff > regenerate).IsTrue();
-        await Assert.That(untrackedDiff > trackedDiff).IsTrue();
-        await Assert.That(yaml).Contains("Generated");
-        await Assert.That(yaml).Contains("schemas");
+        await Assert.That(drift > regenerate).IsTrue();
+        await Assert.That(failure > drift).IsTrue();
+        await Assert.That(script).Contains("src/Bifrost.Platform.Contracts/Generated");
+        await Assert.That(script).Contains("src/Bifrost.Platform.Contracts/schemas");
     }
 
-    /// <summary>The two Contracts PR jobs must use the reviewed npm lockfile without fallback.</summary>
+    /// <summary>The Contracts PR step must use the reviewed npm lockfiles without fallback.</summary>
     [Test]
-    public async Task ContractsPrWorkflows_UseLockedNodeRestore()
+    public async Task ContractsPrStep_UsesLockedNodeRestore()
     {
-        string[] workflows =
-        [
-            Path.Combine(RepoLayout.RepoRoot, ".github", "workflows", "ci.yml"),
-            Path.Combine(
-                RepoLayout.RepoRoot,
-                ".github",
-                "workflows",
-                "contracts-codegen-guard.yml"),
-        ];
-
-        foreach (var workflow in workflows)
-        {
-            var yaml = await File.ReadAllTextAsync(workflow);
-            await Assert.That(yaml).Contains("run: npm ci");
-            await Assert.That(yaml.Contains("npm ci || npm install", StringComparison.Ordinal))
-                .IsFalse()
-                .Because($"{Path.GetFileName(workflow)} must fail closed when its lockfile is invalid.");
-        }
+        var script = await File.ReadAllTextAsync(ContractsGuardScript);
+        await Assert.That(script).Contains("&& npm ci)");
+        await Assert.That(script.Contains("npm install", StringComparison.Ordinal))
+            .IsFalse()
+            .Because("contracts.sh must fail closed when its lockfile is invalid.");
     }
 
     // Pick a generated RECORD (one carrying init-only members) — not an enum

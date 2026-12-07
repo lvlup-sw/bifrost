@@ -53,7 +53,7 @@ Entry-point reference mapping every named component and concept in `lvlup-sw/bif
 | **TypeSpec pipeline** | `main.tsp` → `tsp compile` (`@typespec/json-schema`) → `schemas/json-schema/*.json` → `Bifrost.Contracts.Codegen` → `Generated/*.g.cs` + `docs/diagnostics/agwf.md`. Guarded by the codegen guard (regenerate-and-diff) and the breaking-change schema diff (`scripts/contracts-schema-diff.mjs` + `schemas/breaking-changes.allowlist.json`). | [Contracts README](../../src/Bifrost.Platform.Contracts/README.md), [TypeSpec pipeline design](../designs/2026-04-18-typespec-contracts-pipeline.md); code `src/Bifrost.Platform.Contracts/*.tsp`, `src/Bifrost.Platform.Contracts/**/*.tsp` |
 | **Fixture corpus** | `FixtureExportTests` export ≥ 100 `WorkflowDefinitionV1` fixtures to `artifacts/builder-fixtures/` (gitignored); the Contracts package embeds them under `contentFiles/any/any/fixtures/`. Every fixture lands in exactly one of importable-equivalent or specifically-rejected. | [publish-contracts.yml](../../.github/workflows/publish-contracts.yml), [failure-mode map](../diagnostics/failure-modes.md); code `tests/Bifrost.Tests/FixtureExport/` |
 | **Samples** | `samples/ContentPipeline` (approval gate + rollback), `samples/MultiModelRouter` (Thompson Sampling), `samples/AgenticCoder` (iteration loop with checkpoints), each with a test project. | [README § Try the Samples](../../README.md#try-the-samples), [Examples](../src/content/docs/examples/index.md) |
-| **Basileus smoke** | `tests/basileus-smoke/` builds a consumer against the freshly packed feed as a release-readiness check (CI job "Basileus smoke"). | [ci.yml](../../.github/workflows/ci.yml); code `tests/basileus-smoke/` |
+| **Basileus smoke** | `tests/basileus-smoke/` builds a consumer against the freshly packed feed as a release-readiness check. | Buildkite `package-consumers` step; code `tests/basileus-smoke/` |
 
 ---
 
@@ -173,24 +173,32 @@ The ontology line never depends on the workflow line's runtime (U-2); the workfl
 
 ## CI and merge gates
 
-All on `pull_request` / `push` to `main` unless noted; org reusables are pinned to an immutable revision of `lvlup-sw/.github`.
+PR validation runs on Buildkite: [`.buildkite/pipeline.yml`](../../.buildkite/pipeline.yml), read from the tip of `main` by the `lvlup-sw/.github` policy and reported as the `buildkite/strategos-pr` check that the `default` ruleset requires. The org runs the mandatory secret scan and dependency review before these steps. Each step is path-filtered with `if_changed`, and the step logic lives in `scripts/ci/`. Pushes to `main` do not re-run validation.
 
-| Gate | Where | What it proves |
-|------|-------|----------------|
-| Build + test | [ci.yml](../../.github/workflows/ci.yml) `build-test` (org `build-and-test` reusable) | Release build and every `tests/*Tests` project except `*Benchmarks.Tests*` and `*Contracts.Tests*`; coverage filtered to production assemblies |
-| Contracts tests | [ci.yml](../../.github/workflows/ci.yml) `contracts-test` | `Bifrost.Contracts.Tests` in a Node-provisioned job (`npx tsp compile` needs Node 22+) |
-| Coverage gate | [ci.yml](../../.github/workflows/ci.yml) `coverage-gate` (org reusable, PRs only) | 80 % threshold on a named `blacksmith-*` runner (the reusable's default label matches no org runner) |
-| Packed-consumer probe | [ci.yml](../../.github/workflows/ci.yml) `pack-verify` → `scripts/verify-generator-consumer-build.sh` | A consumer built from the packed nupkgs compiles a legal typed binding and fails with `AGWF041` on an illegal seam; a producer/consumer pair proves the cross-assembly seam and is refused with `AONT222` when the producer exports no catalog; suppression matrix for `AONT216` / `AGWF044` / `AGWF045` against the `AGWF019` control |
-| Basileus smoke | [ci.yml](../../.github/workflows/ci.yml) `basileus-smoke` → `tests/basileus-smoke/` | The basileus-consumed `Bifrost.Agents` surface still compiles from a local packed feed |
-| Quality gates (grep) | [ci.yml](../../.github/workflows/ci.yml) `quality-gates` → `scripts/check-agag-hygiene.sh`, `check-catch-discipline.sh`, `check-prose.sh` | AGAG hygiene, catch discipline, prose discipline |
-| Builder API stability (#51) | [ci.yml](../../.github/workflows/ci.yml) `builder-api-stability` → `scripts/check-builder-api-stability.sh`, `check-unshipped-against-tag.sh` | `PublicAPI.Shipped/Unshipped.txt` (RS0016/RS0017) for `src/Bifrost` and `src/Bifrost.Ontology`; "Shipped" means present in the last `v*` tag |
-| Public API drift | [public-api-drift.yml](../../.github/workflows/public-api-drift.yml) (push to `main`) | Diffs the seven mirrored builder entrypoints against the previous tag and files an exarchos re-baseline issue; fail-soft without the PAT |
-| DBSF parity guard | [ci.yml](../../.github/workflows/ci.yml) `dbsf-parity-guard` | The hybrid-retrieval oracle fixture still matches pinned `qdrant-client` fusion output |
-| Docs build | [ci.yml](../../.github/workflows/ci.yml) `docs-build`; deploy via [docs.yml](../../.github/workflows/docs.yml) | The Starlight site compiles on the PR revision; `main` deploys to GitHub Pages |
-| Contracts codegen guard | [contracts-codegen-guard.yml](../../.github/workflows/contracts-codegen-guard.yml) | Regenerate-and-diff: `schemas/`, `Generated/`, the ontology contract adapter and `docs/diagnostics/` are emitter-owned |
-| Contracts schema diff | [contracts-schema-diff.yml](../../.github/workflows/contracts-schema-diff.yml) | Two arms (published baseline, merge base); every BREAKING change must be allowlisted with a version inside the compared window |
-| Benchmarks | [benchmark-regression.yml](../../.github/workflows/benchmark-regression.yml) (PRs touching selection / loop detection / ledgers, 20 % threshold); [benchmark-full.yml](../../.github/workflows/benchmark-full.yml) (manual) | Performance targets in [PERFORMANCE.md](../architecture/benchmarks/PERFORMANCE.md) |
-| Supply chain (#147) | [CodeQL](../../.github/workflows/codeql.yml), [TruffleHog](../../.github/workflows/trufflehog.yml), [Buildkite enrollment](https://github.com/lvlup-sw/.github/blob/main/ci/workloads/native_enrollments/bifrost.json) | Buildless CodeQL on PRs, pushes to `main`, and weekly, plus secret scanning and dependency review |
+| Gate | Buildkite step | What it proves |
+|------|----------------|----------------|
+| Build, test, coverage, durable PostgreSQL runtime | `coverage` → `scripts/ci/durable-validation.sh source-with-coverage` | Release build, every test project, merged coverage, migrations, scheduler replay, runtime parity on memory and PostgreSQL |
+| Installed package consumers | `package-consumers` → `scripts/ci/durable-validation.sh installed-with-consumers` | Packs the solution and runs the pilots, the packed-generator probe and the basileus-consumed surface against the nupkgs |
+| Samples | `samples` → `scripts/ci/samples.sh` | Every sample builds and its tests pass |
+| Repository conventions | `conventions` → `scripts/ci/conventions.sh` | Comment placement and the other shop conventions |
+| Builder API stability (#51) | `builder-api` → `scripts/ci/builder-api.sh` | `PublicAPI.Shipped/Unshipped.txt` (RS0016/RS0017) for `src/Bifrost` and `src/Bifrost.Ontology`; "Shipped" means present in the last `v*` tag |
+| DBSF parity | `dbsf` | The hybrid-retrieval oracle fixture still matches pinned `qdrant-client` fusion output |
+| Docs build | `docs` → `scripts/ci/docs.sh` | The Starlight site compiles on the PR revision |
+| Quality gates | `quality` | AGAG hygiene, catch discipline, prose discipline |
+| Contracts codegen and tests | `contracts` → `scripts/ci/contracts.sh` | Regenerate-and-diff: `schemas/`, `Generated/`, the ontology contract adapter and `docs/diagnostics/` are emitter-owned; then the Contracts tests with the Node toolchain |
+| Contracts schema diff | `schema-diff` → `scripts/ci/schema-diff.sh` | Every BREAKING change must be allowlisted with a version inside the compared window |
+| Public API drift | `api-drift` → `scripts/ci/api-drift.sh` | Advisory diff of the guarded builder surface |
+| Benchmarks | `benchmarks-site`, `benchmarks` (soft fail); [benchmark-full.yml](../../.github/workflows/benchmark-full.yml) (manual) | Performance targets in [PERFORMANCE.md](../architecture/benchmarks/PERFORMANCE.md) |
+
+GitHub Actions keeps only what needs GitHub itself:
+
+| Workflow | Trigger | Why it stays on GitHub Actions |
+|----------|---------|--------------------------------|
+| [publish.yml](../../.github/workflows/publish.yml), [publish-bifrost-contracts.yml](../../.github/workflows/publish-bifrost-contracts.yml) | `workflow_dispatch` from the protected Buildkite release build | nuget.org Trusted Publishing verifies the GitHub OIDC identity of these exact workflow files |
+| [docs.yml](../../.github/workflows/docs.yml) | push to `main` touching `docs/**` | Deploys GitHub Pages |
+| [public-api-drift.yml](../../.github/workflows/public-api-drift.yml) | push to `main` touching the PublicAPI baselines | Files the exarchos re-baseline issue after the change lands; fail-soft without the PAT |
+| [codeql.yml](../../.github/workflows/codeql.yml) | weekly and manual | Buildless CodeQL results feed GitHub code scanning |
+| [project-automation.yml](../../.github/workflows/project-automation.yml), [approve.yml](../../.github/workflows/approve.yml) | issue and comment events | Labels, the project board and the `/approve` command |
 
 ---
 
