@@ -21,6 +21,7 @@ namespace Strategos.Generators.Services;
 /// <summary>Compiles marked service declarations during build and emits only the requested role contract.</summary>
 internal static partial class ServiceDeclarationPipeline
 {
+{
     internal static void Register(IncrementalGeneratorInitializationContext context)
     {
         var declarations = context.SyntaxProvider.ForAttributeWithMetadataName(
@@ -32,7 +33,7 @@ internal static partial class ServiceDeclarationPipeline
         var configuration = context.AnalyzerConfigOptionsProvider.Combine(context.AdditionalTextsProvider.Collect());
         context.RegisterSourceOutput(inputs.Combine(configuration), static (output, data) =>
             Generate(output, data.Left.Left, data.Left.Right, data.Right.Left, data.Right.Right));
-    }
+
 
     private static void Generate(
         SourceProductionContext output,
@@ -58,7 +59,7 @@ internal static partial class ServiceDeclarationPipeline
         var modules = ReadModules(output, options, additionalFiles);
         var includesAttribute = SemanticDeclarationBinder.GetAuthoringType(compilation, "Strategos.Services.Routes.IncludesWorkflowAttribute");
         var catalogTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var name in new[] { "ServiceOptions", "Pool", "Job`2", "Schedule`1" })
+        foreach (var name in new[] { "ServiceOptions", "Pool", "Job`2", "Schedule`1", "InstallRelativeSchedule`1", "CatalogSchedule`1" })
         {
             if (SemanticDeclarationBinder.GetAuthoringType(compilation, "Strategos.Services.Routes." + name) is { } type)
             {
@@ -67,6 +68,7 @@ internal static partial class ServiceDeclarationPipeline
         }
         var processed = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         var emittedCatalogs = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        var declaredKeys = new HashSet<string>(StringComparer.Ordinal);
         var emitted = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (var declaration in declarations)
         {
@@ -85,11 +87,13 @@ internal static partial class ServiceDeclarationPipeline
                 continue;
             }
             var includes = catalog.GetAttributes().Where(attribute => SemanticDeclarationBinder.Is(attribute.AttributeClass, includesAttribute)).ToArray();
+            Dictionary<(string Key, long Generation), TimeSpan> offsets = [];
+            IReadOnlyList<ApprovalReviewContract> reviews = [];
             CompiledService? service;
             if (includes.Length > 0 || declaration is INamedTypeSymbol && (methods.Length == 0 ||
                 catalog.GetMembers().OfType<IPropertySymbol>().Any(p => p.Type is INamedTypeSymbol n && catalogTypes.Contains(n.OriginalDefinition))))
             {
-                service = CompileRoutes(output, compilation, catalog, includes, modules, out handleTypes);
+                service = CompileRoutes(output, compilation, catalog, includes, modules, out handleTypes, out offsets, out reviews);
             }
             else
             {
@@ -115,10 +119,10 @@ internal static partial class ServiceDeclarationPipeline
                 service = result.Service;
             }
 
-            if (service is not null && EmitCompiled(output, emitted, service, role, schema, location) &&
+            if (service is not null && EmitCompiled(output, emitted, declaredKeys, service, role, schema, location, offsets.Count > 0) &&
                 compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null)
             {
-                EmitTypedHandles(output, catalog, service, handleTypes);
+                EmitTypedHandles(output, catalog, service, handleTypes, offsets, reviews);
             }
         }
 
@@ -146,7 +150,7 @@ internal static partial class ServiceDeclarationPipeline
 
             if (result.Service is { } service)
             {
-                EmitCompiled(output, emitted, service, role, schema, location);
+                EmitCompiled(output, emitted, declaredKeys, service, role, schema, location);
             }
         }
 
@@ -154,14 +158,17 @@ internal static partial class ServiceDeclarationPipeline
         {
             GeneratedCodeStamper.AddStampedSource(output, "StrategosServiceCatalog.g.cs", EmitCatalog(emitted, role));
         }
-    }
+
 
     private static CompiledService? CompileRoutes(SourceProductionContext output, Compilation compilation, INamedTypeSymbol catalog, AttributeData[] includes,
         IReadOnlyDictionary<VersionedKey, ServiceDefinition> modules,
-        out Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> handleTypes)
+        out Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> handleTypes,
+        out Dictionary<(string Key, long Generation), TimeSpan> offsets, out IReadOnlyList<ApprovalReviewContract> reviews)
     {
         var binder = new DeclarationInterpreter(compilation, null, output.CancellationToken);
         handleTypes = binder.HandleTypes;
+        reviews = binder.ApprovalReviews;
+        offsets = binder.InstallationOffsets;
         var location = catalog.Locations[0];
         try
         {
@@ -183,18 +190,20 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         return null;
-    }
+
 
     private static bool IsRootService(AdditionalText text) =>
-        text.Path.EndsWith(".service.json", StringComparison.OrdinalIgnoreCase);
+
 
     private static bool EmitCompiled(
         SourceProductionContext output,
         SortedDictionary<string, string> emitted,
+        HashSet<string> declaredKeys,
         CompiledService service,
         ServiceRole? role,
         string? schema,
-        Location location)
+        Location location,
+        bool needsAnchor = false)
     {
         int required = role == ServiceRole.Coordinator ? service.Coordinator.Header.RoleSchemaVersion : 1;
         if (role.HasValue && !string.IsNullOrWhiteSpace(schema) && schema != required.ToString(CultureInfo.InvariantCulture))
@@ -204,17 +213,22 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         var serviceKey = service.Graph.ServiceKey;
-        if (emitted.ContainsKey(serviceKey))
+        if (!declaredKeys.Add(serviceKey))
         {
             Report(output, location, new("BF101", serviceKey, "Declare the service key only once in this assembly."));
             return false;
+        }
+
+        if (needsAnchor)
+        {
+            return true;
         }
 
         var identifier = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(serviceKey));
         emitted.Add(serviceKey, identifier);
         GeneratedCodeStamper.AddStampedSource(output, $"StrategosService_{identifier}.g.cs", Emit(identifier, service, role));
         return true;
-    }
+
 
     private static Location FileLocation(string path, SourceText? text, DeclarationSourceLocation? source)
     {
@@ -229,7 +243,7 @@ internal static partial class ServiceDeclarationPipeline
         var position = new LinePosition(line, column);
         var offset = text?.Lines[line].Start + column ?? 0;
         return Location.Create(path, new TextSpan(offset, 0), new LinePositionSpan(position, position));
-    }
+
 
     private static Dictionary<VersionedKey, ServiceDefinition> ReadModules(
         SourceProductionContext output, AnalyzerConfigOptionsProvider options, ImmutableArray<AdditionalText> files)
@@ -275,12 +289,12 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         return modules;
-    }
+
 
     private static ServiceRole? RequestedRole(AnalyzerConfigOptions options) =>
         options.TryGetValue("build_property.StrategosServiceRole", out var role) &&
         Enum.TryParse<ServiceRole>(role, ignoreCase: true, out var parsed) &&
-        string.Equals(parsed.ToString(), role, StringComparison.OrdinalIgnoreCase) ? parsed : null;
+
 
     private static string Emit(string className, CompiledService service, ServiceRole? role)
     {
@@ -306,7 +320,7 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         return source.Append("}\n").ToString();
-    }
+
 
     private static string EmitCatalog(SortedDictionary<string, string> emitted, ServiceRole? role)
     {
@@ -343,12 +357,10 @@ internal static partial class ServiceDeclarationPipeline
 
         source.AppendLine("        _ => throw new global::System.ArgumentException(\"Unknown Strategos service.\", nameof(serviceKey)),");
         return source.AppendLine("    };").AppendLine("}").ToString();
-    }
+
 
     private static void Constant(StringBuilder source, string name, string value) =>
-        source.Append("    internal const string ").Append(name).Append(" = ").Append(Quoted(value)).Append(";\n");
 
-    private static string Quoted(string value) => SymbolDisplay.FormatLiteral(value, quote: true);
 
     private static Location SourceLocation(SyntaxTree? tree, DeclarationSourceLocation? source, Location fallback)
     {
@@ -366,11 +378,10 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         return Location.Create(tree, new TextSpan(lines[line].Start + column, 0));
-    }
+
 
     private static void Report(SourceProductionContext output, Location location, CompilerDiagnostic diagnostic)
     {
         var descriptor = new DiagnosticDescriptor(diagnostic.Code, "Strategos service declaration", "{0} ({1})", "Strategos", DiagnosticSeverity.Error, true);
         output.ReportDiagnostic(Diagnostic.Create(descriptor, location, diagnostic.Message, diagnostic.Path));
-    }
 }

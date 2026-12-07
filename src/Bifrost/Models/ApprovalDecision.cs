@@ -4,7 +4,11 @@
 // </copyright>
 // =============================================================================
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Models;
+#endif
 
 /// <summary>
 /// The decision a human approver returns for an approval checkpoint. It is the discriminant carried by

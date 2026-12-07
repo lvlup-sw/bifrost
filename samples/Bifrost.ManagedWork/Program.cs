@@ -15,7 +15,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Builders;
 using Strategos.Execution;
 using Strategos.Services;
 using Strategos.Services.Compilation;
@@ -41,18 +40,12 @@ var input = new DurableWork(operationId, ManagedWorkBridge.Tenant, $"Document fo
 var connection = new SqliteConnectionStringBuilder { DataSource = database }.ToString();
 await SampleStore.InitializeAsync(connection);
 
-var definition = Service.Create("managed-work");
-var inputSchema = new Schema<DurableWork>("document.work");
-var pool = definition.Pool("documents").PerTenantConcurrency(1).FairnessKey("document.tenant", inputSchema, TenantKey);
-var declaredJob = definition.Job("index-document", 1, inputSchema, new Schema<string>("document.result"))
-    .In(pool).Handler("document.index");
-var job = TypedJob<DurableWork, string>.From(declaredJob);
-var compiled = ServiceCompiler.Compile(definition.Build()).Service
-    ?? throw new InvalidOperationException("The durable work service definition did not compile.");
+var compiled = ManagedWorkCatalog.CompiledService;
+var job = ManagedWorkCatalog.IndexDocument.ToTypedJob();
 
 IServiceScopeFactory? scopes = null;
 var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
-    .Bind(job, "document.index", async (_, work, cancellationToken) =>
+    .Bind(job, ManagedWorkCatalog.IndexDocument.HandlerKey, async (_, work, cancellationToken) =>
     {
         var factory = scopes ?? throw new InvalidOperationException("The durable work host has not been built.");
         await using var scope = factory.CreateAsyncScope();
@@ -72,8 +65,8 @@ var host = Host.CreateDefaultBuilder()
         services.AddStrategosHostProfile(HostProfile.Development);
         services.AddStrategosKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
         {
-            [pool.Key] = new(16, 16, 2, TimeSpan.Zero) { FairnessKey = new(8, 1) },
-        }, [LocalFairnessBinding.Create(pool.Key, "document.tenant", inputSchema, TenantKey)]);
+            [ManagedWorkCatalog.Documents.Key] = new(16, 16, 2, TimeSpan.Zero) { FairnessKey = new(8, 1) },
+        }, [LocalFairnessBinding.Create(ManagedWorkCatalog.Documents.Key, ManagedWorkCatalog.DocumentTenant, job.Input, ManagedWorkCatalog.TenantKey)]);
     })
     .ConfigureProviders(runtime, command, connection)
     .Build();
@@ -144,8 +137,6 @@ else
 
 await host.StopAsync();
 return 0;
-
-static string TenantKey(DurableWork work) => work.Tenant;
 
 internal static class ProviderRegistration
 {

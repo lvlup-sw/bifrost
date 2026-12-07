@@ -100,6 +100,9 @@ public abstract class WorkflowDefinition<TState>
 /// <summary>Suspends until a principal with the required grant decides or the gate expires.</summary>
 public class Approval : WorkflowNode
 {
+    /// <summary>Gets the optional application-facing description of the review.</summary>
+    public ApprovalReview? Review { get; init; }
+
     /// <summary>Gets the required grant.</summary>
     public required string RequiredGrant { get; init; }
 }

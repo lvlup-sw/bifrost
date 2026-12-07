@@ -46,7 +46,7 @@ internal static class StateTypeExtractor
             return null;
         }
 
-        if (memberAccess.Expression is GenericNameSyntax genericName)
+        if (WorkflowType(memberAccess.Expression) is { } genericName)
         {
             var typeArgument = genericName.TypeArgumentList.Arguments.FirstOrDefault();
             if (typeArgument is null)
@@ -97,7 +97,7 @@ internal static class StateTypeExtractor
             return false;
         }
 
-        if (memberAccess.Expression is not GenericNameSyntax genericName)
+        if (WorkflowType(memberAccess.Expression) is not { } genericName)
         {
             return false;
         }
@@ -127,4 +127,10 @@ internal static class StateTypeExtractor
 
         return false;
     }
+    private static GenericNameSyntax? WorkflowType(ExpressionSyntax receiver) => receiver switch
+    {
+        GenericNameSyntax generic => generic,
+        MemberAccessExpressionSyntax { Name: GenericNameSyntax generic } => generic,
+        _ => null,
+    };
 }

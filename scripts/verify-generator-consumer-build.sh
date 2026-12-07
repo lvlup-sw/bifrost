@@ -42,8 +42,8 @@
 #                         binding, that an illegal seam across the boundary is
 #                         refuted with AGWF041, and that a producer built without
 #                         the generator is refused with AONT222.
-#   9. service worker   - a marked service with a named handler and IANA cron
-#                         emits a worker manifest equal to the runtime compiler.
+#   9. portable service - both Order Export C# forms build for all three roles
+#                         and emit contracts equal to the independent JSON fixture.
 #                         The generator ships only the expected analyzer support
 #                         assets and declares no consumer package dependencies.
 #
@@ -1138,7 +1138,6 @@ cat > "$SERVICE_DIR/ServiceProbe.csproj" <<EOF
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <StrategosServiceRole>Worker</StrategosServiceRole>
     <StrategosServiceSchemaVersion>1</StrategosServiceSchemaVersion>
   </PropertyGroup>
   <ItemGroup>
@@ -1148,47 +1147,49 @@ cat > "$SERVICE_DIR/ServiceProbe.csproj" <<EOF
 EOF
 
 cat > "$SERVICE_DIR/Program.cs" <<'EOF'
-using Strategos.Builders;
 using Strategos.Generated;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
-var builder = Service.Create("packed-service");
-PackedService.Define(builder);
-var compiled = ServiceCompiler.Compile(builder.Build()).Service
-    ?? throw new InvalidOperationException("Runtime service compilation failed.");
-var generated = ServiceCatalog.For("packed-service");
-
-if (generated.Role != "Worker" || generated.GraphDigest != compiled.Digest
-    || generated.ManifestJson is not { } manifestJson
-    || manifestJson != RoleArtifacts.Write(compiled.Worker)
-    || generated.RequirementsJson != RoleArtifacts.Write(RoleArtifacts.Requirements(compiled.Worker))
-    || generated.JobCatalogJson != RoleArtifacts.Write(compiled.JobsFor(ServiceRole.Worker))
-    || !manifestJson.Contains("packed-service.handle", StringComparison.Ordinal)
-    || manifestJson.Contains("packed-service.schedule", StringComparison.Ordinal))
+var role = Enum.Parse<ServiceRole>(args[0]);
+var json = File.ReadAllText(args[1]);
+var expected = ServiceCompiler.CompileJson(json).Service
+    ?? throw new InvalidOperationException("The reference graph failed to compile.");
+#if FLUENT_CATALOG
+var builder = Strategos.Builders.Service.Create("order-export");
+ExportCatalog.Define(builder);
+var runtime = ServiceCompiler.Compile(builder.Build()).Service;
+if (runtime?.PortableJson != expected.PortableJson || runtime.Digest != expected.Digest)
 {
-    throw new InvalidOperationException("Generated worker artifacts do not match the worker-only runtime contracts.");
+    throw new InvalidOperationException("Runtime fluent composition differs from the reference graph.");
+}
+#endif
+var authored = ExportCatalog.CompiledService;
+var generated = ServiceCatalog.For("order-export");
+var (manifest, requirements) = role switch
+{
+    ServiceRole.Coordinator => (RoleArtifacts.Write(expected.Coordinator), RoleArtifacts.Requirements(expected.Coordinator)),
+    ServiceRole.Dispatcher => (RoleArtifacts.Write(expected.Dispatcher), RoleArtifacts.Requirements(expected.Dispatcher)),
+    ServiceRole.Worker => (RoleArtifacts.Write(expected.Worker), RoleArtifacts.Requirements(expected.Worker)),
+    _ => throw new ArgumentOutOfRangeException(nameof(role)),
+};
+if (authored.PortableJson != expected.PortableJson || authored.Digest != expected.Digest
+    || generated.GraphDigest != expected.Digest || generated.Role != role.ToString()
+    || generated.ManifestJson != manifest || generated.RequirementsJson != RoleArtifacts.Write(requirements)
+    || generated.JobCatalogJson != RoleArtifacts.Write(expected.JobsFor(role)))
+{
+    throw new InvalidOperationException($"Order Export differs from its published graph or {role} contracts.");
+}
+
+if (role == ServiceRole.Worker && (!manifest.Contains("orders.export.write", StringComparison.Ordinal)
+    || manifest.Contains("orders.export.scheduled-request", StringComparison.Ordinal)))
+{
+    throw new InvalidOperationException("The worker role must receive the write handler and exclude the schedule projection.");
 }
 
 if (File.Exists(Path.Combine(AppContext.BaseDirectory, "Strategos.Generators.dll")))
 {
     throw new InvalidOperationException("The analyzer flowed into the consumer runtime output.");
-}
-
-[ServiceAttribute("packed-service")]
-internal static class PackedService
-{
-    internal static void Define(ServiceBuilder service)
-    {
-        var payload = new Schema<int>("packed-service.value");
-        var pool = service.Pool("local");
-        var job = service.Job("one", 1, payload, payload).In(pool).Handler("packed-service.handle");
-        service.Schedule("regular", 1, job, CadenceDefinition.CronExpression("30 1 * * *"))
-            .InTimeZone("America/New_York")
-            .Input("packed-service.schedule", ScheduledInput);
-    }
-
-    private static int ScheduledInput(ScheduleOccurrence occurrence) => 1;
 }
 EOF
 
@@ -1200,16 +1201,31 @@ if ! dotnet restore "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m --no-cache 
   exit 3
 fi
 
-if ! dotnet build "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m -warnaserror --no-restore \
-       /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
-       /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" > "$PROBE_DIR/service-build.log" 2>&1; then
-  echo "FAIL: the packed service consumer failed to compile warning-free." >&2
-  cat "$PROBE_DIR/service-build.log" >&2
-  exit 2
-fi
+fixtures="$SCRIPT_DIR/../tests/Bifrost.Generators.Tests/Services/RouteFixtures"
+for form in fluent property; do
+  build_options=()
+  if [[ "$form" == fluent ]]; then
+    build_options+=(/p:DefineConstants=FLUENT_CATALOG)
+    cp "$SCRIPT_DIR/../tests/Bifrost.Services.Tests/OrderExportDeclaration.cs" "$SERVICE_DIR/Orders.cs"
+    echo 'global using ExportCatalog = Strategos.Services.Tests.OrderExportDeclaration;' > "$SERVICE_DIR/CatalogAlias.cs"
+  else
+    cp "$fixtures/OrderExportRoutes.cs.txt" "$SERVICE_DIR/Orders.cs"
+    echo 'global using ExportCatalog = OrderExport.Design.Orders;' > "$SERVICE_DIR/CatalogAlias.cs"
+  fi
 
-if ! dotnet run --project "$SERVICE_DIR/ServiceProbe.csproj" --no-build --no-restore; then
-  echo "FAIL: the packed service consumer could not verify its generated worker artifact." >&2
-  exit 2
-fi
-echo "OK: the packed analyzer emits the worker-only service artifacts without flowing runtime assets."
+  for role in Coordinator Dispatcher Worker; do
+    if ! dotnet build "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m -warnaserror --no-restore --no-incremental \
+         "${build_options[@]}" /p:StrategosServiceRole="$role" /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
+         /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" > "$PROBE_DIR/service-build.log" 2>&1; then
+      echo "FAIL: the packed $form consumer failed to compile for $role." >&2
+      cat "$PROBE_DIR/service-build.log" >&2
+      exit 2
+    fi
+
+    if ! dotnet run --project "$SERVICE_DIR/ServiceProbe.csproj" --no-build --no-restore -- "$role" "$fixtures/order-export.service.json"; then
+      echo "FAIL: the packed $form consumer produced different $role artifacts." >&2
+      exit 2
+    fi
+    echo "OK: packed $form Order Export matches its graph and $role contracts."
+  done
+done

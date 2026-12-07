@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using ContentPipeline;
 using ContentPipeline.Services;
 using ContentPipeline.State;
 using ContentPipeline.Steps;
@@ -13,10 +14,10 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using Strategos.Abstractions;
-using Strategos.Builders;
 using Strategos.Execution;
 using Strategos.Services;
 using Strategos.Services.Compilation;
+using Strategos.Services.Routes;
 using Strategos.Steps;
 
 // Create initial state
@@ -35,19 +36,9 @@ Console.WriteLine("  Content Pipeline Sample Application");
 Console.WriteLine("===========================================");
 Console.WriteLine();
 
-var service = Service.Create("content-pipeline");
-var pool = service.Pool("editorial").PerTenantConcurrency(1);
-var stateSchema = new Schema<ContentState>("content-pipeline.state");
-var draftJob = DeclareJob("generate-draft");
-var reviewJob = DeclareJob("ai-review");
-var approvalJob = DeclareJob("await-approval");
-var publishJob = DeclareJob("publish");
-var unpublishJob = DeclareJob("unpublish");
-var definition = service.Build();
-var compiled = ServiceCompiler.Compile(definition).Service
-    ?? throw new InvalidOperationException("The content pipeline service definition did not compile.");
+var compiled = ContentCatalog.CompiledService;
 
-Console.WriteLine($"Workflow: {definition.ServiceKey}");
+Console.WriteLine($"Workflow: {compiled.Graph.ServiceKey}");
 Console.WriteLine($"Steps: {nameof(GenerateDraft)} -> {nameof(AiReviewContent)} -> {nameof(AwaitHumanApproval)} -> {nameof(PublishContent)}");
 Console.WriteLine();
 
@@ -71,18 +62,18 @@ var approvalService = new MockApprovalService(
     feedback: reject ? "Content needs revision." : "Great article! Ready for publication.");
 var publishingService = new MockPublishingService();
 var bindings = new WorkerBindings(compiled.Worker, compiled.Digest);
-Bind(draftJob, new GenerateDraft(llmService, timeProvider));
-Bind(reviewJob, new AiReviewContent(llmService, timeProvider));
-Bind(approvalJob, new AwaitHumanApproval(approvalService, timeProvider));
-Bind(publishJob, new PublishContent(publishingService, timeProvider));
-Bind(unpublishJob, new UnpublishContent(publishingService, timeProvider));
+var draftJob = Bind(ContentCatalog.GenerateDraft, new GenerateDraft(llmService, timeProvider));
+var reviewJob = Bind(ContentCatalog.AiReview, new AiReviewContent(llmService, timeProvider));
+var approvalJob = Bind(ContentCatalog.AwaitApproval, new AwaitHumanApproval(approvalService, timeProvider));
+var publishJob = Bind(ContentCatalog.Publish, new PublishContent(publishingService, timeProvider));
+var unpublishJob = Bind(ContentCatalog.Unpublish, new UnpublishContent(publishingService, timeProvider));
 
 var builder = Host.CreateApplicationBuilder();
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddStrategosHostProfile(HostProfile.Development);
 builder.Services.AddStrategosLocalExecution(compiled, bindings.Build(), new Dictionary<string, LocalPoolLimits>
 {
-    [pool.Key] = new(16, 16, 1, TimeSpan.Zero),
+    [ContentCatalog.Editorial.Key] = new(16, 16, 1, TimeSpan.Zero),
 });
 
 var host = builder.Build();
@@ -182,17 +173,16 @@ finally
     await host.StopAsync();
 }
 
-TypedJob<ContentState, ContentState> DeclareJob(string name) =>
-    TypedJob<ContentState, ContentState>.From(service.Job(name, 1, stateSchema, stateSchema).In(pool).Handler(name));
-
-void Bind(TypedJob<ContentState, ContentState> job, IWorkflowStep<ContentState> step)
+TypedJob<ContentState, ContentState> Bind(Job<ContentState, ContentState> declaration, IWorkflowStep<ContentState> step)
 {
+    var job = declaration.ToTypedJob();
     var stepName = step.GetType().Name;
-    bindings.Bind(job, job.Key.Name, async (_, state, cancellationToken) =>
+    bindings.Bind(job, declaration.HandlerKey, async (_, state, cancellationToken) =>
     {
         var context = StepContext.Create(state.WorkflowId, stepName, stepName);
         return (await step.ExecuteAsync(state, context, cancellationToken)).UpdatedState;
     });
+    return job;
 }
 
 async Task<ContentState> RunAsync(TypedJob<ContentState, ContentState> job, ContentState state)

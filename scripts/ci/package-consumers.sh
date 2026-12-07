@@ -10,6 +10,7 @@ else
   packages=$1
 fi
 bash scripts/verify-generator-consumer-build.sh "$packages"
+bash scripts/verify-step-plan-consumer.sh "$packages"
 bash scripts/verify-basileus-smoke.sh "$packages"
 if (( $# == 0 )); then
   bash scripts/verify-bifrost-role-packages.sh "$packages"
