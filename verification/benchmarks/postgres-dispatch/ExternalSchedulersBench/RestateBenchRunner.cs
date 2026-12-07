@@ -25,6 +25,7 @@ internal static class RestateBenchRunner
     public static string[] AllModes =>
     [
         "restate-strict4",
+        "restate-w128",
         "restate-default",
         "restate-keyed-rules",
         "restate-virtual-object",
@@ -52,7 +53,7 @@ internal static class RestateBenchRunner
                 "--memory=4g",
                 "--add-host=host.containers.internal:host-gateway",
                 "-e",
-                "RESTATE_WORKER__RULE_BOOK_POLL_INTERVAL=50ms",
+                "RESTATE_WORKER__RULE_BOOK_POLL_INTERVAL=5ms",
                 "-p",
                 "127.0.0.1::8080",
                 "-p",
@@ -200,6 +201,7 @@ internal static class RestateBenchRunner
         string targetRuleJson = mode switch
         {
             "restate-strict4" => """[{"pattern":"bench","limits":{"concurrency":4}}]""",
+            "restate-w128" => """[{"pattern":"bench","limits":{"concurrency":128}}]""",
             "restate-keyed-rules" => """[{"pattern":"bench","limits":{"concurrency":128}},{"pattern":"bench/*","limits":{"concurrency":32}}]""",
             "restate-default" => """[{"pattern":"bench","disabled":true,"limits":{"concurrency":null}}]""",
             _ => throw new ArgumentOutOfRangeException(nameof(mode)),

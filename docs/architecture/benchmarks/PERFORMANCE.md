@@ -14,8 +14,9 @@ This document defines performance targets for Bifrost subsystems, documents curr
 | Vector search (1000 docs, k=5) | < 10ms | < 5ms | Latency | 191 μs | ✓ |
 | Concurrent workflows (100) | > 500/sec | > 1000/sec | Throughput | 17.4K/sec | ✓ |
 | PostgreSQL `Relaxed` dispatch (20,000 jobs, 2-vCPU PG 16) | > 4,200/sec | > 11,500/sec | Throughput | 14.1K/sec | ✓ |
-| PostgreSQL `KeyedRelaxed` dispatch (20,000 jobs, 8 keys) | > 4,200/sec | > 9,000/sec | Throughput | 11.4K/sec | ✓ |
-| PostgreSQL `Exact` dispatch (20,000 jobs, 2-vCPU PG 16) | > 2,500/sec | > 6,000/sec | Throughput | 7.7K/sec | ✓ |
+| PostgreSQL `KeyedRelaxed` dispatch (20,000 jobs, 8 keys) | > 4,200/sec | > 9,000/sec | Throughput | 13.0K/sec | ✓ |
+| PostgreSQL `Exact` dispatch (20,000 jobs, 2-vCPU PG 16) | > 2,500/sec | > 6,000/sec | Throughput | 9.1K/sec | ✓ |
+| PostgreSQL `Relaxed` WAL footprint (20,000 jobs, `full_page_writes=on`) | < 10 KB/job | < 6.5 KB/job | WAL / Job | 5.68 KB | ✓ |
 | Cache hit allocation | 0 B | 0 B | Memory | 0 B | ✓ |
 | Ledger append allocation | < 1KB | < 200B | Memory | 443 B | ⚠ |
 
@@ -108,24 +109,29 @@ This document defines performance targets for Bifrost subsystems, documents curr
 | ArrayPool Rent/Return | 7 ns |
 | SpanOwner | 6 ns |
 
-**PostgreSQL Durable Dispatch vs. External Schedulers (20,000 Jobs, 2-vCPU PG 16, `fsync=on`):**
+**Durable Dispatch vs. External Engines (20,000 Jobs, 2-vCPU / 4 GiB Server Container, `fsync=on`):**
 
-| Engine / Policy | Mode | Drain (/sec) | Commits / Job | SQL Stmts / Job | WAL KB / Job | DB ms / Job |
-|-----------------|------|-------------:|--------------:|----------------:|-------------:|------------:|
-| **Bifrost `Relaxed`** | `default` (`options: null`, 2 shards) | **14,057.1** | 0.0117 | 7.23 | 9.65 | 0.288 |
-| **Bifrost `KeyedRelaxed`** | `default` (8 keys + cap, 2 shards) | **11,398.5** | 0.0092 | 7.22 | 9.88 | 0.345 |
-| **Bifrost `Fifo`** | `default` (`options: null`) | **7,780.2** | 0.0074 | 7.15 | 14.16 | 0.369 |
-| **Bifrost `Exact`** | `default` (`options: null`) | **7,678.3** | 0.0065 | 7.15 | 13.69 | 0.381 |
-| **Bifrost `KeyedExact`** | `default` (8 keys + cap) | **6,167.8** | 0.0076 | 8.17 | 13.94 | 0.467 |
+| Engine / Policy | Mode | Drain (/sec) | Commits (Syncs) / Job | Stmts (Log Ops) / Job | WAL KB / Job | Server ms / Job |
+|-----------------|------|-------------:|----------------------:|----------------------:|-------------:|----------------:|
+| **Bifrost `Relaxed`** | `default` (`options: null`, 2 shards) | **14,086.5** | 0.0168 | 4.24 | 5.68 | 0.259 |
+| **Bifrost `KeyedRelaxed`** | `default` (8 keys + cap, 2 shards) | **13,038.2** | 0.0167 | 4.21 | 5.95 | 0.292 |
+| **Bifrost `Exact`** | `default` (`options: null`) | **9,113.2** | 0.0082 | 4.15 | 7.93 | 0.293 |
+| **Bifrost `KeyedExact`** | `default` (8 keys + cap) | **8,839.6** | 0.0082 | 5.17 | 8.22 | 0.306 |
+| **Bifrost `Fifo`** | `default` (`options: null`) | **7,736.9** | 0.0083 | 4.15 | 8.37 | 0.337 |
+| **Restate 1.8.1** | `default` (preloaded service drain) | 6,693.4 | 0.0641 | 3.12 | 0.79 | 0.129 |
 | **Warp `prefetch`** | 4 workers (`PrefetchCount = 4`) | 5,060.3 | 0.2009 | 0.56 | 1.95 | 0.058 |
 | **TickerQ 10.3.0** | `unpaced64` (live in-process `AddBatchAsync`) | 4,973.1 | 2.1665 | 3.16 | 1.41 | 0.341 |
+| **Restate 1.8.1** | `live-send` (HTTP/2 `/restate/send` + drain) | 3,358.9 | 0.0673 | 4.97 | 1.84 | 0.545 |
+| **Restate 1.8.1** | `keyed-rules` (8 keys, `128` scope / `32` per-key) | 2,452.7 | 0.1524 | 3.25 | 0.81 | 0.237 |
 | **Warp `default`** | 4 workers (0 prefetch) | 687.0 | 0.4155 | 1.18 | 1.95 | 0.143 |
+| **Restate 1.8.1** | `virtual-object` (8 actor keys) | 668.0 | 1.1260 | 4.00 | 0.88 | 0.940 |
 | **TickerQ 10.3.0** | `strict4` (preloaded DB drain, 4w) | 591.9 | 6.2799 | 6.00 | 1.40 | 2.937 |
+| **Restate 1.8.1** | `strict4` (scoped concurrency = 4) | 528.9 | 0.6609 | 3.75 | 0.85 | 0.880 |
 | **Hangfire 1.8.25** | `w32` (preloaded DB drain, 32w) | 423.6 | 21.0988 | 42.02 | 4.57 | 3.069 |
 | **TickerQ 10.3.0** | `default` (out-of-the-box 32w) | 312.9 | 6.5321 | 6.00 | 1.41 | 3.110 |
 | **Hangfire 1.8.25** | `strict4` (preloaded DB drain, 4w) | 68.0 | 23.2617 | 42.03 | 4.57 | 2.166 |
 
-See [PostgreSQL Dispatch Comparison](./postgres-dispatch-comparison.md) for `64` / `2,048` / `20,000` depth curves, WAL amplification breakdown, and the reproducible harness under `verification/benchmarks/postgres-dispatch/`.
+See [Durable Dispatch Comparison](./postgres-dispatch-comparison.md) for `64` / `2,048` / `20,000` depth curves, Migration 22 WAL reductions (`-40%` to `-42%`), Restate 1.8.1 analysis, and the reproducible harness under `verification/benchmarks/postgres-dispatch/`.
 
 ## Optimization Triggers
 
@@ -219,6 +225,7 @@ AddExporter(JsonExporter.Full);
 |------|--------|---------|
 | 2026-01-17 | 5d7139c | Initial baseline - all targets met |
 | 2026-12-06 | 286be5bf | PostgreSQL set-based & stripe-sharded dispatch defaults (`14.1K/s` `Relaxed`, `11.4K/s` `KeyedRelaxed`, `7.7K/s` `Exact` vs Warp, TickerQ, and Hangfire) |
+| 2026-12-06 | Migration 22 | `UUIDv7` `work_id`, lazy `work_history`, and partial `outcome` indexes (`-40%` to `-42%` WAL/job -> `5.68 KB/job` `Relaxed`, `13.0K/s` `KeyedRelaxed`, `9.1K/s` `Exact`, plus Restate 1.8.1 benchmark suite) |
 
 ## References
 

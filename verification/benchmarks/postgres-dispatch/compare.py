@@ -166,7 +166,7 @@ def main() -> None:
                     for arm in ("warp-dispatcher", "warp-dispatcher-prefetch"):
                         for size in depths:
                             db_name = f"cmp_{arm.replace('-', '_')}_w4_{size}"
-                            subprocess.run([*psql, f"DROP DATABASE IF EXISTS {db_name}; CREATE DATABASE {db_name};"], check=True)
+                            subprocess.run([*psql, f"DROP DATABASE IF EXISTS {db_name}", "-c", f"CREATE DATABASE {db_name}"], check=True)
                             subprocess.run(
                                 [
                                     dotnet,
@@ -186,14 +186,15 @@ def main() -> None:
                             subprocess.run(
                                 [
                                     *psql,
-                                    f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{db_name}' AND pid <> pg_backend_pid();"
-                                    f" DROP DATABASE IF EXISTS {db_name};",
+                                    f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{db_name}' AND pid <> pg_backend_pid()",
+                                    "-c",
+                                    f"DROP DATABASE IF EXISTS {db_name}",
                                 ],
                                 check=True,
                             )
                         if 20000 in depths:
                             db_name = f"cmp_{arm.replace('-', '_')}_w10_20000"
-                            subprocess.run([*psql, f"DROP DATABASE IF EXISTS {db_name}; CREATE DATABASE {db_name};"], check=True)
+                            subprocess.run([*psql, f"DROP DATABASE IF EXISTS {db_name}", "-c", f"CREATE DATABASE {db_name}"], check=True)
                             subprocess.run(
                                 [
                                     dotnet,
@@ -213,8 +214,9 @@ def main() -> None:
                             subprocess.run(
                                 [
                                     *psql,
-                                    f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{db_name}' AND pid <> pg_backend_pid();"
-                                    f" DROP DATABASE IF EXISTS {db_name};",
+                                    f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{db_name}' AND pid <> pg_backend_pid()",
+                                    "-c",
+                                    f"DROP DATABASE IF EXISTS {db_name}",
                                 ],
                                 check=True,
                             )
@@ -224,7 +226,7 @@ def main() -> None:
 
     if external_dll is not None and args.restate_modes.lower() != "none":
         restate_cfg = subprocess.check_output(
-            [args.engine, "run", "--rm", "-e", "RESTATE_WORKER__RULE_BOOK_POLL_INTERVAL=50ms", RESTATE_IMAGE, "--dump-config"],
+            [args.engine, "run", "--rm", "-e", "RESTATE_WORKER__RULE_BOOK_POLL_INTERVAL=5ms", RESTATE_IMAGE, "--dump-config"],
             text=True,
             env=env,
         )
