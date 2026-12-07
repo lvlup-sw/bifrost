@@ -34,11 +34,30 @@ public static partial class ApprovedInvoiceProducer
         }
     }
 
+    /// <summary>Adopts a verified replacement for an invoice under review.</summary>
+    /// <remarks>If polling advances the invoice, retry from a fresh read of the invoice and its lineage.</remarks>
     public static async Task AdoptRerunAsync(IServiceProvider services, Guid invocationId, Guid childWorkId, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(invocationId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfEqual(childWorkId, Guid.Empty);
 
+        for (int retriesRemaining = 3; ; retriesRemaining--)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                await AdoptRerunOnceAsync(services, invocationId, childWorkId, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (DbUpdateConcurrencyException) when (retriesRemaining > 0)
+            {
+            }
+        }
+    }
+
+    private static async Task AdoptRerunOnceAsync(
+        IServiceProvider services, Guid invocationId, Guid childWorkId, CancellationToken ct)
+    {
         await using var scope = services.CreateAsyncScope();
         var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<ProducerStore>>();
         var store = outbox.DbContext;
