@@ -32,6 +32,9 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
 
     // Like the portable registry, a callback failure belongs to this host and this exact wake.
     // A peer with a working binding must be able to advance the same durable calendar.
+    // The marker is host-local diagnostic state and deliberately bounded: past MaxFaultedWakes
+    // concurrently faulted scopes the least-used marker is evicted and that schedule reports as
+    // running until its wake faults again. The durable schedule state is never affected.
     private readonly ICache<ScheduleScope, ScheduleWake> failedWakes =
         new ConcurrentLfuBuilder<ScheduleScope, ScheduleWake>()
             .WithConcurrencyLevel(Environment.ProcessorCount)

@@ -54,6 +54,18 @@ public class InMemoryCosineSimilarityTests
     }
 
     [Test]
+    public async Task CosineSimilarity_ExtremeMagnitudes_DoesNotDependOnScale()
+    {
+        var huge = InMemoryObjectSetProvider.CosineSimilarity([1e19f, 1e19f, 1e19f, 1e19f], [1e19f, 1e19f, 1e19f, 1e19f]);
+        var tiny = InMemoryObjectSetProvider.CosineSimilarity([1e-30f, 2e-30f], [1e-30f, 2e-30f]);
+        var tinyOpposite = InMemoryObjectSetProvider.CosineSimilarity([1e-30f, 2e-30f], [-1e-30f, -2e-30f]);
+
+        await Assert.That(huge).IsEqualTo(1.0).Within(1e-6);
+        await Assert.That(tiny).IsEqualTo(1.0).Within(1e-6);
+        await Assert.That(tinyOpposite).IsEqualTo(-1.0).Within(1e-6);
+    }
+
+    [Test]
     public async Task SearchVectorAsync_SymbolKeyOnlyDescriptor_RanksWithSimdCosineWithoutClrType()
     {
         var descriptor = new ObjectTypeDescriptor

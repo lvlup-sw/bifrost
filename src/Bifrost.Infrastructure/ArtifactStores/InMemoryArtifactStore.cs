@@ -72,8 +72,7 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         _logger = logger;
         var storeOptions = options.Value;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(storeOptions.MaxCapacity, nameof(storeOptions.MaxCapacity));
-        _compression = storeOptions.Compression ?? new BlobCompressionOptions();
-        VersionedBlobCodec.ValidateOptions(_compression);
+        _compression = VersionedBlobCodec.Snapshot(storeOptions.Compression ?? new BlobCompressionOptions());
         _artifacts = new ConcurrentLru<(string Category, long Id), byte[]>(storeOptions.MaxCapacity);
     }
 
@@ -139,7 +138,13 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         }
 
         T? artifact;
-        if (_compression.Enabled)
+        if (_compression.Enabled && storedBytes.Length > 0 && storedBytes[0] == (byte)BlobCompressionCodecKind.Raw)
+        {
+            // Raw needs no scratch buffer; DecodeToSpan still enforces the decoded-size limit.
+            using var noScratch = new ArrayPoolBufferWriter<byte>(1);
+            artifact = JsonSerializer.Deserialize<T>(VersionedBlobCodec.DecodeToSpan(storedBytes, noScratch, _compression));
+        }
+        else if (_compression.Enabled)
         {
             using var scratch = new ArrayPoolBufferWriter<byte>(Math.Max(256, storedBytes.Length * 2));
             var jsonSpan = VersionedBlobCodec.DecodeToSpan(storedBytes, scratch, _compression);

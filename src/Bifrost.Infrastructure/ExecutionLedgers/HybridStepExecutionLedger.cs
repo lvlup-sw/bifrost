@@ -83,6 +83,12 @@ public sealed class HybridStepExecutionLedger : IStepExecutionLedger
         ArgumentNullException.ThrowIfNull(result, nameof(result));
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (ttl is { } explicitTtl && explicitTtl <= TimeSpan.Zero)
+        {
+            // An already-expired result must not fall back to the cache's default duration.
+            return Task.CompletedTask;
+        }
+
         var effectiveTtl = ttl ?? _defaultExpiration;
         HybridCacheEntryOptions? entryOptions = effectiveTtl is { } duration && duration > TimeSpan.Zero
             ? new HybridCacheEntryOptions { Expiration = duration }
@@ -114,5 +120,5 @@ public sealed class HybridStepExecutionLedger : IStepExecutionLedger
     }
 
     private static string FormatKey(string stepName, string inputHash) =>
-        $"step:{stepName.Length}:{stepName}:{inputHash}";
+        $"step-json:v1:{stepName.Length}:{stepName}:{inputHash}";
 }
