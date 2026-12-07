@@ -32,9 +32,9 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000017_WorkHistory", "efc02c5549846cf04df7386192dbd76948d7af7a055c6f5fd621f672d0a20d36"),
                 ("20261204000018_KeyedPriority", "632362bd87083704700eb683d327d44a1d87d7645afca2f195ddc67664479b02"),
                 ("20261204000019_IndexedKeyTurns", "21b0af0d2340011a3115d2a0b240fba5ac715d13a1daa9257f8a748cf7f1b064"),
-                ("20261204000020_SetBasedWorkflowDispatch", "5d7ca683a4829305b8a3956c078577fdaa2470f499dd7d931b9e49348b9b6a50"),
-                ("20261204000021_StripeShardedRelaxedDispatch", "8852dee4f9f406ae3625b8e9447971f3501e69f5fc69b0cbc98ab35f1062a53e"),
-                ("20261204000022_CompactDispatchWal", "bbdfde5ac4e059c54b9a1589a36662ff8e3a475f7d7b6dde0645cec7456f2e07"),
+                ("20261204000020_SetBasedWorkflowDispatch", "97bc5338de397bef55aefdbbdb4f2f53b24dca7c1ac6c352987f727891aa954b"),
+                ("20261204000021_StripeShardedRelaxedDispatch", "37cc21660763363d5dac8f801e845ee4ee13f5ab59e994aa66b51ba41d4e6b4e"),
+                ("20261204000022_CompactDispatchWal", "1038a651dc299578ff584f45dc25a9c5fe4b6a0c951f048d79ccc45ae94a5828"),
             ]),
         "effects" => new("effects", "strategos_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()

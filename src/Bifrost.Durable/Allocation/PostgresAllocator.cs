@@ -355,7 +355,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken = default)
     {
         var fingerprint = Fingerprint(request);
-        var generation = await LockGenerationSharedAsync(transaction, request.Tenant, request.Scope, cancellationToken)
+        var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken)
             .ConfigureAwait(false);
         if (generation != request.Generation)
         {
@@ -556,7 +556,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         ValidateLimits(limits);
         var fingerprint = Fingerprint(request);
-        var generation = await LockGenerationSharedAsync(transaction, request.Tenant, request.Scope, cancellationToken)
+        var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken)
             .ConfigureAwait(false);
         var existing = await FindIntentAsync(transaction, request, fingerprint, cancellationToken, lockRow: true).ConfigureAwait(false);
         if (existing is { Matches: false })

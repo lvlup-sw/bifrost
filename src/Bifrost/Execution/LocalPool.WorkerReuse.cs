@@ -650,6 +650,11 @@ internal sealed partial class LocalPool
                         chosenTenant = tenants[tIndex];
                         chosenKey = keys[kIdx];
                         chosenBlocked = slice.Blocked != 0;
+                        if (tStep > 0)
+                        {
+                            AdvanceTurnPast(ref window.NextTurn, tenantTicket + tStep + 1);
+                        }
+
                         break;
                     }
 
@@ -669,6 +674,16 @@ internal sealed partial class LocalPool
                         chosenTenant = tenants[tIndex];
                         chosenKey = keys[kIdx];
                         chosenBlocked = slice.Blocked != 0;
+                        if (tStep > 0)
+                        {
+                            AdvanceTurnPast(ref window.NextTurn, tenantTicket + tStep + 1);
+                        }
+
+                        if (kStep > 0)
+                        {
+                            AdvanceTurnPast(ref slice.NextKeyTurn, kTicket + kStep + 1);
+                        }
+
                         break;
                     }
 
@@ -741,5 +756,15 @@ internal sealed partial class LocalPool
         }
 
         return null;
+    }
+
+    private static void AdvanceTurnPast(ref long cursor, long expectedNext)
+    {
+        while (true)
+        {
+            long current = Volatile.Read(ref cursor);
+            if (current >= expectedNext) return;
+            if (Interlocked.CompareExchange(ref cursor, expectedNext, current) == current) return;
+        }
     }
 }

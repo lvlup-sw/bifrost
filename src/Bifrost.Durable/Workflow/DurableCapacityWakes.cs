@@ -1,6 +1,7 @@
 using Npgsql;
 using NpgsqlTypes;
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Services;
 using Strategos.Services.Compilation;
@@ -31,22 +32,28 @@ internal sealed class DurableCapacityWakes(IEnumerable<HostActivationCheck> regi
             bool reuse = slot?.ReleasingWork == workId &&
                 (await PostgresAllocator.ReadSupervisionCandidatesAsync(context.Transaction, slot.Pools, Guid.Empty, 1, cancellationToken)
                     .ConfigureAwait(false)).Count == 0;
-            var next = await dispatcher.GrantNextAsync(context, source, cancellationToken, visit =>
-                DurableDispatcher.CanDispatch(this.dispatchers, visit)).ConfigureAwait(false);
-            if (next.Result.Receipt is { } receipt && next.Address is { } winner)
+            try
             {
-                if (reuse && slot is not null)
+                var next = await dispatcher.GrantNextAsync(context, source, cancellationToken, visit =>
+                    DurableDispatcher.CanDispatch(this.dispatchers, visit)).ConfigureAwait(false);
+                if (next.Result.Receipt is { } receipt && next.Address is { } winner)
                 {
-                    var lease = await allocator.ClaimAsync(context.Transaction, winner.Tenant, receipt.WorkId,
-                        slot.Duration, cancellationToken).ConfigureAwait(false);
-                    if (lease is not null)
+                    if (reuse && slot is not null)
                     {
-                        context.StageRefill(slot, new(winner, receipt.WorkId, lease.LeaseId));
+                        var lease = await allocator.ClaimAsync(context.Transaction, winner.Tenant, receipt.WorkId,
+                            slot.Duration, cancellationToken).ConfigureAwait(false);
+                        if (lease is not null)
+                        {
+                            context.StageRefill(slot, new(winner, receipt.WorkId, lease.LeaseId));
+                        }
                     }
-                }
 
-                await context.ObserveWriteAsync("capacity-refill", cancellationToken).ConfigureAwait(false);
-                return;
+                    await context.ObserveWriteAsync("capacity-refill", cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+            }
+            catch (RecoveryGateException)
+            {
             }
         }
 

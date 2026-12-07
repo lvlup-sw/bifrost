@@ -134,10 +134,31 @@ internal static class StateReducerEmitter
         return property.Kind switch
         {
             StatePropertyKind.Standard => $"update.{property.Name}",
-            StatePropertyKind.Append => $"current.{property.Name}.Concat(update.{property.Name}).ToList()",
+            StatePropertyKind.Append => IsMutableListInterface(property.TypeName)
+                ? $"current.{property.Name}.Concat(update.{property.Name}).ToMutableList()"
+                : $"current.{property.Name}.Concat(update.{property.Name}).ToList()",
             StatePropertyKind.Merge => $"MergeDictionaries(current.{property.Name}, update.{property.Name})",
             _ => $"update.{property.Name}",
         };
+    }
+
+    private static bool IsMutableListInterface(string typeName)
+    {
+        var span = typeName.AsSpan();
+        var prefix = "global::".AsSpan();
+        if (span.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            span = span.Slice(prefix.Length);
+        }
+
+        var ns = "System.Collections.Generic.".AsSpan();
+        if (span.StartsWith(ns, StringComparison.Ordinal))
+        {
+            span = span.Slice(ns.Length);
+        }
+
+        return span.StartsWith("IList<", StringComparison.Ordinal) ||
+               span.StartsWith("ICollection<", StringComparison.Ordinal);
     }
 
     private static void EmitSameInstanceHelper(StringBuilder sb)
@@ -189,6 +210,9 @@ internal static class StateReducerEmitter
         sb.AppendLine("    {");
         sb.AppendLine("        [MethodImpl(MethodImplOptions.AggressiveInlining)]");
         sb.AppendLine("        public AppendList<T> ToList() => AppendEnumerable(current, update);");
+        sb.AppendLine();
+        sb.AppendLine("        [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("        public List<T> ToMutableList() => new(AppendEnumerable(current, update));");
         sb.AppendLine("    }");
         sb.AppendLine();
         sb.AppendLine("    private readonly struct ImmutableListAppendConcat<T>(ImmutableList<T> current, ImmutableList<T> update)");
@@ -646,19 +670,17 @@ internal static class StateReducerEmitter
         sb.AppendLine("    {");
         sb.AppendLine("        if (update.Count == 0 || object.ReferenceEquals(current, update))");
         sb.AppendLine("        {");
-        sb.AppendLine("            if (current is ImmutableDictionary<TKey, TValue> immutableCurrent)");
+        sb.AppendLine("            if (current is ImmutableDictionary<TKey, TValue> immutableCurrent && HasDefaultComparers(immutableCurrent))");
         sb.AppendLine("            {");
         sb.AppendLine("                return immutableCurrent;");
         sb.AppendLine("            }");
         sb.AppendLine();
-        sb.AppendLine("            return current.Count == 0");
-        sb.AppendLine("                ? ImmutableDictionary<TKey, TValue>.Empty");
-        sb.AppendLine("                : ImmutableDictionary.CreateRange(current);");
+        sb.AppendLine("            return ToDefaultImmutableDictionary(current);");
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        if (current.Count == 0)");
         sb.AppendLine("        {");
-        sb.AppendLine("            if (update is ImmutableDictionary<TKey, TValue> immutableUpdate)");
+        sb.AppendLine("            if (update is ImmutableDictionary<TKey, TValue> immutableUpdate && HasDefaultComparers(immutableUpdate))");
         sb.AppendLine("            {");
         sb.AppendLine("                return immutableUpdate;");
         sb.AppendLine("            }");
@@ -671,11 +693,12 @@ internal static class StateReducerEmitter
         sb.AppendLine("                }");
         sb.AppendLine("            }");
         sb.AppendLine();
-        sb.AppendLine("            return ImmutableDictionary.CreateRange(update);");
+        sb.AppendLine("            return ToDefaultImmutableDictionary(update);");
         sb.AppendLine("        }");
         sb.AppendLine();
-        sb.AppendLine("        var baseDict = current as ImmutableDictionary<TKey, TValue>");
-        sb.AppendLine("            ?? ImmutableDictionary.CreateRange(current);");
+        sb.AppendLine("        var baseDict = current is ImmutableDictionary<TKey, TValue> immutableBase && HasDefaultComparers(immutableBase)");
+        sb.AppendLine("            ? immutableBase");
+        sb.AppendLine("            : ToDefaultImmutableDictionary(current);");
         sb.AppendLine();
         sb.AppendLine("        if (update.Count == 1)");
         sb.AppendLine("        {");
@@ -722,6 +745,30 @@ internal static class StateReducerEmitter
         sb.AppendLine("            {");
         sb.AppendLine("                builder[kvp.Key] = kvp.Value;");
         sb.AppendLine("            }");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        return builder.ToImmutable();");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static bool HasDefaultComparers<TKey, TValue>(ImmutableDictionary<TKey, TValue> dict)");
+        sb.AppendLine("        where TKey : notnull");
+        sb.AppendLine("        => object.ReferenceEquals(dict.KeyComparer, EqualityComparer<TKey>.Default)");
+        sb.AppendLine("           && object.ReferenceEquals(dict.ValueComparer, EqualityComparer<TValue>.Default);");
+        sb.AppendLine();
+        sb.AppendLine("    private static ImmutableDictionary<TKey, TValue> ToDefaultImmutableDictionary<TKey, TValue>(");
+        sb.AppendLine("        IReadOnlyDictionary<TKey, TValue> source)");
+        sb.AppendLine("        where TKey : notnull");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (source.Count == 0)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return ImmutableDictionary<TKey, TValue>.Empty;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        var builder = ImmutableDictionary.CreateBuilder<TKey, TValue>();");
+        sb.AppendLine("        foreach (var kvp in source)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            builder[kvp.Key] = kvp.Value;");
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        return builder.ToImmutable();");

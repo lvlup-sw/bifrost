@@ -180,6 +180,7 @@ run_tool apply allocator 20261204000020_SetBasedWorkflowDispatch
 run_tool apply allocator 20261204000021_StripeShardedRelaxedDispatch
 [[ $(sql "$candidate_db" -c "SELECT count(*)=0 FROM strategos_allocation.pool_shard") == t ]]
 [[ $(sql "$candidate_db" -c "SELECT bool_and(dispatch_rank=-3 AND dispatch_scope='turn-scope' AND dispatch_generation=1 AND dispatch_stripe=0) FROM strategos_allocation.workflow_pending WHERE pool='turn-pool'") == t ]]
+run_tool apply allocator 20261204000022_CompactDispatchWal
 assert_current allocator
 [[ $(sql "$candidate_db" -c "SELECT count(*) FROM strategos_allocation.work_history") == 0 ]]
 [[ $(sql "$candidate_db" -c "SELECT bool_and(first_grant_after IS NULL) AND count(*)=2 FROM strategos_allocation.intent WHERE tenant='old-tenant'") == t ]]

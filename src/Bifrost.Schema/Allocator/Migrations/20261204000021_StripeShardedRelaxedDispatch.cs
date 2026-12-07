@@ -167,6 +167,14 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
 
             CREATE OR REPLACE FUNCTION strategos_allocation.seed_workflow_turn() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
+                PERFORM pg_advisory_xact_lock(hashtext(k.pool || ':' || k.tenant || ':' || k.dispatch_key))
+                FROM (
+                    SELECT DISTINCT pool, tenant, dispatch_key
+                    FROM inserted
+                    WHERE dispatch_stripe >= 0
+                    ORDER BY pool, tenant, dispatch_key
+                ) AS k;
+
                 INSERT INTO strategos_allocation.workflow_key_turn (pool, tenant, key, last_turn)
                 SELECT DISTINCT pool, tenant, dispatch_key, 0
                 FROM inserted
@@ -189,6 +197,14 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
 
             CREATE OR REPLACE FUNCTION strategos_allocation.retire_workflow_turn() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
+                PERFORM pg_advisory_xact_lock(hashtext(d.pool || ':' || d.tenant || ':' || d.dispatch_key))
+                FROM (
+                    SELECT DISTINCT pool, tenant, dispatch_key
+                    FROM deleted
+                    WHERE dispatch_stripe >= 0
+                    ORDER BY pool, tenant, dispatch_key
+                ) AS d;
+
                 DELETE FROM strategos_allocation.workflow_key_turn AS t
                 USING (SELECT DISTINCT pool, tenant, dispatch_key FROM deleted WHERE dispatch_stripe >= 0) AS d
                 WHERE t.pool = d.pool AND t.tenant = d.tenant AND t.key = d.dispatch_key
@@ -440,8 +456,15 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                         NULLIF(a.res, '') AS result_ref, NULLIF(a.rsn, '') AS reason
                     FROM unnest(p_tenants, p_work_ids, p_lease_ids, p_kinds, p_results, p_reasons)
                         WITH ORDINALITY AS a(tn, wid, lid, kd, res, rsn, ord)
+                    JOIN strategos_allocation.intent AS i
+                      ON i.tenant = a.tn AND i.work_id = a.wid
+                    JOIN strategos_allocation.generation AS g
+                      ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                     WHERE a.lid <> '00000000-0000-0000-0000-000000000000'::uuid
                       AND a.kd IN (1, 2, 4)
+                      AND i.outcome_kind IS NULL
+                      AND i.lease_id = a.lid
+                      AND i.lease_expires_at > clock_timestamp()
                     ORDER BY a.tn, a.wid, a.ord
                 ), scopes AS MATERIALIZED (
                     SELECT DISTINCT i.tenant, i.scope, i.generation
@@ -1225,7 +1248,10 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                                   WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
                               AND EXISTS (
                                   SELECT 1 FROM strategos_allocation.intent AS i
-                                  WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
+                                  WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL
+                                    AND i.deadline > clock_timestamp()
+                                    AND (p_max_window IS NULL OR (i.deadline - clock_timestamp()) <= p_max_window)
+                                    AND (NOT p_claim OR ((i.first_grant_after IS NULL OR i.first_grant_after <= clock_timestamp()) AND i.external_recheck_at IS NULL)))
                             ORDER BY p.dispatch_rank, p.position
                             LIMIT 1;
                         END IF;
@@ -1334,6 +1360,7 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
             DECLARE
                 rotation strategos_allocation.pool%ROWTYPE;
                 actual_shards integer := 1;
+                existing_shards integer := 0;
                 max_shards integer;
                 stripes_per_shard integer;
             BEGIN
@@ -1356,6 +1383,31 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                 FOR UPDATE;
                 IF NOT FOUND THEN
                     RAISE EXCEPTION 'The physical pool is configured with a different priority topology.';
+                END IF;
+
+                SELECT count(*)::integer INTO existing_shards
+                FROM strategos_allocation.pool_shard AS ps
+                WHERE ps.pool = p_pool;
+
+                IF existing_shards > 0 AND (
+                    SELECT count(*) = existing_shards
+                       AND coalesce(sum(ps.capacity), 0) = p_pool_cap
+                       AND coalesce(sum(ps.tenant_capacity), 0) = p_tenant_cap
+                       AND coalesce(sum(ps.key_capacity), 0) = p_key_cap
+                       AND bool_and(ps.shard_count = existing_shards)
+                    FROM strategos_allocation.pool_shard AS ps
+                    WHERE ps.pool = p_pool) THEN
+                    actual_shards := existing_shards;
+                    INSERT INTO strategos_allocation.pool_shard_key (pool, shard, tenant, key, active_count, last_turn)
+                    SELECT p_pool, ps.shard, wt.tenant, wt.key, 0, wt.last_turn
+                    FROM strategos_allocation.pool_shard AS ps
+                    JOIN strategos_allocation.workflow_key_turn AS wt ON wt.pool = ps.pool
+                    WHERE ps.pool = p_pool
+                      AND NOT EXISTS (
+                          SELECT 1 FROM strategos_allocation.pool_shard_key AS psk
+                          WHERE psk.pool = ps.pool AND psk.shard = ps.shard AND psk.tenant = wt.tenant AND psk.key = wt.key)
+                    ON CONFLICT (pool, shard, tenant, key) DO NOTHING;
+                    RETURN actual_shards;
                 END IF;
 
                 max_shards := least(
@@ -1420,7 +1472,7 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                     UPDATE strategos_allocation.intent AS i
                     SET dispatch_shard = r.shard
                     FROM ranked_open AS r
-                    WHERE i.tenant = r.tenant AND i.invocation_id = r.invocation_id
+                    WHERE i.tenant = r.tenant AND i.invocation_id = r.invocation_id AND i.outcome_kind IS NULL
                     RETURNING i.dispatch_shard::integer AS shard, i.tenant, coalesce(i.fairness_key, '') AS key
                 ), shard_totals AS (
                     UPDATE strategos_allocation.pool_shard AS ps
@@ -1461,8 +1513,15 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                         NULLIF(a.res, '') AS result_ref, NULLIF(a.rsn, '') AS reason
                     FROM unnest(p_tenants, p_work_ids, p_lease_ids, p_kinds, p_results, p_reasons)
                         WITH ORDINALITY AS a(tn, wid, lid, kd, res, rsn, ord)
+                    JOIN strategos_allocation.intent AS i
+                      ON i.tenant = a.tn AND i.work_id = a.wid
+                    JOIN strategos_allocation.generation AS g
+                      ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                     WHERE a.lid <> '00000000-0000-0000-0000-000000000000'::uuid
                       AND a.kd IN (1, 2, 4)
+                      AND i.outcome_kind IS NULL
+                      AND i.lease_id = a.lid
+                      AND i.lease_expires_at > clock_timestamp()
                     ORDER BY a.tn, a.wid, a.ord
                 ), scopes AS MATERIALIZED (
                     SELECT DISTINCT i.tenant, i.scope, i.generation
@@ -1586,6 +1645,8 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
             DECLARE
                 sr strategos_allocation.pool_shard%ROWTYPE;
                 room integer;
+                pool_cap integer;
+                pool_open integer;
                 span integer;
                 next_rng bigint;
                 h1 bit(64);
@@ -1603,7 +1664,15 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                 FOR UPDATE;
                 IF NOT FOUND THEN RETURN; END IF;
 
-                room := least(p_wanted, sr.capacity - sr.active_count);
+                SELECT workflow_capacity INTO pool_cap
+                FROM strategos_allocation.pool
+                WHERE pool = p_pool;
+
+                SELECT count(*)::integer INTO pool_open
+                FROM strategos_allocation.intent AS i
+                WHERE i.pool = p_pool AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL;
+
+                room := least(p_wanted, sr.capacity - sr.active_count, greatest(0, pool_cap - pool_open));
                 IF room <= 0 THEN RETURN; END IF;
 
                 span := p_stripe_end - p_stripe_start + 1;
@@ -1731,14 +1800,27 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                 END IF;
 
                 RETURN QUERY
-                WITH eligible_keys AS MATERIALIZED (
+                WITH tenant_totals AS MATERIALIZED (
+                    SELECT psk.tenant, sum(psk.active_count)::integer AS tenant_active
+                    FROM strategos_allocation.pool_shard_key AS psk
+                    WHERE psk.pool = p_pool AND psk.shard = p_owner_shard
+                    GROUP BY psk.tenant
+                ), pool_key_totals AS MATERIALIZED (
+                    SELECT psk.tenant, psk.key, sum(psk.active_count)::integer AS pool_active
+                    FROM strategos_allocation.pool_shard_key AS psk
+                    WHERE psk.pool = p_pool
+                    GROUP BY psk.tenant, psk.key
+                ), eligible_keys AS MATERIALIZED (
                     SELECT psk.tenant,
                            psk.key,
                            psk.active_count,
                            psk.last_turn,
                            h.position AS head_pos,
-                           sum(psk.active_count) OVER (PARTITION BY psk.tenant)::integer AS tenant_active
+                           tt.tenant_active,
+                           coalesce(pkt.pool_active, psk.active_count)::integer AS pool_key_active
                     FROM strategos_allocation.pool_shard_key AS psk
+                    JOIN tenant_totals AS tt ON tt.tenant = psk.tenant
+                    LEFT JOIN pool_key_totals AS pkt ON pkt.tenant = psk.tenant AND pkt.key = psk.key
                     CROSS JOIN LATERAL (
                         SELECT p.position
                         FROM strategos_allocation.workflow_pending AS p
@@ -1751,13 +1833,13 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                         LIMIT 1
                     ) AS h
                     WHERE psk.pool = p_pool AND psk.shard = p_owner_shard
-                      AND (NOT rotate_keys OR psk.active_count < sr.key_capacity)
+                      AND (NOT rotate_keys OR (psk.active_count < sr.key_capacity AND coalesce(pkt.pool_active, psk.active_count) < p_key_cap))
                 ), ready_keys AS MATERIALIZED (
                     SELECT ek.tenant,
                            ek.key,
                            greatest(0, sr.tenant_capacity - ek.tenant_active)::integer AS tenant_room,
                            CASE
-                               WHEN rotate_keys THEN greatest(0, sr.key_capacity - ek.active_count)
+                               WHEN rotate_keys THEN least(greatest(0, sr.key_capacity - ek.active_count), greatest(0, p_key_cap - ek.pool_key_active))
                                ELSE greatest(0, sr.tenant_capacity - ek.tenant_active)
                            END::integer AS key_room,
                            row_number() OVER (
@@ -2021,8 +2103,12 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                 rotate_keys boolean := (p_key_cap > 0);
                 sole_tenant text;
                 tenant_count integer := 2;
-                total_rows integer;
+                total_rows integer := 0;
+                comp_count integer := 0;
+                granted_count integer := 0;
+                remaining_wanted integer;
                 steal_budget integer;
+                rec record;
             BEGIN
                 SELECT * INTO sr
                 FROM strategos_allocation.pool_shard AS ps
@@ -2076,15 +2162,23 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                 END IF;
 
                 IF tenant_count = 1 THEN
-                    RETURN QUERY
+                    FOR rec IN (
                     WITH comp_inputs AS MATERIALIZED (
                         SELECT DISTINCT ON (a.tn, a.wid)
                             a.tn AS tenant, a.wid AS work_id, a.lid AS lease_id, a.kd AS kind,
                             NULLIF(a.res, '') AS result_ref, NULLIF(a.rsn, '') AS reason
                         FROM unnest(p_tenants, p_work_ids, p_lease_ids, p_kinds, p_results, p_reasons)
                             WITH ORDINALITY AS a(tn, wid, lid, kd, res, rsn, ord)
+                        JOIN strategos_allocation.intent AS i
+                          ON i.tenant = a.tn AND i.work_id = a.wid
+                        JOIN strategos_allocation.generation AS g
+                          ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                         WHERE a.lid <> '00000000-0000-0000-0000-000000000000'::uuid
                           AND a.kd IN (1, 2, 4)
+                          AND i.pool = p_pool
+                          AND i.outcome_kind IS NULL
+                          AND i.lease_id = a.lid
+                          AND i.lease_expires_at > clock_timestamp()
                         ORDER BY a.tn, a.wid, a.ord
                     ), comp_scopes AS MATERIALIZED (
                         SELECT DISTINCT i.tenant, i.scope, i.generation
@@ -2096,16 +2190,21 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                         JOIN comp_scopes AS s ON g.tenant = s.tenant AND g.scope = s.scope AND g.generation = s.generation
                         ORDER BY g.tenant, g.scope
                         FOR SHARE OF g
-                    ), comp_prior AS MATERIALIZED (
+                    ), comp_prior_locked AS MATERIALIZED (
                         SELECT i.ctid AS intent_tid, i.tenant, i.work_id, i.dispatch_shard, i.fast_claim,
+                               i.lease_expires_at,
                                a.kind, a.result_ref, a.reason, a.lease_id
                         FROM comp_inputs AS a
                         JOIN strategos_allocation.intent AS i ON i.tenant = a.tenant AND i.work_id = a.work_id
                         JOIN comp_fences AS g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                         WHERE i.pool = p_pool AND i.outcome_kind IS NULL
-                          AND i.lease_id = a.lease_id AND i.lease_expires_at > batch_now
+                          AND i.lease_id = a.lease_id
                         ORDER BY i.tenant, i.work_id
                         FOR NO KEY UPDATE OF i
+                    ), comp_prior AS MATERIALIZED (
+                        SELECT intent_tid, tenant, work_id, dispatch_shard, fast_claim, kind, result_ref, reason, lease_id
+                        FROM comp_prior_locked
+                        WHERE lease_expires_at > clock_timestamp()
                     ), grant_room AS MATERIALIZED (
                         SELECT CASE
                             WHEN (SELECT count(*) FROM comp_prior) = 0 THEN 0
@@ -2273,26 +2372,52 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                         ) AS d
                         WHERE ps.pool = p_pool AND ps.shard = d.shard
                     )
-                    SELECT true, w.tenant, NULL::uuid, w.work_id, w.revision, w.recorded_at, NULL::uuid, NULL::text, NULL::timestamptz, 0::bigint, 0
+                    SELECT true AS finished, w.tenant, NULL::uuid AS invocation_id, w.work_id, w.revision, w.recorded_at AS timestamp_utc,
+                           NULL::uuid AS lease_id, NULL::text AS payload, NULL::timestamptz AS lease_expires_at, 0::bigint AS dispatch_rank, 0 AS assigned_shard
                     FROM written_outcomes AS w
                     UNION ALL
-                    SELECT false, g.tenant, g.invocation_id, g.work_id, 0::bigint, batch_now, g.lid, g.payload, g.lease_expires_at, g.dispatch_rank, p_shard
+                    SELECT false AS finished, g.tenant, g.invocation_id, g.work_id, 0::bigint AS revision, batch_now AS timestamp_utc,
+                           g.lid AS lease_id, g.payload, g.lease_expires_at, g.dispatch_rank, p_shard AS assigned_shard
                     FROM (
                         SELECT u.tenant, u.invocation_id, u.work_id, u.lid, u.payload, u.lease_expires_at, u.dispatch_rank, u.ord
                         FROM all_updated AS u
                         WHERE NOT u.op_complete
                         ORDER BY u.ord
-                    ) AS g;
+                    ) AS g)
+                    LOOP
+                        total_rows := total_rows + 1;
+                        IF rec.finished THEN comp_count := comp_count + 1; ELSE granted_count := granted_count + 1; END IF;
+                        finished := rec.finished;
+                        tenant := rec.tenant;
+                        invocation_id := rec.invocation_id;
+                        work_id := rec.work_id;
+                        revision := rec.revision;
+                        timestamp_utc := rec.timestamp_utc;
+                        lease_id := rec.lease_id;
+                        payload := rec.payload;
+                        lease_expires_at := rec.lease_expires_at;
+                        dispatch_rank := rec.dispatch_rank;
+                        assigned_shard := rec.assigned_shard;
+                        RETURN NEXT;
+                    END LOOP;
                 ELSE
-                    RETURN QUERY
+                    FOR rec IN (
                     WITH comp_inputs AS MATERIALIZED (
                         SELECT DISTINCT ON (a.tn, a.wid)
                             a.tn AS tenant, a.wid AS work_id, a.lid AS lease_id, a.kd AS kind,
                             NULLIF(a.res, '') AS result_ref, NULLIF(a.rsn, '') AS reason
                         FROM unnest(p_tenants, p_work_ids, p_lease_ids, p_kinds, p_results, p_reasons)
                             WITH ORDINALITY AS a(tn, wid, lid, kd, res, rsn, ord)
+                        JOIN strategos_allocation.intent AS i
+                          ON i.tenant = a.tn AND i.work_id = a.wid
+                        JOIN strategos_allocation.generation AS g
+                          ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                         WHERE a.lid <> '00000000-0000-0000-0000-000000000000'::uuid
                           AND a.kd IN (1, 2, 4)
+                          AND i.pool = p_pool
+                          AND i.outcome_kind IS NULL
+                          AND i.lease_id = a.lid
+                          AND i.lease_expires_at > clock_timestamp()
                         ORDER BY a.tn, a.wid, a.ord
                     ), comp_scopes AS MATERIALIZED (
                         SELECT DISTINCT i.tenant, i.scope, i.generation
@@ -2304,16 +2429,21 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                         JOIN comp_scopes AS s ON g.tenant = s.tenant AND g.scope = s.scope AND g.generation = s.generation
                         ORDER BY g.tenant, g.scope
                         FOR SHARE OF g
-                    ), comp_prior AS MATERIALIZED (
+                    ), comp_prior_locked AS MATERIALIZED (
                         SELECT i.ctid AS intent_tid, i.tenant, i.work_id, i.dispatch_shard, coalesce(i.fairness_key, '') AS key, i.fast_claim,
+                               i.lease_expires_at,
                                a.kind, a.result_ref, a.reason, a.lease_id
                         FROM comp_inputs AS a
                         JOIN strategos_allocation.intent AS i ON i.tenant = a.tenant AND i.work_id = a.work_id
                         JOIN comp_fences AS g ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                         WHERE i.pool = p_pool AND i.outcome_kind IS NULL
-                          AND i.lease_id = a.lease_id AND i.lease_expires_at > batch_now
+                          AND i.lease_id = a.lease_id
                         ORDER BY i.tenant, i.work_id
                         FOR NO KEY UPDATE OF i
+                    ), comp_prior AS MATERIALIZED (
+                        SELECT intent_tid, tenant, work_id, dispatch_shard, key, fast_claim, kind, result_ref, reason, lease_id
+                        FROM comp_prior_locked
+                        WHERE lease_expires_at > clock_timestamp()
                     ), comp_key_dec AS MATERIALIZED (
                         SELECT pr.tenant, pr.key, count(*)::integer AS cnt
                         FROM comp_prior AS pr
@@ -2328,16 +2458,37 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                                     ELSE p_wanted END,
                                 greatest(0, sr.capacity - greatest(0, sr.active_count - (SELECT coalesce(sum(cnt), 0)::integer FROM comp_key_dec))))
                         END::integer AS room
+                    ), tenant_totals AS MATERIALIZED (
+                        SELECT psk.tenant,
+                               sum(greatest(0, psk.active_count - coalesce(ck.cnt, 0)))::integer AS tenant_active
+                        FROM strategos_allocation.pool_shard_key AS psk
+                        LEFT JOIN comp_key_dec AS ck ON ck.tenant = psk.tenant AND ck.key = psk.key
+                        WHERE psk.pool = p_pool AND psk.shard = p_shard
+                        GROUP BY psk.tenant
+                    ), pool_key_dec AS MATERIALIZED (
+                        SELECT pr.tenant, pr.key, count(*)::integer AS cnt
+                        FROM comp_prior AS pr
+                        GROUP BY pr.tenant, pr.key
+                    ), pool_key_totals AS MATERIALIZED (
+                        SELECT psk.tenant, psk.key,
+                               greatest(0, sum(psk.active_count) - coalesce(pkd.cnt, 0))::integer AS pool_active
+                        FROM strategos_allocation.pool_shard_key AS psk
+                        LEFT JOIN pool_key_dec AS pkd ON pkd.tenant = psk.tenant AND pkd.key = psk.key
+                        WHERE psk.pool = p_pool
+                        GROUP BY psk.tenant, psk.key, pkd.cnt
                     ), eligible_keys AS MATERIALIZED (
                         SELECT psk.tenant,
                                psk.key,
                                greatest(0, psk.active_count - coalesce(ck.cnt, 0))::integer AS eff_active,
                                psk.last_turn,
                                h.position AS head_pos,
-                               sum(greatest(0, psk.active_count - coalesce(ck.cnt, 0))) OVER (PARTITION BY psk.tenant)::integer AS tenant_active
+                               tt.tenant_active,
+                               coalesce(pkt.pool_active, greatest(0, psk.active_count - coalesce(ck.cnt, 0)))::integer AS pool_key_active
                         FROM grant_room AS gr
                         JOIN strategos_allocation.pool_shard_key AS psk ON gr.room > 0
+                        JOIN tenant_totals AS tt ON tt.tenant = psk.tenant
                         LEFT JOIN comp_key_dec AS ck ON ck.tenant = psk.tenant AND ck.key = psk.key
+                        LEFT JOIN pool_key_totals AS pkt ON pkt.tenant = psk.tenant AND pkt.key = psk.key
                         CROSS JOIN LATERAL (
                             SELECT p.position
                             FROM strategos_allocation.workflow_pending AS p
@@ -2350,13 +2501,14 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                             LIMIT 1
                         ) AS h
                         WHERE psk.pool = p_pool AND psk.shard = p_shard
-                          AND (NOT rotate_keys OR greatest(0, psk.active_count - coalesce(ck.cnt, 0)) < sr.key_capacity)
+                          AND (NOT rotate_keys OR (greatest(0, psk.active_count - coalesce(ck.cnt, 0)) < sr.key_capacity
+                               AND coalesce(pkt.pool_active, greatest(0, psk.active_count - coalesce(ck.cnt, 0))) < p_key_cap))
                     ), ready_keys AS MATERIALIZED (
                         SELECT ek.tenant,
                                ek.key,
                                greatest(0, sr.tenant_capacity - ek.tenant_active)::integer AS tenant_room,
                                CASE
-                                   WHEN rotate_keys THEN greatest(0, sr.key_capacity - ek.eff_active)
+                                   WHEN rotate_keys THEN least(greatest(0, sr.key_capacity - ek.eff_active), greatest(0, p_key_cap - ek.pool_key_active))
                                    ELSE greatest(0, sr.tenant_capacity - ek.tenant_active)
                                END::integer AS key_room,
                                row_number() OVER (
@@ -2580,19 +2732,36 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                         ) AS d
                         WHERE ps.pool = p_pool AND ps.shard = d.shard
                     )
-                    SELECT true, w.tenant, NULL::uuid, w.work_id, w.revision, w.recorded_at, NULL::uuid, NULL::text, NULL::timestamptz, 0::bigint, 0
+                    SELECT true AS finished, w.tenant, NULL::uuid AS invocation_id, w.work_id, w.revision, w.recorded_at AS timestamp_utc,
+                           NULL::uuid AS lease_id, NULL::text AS payload, NULL::timestamptz AS lease_expires_at, 0::bigint AS dispatch_rank, 0 AS assigned_shard
                     FROM written_outcomes AS w
                     UNION ALL
-                    SELECT false, g.tenant, g.invocation_id, g.work_id, 0::bigint, batch_now, g.lid, g.payload, g.lease_expires_at, g.dispatch_rank, p_shard
+                    SELECT false AS finished, g.tenant, g.invocation_id, g.work_id, 0::bigint AS revision, batch_now AS timestamp_utc,
+                           g.lid AS lease_id, g.payload, g.lease_expires_at, g.dispatch_rank, p_shard AS assigned_shard
                     FROM (
                         SELECT u.tenant, u.invocation_id, u.work_id, u.lid, u.payload, u.lease_expires_at, u.dispatch_rank, u.ord
                         FROM all_updated AS u
                         WHERE NOT u.op_complete
                         ORDER BY u.ord
-                    ) AS g;
+                    ) AS g)
+                    LOOP
+                        total_rows := total_rows + 1;
+                        IF rec.finished THEN comp_count := comp_count + 1; ELSE granted_count := granted_count + 1; END IF;
+                        finished := rec.finished;
+                        tenant := rec.tenant;
+                        invocation_id := rec.invocation_id;
+                        work_id := rec.work_id;
+                        revision := rec.revision;
+                        timestamp_utc := rec.timestamp_utc;
+                        lease_id := rec.lease_id;
+                        payload := rec.payload;
+                        lease_expires_at := rec.lease_expires_at;
+                        dispatch_rank := rec.dispatch_rank;
+                        assigned_shard := rec.assigned_shard;
+                        RETURN NEXT;
+                    END LOOP;
                 END IF;
 
-                GET DIAGNOSTICS total_rows = ROW_COUNT;
                 IF total_rows = 0 THEN
                     RETURN;
                 END IF;
@@ -2601,8 +2770,14 @@ internal sealed class StripeShardedRelaxedDispatch : Microsoft.EntityFrameworkCo
                 FROM strategos_allocation.pool_shard AS ps
                 WHERE ps.pool = p_pool AND ps.shard = p_shard;
 
-                IF sr.active_count < sr.capacity THEN
-                    steal_budget := least(p_wanted, sr.capacity - sr.active_count);
+                remaining_wanted := p_wanted - granted_count;
+                IF sr.active_count < sr.capacity AND remaining_wanted > 0 THEN
+                    IF p_replace_accepted_only THEN
+                        steal_budget := least(remaining_wanted, comp_count - granted_count, sr.capacity - sr.active_count);
+                    ELSE
+                        steal_budget := least(remaining_wanted, sr.capacity - sr.active_count);
+                    END IF;
+
                     IF steal_budget > 0 THEN
                         RETURN QUERY
                         SELECT false, g.tenant, g.invocation_id, g.work_id, 0::bigint, g.admitted_at, g.lease_id, g.payload, g.lease_expires_at, g.dispatch_rank, g.assigned_shard

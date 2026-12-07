@@ -16,7 +16,7 @@ namespace Strategos.Durable.Workflow;
 public sealed class DurableDispatcher(
     WorkflowTransactions transactions, PostgresAllocator allocator, TimeProvider? clock = null)
 {
-    private const string SelectSupervisedPendingHeadSql = """
+    private const string SelectSupervisedPendingCandidatesSql = """
         SELECT p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
         FROM strategos_allocation.workflow_pending AS p
         JOIN strategos_allocation.generation AS g
@@ -24,7 +24,7 @@ public sealed class DurableDispatcher(
         JOIN strategos_allocation.intent AS i
             ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
         WHERE p.pool = $1 AND p.dispatch_deadline > clock_timestamp() AND i.work_id IS NULL AND i.deadline > clock_timestamp()
-        ORDER BY p.position LIMIT 1
+        ORDER BY p.position LIMIT 32
         """;
 
     private static readonly TimeSpan Deferral = TimeSpan.FromSeconds(1);
@@ -151,37 +151,51 @@ public sealed class DurableDispatcher(
     internal async Task<SupervisedClaim?> GrantAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
         TimeSpan duration, CancellationToken cancellationToken)
     {
-        DispatchAddress source;
-        await using (var query = transactions.DataSource.CreateCommand(SelectSupervisedPendingHeadSql))
+        var candidates = new List<DispatchAddress>();
+        await using (var query = transactions.DataSource.CreateCommand(SelectSupervisedPendingCandidatesSql))
         {
             query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
             await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                return null;
+                candidates.Add(new(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetGuid(3)));
             }
-
-            source = new(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetGuid(3));
         }
 
-        return await transactions.ExecuteScopedAsync<SupervisedClaim?>(ExecutionTransaction.Admit, source.InvocationId, null,
-            new(source.Tenant, source.Scope), async (context, ct) =>
+        foreach (var source in candidates)
+        {
+            try
             {
-                var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, ct).ConfigureAwait(false);
-                if (document?.Visit.Intent.Address != source || document.Route.Pool != pool)
-                {
-                    return null;
-                }
+                var claim = await transactions.ExecuteScopedAsync<SupervisedClaim?>(ExecutionTransaction.Admit, source.InvocationId, null,
+                    new(source.Tenant, source.Scope), async (context, ct) =>
+                    {
+                        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, ct).ConfigureAwait(false);
+                        if (document?.Visit.Intent.Address != source || document.Route.Pool != pool)
+                        {
+                            return null;
+                        }
 
-                var next = await this.GrantNextAsync(context, document, ct, visit => CanDispatch(roles, visit), settleSource: true).ConfigureAwait(false);
-                if (next.Address is not { } address || next.Result.Receipt is not { } receipt)
-                {
-                    return null;
-                }
+                        var next = await this.GrantNextAsync(context, document, ct, visit => CanDispatch(roles, visit), settleSource: true).ConfigureAwait(false);
+                        if (next.Address is not { } address || next.Result.Receipt is not { } receipt)
+                        {
+                            return null;
+                        }
 
-                var lease = await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, ct).ConfigureAwait(false);
-                return lease is null ? null : new(address, receipt.WorkId, lease.LeaseId);
-            }, cancellationToken).ConfigureAwait(false);
+                        var lease = await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, ct).ConfigureAwait(false);
+                        return lease is null ? null : new(address, receipt.WorkId, lease.LeaseId);
+                    }, cancellationToken).ConfigureAwait(false);
+                if (claim is not null)
+                {
+                    return claim;
+                }
+            }
+            catch (RecoveryGateException error) when (error.ScopeQuarantined)
+            {
+                continue;
+            }
+        }
+
+        return null;
     }
 
     internal static bool CanDispatch(IReadOnlyCollection<HostActivationCheck> roles, WorkflowVisitDocument visit)

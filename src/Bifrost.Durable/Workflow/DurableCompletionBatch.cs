@@ -60,7 +60,6 @@ internal sealed class DurableCompletionBatch
             first = entries[0];
         }
 
-        bool stagingFinished = false;
         try
         {
             var results = await first.Transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, first.Address.InvocationId,
@@ -79,7 +78,6 @@ internal sealed class DurableCompletionBatch
                         staged.Add(await item.Stage(context, ct).ConfigureAwait(false));
                     }
 
-                    stagingFinished = true;
                     return staged;
                 }, first.Cancellation).ConfigureAwait(false);
             for (int i = 0; i < entries.Count; i++)
@@ -90,7 +88,7 @@ internal sealed class DurableCompletionBatch
         catch (Exception error)
         {
             this.Seal(entries);
-            if (entries.Count > 1 && (!stagingFinished || error is PostgresException { SqlState: "40P01" }))
+            if (entries.Count > 1 && error is not WorkflowCommitUncertainException && error is not OperationCanceledException)
             {
                 foreach (var entry in entries)
                 {

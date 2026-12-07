@@ -1070,7 +1070,10 @@ internal sealed class SetBasedWorkflowDispatch : Microsoft.EntityFrameworkCore.M
                                   WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
                               AND EXISTS (
                                   SELECT 1 FROM strategos_allocation.intent AS i
-                                  WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
+                                  WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL
+                                    AND i.deadline > clock_timestamp()
+                                    AND (p_max_window IS NULL OR (i.deadline - clock_timestamp()) <= p_max_window)
+                                    AND (NOT p_claim OR ((i.first_grant_after IS NULL OR i.first_grant_after <= clock_timestamp()) AND i.external_recheck_at IS NULL)))
                             ORDER BY p.dispatch_rank, p.position
                             LIMIT 1;
                         END IF;
@@ -1176,8 +1179,15 @@ internal sealed class SetBasedWorkflowDispatch : Microsoft.EntityFrameworkCore.M
                         NULLIF(a.res, '') AS result_ref, NULLIF(a.rsn, '') AS reason
                     FROM unnest(p_tenants, p_work_ids, p_lease_ids, p_kinds, p_results, p_reasons)
                         WITH ORDINALITY AS a(tn, wid, lid, kd, res, rsn, ord)
+                    JOIN strategos_allocation.intent AS i
+                      ON i.tenant = a.tn AND i.work_id = a.wid
+                    JOIN strategos_allocation.generation AS g
+                      ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
                     WHERE a.lid <> '00000000-0000-0000-0000-000000000000'::uuid
                       AND a.kd IN (1, 2, 4)
+                      AND i.outcome_kind IS NULL
+                      AND i.lease_id = a.lid
+                      AND i.lease_expires_at > clock_timestamp()
                     ORDER BY a.tn, a.wid, a.ord
                 ), scopes AS MATERIALIZED (
                     SELECT DISTINCT i.tenant, i.scope, i.generation

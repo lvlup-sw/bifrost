@@ -112,7 +112,7 @@ public sealed partial class PostgresAllocator
     }
 
     /// <summary>Grants up to <paramref name="maxCount"/> eligible workflow reservations in a single autocommit round-trip.</summary>
-    /// <param name="connection">An open PostgreSQL connection with no ambient non-read-committed transaction.</param>
+    /// <param name="connection">An open PostgreSQL connection; executes in autocommit mode unless an ambient transaction is already active on the connection.</param>
     /// <param name="pool">Execution pool.</param>
     /// <param name="maxCount">Maximum allocations to grant.</param>
     /// <param name="limits">Configured pool limits and dispatch policy.</param>
@@ -145,8 +145,8 @@ public sealed partial class PostgresAllocator
         return ExecuteCompleteBatchAsync(connection, transaction, completions, cancellationToken);
     }
 
-    /// <summary>Applies a batch of unexpired worker lease completions in a single autocommit round-trip.</summary>
-    /// <param name="connection">An open PostgreSQL connection.</param>
+    /// <summary>Applies a batch of unexpired worker lease completions in a single round-trip (autocommit unless an ambient transaction is active on <paramref name="connection"/>).</summary>
+    /// <param name="connection">An open PostgreSQL connection; joins an active transaction on the connection if one is open.</param>
     /// <param name="completions">Candidate worker completions.</param>
     /// <param name="cancellationToken">Cancellation for the batch completion.</param>
     /// <returns>The completions that matched an active generation and unexpired lease.</returns>
@@ -184,8 +184,8 @@ public sealed partial class PostgresAllocator
             connection, transaction, completions, pool, maxGrants, limits, leaseDuration, replaceAcceptedOnly, cancellationToken);
     }
 
-    /// <summary>Completes finished worker leases and grants replacement workflow allocations in a single autocommit round-trip.</summary>
-    /// <param name="connection">An open PostgreSQL connection.</param>
+    /// <summary>Completes finished worker leases and grants replacement workflow allocations in a single round-trip (autocommit unless an ambient transaction is active on <paramref name="connection"/>).</summary>
+    /// <param name="connection">An open PostgreSQL connection; joins an active transaction on the connection if one is open.</param>
     /// <param name="completions">Candidate worker completions for <paramref name="pool"/>.</param>
     /// <param name="pool">Execution pool.</param>
     /// <param name="maxGrants">Upper bound on replacement workflow grants.</param>

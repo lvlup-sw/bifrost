@@ -85,7 +85,17 @@ internal sealed partial class SupervisorPollingService(
         foreach (var pool in owned.Select(item => item.Pool).Distinct(StringComparer.Ordinal))
         {
             if (provider.GetKeyedService<IWorkerTarget>(pool) is { } scaler)
-                targets[pool] = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
+            {
+                try
+                {
+                    targets[pool] = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    targets[pool] = -1;
+                    LogPollFailure(logger, error);
+                }
+            }
         }
 
         foreach (var group in owned.Chunk(4))
@@ -146,8 +156,16 @@ internal sealed partial class SupervisorPollingService(
         {
             if (provider.GetKeyedService<IWorkerTarget>(pool) is { } scaler)
             {
-                var target = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
-                remaining[pool] = Math.Max(0, target - this.claims.Values.Count(owned => owned.Pool == pool));
+                try
+                {
+                    var target = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
+                    remaining[pool] = Math.Max(0, target - this.claims.Values.Count(owned => owned.Pool == pool));
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    remaining[pool] = 0;
+                    LogPollFailure(logger, error);
+                }
             }
         }
 
