@@ -103,12 +103,13 @@ public sealed class AttemptSupervisor
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
-        return this.store.ClaimAsync(address, workId, cancellationToken);
+        return DurableTracing.TraceClaimAsync(address, workId, () => this.store.ClaimAsync(address, workId, cancellationToken));
     }
 
     internal Task<SupervisedClaim?> ClaimCompatibleAsync(SupervisionCandidate candidate,
         IReadOnlyCollection<HostActivationCheck> roles, CancellationToken cancellationToken) =>
-        this.store.ClaimAsync(candidate.Address, candidate.WorkId, cancellationToken, roles);
+        DurableTracing.TraceClaimAsync(candidate.Address, candidate.WorkId,
+            () => this.store.ClaimAsync(candidate.Address, candidate.WorkId, cancellationToken, roles));
 
     /// <summary>Verifies the runner's exact work, launch and lease against the durable reservation.</summary>
     public Task<bool> VerifyLaunchAuthorityAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken = default)
@@ -149,9 +150,10 @@ public sealed class AttemptSupervisor
                     continue;
                 }
 
-                var stopped = await this.CallRunnerAsync(launch, ct => this.recovery is { } session
-                        ? this.launcher.StopRetiredAsync(launch.Id, SupervisorStore.Scope(launch.Request.Address), session.Epoch, ct)
-                        : this.launcher.StopRetiredAsync(launch.Id, ct),
+                var stopped = await this.CallRunnerAsync(launch, ct => DurableTracing.TraceRunnerAsync(DurableTracing.Stop, launch,
+                        () => this.recovery is { } session
+                            ? this.launcher.StopRetiredAsync(launch.Id, SupervisorStore.Scope(launch.Request.Address), session.Epoch, ct)
+                            : this.launcher.StopRetiredAsync(launch.Id, ct), retired: true),
                     observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken);
                 if (stopped is { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } &&
                     await this.store.SettleRetiredAsync(launch, spend, cancellationToken) &&
@@ -169,9 +171,14 @@ public sealed class AttemptSupervisor
     }
 
     /// <summary>Renews the supplied dispatcher claim and advances its single existing launch.</summary>
-    public async Task<SupervisorResult> AdvanceAsync(SupervisedClaim claim, CancellationToken cancellationToken = default)
+    public Task<SupervisorResult> AdvanceAsync(SupervisedClaim claim, CancellationToken cancellationToken = default)
     {
         ValidateClaim(claim);
+        return DurableTracing.TraceSupervisionAsync(DurableTracing.Advance, claim, null, () => this.AdvanceCoreAsync(claim, cancellationToken));
+    }
+
+    private async Task<SupervisorResult> AdvanceCoreAsync(SupervisedClaim claim, CancellationToken cancellationToken)
+    {
         var (disposition, launch, beforeLaunchOutcome) = await this.store.BeginAsync(claim, cancellationToken);
         if (beforeLaunchOutcome is not null)
         {
@@ -223,7 +230,8 @@ public sealed class AttemptSupervisor
             return await this.StopAsync(claim, launch, cancellationToken);
         }
 
-        var seen = await this.launcher.LookupAsync(launch.Id, cancellationToken);
+        var seen = await DurableTracing.TraceRunnerAsync(DurableTracing.Recheck, launch,
+            () => this.launcher.LookupAsync(launch.Id, cancellationToken));
         if (this.recovery is { } current && seen.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown) &&
             seen.RecoveryEpoch != current.Epoch)
         {
@@ -237,7 +245,8 @@ public sealed class AttemptSupervisor
                 return new(SupervisorDisposition.Waiting, launch.Id);
             }
 
-            seen = await this.CallRunnerAsync(launch, ct => this.launcher.StartAsync(launch.Request, claim, ct),
+            seen = await this.CallRunnerAsync(launch, ct => DurableTracing.TraceRunnerAsync(DurableTracing.Launch, launch,
+                    () => this.launcher.StartAsync(launch.Request, claim, ct)),
                 observed => observed.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown),
                 cancellationToken);
         }
@@ -372,7 +381,11 @@ public sealed class AttemptSupervisor
             ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
     }
 
-    private async Task<SupervisorResult> StopAsync(
+    private Task<SupervisorResult> StopAsync(
+        SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken) =>
+        DurableTracing.TraceSupervisionAsync(DurableTracing.Stop, claim, launch, () => this.StopCoreAsync(claim, launch, cancellationToken));
+
+    private async Task<SupervisorResult> StopCoreAsync(
         SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
     {
         if (!await this.VerifyStopAuthorityAsync(claim, launch.Id, cancellationToken))
@@ -403,8 +416,13 @@ public sealed class AttemptSupervisor
         return await this.FinishAsync(claim, closed, cancellationToken);
     }
 
-    private async Task<SupervisorResult> FinishAsync(SupervisedClaim claim, WorkflowSupervisorLaunch? launch,
-        CancellationToken cancellationToken, RecoveryArtifactRegistration? recentlyVerified = null)
+    private Task<SupervisorResult> FinishAsync(SupervisedClaim claim, WorkflowSupervisorLaunch? launch,
+        CancellationToken cancellationToken, RecoveryArtifactRegistration? recentlyVerified = null) =>
+        DurableTracing.TraceSupervisionAsync(DurableTracing.Finish, claim, launch,
+            () => this.FinishCoreAsync(claim, launch, cancellationToken, recentlyVerified));
+
+    private async Task<SupervisorResult> FinishCoreAsync(SupervisedClaim claim, WorkflowSupervisorLaunch? launch,
+        CancellationToken cancellationToken, RecoveryArtifactRegistration? recentlyVerified)
     {
         if (launch is null)
         {

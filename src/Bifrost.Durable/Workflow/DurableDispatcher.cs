@@ -54,9 +54,9 @@ public sealed class DurableDispatcher(
         ArgumentNullException.ThrowIfNull(message);
         var address = message.Address;
         ArgumentNullException.ThrowIfNull(address);
-        return DurableExecutionTelemetry.ObserveAdmissionAsync(() => transactions.ExecuteScopedAsync(
+        return DurableTracing.TraceAdmissionAsync(address, () => DurableExecutionTelemetry.ObserveAdmissionAsync(() => transactions.ExecuteScopedAsync(
             ExecutionTransaction.Admit, address.InvocationId, incoming, new RecoveryScope(address.Tenant, address.Scope),
-            (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct, grantNext: grantNext), cancellationToken));
+            (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct, grantNext: grantNext), cancellationToken)));
     }
 
     // A pending scheduled visit may only be admitted together with settlement of its live occurrence claim.
