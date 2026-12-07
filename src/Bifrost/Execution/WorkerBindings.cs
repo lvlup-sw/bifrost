@@ -32,7 +32,7 @@ public sealed record TypedJob<TRequest, TResult>
     public Schema<TResult> Result { get; }
 
     /// <summary>Converts an authoring handle into a runtime binding.</summary>
-    public static TypedJob<TRequest, TResult> From(JobBuilder<TRequest, TResult> job)
+    internal static TypedJob<TRequest, TResult> From(JobBuilder<TRequest, TResult> job)
     {
         ArgumentNullException.ThrowIfNull(job);
         return new(job.Key, job.Input, job.Result);

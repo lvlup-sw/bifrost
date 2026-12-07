@@ -18,39 +18,64 @@ public sealed class ActivationCatalogTests
 {
     private const string Declaration = """
         using Strategos.Services;
-        [Service("activation-fixture")]
-        static class ActivationDeclaration
+        using Strategos.Services.Routes;
+        using R = Strategos.Services.Routes;
+        [Service("activation-fixture"), IncludesWorkflow(typeof(Choose)), IncludesWorkflow(typeof(Fan))]
+        static partial class ActivationDeclaration
         {
-            internal static void Define(ServiceBuilder service)
+            public static Pool Pool { get; } = new("pool");
+            public static ServiceOptions Options { get; } = new() { NormalizationVersion = 2 };
+            public static Job<string, string> First { get; } = new("first", 1, "request", "result") { Pool = Pool, HandlerKey = "handler-first" };
+            public static Job<string, string> Second { get; } = new("second", 1, "request", "result") { Pool = Pool, HandlerKey = "handler-second" };
+        }
+
+        [R.Workflow("choose", 1, "state")]
+        sealed class Choose : R.WorkflowDefinition<string>
+        {
+            public override void Define(WorkflowRoute<string> flow)
             {
-                service.NormalizeWith(2);
-                var pool = service.Pool("pool");
-                var first = service.Job("first", 1, new Schema<string>("request"), new Schema<string>("result"))
-                    .In(pool).Handler("handler-first");
-                var second = service.Job("second", 1, new Schema<string>("request"), new Schema<string>("result"))
-                    .In(pool).Handler("handler-second");
-                var workflow = service.Workflow("choose", 1, new Schema<string>("state"));
-                workflow.Branch("choose", p => p.When("first", "guard-first", Guard, "issue-first")
-                    .When("second", "guard-second", Guard, "issue-second").Otherwise("done"));
-                workflow.Dispatch("issue-first", first, p => p.Request("request-first", Identity)
-                    .Deadline("deadline-first", Deadline).OnSuccess("result-first", Result, "done"),
-                    p => p.Timeout(TimeSpan.FromSeconds(8)).Retry(2, TimeSpan.FromSeconds(1)));
-                workflow.Dispatch("issue-second", second, p => p.Request("request-second", Identity)
-                    .Deadline("deadline-second", Deadline).OnSuccess("result-second", Result, "done"));
-                workflow.End("done");
-
-                var fan = service.Workflow("fan", 1, new Schema<string>("state"));
-                fan.Fork("fork", "two", "one");
-                fan.Step("one", "arm-one", Identity, "join");
-                fan.Step("two", "arm-two", Identity, "join");
-                fan.Join("join", "done", "two", "one");
-                fan.End("done");
+                flow.StartWith(Decision).When("first", FirstGuard, First).When("second", SecondGuard, Second).Otherwise(Done);
+                flow.From(First).FinishWith(Done);
+                flow.From(Second).FinishWith(Done);
             }
+            [Node("choose")] public Branch Decision { get; } = new();
+            [Node("issue-first")] public Dispatch<string, string, string> First { get; } = new()
+            {
+                Job = ActivationDeclaration.First, Request = FirstRequest, AdmissionDeadline = FirstDeadline, OnSuccess = FirstResult,
+                Timeout = TimeSpan.FromSeconds(8), Retry = new(2, TimeSpan.FromSeconds(1)),
+            };
+            [Node("issue-second")] public Dispatch<string, string, string> Second { get; } = new()
+            {
+                Job = ActivationDeclaration.Second, Request = SecondRequest, AdmissionDeadline = SecondDeadline, OnSuccess = SecondResult,
+            };
+            [Node("done")] public End<string> Done { get; } = new();
+            [Binding("guard-first")] static bool FirstGuard(string _) => true;
+            [Binding("guard-second")] static bool SecondGuard(string _) => true;
+            [Binding("request-first")] static string FirstRequest(string s) => s;
+            [Binding("request-second")] static string SecondRequest(string s) => s;
+            [Binding("deadline-first")] static DateTimeOffset FirstDeadline(string _) => DateTimeOffset.UnixEpoch;
+            [Binding("deadline-second")] static DateTimeOffset SecondDeadline(string _) => DateTimeOffset.UnixEpoch;
+            [Binding("result-first")] static string FirstResult(string s, string r) => s + r;
+            [Binding("result-second")] static string SecondResult(string s, string r) => s + r;
+        }
 
-            private static bool Guard(string _) => true;
-            private static string Identity(string input) => input;
-            private static DateTimeOffset Deadline(string _) => DateTimeOffset.UnixEpoch;
-            private static string Result(string state, string result) => state + result;
+        [R.Workflow("fan", 1, "state")]
+        sealed class Fan : R.WorkflowDefinition<string>
+        {
+            public override void Define(WorkflowRoute<string> flow)
+            {
+                flow.StartWith(Fork).ForkTo(Two, One);
+                flow.From(One).Then(Join);
+                flow.From(Two).Then(Join);
+                flow.From(Join).WaitFor(Two, One).FinishWith(Done);
+            }
+            [Node("fork")] public Fork Fork { get; } = new();
+            [Node("one")] public Step<string> One { get; } = new() { Run = ArmOne };
+            [Node("two")] public Step<string> Two { get; } = new() { Run = ArmTwo };
+            [Node("join")] public Join Join { get; } = new();
+            [Node("done")] public End<string> Done { get; } = new();
+            [Binding("arm-one")] internal static string ArmOne(string s) => s;
+            [Binding("arm-two")] static string ArmTwo(string s) => s;
         }
         """;
 
@@ -110,10 +135,8 @@ public sealed class ActivationCatalogTests
     {
         var typed = Bind(Declaration).Service!;
         var reordered = Bind(Declaration.Replace(
-            """p.When("first", "guard-first", Guard, "issue-first")""",
-            """p.When("second", "guard-second", Guard, "issue-second")""", StringComparison.Ordinal).Replace(
-            """.When("second", "guard-second", Guard, "issue-second").Otherwise""",
-            """.When("first", "guard-first", Guard, "issue-first").Otherwise""", StringComparison.Ordinal)).Service!;
+            """.When("first", FirstGuard, First).When("second", SecondGuard, Second)""",
+            """.When("second", SecondGuard, Second).When("first", FirstGuard, First)""", StringComparison.Ordinal)).Service!;
         await Assert.That(reordered.Digest).IsNotEqualTo(typed.Digest);
         var select = typed.Transitions.Single(table => table.Key.Name == "choose").SelectBranch("choose", _ => true);
         var second = reordered.Transitions.Single(table => table.Key.Name == "choose").SelectBranch("choose", _ => true);
@@ -125,8 +148,8 @@ public sealed class ActivationCatalogTests
             .IsEqualTo(noGuard.Target);
         await Assert.That(typed.Transitions.Single(table => table.Key.Name == "fan").Nodes["join"].JoinSources[0]).IsEqualTo("two");
 
-        var legacy = Bind(Declaration.Replace("service.NormalizeWith(2);", string.Empty, StringComparison.Ordinal)).Service!;
-        var explicitOne = Bind(Declaration.Replace("NormalizeWith(2)", "NormalizeWith(1)", StringComparison.Ordinal)).Service!;
+        var legacy = Bind(Declaration.Replace("NormalizationVersion = 2", string.Empty, StringComparison.Ordinal)).Service!;
+        var explicitOne = Bind(Declaration.Replace("NormalizationVersion = 2", "NormalizationVersion = 1", StringComparison.Ordinal)).Service!;
         await Assert.That(legacy.Digest).IsEqualTo(explicitOne.Digest);
         await Assert.That(legacy.PortableJson.Contains("normalizationVersion", StringComparison.Ordinal)).IsFalse();
         await Assert.That(legacy.Transitions.Single(table => table.Key.Name == "fan").Nodes["join"].JoinSources[0]).IsEqualTo("one");
@@ -139,14 +162,13 @@ public sealed class ActivationCatalogTests
     public async Task InvalidDeclarationsKeepDiagnosticParityAndRedactSourcePaths()
     {
         const string privateDirectory = "/credentials/personal";
-        var source = Declaration.Replace("var pool = service.Pool(\"pool\");",
-            "var pool = service.Pool(\"pool\");\n        service.Pool(\"pool\");", StringComparison.Ordinal);
+        const string duplicate = """public static Pool Duplicate { get; } = new("pool");""";
+        var source = Declaration.Replace("public static ServiceOptions", duplicate + "\n    public static ServiceOptions", StringComparison.Ordinal);
         var compilation = CreateCompilation(source);
         var original = compilation.SyntaxTrees.Single();
         compilation = compilation.ReplaceSyntaxTree(original, CSharpSyntaxTree.ParseText(
             await original.GetTextAsync(), path: privateDirectory + "/Declaration.cs"));
-        var declaration = compilation.GetTypeByMetadataName("ActivationDeclaration")!.GetMembers("Define").OfType<IMethodSymbol>().Single();
-        var csharp = SemanticDeclarationBinder.Compile(compilation, declaration);
+        var csharp = Bind(compilation);
         var typed = Bind(Declaration).Service!;
         var json = JsonNode.Parse(typed.PortableJson)!;
         var pools = json["pools"]!.AsArray();
@@ -165,7 +187,7 @@ public sealed class ActivationCatalogTests
         var ciError = diagnostics.Single(diagnostic => diagnostic.Id == csharpError.Code);
         var lines = (await compilation.SyntaxTrees.Single().GetTextAsync()).Lines;
         var line = ciError.Location.GetLineSpan().StartLinePosition.Line;
-        await Assert.That(lines[line].ToString().Trim()).IsEqualTo("service.Pool(\"pool\");");
+        await Assert.That(lines[line].ToString().Trim()).IsEqualTo(duplicate);
 
         var malformed = ServiceCompiler.CompileJson("""{"unexpected-secret-property":"private-value"}""").Diagnostics.Single();
         await Assert.That(malformed.Source!.JsonPointer).IsEqualTo(string.Empty);
@@ -186,24 +208,29 @@ public sealed class ActivationCatalogTests
     [Test]
     public async Task IncompatibleBindingSignaturesLocateTheConflictingDeclaration()
     {
-        var source = Declaration.Replace("""fan.End("done");""", """
-                fan.End("done");
-                var other = service.Workflow("other", 1, new Schema<string>("other-state"));
-                other.Step("other-entry", "other-binding", Identity, "done");
-                other.End("done");
-                """, StringComparison.Ordinal);
+        var source = Declaration.Replace("IncludesWorkflow(typeof(Fan))", "IncludesWorkflow(typeof(Fan)), IncludesWorkflow(typeof(Other))", StringComparison.Ordinal) + """
+
+            [R.Workflow("other", 1, "other-state")]
+            sealed class Other : R.WorkflowDefinition<string>
+            {
+                public override void Define(WorkflowRoute<string> flow) => flow.StartWith(Entry).FinishWith(Done);
+                [Node("other-entry")] public Step<string> Entry { get; } = new() { Run = OtherBinding };
+                [Node("done")] public End<string> Done { get; } = new();
+                [Binding("other-binding")] internal static string OtherBinding(string s) => s;
+            }
+            """;
         var valid = Bind(source);
         var json = JsonNode.Parse(valid.Service!.PortableJson)!;
         var conflicting = json["workflows"]![2]!["nodes"]![1]!["function"]!;
         conflicting["id"] = "arm-one";
 
-        var csharpDiagnostic = Bind(source.Replace("other-binding", "arm-one", StringComparison.Ordinal)).Diagnostics.Single();
+        var csharpDiagnostic = Bind(source.Replace("Run = OtherBinding", "Run = Fan.ArmOne", StringComparison.Ordinal)).Diagnostics.Single();
         var wireDiagnostic = ServiceCompiler.CompileJson(json.ToJsonString()).Diagnostics.Single();
         await Assert.That(csharpDiagnostic with { Source = null }).IsEqualTo(wireDiagnostic with { Source = null });
         await Assert.That(csharpDiagnostic.Code).IsEqualTo("BF105");
         await Assert.That(csharpDiagnostic.Path).IsEqualTo("bindings/coordinator/arm-one");
         var sourceLine = csharpDiagnostic.Source!.Line!.Value;
-        await Assert.That(source.Split('\n')[sourceLine - 2].Trim()).StartsWith("other.Step");
+        await Assert.That(source.Split('\n')[sourceLine - 2].Trim()).Contains("Run = OtherBinding");
         await Assert.That(wireDiagnostic.Source!.JsonPointer).IsEqualTo("/workflows/2/nodes/1/function");
     }
 
@@ -212,26 +239,38 @@ public sealed class ActivationCatalogTests
     [Test]
     public async Task ReportsConflictingNamedBindingAtItsUse()
     {
-        var source = Declaration.Replace("guard-second", "guard-first", StringComparison.Ordinal)
-            .Replace("""Guard, "issue-second" """.TrimEnd(), """Other, "issue-second" """.TrimEnd(), StringComparison.Ordinal)
-            .Replace("private static bool Guard", "private static bool Other(string _) => false;\n    private static bool Guard", StringComparison.Ordinal);
+        var source = Declaration.Replace("guard-second", "guard-first", StringComparison.Ordinal);
         var diagnostic = Bind(source).Diagnostics.Single();
         await Assert.That(diagnostic.Code).IsEqualTo("BF002");
         await Assert.That(diagnostic.Source!.Line!.Value).IsGreaterThan(10);
         await Assert.That(diagnostic.Message.Contains("guard-first", StringComparison.Ordinal)).IsFalse();
     }
 
-    private static ServiceCompilation Bind(string source)
+    private static ServiceCompilation Bind(string source) => Bind(CreateCompilation(source));
+
+    private static ServiceCompilation Bind(CSharpCompilation compilation)
     {
-        var compilation = CreateCompilation(source);
-        var declaration = compilation.GetTypeByMetadataName("ActivationDeclaration")!.GetMembers("Define").OfType<IMethodSymbol>().Single();
-        return SemanticDeclarationBinder.Compile(compilation, declaration);
+        var catalog = compilation.GetTypeByMetadataName("ActivationDeclaration")!;
+        var interpreter = new DeclarationInterpreter(compilation, null, default);
+        var includes = catalog.GetAttributes().Where(a => a.AttributeClass!.Name == "IncludesWorkflowAttribute").ToArray();
+        try
+        {
+            var result = interpreter.CompileRoutes(catalog, includes, new Dictionary<VersionedKey, ServiceDefinition>());
+            return result with { Diagnostics = [.. result.Diagnostics.Select(d => d with
+            {
+                Source = DeclarationInterpreter.Source(interpreter.Locate(d.Path) ?? catalog.Locations[0]),
+            })] };
+        }
+        catch (DeclarationException error)
+        {
+            return new(null, [error.Diagnostic]);
+        }
     }
 
     private static CSharpCompilation CreateCompilation(string source)
     {
         var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Append(typeof(Strategos.Builders.Service).Assembly.Location)
+            .Append(typeof(Strategos.Services.ServiceDefinition).Assembly.Location)
             .Distinct(StringComparer.Ordinal);
         return CSharpCompilation.Create(
             "Strategos.ActivationFixture",

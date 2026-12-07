@@ -6,7 +6,7 @@
 
 using Strategos.Abstractions;
 using Strategos.Benchmarks.Fixtures;
-using Strategos.Builders;
+using Strategos.Steps.Declarations;
 using Strategos.Definitions;
 using Strategos.Steps;
 
@@ -50,31 +50,43 @@ public class WorkflowExecutionBenchmarks
     {
         _initialState = new BenchmarkWorkflowState { WorkflowId = Guid.NewGuid() };
 
-        _simpleWorkflow = Workflow<BenchmarkWorkflowState>
-            .Create("simple-workflow")
-            .StartWith<NoOpStep>()
-            .Then<NoOpStep>("step2")
-            .Finally<NoOpStep>();
+        _simpleWorkflow = new StepPlan<BenchmarkWorkflowState>
+        {
+            Steps =
+            [
+                new RunStep<BenchmarkWorkflowState, NoOpStep>(),
+                new RunStep<BenchmarkWorkflowState, NoOpStep> { InstanceName = "step2" },
+                new RunStep<BenchmarkWorkflowState, NoOpStep>(),
+            ],
+        }.Compile("simple-workflow");
 
-        _complexWorkflow = Workflow<BenchmarkWorkflowState>
-            .Create("complex-workflow")
-            .StartWith<IncrementStep>()
-            .Then<IncrementStep>("step2")
-            .Then<IncrementStep>("step3")
-            .Then<IncrementStep>("step4")
-            .Then<IncrementStep>("step5")
-            .Then<IncrementStep>("step6")
-            .Then<IncrementStep>("step7")
-            .Then<IncrementStep>("step8")
-            .Then<IncrementStep>("step9")
-            .Finally<IncrementStep>();
+        _complexWorkflow = new StepPlan<BenchmarkWorkflowState>
+        {
+            Steps =
+            [
+                new RunStep<BenchmarkWorkflowState, IncrementStep>(),
+                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step2" },
+                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step3" },
+                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step4" },
+                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step5" },
+                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step6" },
+                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step7" },
+                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step8" },
+                new RunStep<BenchmarkWorkflowState, IncrementStep> { InstanceName = "step9" },
+                new RunStep<BenchmarkWorkflowState, IncrementStep>(),
+            ],
+        }.Compile("complex-workflow");
 
-        _budgetWorkflow = Workflow<BenchmarkWorkflowState>
-            .Create("budget-workflow")
-            .StartWith<BudgetCheckStep>()
-            .Then<BudgetCheckStep>("step2")
-            .Then<BudgetCheckStep>("step3")
-            .Finally<BudgetCheckStep>();
+        _budgetWorkflow = new StepPlan<BenchmarkWorkflowState>
+        {
+            Steps =
+            [
+                new RunStep<BenchmarkWorkflowState, BudgetCheckStep>(),
+                new RunStep<BenchmarkWorkflowState, BudgetCheckStep> { InstanceName = "step2" },
+                new RunStep<BenchmarkWorkflowState, BudgetCheckStep> { InstanceName = "step3" },
+                new RunStep<BenchmarkWorkflowState, BudgetCheckStep>(),
+            ],
+        }.Compile("budget-workflow");
     }
 
     // Execute each step in sequence

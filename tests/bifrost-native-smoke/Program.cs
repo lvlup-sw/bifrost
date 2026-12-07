@@ -8,23 +8,21 @@ using System.Threading.Tasks;
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Builders;
 using Strategos.Execution;
 using Strategos.Execution.Scheduling;
 using Strategos.Services;
+using R = Strategos.Services.Routes;
 using Strategos.Services.Compilation;
 using Strategos.Services.Scheduling;
 
 // The handler timed out. A timeout waiting for the smoke case itself fails the probe.
-var builder = Service.Create(RuntimeProbe.Name);
-RuntimeProbe.Define(builder);
-var compiled = Require(ServiceCompiler.Compile(builder.Build()));
+var compiled = RuntimeProbe.CompiledService;
 var portable = Require(ServiceCompiler.CompileJson(compiled.PortableJson));
 var generated = Strategos.Generated.ServiceCatalog.For(RuntimeProbe.Name);
 Check(portable.Digest == compiled.Digest && generated.GraphDigest == compiled.Digest && generated.Role == "Worker",
     "Installed generator and portable runtime compiled different service identities.");
 var dispatcher = RoleArtifacts.ReadDispatcher(RoleArtifacts.Write(portable.Dispatcher), 1, generated.GraphDigest);
-var worker = RoleArtifacts.ReadWorker(generated.ManifestJson, 1, generated.GraphDigest);
+var worker = RoleArtifacts.ReadWorker(generated.ManifestJson ?? throw new InvalidOperationException("Worker manifest is missing."), 1, generated.GraphDigest);
 var direct = new TypedJob<string, string>(new("direct", 1), RuntimeProbe.Schema, RuntimeProbe.Schema);
 var scheduled = new TypedJob<string, string>(new("scheduled", 1), RuntimeProbe.Schema, RuntimeProbe.Schema);
 var keyed = new TypedJob<string, string>(new("keyed", 1), RuntimeProbe.Schema, RuntimeProbe.Schema);
@@ -253,21 +251,34 @@ public static partial class RuntimeProbe
     public static readonly DateTimeOffset Now = new(2038, 4, 27, 5, 0, 0, TimeSpan.Zero);
     public static readonly Schema<string> Schema = new("probe.value.v1");
 
-    public static void Define(ServiceBuilder service)
-    {
-        var schema = new Schema<string>("probe.value.v1");
-        var pool = service.Pool("probe");
-        service.Job("direct", 1, schema, schema).In(pool).Handler("probe.direct");
-        var scheduled = service.Job("scheduled", 1, schema, schema).In(pool).Handler("probe.scheduled");
-        var keyed = service.Pool("keyed").PerTenantConcurrency(2).FairnessKey("probe.key", schema, KeyOf);
-        service.Job("keyed", 1, schema, schema).In(keyed).Handler("probe.keyed");
-        service.Schedule("report", 1, scheduled,
-            CadenceDefinition.Custom("utc-once", 1, "\"2038-04-27T05:00:00Z\"", TimeSpan.FromSeconds(1)))
-            .Input("probe.input", Project);
-    }
+    public static R.Pool Probe { get; } = new("probe");
 
+    public static R.Pool KeyedPool { get; } = new("keyed")
+    {
+        PerTenantConcurrency = 2,
+        FairnessKey = new R.PoolKeySelector<string>("probe.value.v1", KeyOf),
+    };
+
+    public static R.Job<string, string> Direct { get; } = new("direct", 1, "probe.value.v1", "probe.value.v1")
+        { Pool = Probe, HandlerKey = "probe.direct" };
+
+    public static R.Job<string, string> Scheduled { get; } = new("scheduled", 1, "probe.value.v1", "probe.value.v1")
+        { Pool = Probe, HandlerKey = "probe.scheduled" };
+
+    public static R.Job<string, string> Keyed { get; } = new("keyed", 1, "probe.value.v1", "probe.value.v1")
+        { Pool = KeyedPool, HandlerKey = "probe.keyed" };
+
+    public static R.Schedule<string> Report { get; } = new("report", 1)
+    {
+        Job = Scheduled,
+        Cadence = CadenceDefinition.Custom("utc-once", 1, "\"2038-04-27T05:00:00Z\"", TimeSpan.FromSeconds(1)),
+        Input = Project,
+    };
+
+    [R.Binding("probe.input")]
     public static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
 
+    [R.Binding("probe.key")]
     public static string KeyOf(string input) => input[..1];
 }
 

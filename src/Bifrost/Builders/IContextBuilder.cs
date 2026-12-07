@@ -36,7 +36,7 @@ namespace Strategos.Builders;
 /// </code>
 /// </para>
 /// </remarks>
-public interface IContextBuilder<TState>
+internal interface IContextBuilder<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

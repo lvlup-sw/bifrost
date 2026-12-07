@@ -11,7 +11,7 @@ namespace Strategos.Services;
 #endif
 
 /// <summary>Configures visit-scoped policies for a workflow transition.</summary>
-public sealed class NodePolicyBuilder<TState>
+internal sealed class NodePolicyBuilder<TState>
 {
     private readonly Schema<TState> state;
     private RetryPolicy? retry;

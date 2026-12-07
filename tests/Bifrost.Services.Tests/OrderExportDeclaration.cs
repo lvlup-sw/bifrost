@@ -8,7 +8,6 @@ using Bifrost.Contracts;
 
 namespace Strategos.Services.Tests;
 
-[Service("order-export")]
 internal static partial class OrderExportDeclaration
 {
     public static void Define(ServiceBuilder service)

@@ -40,7 +40,7 @@ namespace Strategos.Builders;
 /// </code>
 /// </para>
 /// </remarks>
-public interface IStepConfiguration<TState>
+internal interface IStepConfiguration<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

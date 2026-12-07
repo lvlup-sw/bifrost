@@ -7,22 +7,10 @@
 namespace Strategos.Builders;
 
 /// <summary>
-/// Static entry point for creating workflow definitions using the fluent DSL.
+/// Builds historical definitions for the core and generator regression fixtures.
 /// </summary>
 /// <typeparam name="TState">The workflow state type.</typeparam>
-/// <remarks>
-/// <para>
-/// Usage:
-/// <code>
-/// var workflow = Workflow&lt;OrderState&gt;
-///     .Create("process-order")
-///     .StartWith&lt;ValidateOrder&gt;()
-///     .Then&lt;ProcessPayment&gt;()
-///     .Finally&lt;SendConfirmation&gt;();
-/// </code>
-/// </para>
-/// </remarks>
-public static class Workflow<TState>
+internal static class Workflow<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

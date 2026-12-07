@@ -45,25 +45,18 @@ public sealed partial class ServiceDeclarationTests
     private static async Task<CompiledService[]> VerifyServiceInputs(
         string role, string source, string jsonName, string common = "", string[]? expectedHashes = null)
     {
-        var fluent = RunForRole(role, "global using System;\n" + Fixture(source + "Fluent.cs.txt") + common);
         var routes = RunForRole(role, Fixture(source + "Routes.cs.txt") + common);
         var json = Fixture(jsonName + ".service.json");
         var imported = RunForRole(role, string.Empty, new TestFile(jsonName + ".service.json", json));
-        foreach (var result in new[] { fluent, routes, imported })
+        foreach (var result in new[] { routes, imported })
         {
             await Assert.That(result.Diagnostics).IsEmpty();
         }
 
         var reference = ServiceCompiler.CompileJson(json).Service!;
-        var fluentGraph = ServiceCompiler.CompileJson(PortableJson(fluent)).Service!;
         var routeGraph = ServiceCompiler.CompileJson(PortableJson(routes)).Service!;
-        foreach (var graph in new[] { fluentGraph, routeGraph })
-        {
-            await Assert.That(graph.PortableJson).IsEqualTo(reference.PortableJson);
-            await Assert.That(graph.Digest).IsEqualTo(reference.Digest);
-        }
-
-        await Assert.That(RoleArtifact(fluent)).IsEqualTo(RoleArtifact(imported));
+        await Assert.That(routeGraph.PortableJson).IsEqualTo(reference.PortableJson);
+        await Assert.That(routeGraph.Digest).IsEqualTo(reference.Digest);
         await Assert.That(RoleArtifact(routes)).IsEqualTo(RoleArtifact(imported));
         if (expectedHashes is not null)
         {
@@ -79,7 +72,7 @@ public sealed partial class ServiceDeclarationTests
             }
         }
 
-        return [fluentGraph, routeGraph, reference];
+        return [routeGraph, reference];
     }
 
     [Test]
@@ -122,11 +115,8 @@ public sealed partial class ServiceDeclarationTests
     }
 
     [Test]
-    public async Task InvalidJoinSourcesProduceTheSameGraphDiagnosticInAllThreeInputs()
+    public async Task InvalidJoinSourcesProduceTheSameGraphDiagnosticInBothInputs()
     {
-        var fluent = Fixture("OrderExportFluent.cs.txt").Replace(
-            "Join(\"metadata-ready\", \"group-orders\", \"load-window\", \"load-columns\")",
-            "Join(\"metadata-ready\", \"group-orders\", \"load-window\", \"consume-page\")", StringComparison.Ordinal);
         var routes = Fixture("OrderExportRoutes.cs.txt").Replace(
             "WaitFor(LoadWindow, LoadColumns)", "WaitFor(LoadWindow, ConsumePage)", StringComparison.Ordinal);
         var json = JsonNode.Parse(Fixture("order-export.service.json"))!;
@@ -137,7 +127,7 @@ public sealed partial class ServiceDeclarationTests
         var imported = Run(string.Empty, new TestFile("order-export.service.json", json.ToJsonString()));
         var expected = imported.Diagnostics.Single();
         await Assert.That(expected.Id).IsEqualTo("BF108");
-        foreach (var result in new[] { Run("global using System;\n" + fluent), Run(routes), imported })
+        foreach (var result in new[] { Run(routes), imported })
         {
             await Assert.That(result.Diagnostics.Single().Id).IsEqualTo(expected.Id);
             await Assert.That(result.Diagnostics.Single().GetMessage()).IsEqualTo(expected.GetMessage());

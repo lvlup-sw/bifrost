@@ -1,12 +1,33 @@
 #!/usr/bin/env bash
-# Build and execute the same external package consumer before and after migration.
+# Compare both retired authoring APIs with 4.0 property declarations in isolated external applications.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 packages=$(realpath "${1:?Usage: verify-step-plan-consumer.sh packed-feed [external-package-source] [baseline-packed-feed]}")
 external=${2:-https://api.nuget.org/v3/index.json}
-baseline=$(realpath "${3:-$packages}")
 probe=$(mktemp -d)
 trap 'rm -rf "$probe"' EXIT
+
+# The last commit with both fluent front ends and independent StepPlan lowering.
+frozen=7446dc6309ad04aa1eddeb16876f12e6ecce80ce
+if ! git -C "$repo" cat-file -e "$frozen^{commit}" 2>/dev/null; then
+  git -C "$repo" fetch --no-tags origin "$frozen"
+fi
+if [[ -n "${3:-}" ]]; then
+  baseline=$(realpath "$3")
+else
+  baseline="$probe/frozen-feed"
+  mkdir -p "$baseline" "$probe/frozen-source"
+  git -C "$repo" archive "$frozen" | tar -x -C "$probe/frozen-source"
+  # These are pack-time bundle members, outside the owning projects' normal restore graph.
+  for member in Bifrost.Generators/Strategos.Generators Bifrost.Infrastructure/Strategos.Infrastructure Bifrost.Rag/Strategos.Rag; do
+    dotnet restore "$probe/frozen-source/src/$member.csproj" -m:1 --source "$external"
+  done
+  for project in contracts/Bifrost.Contracts.csproj src/Bifrost/Strategos.csproj src/Bifrost.Agents/Strategos.Agents.csproj; do
+    dotnet pack "$probe/frozen-source/$project" -m:1 -c Release -o "$baseline" \
+      -p:MinVerVersionOverride=4.0.0-frozen.7446dc6 -p:RestoreSources="$external" \
+      -p:RunAnalyzers=false -p:EnableSourceControlManagerQueries=false -p:EnableSourceLink=false
+  done
+fi
 
 # Read the identity from the actual archive, and map product packages to this feed exclusively.
 write_config() {
@@ -45,6 +66,8 @@ for style in fluent property; do
   options=()
   if [[ "$style" == fluent ]]; then
     feed=$baseline
+    git -C "$repo" show "$frozen:Directory.Packages.props" > "$probe/$style/Directory.Packages.props"
+    git -C "$repo" show "$frozen:tests/package-consumers/step-migration/Workflow.cs" > "$probe/$style/Workflow.cs"
     options+=(-p:DefineConstants=FLUENT)
   fi
   # Isolate restores even when both feeds use the same package version.
@@ -55,6 +78,18 @@ for style in fluent property; do
   dotnet restore "$project" --configfile "$config" "${options[@]}"
   dotnet build "$project" --no-restore -warnaserror -c Release "${options[@]}"
   dotnet "$probe/$style/bin/Release/net10.0/Consumer.dll" > "$probe/$style/contract.json"
+
+  portable="$probe/portable-$style"
+  cp -R "$repo/tests/package-consumers/portable-migration" "$portable"
+  if [[ "$style" == fluent ]]; then
+    cp "$probe/$style/Directory.Packages.props" "$portable/"
+    git -C "$repo" show "$frozen:tests/Bifrost.Services.Tests/OrderExportDeclaration.cs" > "$portable/Orders.cs"
+  else
+    cp "$repo/tests/Bifrost.Generators.Tests/Services/RouteFixtures/OrderExportRoutes.cs.txt" "$portable/Orders.cs"
+  fi
+  dotnet restore "$portable/Consumer.csproj" --configfile "$config" "${options[@]}"
+  dotnet build "$portable/Consumer.csproj" --no-restore -warnaserror -c Release "${options[@]}"
+  dotnet "$portable/bin/Release/net10.0/Consumer.dll" > "$portable/contract.json"
 done
 
 python3 - "$probe" "$baseline" "$packages" <<'PY'
@@ -68,11 +103,24 @@ probe = Path(sys.argv[1])
 def contract(style):
     # Runtime occurrence IDs are generated on each build. Preserve aliases and graph incidence.
     ids = {}
-    def replace(match):
-        key = match.group()
-        return ids.setdefault(key, f'@occurrence{len(ids)}')
+    generated_ids = {
+        'approvalPointId', 'branchPointId', 'entryStepId', 'escalationId', 'forkPointId',
+        'fromStepId', 'handlerId', 'joinStepId', 'loopId', 'pathId', 'precedingStepId',
+        'rejectionHandlerId', 'rejoinStepId', 'stepId', 'terminalStepId', 'toStepId', 'transitionId',
+    }
+    def normalize(node):
+        if isinstance(node, list):
+            return [normalize(item) for item in node]
+        if isinstance(node, dict):
+            result = {}
+            for key, value in sorted(node.items()):
+                if key in generated_ids and isinstance(value, str) and re.fullmatch('[0-9a-f]{32}', value):
+                    value = ids.setdefault(value, f'@occurrence{len(ids)}')
+                result[key] = normalize(value)
+            return result
+        return node
     document = json.loads((probe/style/'contract.json').read_text())
-    return re.sub(r'(?<=")[0-9a-f]{32}(?=")', replace, json.dumps(document, indent=2, sort_keys=True))
+    return json.dumps(normalize(document), indent=2, sort_keys=True)
 
 def artifacts(style):
     files = {p.name: p.read_bytes() for p in (probe/style/'obj/generated').rglob('*.cs')}
@@ -87,6 +135,8 @@ def equal(name, before, after):
         report = difflib.unified_diff(before.splitlines(), after.splitlines(), 'fluent', 'property')
         sys.exit(f'{name} changed:\n' + '\n'.join(report))
 
+equal('Order Export graph, digest, role artifacts and runtime transitions',
+      (probe/'portable-fluent/contract.json').read_text(), (probe/'portable-property/contract.json').read_text())
 equal('Workflow IR', contract('fluent'), contract('property'))
 before, after = artifacts('fluent'), artifacts('property')
 bridge = {name for name in after if name.endswith('.StepPlan.g.cs')}
@@ -100,5 +150,5 @@ equal('Generated artifact names', '\n'.join(sorted(before)), '\n'.join(sorted(af
 for name in before:
     if before[name] != after[name]:
         sys.exit(f'Generated artifact {name} differs between the two package consumers.')
-print(f'Passed both executable consumers and compared {len(before)} generated artifacts and both workflow IRs.')
+print(f'Passed four package consumers. Matched two typed workflow IRs, {len(before)} generated files, Order Export graph, all three role manifests, requirements, job catalogs and runtime behavior.')
 PY

@@ -21,7 +21,7 @@ namespace Strategos.Builders;
 /// </list>
 /// </para>
 /// </remarks>
-public sealed class ApprovalRejectionBuilder<TState> : IApprovalRejectionBuilder<TState>
+internal sealed class ApprovalRejectionBuilder<TState> : IApprovalRejectionBuilder<TState>
     where TState : class, IWorkflowState
 {
     private readonly List<StepDefinition> _steps = [];

@@ -845,7 +845,7 @@ public sealed class StepExtractorResilienceTests
 
         public static class CapturedConfiguration
         {
-            public static IStepConfiguration<ClaimState> Value => null!;
+            internal static IStepConfiguration<ClaimState> Value => null!;
         }
 
         [Workflow("receiver-rooted-compensation")]

@@ -27,7 +27,7 @@ namespace Strategos.Builders;
 /// Use <see cref="Complete"/> to terminate a branch without rejoining.
 /// </para>
 /// </remarks>
-public interface IBranchBuilder<TState>
+internal interface IBranchBuilder<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

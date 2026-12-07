@@ -330,7 +330,7 @@ public sealed class TopologyClosureProofTests
             types: """
             public static class HiddenWorkflowExtensions
             {
-                public static IWorkflowBuilder<FlowState> AddHiddenStep(
+                internal static IWorkflowBuilder<FlowState> AddHiddenStep(
                     this IWorkflowBuilder<FlowState> workflow)
                 {
                     workflow.Then<RecoveryStep>();
@@ -405,7 +405,7 @@ public sealed class TopologyClosureProofTests
         var diagnostic = SingleTopologyDiagnostic(Source(
             topology: string.Empty,
             types: """
-                public sealed class TopologySpoof
+                internal sealed class TopologySpoof
                 {
                     public bool Branch(
                         Func<FlowState, int> discriminator,
@@ -916,7 +916,7 @@ public sealed class TopologyClosureProofTests
             public Guid WorkflowId { get; init; }
             public int Stage { get; init; }
             public bool Done { get; init; }
-            public Action<IBranchBuilder<FlowState>> Route { get; init; } = _ => { };
+            internal Action<IBranchBuilder<FlowState>> Route { get; init; } = _ => { };
         }
 
         public class TestStep : IWorkflowStep<FlowState>

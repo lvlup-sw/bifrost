@@ -11,7 +11,7 @@ namespace Strategos.Services;
 #endif
 
 /// <summary>A typed handle to a versioned job declaration.</summary>
-public sealed class JobBuilder<TRequest, TResult>
+internal sealed class JobBuilder<TRequest, TResult>
 {
     private string? pool;
     private JobRecovery recovery;

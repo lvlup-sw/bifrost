@@ -7,36 +7,24 @@
 namespace Strategos.Attributes;
 
 /// <summary>
-/// Marks a class or struct containing a workflow definition for source generation.
+/// Marks a typed step plan for Wolverine saga generation.
 /// </summary>
 /// <remarks>
-/// <para>
-/// Apply this attribute to a class or struct that contains a workflow definition
-/// created using the fluent DSL (Workflow&lt;TState&gt;.Create()). The source generator
-/// will produce a Phase enum and other artifacts based on the workflow structure.
-/// </para>
-/// <para>
-/// Example usage:
-/// </para>
+/// Declare a static <c>StepPlan&lt;TState&gt;</c> property on a top-level static partial class.
+/// The generator supplies its <c>Definition</c> property, phase enum and saga handlers.
 /// <code>
 /// [Workflow("process-order")]
-/// public static partial class ProcessOrderWorkflow
+/// public static partial class ProcessOrderWorkflowDefinition
 /// {
-///     public static WorkflowDefinition&lt;OrderState&gt; Definition => Workflow&lt;OrderState&gt;
-///         .Create("process-order")
-///         .StartWith&lt;ValidateOrder&gt;()
-///         .Then&lt;ProcessPayment&gt;()
-///         .Finally&lt;SendConfirmation&gt;();
-/// }
-/// </code>
-/// <para>
-/// For versioned workflows (breaking schema changes):
-/// </para>
-/// <code>
-/// [Workflow("process-order", version: 2)]
-/// public static partial class ProcessOrderWorkflowV2
-/// {
-///     // V2 workflow definition...
+///     public static StepPlan&lt;OrderState&gt; Plan =&gt; new()
+///     {
+///         Steps =
+///         [
+///             new RunStep&lt;OrderState, ValidateOrder&gt;(),
+///             new RunStep&lt;OrderState, ProcessPayment&gt;(),
+///             new RunStep&lt;OrderState, SendConfirmation&gt;(),
+///         ],
+///     };
 /// }
 /// </code>
 /// </remarks>

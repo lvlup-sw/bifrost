@@ -39,7 +39,7 @@ namespace Strategos.Builders;
 /// "Cross-product API stability".
 /// </para>
 /// </remarks>
-public interface IWorkflowBuilder<TState>
+internal interface IWorkflowBuilder<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

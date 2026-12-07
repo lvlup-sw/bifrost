@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime;
 
-using Strategos.Builders;
 using Strategos.Execution;
 using Strategos.Services;
 using Strategos.Services.Compilation;
@@ -68,20 +67,22 @@ static class Trial
             input[i] = new("tenant", Guid.NewGuid(), new($"op-{i}"), deadline, new(i, keyNames[i % keyNames.Length]), kind);
         }
 
-        var service = Service.Create("policy-comparison");
-        var schema = new Schema<Work>("bench.item");
-        var pool = service.Pool("work").PendingCapacity(count, 1, count).PerTenantConcurrency(workers)
-            .OrderBy(policy switch
-            {
-                Policy.Fifo => PoolOrdering.FirstInFirstOut,
-                Policy.Exact => PoolOrdering.PoolWidePriority,
-                Policy.Relaxed or Policy.KeyedRelaxed => PoolOrdering.TenantRotationRelaxedPriority,
-                _ => PoolOrdering.TenantRotation,
-            });
         static string SelectKey(Work item) => item.Key;
-        if (keys > 0) pool.FairnessKey("item.key", schema, SelectKey);
-        var job = TypedJob<Work, int>.From(service.Job("dispatch", 1, schema, new Schema<int>("bench.result")).In(pool).Handler("bench.worker"));
-        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var ordering = policy switch
+        {
+            Policy.Fifo => PoolOrdering.FirstInFirstOut,
+            Policy.Exact => PoolOrdering.PoolWidePriority,
+            Policy.Relaxed or Policy.KeyedRelaxed => PoolOrdering.TenantRotationRelaxedPriority,
+            _ => PoolOrdering.TenantRotation,
+        };
+        var schema = new Schema<Work>("bench.item");
+        var job = new TypedJob<Work, int>(new("dispatch", 1), schema, new("bench.result"));
+        var pool = new PoolDefinition("work", ordering, count, workers, 1, count,
+            FairnessKey: keys > 0 ? new("item.key", [schema.Id], PlatformSchemas.FairnessKey) : null);
+        var definition = new ServiceDefinition("policy-comparison", 1, [pool],
+            [new(job.Key, pool.Key, schema.Id, job.Result.Id, JobRecovery.Reconcile, null, null,
+                new("bench.worker", [schema.Id], job.Result.Id))], [], [], [], [], []);
+        var compiled = ServiceCompiler.Compile(definition).Service!;
         long release = 0;
         var stamps = new long[count];
         ValueTask<int> Handle(JobAttemptContext ctx, Work work, CancellationToken token)

@@ -2,31 +2,29 @@ using Strategos.Generators.Tests.Fixtures;
 
 namespace Strategos.Generators.Tests.Parity;
 
-/// <summary>Compiles both authoring forms against the real API and compares every shared generator output.</summary>
+/// <summary>Compiles the package consumer declarations and checks the generated public surface.</summary>
 public sealed class StepPlanConsumerParityTests
 {
     private static string Source => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Parity", "StepMigration.cs.txt"));
 
     [Test]
-    public async Task BothFormsEmitIdenticalSagaHandlersBindingsAndDiagrams()
+    public async Task PlansProduceBothSagaSurfacesWithoutBuilderReferences()
     {
-        var property = Generated(Source.Replace("using Strategos.Builders;", "", StringComparison.Ordinal));
-        var fluent = Generated("#define FLUENT\n" + Source);
-        var definitions = property.Keys.Where(name => name.EndsWith(".StepPlan.g.cs", StringComparison.Ordinal)).ToArray();
+        var generated = Generated(Source);
+        var definitions = generated.Where(pair => pair.Key.EndsWith(".StepPlan.g.cs", StringComparison.Ordinal)).ToArray();
         await Assert.That(definitions.Length).IsEqualTo(2);
-        foreach (var definition in definitions)
+        foreach (var (_, definition) in definitions)
         {
-            await Assert.That(property[definition].Contains("Strategos.Builders", StringComparison.Ordinal)).IsFalse();
-            await Assert.That(property[definition].Contains("BifrostStepAnalysis", StringComparison.Ordinal)).IsFalse();
-            property.Remove(definition);
+            await Assert.That(definition.Contains("Strategos.Builders", StringComparison.Ordinal)).IsFalse();
+            await Assert.That(definition.Contains("BifrostStepAnalysis", StringComparison.Ordinal)).IsFalse();
         }
 
-        await Assert.That(property.Count).IsEqualTo(fluent.Count);
-        await Assert.That(property.ContainsKey("ClaimReviewSaga.g.cs")).IsTrue();
-        await Assert.That(property.ContainsKey("OrderRoutingSaga.g.cs")).IsTrue();
-        foreach (var (name, previous) in fluent)
+        foreach (var workflow in new[] { "ClaimReview", "OrderRouting" })
         {
-            await Assert.That(property[name]).IsEqualTo(previous).Because(name);
+            foreach (var kind in new[] { "Saga", "Handlers", "Commands", "Extensions", "Events", "Diagram", "Phase", "Transitions" })
+            {
+                await Assert.That(generated.Keys).Contains(workflow + kind + ".g.cs");
+            }
         }
     }
 

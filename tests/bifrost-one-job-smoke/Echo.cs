@@ -2,16 +2,20 @@ using System.Text.Json.Serialization;
 using Bifrost.Contracts;
 using Strategos.Execution;
 using Strategos.Services;
+using R = Strategos.Services.Routes;
 
 [Service("fresh-service")]
 public static partial class Echo
 {
-    public static void Define(ServiceBuilder service)
+    public static R.Pool Echoes { get; } = new("echoes") { PerTenantConcurrency = 1 };
+
+    public static R.Job<EchoRequest, string> EchoJob { get; } = new("echo", 1, "echo.input.v1", "echo.output.v1")
     {
-        var pool = service.Pool("echoes").PerTenantConcurrency(1);
-        service.Job("echo", 1, new Schema<EchoRequest>("echo.input.v1"), new Schema<string>("echo.output.v1"))
-            .In(pool).Handler("echo.run").Recovery(JobRecovery.Idempotent).KeepReceiptsFor(TimeSpan.FromSeconds(2));
-    }
+        Pool = Echoes,
+        HandlerKey = "echo.run",
+        Recovery = JobRecovery.Idempotent,
+        ReceiptRetention = TimeSpan.FromSeconds(2),
+    };
 }
 
 internal sealed class EchoHandler

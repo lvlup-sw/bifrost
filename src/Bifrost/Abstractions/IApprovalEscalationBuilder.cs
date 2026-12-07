@@ -32,7 +32,7 @@ namespace Strategos.Builders;
 /// </list>
 /// </para>
 /// </remarks>
-public interface IApprovalEscalationBuilder<TState>
+internal interface IApprovalEscalationBuilder<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

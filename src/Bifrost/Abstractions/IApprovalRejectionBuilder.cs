@@ -31,7 +31,7 @@ namespace Strategos.Builders;
 /// </list>
 /// </para>
 /// </remarks>
-public interface IApprovalRejectionBuilder<TState>
+internal interface IApprovalRejectionBuilder<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

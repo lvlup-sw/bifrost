@@ -5,7 +5,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Builders;
 using Strategos.Execution;
 using Strategos.Execution.Scheduling;
 using Strategos.Services;
@@ -177,18 +176,17 @@ internal static class SchedulingOverheadProbe
     private static async Task<ProbeHost> CreateHostAsync(
         IReadOnlyList<string> keys, CadenceDefinition cadence, DateTimeOffset anchor, Action<JobAttemptContext>? onRun, CancellationToken ct)
     {
-        var service = Service.Create(ServiceName);
         var schema = new Schema<string>("schedule.input");
-        var pool = service.Pool("reports");
-        var job = service.Job("report", 1, schema, schema).In(pool).Handler("report.worker");
-        foreach (string key in keys)
-        {
-            service.Schedule(key, 1, job, cadence).OnMissed(MissedOccurrencePolicy.Coalesce).Input(Projection, Project);
-        }
-
-        var compiled = ServiceCompiler.Compile(service.Build()).Service
+        var typedJob = new TypedJob<string, string>(new("report", 1), schema, schema);
+        var pool = new PoolDefinition("reports", PoolOrdering.TenantRotation, 64, 1, 1, 64);
+        var job = new JobDefinition(typedJob.Key, pool.Key, schema.Id, schema.Id, JobRecovery.Reconcile,
+            null, null, new("report.worker", [schema.Id], schema.Id));
+        var input = new BindingReference(Projection, [PlatformSchemas.Occurrence], schema.Id);
+        var service = new ServiceDefinition(ServiceName, 1, [pool], [job], [],
+            [.. keys.Select(key => new ScheduleDefinition(key, 1, job.Key, cadence, "UTC", MissedOccurrencePolicy.Coalesce, null, input))],
+            [], [], []);
+        var compiled = ServiceCompiler.Compile(service).Service
             ?? throw new InvalidOperationException("The benchmark schedule did not compile.");
-        var typedJob = TypedJob<string, string>.From(job);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(typedJob, "report.worker", (context, input, _) =>
         {
             onRun?.Invoke(context);

@@ -219,37 +219,15 @@ public sealed class BuilderApiBaselineTests
         }
     }
 
-    // Qualify by the DECLARING interface so a method name shared across
-    // builder interfaces (e.g. Build/Complete) can't satisfy the check
-    // via a different interface's line — a cross-interface false positive.
-    //
-    // A member absent from both files is exactly the RS0016 that the analyzer
-    // raises. New members belong in Unshipped until the release process rolls
-    // them into Shipped, so the forcing function must read both authorities.
     [Test]
-    public async Task ApiBaselines_DeclareEveryPublicMemberOfTrackedInterfaces()
+    public async Task FourPointZeroRetiresEveryPreviouslyTrackedBuilderSignature()
     {
-        var shipped = await File.ReadAllTextAsync(ShippedBaselinePath);
-        var unshipped = await File.ReadAllTextAsync(UnshippedBaselinePath);
-
-        var baselineLines = (shipped + "\n" + unshipped)
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        foreach (var iface in TrackedBuilderInterfaces)
-        {
-            var ownerPrefix = $"{iface.Namespace}.{iface.Name.Split('`')[0]}<";
-            var declaredMembers = iface
-                .GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-                .Where(static member => member is not MethodInfo { IsSpecialName: true });
-
-            foreach (var member in declaredMembers)
-            {
-                var found = baselineLines.Any(l =>
-                    l.StartsWith(ownerPrefix, StringComparison.Ordinal) &&
-                    l.Contains($".{member.Name}", StringComparison.Ordinal));
-                await Assert.That(found).IsTrue();
-            }
-        }
+        var shipped = await File.ReadAllLinesAsync(ShippedBaselinePath);
+        var unshipped = await File.ReadAllLinesAsync(UnshippedBaselinePath);
+        var expected = shipped.Where(line => line.StartsWith("Strategos.Builders.", StringComparison.Ordinal))
+            .Select(line => "*REMOVED*" + line);
+        var removed = unshipped.Where(line => line.StartsWith("*REMOVED*Strategos.Builders.", StringComparison.Ordinal));
+        await Assert.That(removed).IsEquivalentTo(expected);
     }
 
     /// <summary>
@@ -401,7 +379,7 @@ public sealed class BuilderApiBaselineTests
         var unshipped = await File.ReadAllTextAsync(UnshippedBaselinePath);
         var declarations = (shipped + "\n" + unshipped)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(static line => !line.StartsWith('#') && !line.Contains("->", StringComparison.Ordinal))
+            .Where(static line => !line.StartsWith('#') && !line.StartsWith("*REMOVED*", StringComparison.Ordinal) && !line.Contains("->", StringComparison.Ordinal))
             .ToArray();
 
         var expected = TrackedBuilderInterfaces

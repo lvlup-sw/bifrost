@@ -25,7 +25,7 @@ namespace Strategos.Builders;
 /// if any step in the path fails.
 /// </para>
 /// </remarks>
-public interface IForkPathBuilder<TState>
+internal interface IForkPathBuilder<TState>
     where TState : class, IWorkflowState
 {
     /// <summary>

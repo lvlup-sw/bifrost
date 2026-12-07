@@ -19,7 +19,7 @@ namespace Strategos.Definitions;
 ///     BranchCase&lt;ClaimState, ClaimType&gt;.Otherwise(path => path.Then&lt;DefaultProcess&gt;()))
 /// </code>
 /// </remarks>
-public sealed record BranchCase<TState, TDiscriminator>
+internal sealed record BranchCase<TState, TDiscriminator>
     where TState : class, IWorkflowState
 {
     /// <summary>

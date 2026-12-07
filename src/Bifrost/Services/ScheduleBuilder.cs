@@ -11,7 +11,7 @@ namespace Strategos.Services;
 #endif
 
 /// <summary>Configures the input, zone, and missed-fire behavior of a schedule.</summary>
-public sealed class ScheduleBuilder<TRequest>
+internal sealed class ScheduleBuilder<TRequest>
 {
     private readonly string key;
     private readonly long generation;
@@ -21,7 +21,6 @@ public sealed class ScheduleBuilder<TRequest>
     private string zone = "UTC";
     private MissedOccurrencePolicy missed;
     private int? replayLimit;
-    private BindingReference? input;
 
     internal ScheduleBuilder(
         string key, long generation, VersionedKey job, Schema<TRequest> request, CadenceDefinition cadence)
@@ -32,6 +31,8 @@ public sealed class ScheduleBuilder<TRequest>
         this.request = request;
         this.cadence = cadence;
     }
+
+    internal BindingReference? InputProjection { get; set; }
 
     /// <summary>Names the IANA time zone that interprets the cadence.</summary>
     public ScheduleBuilder<TRequest> InTimeZone(string zone)
@@ -52,10 +53,10 @@ public sealed class ScheduleBuilder<TRequest>
     /// <summary>Binds the static projection from one occurrence to the job request.</summary>
     public ScheduleBuilder<TRequest> Input(string binding, Func<ScheduleOccurrence, TRequest> projection)
     {
-        this.input = ServiceBuilder.Bind(binding, projection, this.request.Id, PlatformSchemas.Occurrence);
+        this.InputProjection = ServiceBuilder.Bind(binding, projection, this.request.Id, PlatformSchemas.Occurrence);
         return this;
     }
 
     internal ScheduleDefinition Build() => new(this.key, this.generation, this.job, this.cadence, this.zone, this.missed,
-        this.replayLimit, this.input);
+        this.replayLimit, this.InputProjection);
 }

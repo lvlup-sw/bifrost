@@ -9,7 +9,7 @@ public sealed partial class ServiceDeclarationTests
     [Arguments("Coordinator")]
     [Arguments("Dispatcher")]
     [Arguments("Worker")]
-    public async Task WorkflowPoliciesAndOrderedJoinsHaveThreeWayParity(string role)
+    public async Task WorkflowPoliciesAndOrderedJoinsMatchThePortableGraph(string role)
     {
         var services = await VerifyServiceInputs(role, "WorkflowPolicies", "workflow-policies", "\n" + Fixture("WorkflowPoliciesBindings.cs.txt"));
         foreach (var service in services)

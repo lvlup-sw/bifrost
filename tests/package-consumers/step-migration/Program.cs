@@ -82,13 +82,21 @@ declining.Handle(new DenyClaimCompleted(id, deny.StepExecutionId, deny.State wit
 Require(declining.Phase == ClaimReviewPhase.Completed && declining.State.Amount == 0, "Denial did not commit its terminal state.");
 var (waiting, expiringRequest) = Parked();
 Require(waiting.Handle(new OfficerApprovalTimeoutCommand(id, "stale")) is null, "Stale timer advanced the saga.");
-Require(waiting.Handle(new OfficerApprovalTimeoutCommand(id, expiringRequest.ApprovalRequestId)) is RequestSupervisorApprovalEvent,
+var escalation = waiting.Handle(new OfficerApprovalTimeoutCommand(id, expiringRequest.ApprovalRequestId));
+Require(escalation is RequestSupervisorApprovalEvent,
     "Current timeout failed to request a supervisor decision.");
 
 Console.WriteLine(JsonSerializer.Serialize(new
 {
     Review = review.ToContract(), Routing = routing.ToContract(),
     acceptedRequest.Context, acceptedRequest.Timeout, acceptedRequest.Options,
+    Runtime = new
+    {
+        FeeTotal = fees.UpdatedState.Amount,
+        Accepted = new { accepting.Phase, accepting.State.Amount },
+        Rejected = new { declining.Phase, declining.State.Amount },
+        Timeout = escalation!.GetType().FullName,
+    },
 }));
 
 static void Require(bool ok, string message)

@@ -24,7 +24,7 @@ public sealed class StepPlanOptionOverloadTests
     [Arguments("Context = [new StateContext<State, int> { Selector = s => s.Amount }, new LiteralContext<State> { Text = \"rules\" }]", "o.WithContext(c => c.FromState(s => s.Amount).FromLiteral(\"rules\"))")]
     [Arguments("Context = [new RetrievalContext<State, Work> { Query = \"claims\", TopK = 3, MinRelevance = 0.4m }]", "o.WithContext(c => c.FromRetrieval<Work>(r => r.Query(\"claims\").TopK(3).MinRelevance(0.4m)))")]
     [Arguments("Context = [new RetrievalContext<State, Work> { QueryFrom = s => s.Amount.ToString(), Filters = [new FixedFilter<State> { Key = \"fixed\", Value = 2 }, new StateFilter<State, int> { Key = \"live\", Selector = s => s.Amount }] }]", "o.WithContext(c => c.FromRetrieval<Work>(r => r.Query(s => s.Amount.ToString()).Filter(\"fixed\", 2).Filter(\"live\", s => s.Amount)))")]
-    public async Task ConfigurationBindsSamePublicOverloads(string properties, string configuration)
+    public async Task ConfigurationBindsSameHistoricalOverloads(string properties, string configuration)
     {
         var plan = SubstituteOptions.Replace("OPTIONS", properties, StringComparison.Ordinal);
         var source = $$"""
@@ -53,7 +53,7 @@ public sealed class StepPlanOptionOverloadTests
             }
             """;
         var tree = CSharpSyntaxTree.ParseText(source);
-        var compilation = CSharpCompilation.Create("ConfigWitness", [tree], GeneratorTestHelper.GetCompileGraphReferences(),
+        var compilation = CSharpCompilation.Create("Strategos.Generators.Tests", [tree], GeneratorTestHelper.GetCompileGraphReferences(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var model = compilation.GetSemanticModel(tree);
         var owner = tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Single(c => c.Identifier.Text == "Claims");

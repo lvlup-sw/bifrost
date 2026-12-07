@@ -33,7 +33,7 @@ namespace Strategos.Builders;
 /// </code>
 /// </para>
 /// </remarks>
-public interface IRetrievalBuilder<TState, TCollection>
+internal interface IRetrievalBuilder<TState, TCollection>
     where TState : class, IWorkflowState
 {
     /// <summary>

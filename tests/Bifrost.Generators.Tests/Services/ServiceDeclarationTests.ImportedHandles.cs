@@ -7,9 +7,7 @@ namespace Strategos.Generators.Tests.Services;
 public sealed partial class ServiceDeclarationTests
 {
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task CompiledCatalogCanResolveTransitiveImportsAtRuntime(bool useProperties)
+    public async Task CompiledCatalogCanResolveTransitiveImportsAtRuntime()
     {
         var leaf = ServiceCompiler.Compile(Service.Create("leaf").Build()).Service!;
         var branch = Service.Create("branch").Import("leaf", 1, leaf.Digest).Build();
@@ -18,15 +16,11 @@ public sealed partial class ServiceDeclarationTests
         modules.Add(new("branch", 2), middle.Graph);
         var expected = ServiceCompiler.Compile(Service.Create("host").Import("branch", 2, middle.Digest).Build(), modules).Service!;
 
-        var member = useProperties
-            ? $$"""
+        var member = $$"""
                 public static ServiceOptions Options { get; } = new()
                 {
                     Imports = [new(new("branch", 2), "{{middle.Digest}}")],
                 };
-                """
-            : $$"""
-                internal static void Define(ServiceBuilder service) => service.Import("branch", 2, "{{middle.Digest}}");
                 """;
         var source = $$"""
             using Strategos.Services;
