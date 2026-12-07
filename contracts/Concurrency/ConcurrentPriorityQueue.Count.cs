@@ -49,8 +49,9 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         get
         {
             long sum = 0;
-            foreach (var t in _queues)
+            for (int i = 0; i < _queues.Length; i++)
             {
+                var t = Volatile.Read(ref _queues[i]);
                 sum += t.VolatileCount;
             }
 
@@ -85,7 +86,12 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     {
         get
         {
-            return _queues.All(t => t.VolatileCount == 0);
+            for (int i = 0; i < _queues.Length; i++)
+            {
+                if (Volatile.Read(ref _queues[i]).VolatileCount != 0) return false;
+            }
+
+            return true;
         }
     }
 }

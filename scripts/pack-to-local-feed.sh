@@ -1,55 +1,8 @@
 #!/usr/bin/env bash
-# -----------------------------------------------------------------------
-# pack-to-local-feed.sh
-#
-# DR-11 / T-022 — release-readiness packaging step.
-#
-# Packs the complete in-repository dependency closure needed by the
-# LevelUp.Strategos.Agents smoke package into a local directory-based NuGet
-# feed. The smoke project at tests/basileus-smoke/Basileus.Smoke.Tests can then
-# restore from a genuinely fresh feed instead of depending on a developer or
-# runner's global package cache.
-#
-# Usage:
-#   scripts/pack-to-local-feed.sh [feed-dir]
-#
-# Default feed-dir: ./local-feed (relative to the repo root, which is
-# expected to be the script invoker's cwd — mirroring how
-# scripts/verify-generator-consumer-build.sh is invoked from CI).
-#
-# Idempotent:
-#   * Re-running first removes stale Contracts, Identity.Abstractions,
-#     Strategos, and Agents artifacts from feed-dir, then repacks and verifies
-#     exactly one artifact at every required identity/version.
-#   * scripts/verify-basileus-smoke.sh consumes the feed through an ephemeral
-#     source-mapped NuGet.Config and an empty per-run global-packages directory.
-#     The checked-in smoke-project nuget.config remains a local-development
-#     convenience. Neither script mutates the user's global NuGet.Config.
-#
-# Exit codes:
-#   0  the complete closure was packed and its exact metadata was verified
-#   1  invalid arguments / setup error
-#   2  dependency-closure pack failed
-#   3  pack output or dependency metadata did not match the expected closure
-#
-# Versioning note: Strategos.Agents.csproj is normally MinVer-derived (no
-# explicit <Version> pin), using the release tag when present and a prerelease
-# version on tagless CI, uniform with its product-line siblings. The smoke gate
-# does not care about the real shipping version — it validates the
-# basileus-consumed surface against a packed artifact — so Agents is packed at
-# a deterministic SYNTHETIC prerelease version here (overriding MinVer for
-# Agents only). Contracts keeps its
-# independently pinned version; Identity.Abstractions and core Strategos keep
-# their MinVer-derived version. All three are packed before Agents so every
-# internal dependency declared by the synthetic package is available in a
-# brand-new feed.
-# -----------------------------------------------------------------------
+# Build an isolated feed for the downstream agent consumer.
 set -euo pipefail
-
 FEED_DIR="${1:-./local-feed}"
 SMOKE_VERSION="2.7.0-smoke"
-EXPECTED_NUPKG_NAME="LevelUp.Strategos.Agents.${SMOKE_VERSION}.nupkg"
-
 # Resolve to absolute path so downstream messages are unambiguous, even
 # if the script is invoked from a deeper cwd.
 mkdir -p "$FEED_DIR"
@@ -57,17 +10,9 @@ FEED_DIR_ABS="$(cd "$FEED_DIR" && pwd)"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-CONTRACTS_CSPROJ="$REPO_ROOT/src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj"
-IDENTITY_CSPROJ="$REPO_ROOT/src/Bifrost.Identity.Abstractions/Strategos.Identity.Abstractions.csproj"
 CORE_CSPROJ="$REPO_ROOT/src/Bifrost/Strategos.csproj"
 AGENTS_CSPROJ="$REPO_ROOT/src/Bifrost.Agents/Strategos.Agents.csproj"
 
-for project_path in "$CONTRACTS_CSPROJ" "$IDENTITY_CSPROJ" "$CORE_CSPROJ" "$AGENTS_CSPROJ"; do
-  if [[ ! -f "$project_path" ]]; then
-    echo "ERROR: required pack project not found at $project_path" >&2
-    exit 1
-  fi
-done
 
 echo "Feed: $FEED_DIR_ABS"
 
@@ -173,81 +118,15 @@ assert_dependency_version() {
   fi
 }
 
-# Delete only the four closure identities. The version-leading filename guard
-# keeps LevelUp.Strategos cleanup from matching sibling packages such as
-# LevelUp.Strategos.Agents.
-for package_id in \
-  'LevelUp.Bifrost.Contracts' \
-  'LevelUp.Strategos.Contracts' \
-  'LevelUp.Strategos.Identity.Abstractions' \
-  'LevelUp.Strategos' \
-  'LevelUp.Strategos.Agents'; do
-  remove_stale_package_artifacts "$package_id"
+for id in LevelUp.Bifrost.Contracts LevelUp.Bifrost LevelUp.Bifrost.Agents; do
+  remove_stale_package_artifacts "$id"
 done
-
-# Serialize MSBuild and disable shared build servers for every closure member;
-# the gate must be controlled by artifact/API correctness, not restore
-# scheduling. AgentsSmokeVersion is consumed only by Strategos.Agents.csproj.
-pack_project "$REPO_ROOT/contracts/Bifrost.Contracts.csproj" 'LevelUp.Bifrost.Contracts'
-pack_project "$CONTRACTS_CSPROJ" 'LevelUp.Strategos.Contracts'
-pack_project "$IDENTITY_CSPROJ" 'LevelUp.Strategos.Identity.Abstractions'
-pack_project "$CORE_CSPROJ" 'LevelUp.Strategos'
-pack_project "$AGENTS_CSPROJ" 'LevelUp.Strategos.Agents' \
-  -p:AgentsSmokeVersion="$SMOKE_VERSION"
-
-if ! CONTRACTS_NUPKG="$(find_exact_package 'LevelUp.Strategos.Contracts')" \
-  || ! IDENTITY_NUPKG="$(find_exact_package 'LevelUp.Strategos.Identity.Abstractions')" \
-  || ! CORE_NUPKG="$(find_exact_package 'LevelUp.Strategos')" \
-  || ! AGENTS_NUPKG="$(find_exact_package 'LevelUp.Strategos.Agents')"; then
-  echo "FAIL: packed dependency closure is incomplete or ambiguous." >&2
-  exit 3
-fi
-
-BIFROST_CONTRACTS_NUPKG="$(find_exact_package 'LevelUp.Bifrost.Contracts')"
-BIFROST_CONTRACTS_VERSION="$(package_metadata_value "$BIFROST_CONTRACTS_NUPKG" version)"
-CONTRACTS_VERSION="$(package_metadata_value "$CONTRACTS_NUPKG" version)"
-IDENTITY_VERSION="$(package_metadata_value "$IDENTITY_NUPKG" version)"
-CORE_VERSION="$(package_metadata_value "$CORE_NUPKG" version)"
-AGENTS_VERSION="$(package_metadata_value "$AGENTS_NUPKG" version)"
-EXPECTED_CONTRACTS_VERSION="$(sed -n 's:.*<ContractsVersion>\([^<]*\)</ContractsVersion>.*:\1:p' "$CONTRACTS_CSPROJ" | head -1)"
-
-if [[ -z "$CORE_VERSION" || -z "$EXPECTED_CONTRACTS_VERSION" ]]; then
-  echo "FAIL: could not resolve expected closure versions." >&2
-  exit 3
-fi
-if [[ "$CONTRACTS_VERSION" != "$EXPECTED_CONTRACTS_VERSION" ]]; then
-  echo "FAIL: Contracts version '$CONTRACTS_VERSION' does not match '$EXPECTED_CONTRACTS_VERSION'." >&2
-  exit 3
-fi
-if [[ "$IDENTITY_VERSION" != "$CORE_VERSION" ]]; then
-  echo "FAIL: Identity.Abstractions version '$IDENTITY_VERSION' does not match core '$CORE_VERSION'." >&2
-  exit 3
-fi
-if [[ "$AGENTS_VERSION" != "$SMOKE_VERSION" ]]; then
-  echo "FAIL: Agents version '$AGENTS_VERSION' does not match smoke version '$SMOKE_VERSION'." >&2
-  exit 3
-fi
-
-assert_exact_artifact 'LevelUp.Strategos.Contracts' "$CONTRACTS_VERSION" "$CONTRACTS_NUPKG"
-assert_exact_artifact 'LevelUp.Strategos.Identity.Abstractions' "$IDENTITY_VERSION" "$IDENTITY_NUPKG"
-assert_exact_artifact 'LevelUp.Strategos' "$CORE_VERSION" "$CORE_NUPKG"
-assert_exact_artifact 'LevelUp.Strategos.Agents' "$AGENTS_VERSION" "$AGENTS_NUPKG"
-
-assert_exact_artifact 'LevelUp.Bifrost.Contracts' "$BIFROST_CONTRACTS_VERSION" "$BIFROST_CONTRACTS_NUPKG"
-assert_dependency_version "$CORE_NUPKG" 'LevelUp.Bifrost.Contracts' "$BIFROST_CONTRACTS_VERSION"
-assert_dependency_version "$CORE_NUPKG" 'LevelUp.Strategos.Contracts' "$CONTRACTS_VERSION"
-assert_dependency_version "$CORE_NUPKG" 'LevelUp.Strategos.Identity.Abstractions' "$IDENTITY_VERSION"
-assert_dependency_version "$AGENTS_NUPKG" 'LevelUp.Strategos' "$CORE_VERSION"
-
-if [[ "$(basename "$AGENTS_NUPKG")" != "$EXPECTED_NUPKG_NAME" ]]; then
-  echo "FAIL: expected $EXPECTED_NUPKG_NAME; produced $(basename "$AGENTS_NUPKG")." >&2
-  exit 3
-fi
-
-echo "Packed closure:"
-printf '  %s %s\n' \
-  'LevelUp.Strategos.Contracts' "$CONTRACTS_VERSION" \
-  'LevelUp.Strategos.Identity.Abstractions' "$IDENTITY_VERSION" \
-  'LevelUp.Strategos' "$CORE_VERSION" \
-  'LevelUp.Strategos.Agents' "$AGENTS_VERSION"
-echo "OK: $AGENTS_NUPKG and its complete in-repository dependency closure are ready for a hermetic smoke-project restore."
+pack_project "$REPO_ROOT/contracts/Bifrost.Contracts.csproj" LevelUp.Bifrost.Contracts
+pack_project "$CORE_CSPROJ" LevelUp.Bifrost
+pack_project "$AGENTS_CSPROJ" LevelUp.Bifrost.Agents -p:AgentsSmokeVersion="$SMOKE_VERSION"
+core=$(find_exact_package LevelUp.Bifrost)
+agents=$(find_exact_package LevelUp.Bifrost.Agents)
+contracts=$(find_exact_package LevelUp.Bifrost.Contracts)
+assert_exact_artifact LevelUp.Bifrost.Agents "$SMOKE_VERSION" "$agents"
+assert_dependency_version "$agents" LevelUp.Bifrost "$(package_metadata_value "$core" version)"
+assert_dependency_version "$core" LevelUp.Bifrost.Contracts "$(package_metadata_value "$contracts" version)"

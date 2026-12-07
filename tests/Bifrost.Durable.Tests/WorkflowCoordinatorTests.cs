@@ -669,14 +669,16 @@ public sealed partial class WorkflowCoordinatorTests
             IRemoteWorkflowSearchAccess? searchAccess = null, IWorkflowWorkRerunAccess? rerunAccess = null,
             IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null, IRemoteTenantCountAccess? countAccess = null, RemoteJobInput? typedInput = null, bool operatorParity = false,
             Action<IServiceCollection>? configureProducer = null, string? providerSchema = null,
-            Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null)
+            Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null,
+            Action<WolverineOptions>? configureHost = null, Action<StoreOptions>? configureDocuments = null, string? connectionString = null,
+            string? coordinatorArtifact = null, Action<IServiceProvider>? preflight = null)
         {
-            string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+            string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
             string pool = physicalPool ?? Pool + schema;
             var compiled = service ?? Compile(fork, approvalTimeout, supervisedRetry, terminalFirst,
                 keyed: fairnessKey is not null, relaxed: allocationLimits?.RelaxedPriority is not null);
-            var bindings = new FixtureBindings(compiled.Coordinator);
+            var bindings = new FixtureBindings(compiled.Coordinator, coordinatorArtifact);
             var worker = compiled.Worker.Jobs.Single();
             var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
                 bindings.Bindings, bindings.Readers,
@@ -819,7 +821,11 @@ public sealed partial class WorkflowCoordinatorTests
                 else
                 {
                     options.UseStrategosWorkflowPostgresql(connection, schema + "doc", schema + "msg", schema + "queue",
-                        DurableWorkflowDocuments.Configure);
+                        store =>
+                        {
+                            DurableWorkflowDocuments.Configure(store);
+                            configureDocuments?.Invoke(store);
+                        });
                     options.Services.AddScoped<DurableCoordinator>();
                     options.Services.AddScoped<DurableDispatcher>();
                     options.Services.AddScoped<DurableOutcomeWriter>();
@@ -829,6 +835,8 @@ public sealed partial class WorkflowCoordinatorTests
                     options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                     options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                 }
+
+                configureHost?.Invoke(options);
             }).Build();
 
             try
@@ -837,6 +845,12 @@ public sealed partial class WorkflowCoordinatorTests
                 if (effects)
                 {
                     await host.Services.MigrateStrategosWorkflowEffectsAsync();
+                }
+
+                if (preflight is not null)
+                {
+                    using var activationScope = host.Services.CreateScope();
+                    preflight(activationScope.ServiceProvider);
                 }
 
                 await host.StartAsync();
@@ -884,9 +898,9 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
-    private sealed class FixtureBindings(CoordinatorManifest coordinator) : IActivatedContinuationBindings, IDurableResultReader
+    private sealed class FixtureBindings(CoordinatorManifest coordinator, string? coordinatorArtifact = null) : IActivatedContinuationBindings, IDurableResultReader
     {
-        public string ArtifactDigest { get; } = Digest("coordinator");
+        public string ArtifactDigest { get; } = coordinatorArtifact ?? Digest("coordinator");
 
         public ImmutableArray<ActivationComponent> Bindings { get; } =
             [.. RoleArtifacts.Requirements(coordinator).Bindings.Select(binding => new ActivationComponent(binding.Id, Digest(binding.Id)))];

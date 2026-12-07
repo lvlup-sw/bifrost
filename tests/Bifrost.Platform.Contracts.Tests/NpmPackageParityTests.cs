@@ -83,7 +83,7 @@ public sealed partial class NpmPackageParityTests
             .Select(entry => entry.GetString() ?? string.Empty)
             .ToArray();
 
-        await Assert.That(files).IsEquivalentTo(new[] { "dist" })
+        await Assert.That(files).IsEquivalentTo(new[] { "dist", "schemas" })
             .Because(
                 "the package ships compiled JavaScript and declarations. Shipping Generated/zod "
                 + "sources would make the consumer's build depend on our tsconfig.");
@@ -100,18 +100,19 @@ public sealed partial class NpmPackageParityTests
         var exports = Manifest().GetProperty("exports");
         var keys = exports.EnumerateObject().Select(entry => entry.Name).ToArray();
 
-        await Assert.That(keys).IsEquivalentTo(new[] { ".", "./design-units/*.json", "./*" })
+        await Assert.That(keys).IsEquivalentTo(new[] { ".", "./design-units/*.json", "./platform", "./platform/*", "./schemas/*", "./workflow" })
             .Because("a consumer resolves the index and the examples by package specifier, not by a node_modules path.");
         await Assert.That(exports.GetProperty("./design-units/*.json").GetString())
-            .IsEqualTo("./dist/design-units/*.json")
+            .IsEqualTo("./dist/platform/design-units/*.json")
             .Because("the corpus is built into dist/design-units/ by the package build.");
-        await Assert.That(exports.GetProperty("./*").GetProperty("default").GetString()).IsEqualTo("./dist/*.js");
+        await Assert.That(exports.GetProperty("./platform/*").GetProperty("default").GetString()).IsEqualTo("./dist/platform/*.js");
+        await Assert.That(exports.GetProperty("./workflow").GetProperty("default").GetString()).IsEqualTo("./dist/platform/index.js");
         await Assert.That(exports.GetProperty(".").GetProperty("default").GetString()).IsEqualTo("./dist/index.js");
     }
 
     private static JsonElement Manifest()
     {
-        var path = Path.Combine(RepoRoot(), "src", "Bifrost.Platform.Contracts", "package.json");
+        var path = Path.Combine(RepoRoot(), "contracts", "package.json");
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         return document.RootElement.Clone();
     }
@@ -119,11 +120,11 @@ public sealed partial class NpmPackageParityTests
     private static string PinnedContractsVersion()
     {
         var path = Path.Combine(
-            RepoRoot(), "src", "Bifrost.Platform.Contracts", "Strategos.Contracts.csproj");
+            RepoRoot(), "contracts", "Bifrost.Contracts.csproj");
         var match = ContractsVersion().Match(File.ReadAllText(path));
         if (!match.Success)
         {
-            throw new InvalidOperationException($"no <ContractsVersion> in {path}");
+            throw new InvalidOperationException($"no <Version> in {path}");
         }
 
         return match.Groups["version"].Value;
@@ -143,6 +144,6 @@ public sealed partial class NpmPackageParityTests
                 $"could not locate the repository root from {AppContext.BaseDirectory}.");
     }
 
-    [GeneratedRegex(@"<ContractsVersion>(?<version>[^<]+)</ContractsVersion>")]
+    [GeneratedRegex(@"<Version>(?<version>[^<]+)</Version>")]
     private static partial Regex ContractsVersion();
 }

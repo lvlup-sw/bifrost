@@ -148,7 +148,15 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
             while (true)
             {
                 int index = handle.NextStickyIndex(_subQueueMask, _stickiness);
-                if (queues[index].TryLockedPush(element, priority))
+                var stripe = Volatile.Read(ref queues[index]);
+                if (stripe == _emptyStripe)
+                {
+                    var candidate = new SubQueue<TElement, TPriority>(_comparer, index, _occupancy, _bufferCapacity);
+                    var previous = Interlocked.CompareExchange(ref queues[index], candidate, stripe);
+                    stripe = previous == stripe ? candidate : previous;
+                }
+
+                if (stripe.TryLockedPush(element, priority))
                 {
                     return true;
                 }

@@ -361,11 +361,6 @@ public sealed class LocalDispatcher : IAsyncDisposable
         }
 
         bool relaxed = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority;
-        if (relaxed && pool.FairnessKey is not null)
-        {
-            throw new NotSupportedException("Relaxed priority and arbitrary fairness keys are separate pool policies.");
-        }
-
         if (configured.RelaxedStripeCount is not null && !relaxed)
         {
             throw new ArgumentException("Stripe sizing requires a compiled relaxed priority pool.", nameof(limits));

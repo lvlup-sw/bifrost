@@ -93,6 +93,8 @@ internal static class ExecutionTelemetry
     internal static void StartHandler(PoolWorkClass workClass, TimeSpan wait)
     {
         Interlocked.Increment(ref attempts);
+        if (!QueueWait.Enabled) return;
+
         try
         {
             QueueWait.Record(Math.Max(0, wait.TotalMilliseconds), new KeyValuePair<string, object?>("work.class", workClass.ToString()));
@@ -121,7 +123,7 @@ internal static class ExecutionTelemetry
                 break;
         }
 
-        if (duration is { } elapsed)
+        if (duration is { } elapsed && HandlerDuration.Enabled)
         {
             try
             {

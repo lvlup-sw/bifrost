@@ -3,3 +3,5 @@
 /.schema-build/
 /.test-artifacts/
 *.tgz
+
+/schemas/platform/

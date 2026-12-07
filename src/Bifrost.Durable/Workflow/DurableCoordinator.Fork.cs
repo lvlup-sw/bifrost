@@ -185,6 +185,8 @@ public sealed partial class DurableCoordinator
         context.Documents.Store(advanced);
         await StoreTerminalChildAsync(context, advanced, receipt.RecordedAt, cancellationToken).ConfigureAwait(false);
         await context.ObserveWriteAsync("workflow-join", cancellationToken).ConfigureAwait(false);
+        await this.StageTerminalAsync(context, entry, advanced, cancellationToken,
+            dispatch: outcome.Notification).ConfigureAwait(false);
         return result with
         {
             Mutation = mutation with

@@ -78,7 +78,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 break;
             }
 
-            SubQueue<TElement, TPriority> subQueue = queues[winner];
+            SubQueue<TElement, TPriority> subQueue = Volatile.Read(ref queues[winner]);
 
             if (!subQueue.SyncLock.TryEnter())
             {
@@ -166,7 +166,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
             bool hasRunnerUp = TryScanRunnerUp(winner, out TPriority runnerUp);
 
-            SubQueue<TElement, TPriority> subQueue = queues[winner];
+            SubQueue<TElement, TPriority> subQueue = Volatile.Read(ref queues[winner]);
 
             if (!subQueue.SyncLock.TryEnter())
             {
@@ -238,7 +238,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
 
         for (int i = 0; i < queues.Length; i++)
         {
-            if (!queues[i].TryReadTop(out TPriority top, out bool empty) || empty)
+            if (!Volatile.Read(ref queues[i]).TryReadTop(out TPriority top, out bool empty) || empty)
             {
                 continue;
             }
@@ -296,7 +296,7 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
                 continue;
             }
 
-            if (!queues[i].TryReadTop(out TPriority top, out bool empty) || empty)
+            if (!Volatile.Read(ref queues[i]).TryReadTop(out TPriority top, out bool empty) || empty)
             {
                 continue;
             }

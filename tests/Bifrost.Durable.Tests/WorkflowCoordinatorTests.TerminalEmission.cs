@@ -1,0 +1,274 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using Marten;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Strategos.Builders;
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+using Wolverine;
+using Wolverine.Postgresql;
+using Wolverine.Configuration;
+using Wolverine.Runtime;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    private const string ChildFixture = "BIFROST_TERMINAL_CRASH_CHILD";
+    private static readonly HashSet<string> PatchGrants = [TerminalEmissionProbe.Grant];
+
+    // Each process uses the same persisted cursor, activation and decision. No cooperating transactions survive a kill.
+    [Test]
+    public async Task TerminalEmissionRecoversAcrossCoordinatorAndCaseProcessDeath()
+    {
+        await using var database = await WorkflowTransactionTests.OwnedDatabase.CreateAsync(CancellationToken.None);
+        var connection = database.ConnectionString;
+        var schema = "e" + Guid.NewGuid().ToString("N");
+        var digest = Digest("approved candidate bytes");
+        var candidate = JsonSerializer.SerializeToElement(digest);
+        var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "maintainer", true, PatchGrants);
+        WorkflowRunDocument open;
+        await using (var producer = await StartEmissionFixtureAsync(schema, connection: connection))
+        {
+            var run = producer.NewRun() with { Workflow = new("repair-finding", 7) };
+            await producer.Coordinator.StartAsync(run, candidate, Inputs(DateTimeOffset.UtcNow));
+            open = (await producer.ReadRunAsync(run))!;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => producer.Coordinator.DecideApprovalAsync(
+                open.Run, open.CursorId!.Value, decision with { Grants = new HashSet<string>() }));
+            foreach (var write in new[] { "approval-decision", "terminal-receipt", "terminal-envelope", "documents" })
+            {
+                producer.Fault.Cut(ExecutionTransaction.Resume, write);
+                await Assert.ThrowsAsync<FixtureFault>(() => producer.Coordinator.DecideApprovalAsync(open.Run, open.CursorId!.Value, decision));
+                await Assert.That((await producer.ReadRunAsync(run))!.Revision).IsEqualTo(1L);
+            }
+        }
+
+        var crash = new CrashRequest(schema, open.Run, open.CursorId!.Value, decision.Id,
+            TerminalEmissionProbe.EmissionId(open with { Revision = 2 }, TerminalEmissionProbe.PatchEnd), "");
+        foreach (var cut in new[] { "approval-decision", "terminal-receipt", "terminal-envelope", "documents", "BeforeCommit", "AfterCommit" })
+        {
+            await CrashAtAsync(crash with { Cut = cut }, connection);
+            bool committed = cut == "AfterCommit";
+            await Assert.That(await CountAsync("doc.mt_doc_probeemissionreceipt")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountAsync("doc.mt_doc_workflowapprovaldocument", "data->>'DecisionId' IS NOT NULL")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await CountAsync("doc.mt_doc_workflowrundocument", "(data->>'Revision')::int = 2")).IsEqualTo(committed ? 1L : 0L);
+            await Assert.That(await OutgoingAsync(new ProbePatchAuthorized(default, open.Run, 0, "", default, default, "", "", "")))
+                .IsEqualTo(committed ? 1L : 0L);
+        }
+
+        await CrashAtAsync(crash with { Cut = "case-commit" }, connection);
+        await Assert.That(await CountAsync("doc.mt_doc_probepublicationintent")).IsEqualTo(1L);
+        await Assert.That(await CountAsync("doc.mt_doc_probecase")).IsEqualTo(1L);
+        await Assert.That(await CountAsync("doc.mt_doc_probepublisherdelivery")).IsEqualTo(0L);
+        await Assert.That(await OutgoingAsync(new ProbePublishPatch(crash.Emission))).IsEqualTo(1L);
+
+        await using var restored = await database.CloneAsync();
+        connection = restored.ConnectionString;
+        await using var restarted = await StartEmissionFixtureAsync(schema, consume: true, connection: connection);
+        var winner = await restarted.Coordinator.DecideApprovalAsync(open.Run, crash.Cursor, decision);
+        await Assert.That(winner.Receipt!.DecisionId).IsEqualTo(crash.Decision);
+        await using var documents = restarted.Documents.QuerySession();
+        var receipt = (await documents.LoadAsync<ProbeEmissionReceipt>(crash.Emission))!;
+        var message = JsonSerializer.Deserialize<ProbePatchAuthorized>(receipt.Payload, JsonSerializerOptions.Web)!;
+        await Assert.That(message).IsEqualTo(new ProbePatchAuthorized(crash.Emission, open.Run, 2, TerminalEmissionProbe.PatchEnd,
+            crash.Cursor, crash.Decision, decision.Actor, TerminalEmissionProbe.Grant, digest));
+        await Assert.That(receipt.PayloadDigest).IsEqualTo(Digest(receipt.Payload));
+        using var scope = restarted.OpenEffectScope();
+        var bus = scope.ServiceProvider.GetRequiredService<IMessageBus>();
+        await Assert.ThrowsAsync<InvalidDataException>(() => TerminalProbeCaseHandler.ConsumeAsync(
+            message with { Candidate = Digest("different candidate") }, null, scope.ServiceProvider.GetRequiredService<WorkflowTransactions>(), default));
+        await bus.SendAsync(message);
+        await bus.SendAsync(message);
+        var messageType = new Envelope(message).MessageType!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        while (await CountAsync("msg.wolverine_incoming_envelopes", "status = 'Handled' AND message_type = $1", messageType) < 3 ||
+               await CountAsync("doc.mt_doc_probepublisherdelivery") == 0)
+        {
+            await Task.Delay(50, timeout.Token);
+        }
+
+        await Assert.That(await CountAsync("doc.mt_doc_probeemissionreceipt")).IsEqualTo(1L);
+        await Assert.That(await CountAsync("doc.mt_doc_probepublicationintent")).IsEqualTo(1L);
+        await Assert.That(await CountAsync("doc.mt_doc_probepublisherdelivery")).IsEqualTo(1L);
+        await Assert.That((await documents.LoadAsync<ProbePublicationIntent>(crash.Emission))!.Candidate).IsEqualTo(digest);
+
+        Task<long> OutgoingAsync(object payload) => CountAsync("msg.wolverine_outgoing_envelopes", "message_type = $1",
+            new Envelope(payload).MessageType!);
+
+        async Task<long> CountAsync(string table, string predicate = "TRUE", params object[] arguments)
+        {
+            await using var inspect = NpgsqlDataSource.Create(connection);
+            await using var command = inspect.CreateCommand($"SELECT count(*) FROM {schema}{table} WHERE {predicate}");
+            foreach (var argument in arguments)
+            {
+                command.Parameters.AddWithValue(argument);
+            }
+
+            return (long)(await command.ExecuteScalarAsync())!;
+        }
+    }
+
+    [Test]
+    [RequiresTerminalCrashDriver]
+    public async Task TerminalEmissionCrashChild()
+    {
+        var request = JsonSerializer.Deserialize<CrashRequest>(Environment.GetEnvironmentVariable(ChildFixture)!)!;
+        bool consumer = request.Cut == "case-commit";
+        var checkpoint = new KillProcessAt(request);
+        await using var fixture = await StartEmissionFixtureAsync(request.Schema, consumer, checkpoint);
+        if (consumer)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(60));
+        }
+        else
+        {
+            await fixture.Coordinator.DecideApprovalAsync(request.Run, request.Cursor,
+                new(request.Decision, "maintainer", true, PatchGrants));
+        }
+
+        throw new InvalidOperationException($"The child missed {request.Cut}.");
+    }
+
+    private static Task<Fixture> StartEmissionFixtureAsync(string schema, bool consume = false, ITransactionObserver? observer = null,
+        bool route = true, TimeSpan? deadline = null, string? connection = null, bool projection = true, bool spendFirst = false) =>
+        Fixture.StartAsync(connectionString: connection, coordinatorArtifact: TerminalEmissionProbe.ArtifactDigest,
+            service: CompileEmissionProbe(deadline, spendFirst), providerSchema: schema, transactionObserver: observer,
+            configureDocuments: store =>
+            {
+                store.Schema.For<ProbeEmissionReceipt>();
+                store.Schema.For<ProbePublicationIntent>();
+                store.Schema.For<ProbeCase>();
+                store.Schema.For<ProbePublisherDelivery>();
+            },
+            configureHost: options =>
+            {
+                options.Durability.Mode = DurabilityMode.Solo;
+                options.UseSystemTextJsonForSerialization(json =>
+                {
+                    json.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+                    json.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never;
+                });
+                if (projection)
+                {
+                    options.Services.AddSingleton(sp => new TerminalEmissionProbe(sp.GetRequiredService<WorkflowActivationCatalog>().Current.Manifest.Identity));
+                }
+
+                RegisterTerminalWriter(options, sp => sp.GetRequiredService<TerminalEmissionProbe>());
+                if (route)
+                {
+                    options.PublishMessage<ProbePatchAuthorized>().ToPostgresqlQueue("patch_case").UseDurableOutbox();
+                }
+
+                options.PublishMessage<ProbeRepairClosed>().ToPostgresqlQueue("repair_closed").UseDurableOutbox();
+                options.PublishMessage<ProbePublishPatch>().ToPostgresqlQueue("publisher").UseDurableOutbox();
+                if (consume)
+                {
+                    options.Discovery.IncludeType(typeof(TerminalProbeCaseHandler));
+                    options.Discovery.IncludeType(typeof(TerminalProbePublisherHandler));
+                    options.ListenToPostgresqlQueue("patch_case").UseDurableInbox();
+                    options.ListenToPostgresqlQueue("publisher").UseDurableInbox();
+                }
+            },
+            preflight: services =>
+            {
+                _ = services.GetRequiredService<DurableCoordinator>();
+                var runtime = services.GetRequiredService<IWolverineRuntime>();
+                foreach (var type in new[] { typeof(ProbePatchAuthorized), typeof(ProbeRepairClosed) })
+                {
+                    var routes = runtime.ExplainRoutingFor(type).FinalRoutes;
+                    if (routes.Count != 1 || !runtime.Options.Transports.AllEndpoints().Any(endpoint =>
+                        endpoint.Uri == routes[0].Endpoint && endpoint.Mode == EndpointMode.Durable && endpoint.Uri.Scheme == "postgresql"))
+                    {
+                        throw new InvalidOperationException($"Missing durable PostgreSQL route for {type.Name}.");
+                    }
+                }
+            });
+
+    private static CompiledService CompileEmissionProbe(TimeSpan? deadline, bool spendFirst)
+    {
+        var service = Service.Create("pr-assurance");
+        var number = new Schema<int>(Schema);
+        var pool = service.Pool("logical");
+        service.Job("execute", 1, number, number).In(pool).Handler("durable.execute");
+        var repair = service.Workflow("repair-finding", 7, new Schema<string>("assurance.candidate-digest.v1"));
+        if (spendFirst)
+        {
+            repair.Approval(TerminalEmissionProbe.SpendGate, TerminalEmissionProbe.SpendGrant,
+                TerminalEmissionProbe.PatchGate, TerminalEmissionProbe.ClosedEnd);
+        }
+
+        repair.Approval(TerminalEmissionProbe.PatchGate, TerminalEmissionProbe.Grant, TerminalEmissionProbe.PatchEnd,
+                TerminalEmissionProbe.ClosedEnd, deadline.HasValue ? policy => policy.Timeout(deadline.Value) : null)
+            .End(TerminalEmissionProbe.PatchEnd)
+            .End(TerminalEmissionProbe.ClosedEnd);
+        var result = ServiceCompiler.Compile(service.Build());
+        return result.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, result.Diagnostics));
+    }
+
+    private sealed record CrashRequest(string Schema, WorkflowRunIdentity Run, Guid Cursor, Guid Decision, Guid Emission, string Cut);
+
+    private static async Task CrashAtAsync(CrashRequest request, string connection)
+    {
+        var start = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        start.ArgumentList.Add(typeof(WorkflowCoordinatorTests).Assembly.Location);
+        start.ArgumentList.Add("--treenode-filter");
+        start.ArgumentList.Add("/*/*/WorkflowCoordinatorTests/TerminalEmissionCrashChild");
+        start.Environment[ChildFixture] = JsonSerializer.Serialize(request);
+        start.Environment[ConnectionVariable] = connection;
+        using var child = Process.Start(start)!;
+        var output = child.StandardOutput.ReadToEndAsync();
+        var errors = child.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        try
+        {
+            await child.WaitForExitAsync(timeout.Token);
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                child.Kill(entireProcessTree: true);
+                await child.WaitForExitAsync();
+            }
+        }
+
+        string log = await output + await errors;
+        if (child.ExitCode == 0 || !log.Contains($"BIFROST-KILL {request.Emission:N} {request.Cut}", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"Process did not die at {request.Cut} (exit {child.ExitCode}). {log}");
+        }
+    }
+
+    private sealed class KillProcessAt(CrashRequest request) : ITransactionObserver
+    {
+        public ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        {
+            bool consumer = request.Cut == "case-commit";
+            if (checkpoint.Transaction == ExecutionTransaction.Resume &&
+                checkpoint.InvocationId == (consumer ? request.Emission : request.Cursor).ToString("N") &&
+                (checkpoint.Write ?? checkpoint.Moment.ToString()) == (consumer ? "AfterCommit" : request.Cut))
+            {
+                using var diagnostics = Console.OpenStandardError();
+                diagnostics.Write(Encoding.UTF8.GetBytes($"BIFROST-KILL {request.Emission:N} {request.Cut}\n"));
+                diagnostics.Flush();
+                using var self = Process.GetCurrentProcess();
+                self.Kill();
+                self.WaitForExit();
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    internal sealed class RequiresTerminalCrashDriverAttribute() : SkipAttribute("Runs inside the terminal crash driver.")
+    {
+        public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
+            Task.FromResult(string.IsNullOrEmpty(Environment.GetEnvironmentVariable(ChildFixture)));
+    }
+}

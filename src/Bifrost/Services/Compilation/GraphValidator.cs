@@ -129,11 +129,6 @@ internal static partial class GraphValidator
 
             if (pool.FairnessKey is { } fairness)
             {
-                if (pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority)
-                {
-                    Add(errors, "BF103", path, "Relaxed priority and arbitrary fairness keys are separate pool policies.");
-                }
-
                 Binding(fairness, $"{path}/fairnessKey", PlatformSchemas.FairnessKey, errors, Items(fairness.InputSchemas).Length > 0 ? fairness.InputSchemas[0] : "");
             }
         }

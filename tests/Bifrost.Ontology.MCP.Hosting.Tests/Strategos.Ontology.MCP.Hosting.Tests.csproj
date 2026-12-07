@@ -19,6 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../src/Bifrost.Ontology.MCP/Strategos.Ontology.MCP.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Ontology.MCP.Hosting\Strategos.Ontology.MCP.Hosting.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Ontology.Npgsql\Strategos.Ontology.Npgsql.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Agents\Strategos.Agents.csproj" />

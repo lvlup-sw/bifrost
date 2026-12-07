@@ -75,6 +75,10 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// </summary>
     private readonly SubQueue<TElement, TPriority>[] _queues;
 
+    // Deferred stripes start with the same stable, empty head (version zero).
+    // The first writer publishes a permanent, independently versioned stripe before pushing.
+    private readonly SubQueue<TElement, TPriority>? _emptyStripe;
+
     /// <summary>The two-choice index mask, equal to <c>_queues.Length − 1</c> (the count is a power of two).</summary>
     private readonly int _subQueueMask;
 
@@ -330,7 +334,8 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
     /// one and not the <c>-1</c> default sentinel; or <paramref name="bufferCapacity"/> is outside
     /// <c>[0, SubQueue.BufferCapacityMax]</c>.
     /// </exception>
-    internal ConcurrentPriorityQueue(int subQueueCount, int boundedCapacity, IComparer<TPriority>? comparer, int stickiness = DefaultStickiness, int bufferCapacity = 0)
+    /// <param name="deferStripes">Allocate each physical stripe on first use in short-lived dispatch lanes.</param>
+    internal ConcurrentPriorityQueue(int subQueueCount, int boundedCapacity, IComparer<TPriority>? comparer, int stickiness = DefaultStickiness, int bufferCapacity = 0, bool deferStripes = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(subQueueCount, 1);
 
@@ -350,9 +355,17 @@ public sealed partial class ConcurrentPriorityQueue<TElement, TPriority>
         _occupancy = new ulong[(count + 63) >> 6];
 
         _queues = new SubQueue<TElement, TPriority>[count];
-        for (int i = 0; i < count; i++)
+        if (deferStripes)
         {
-            _queues[i] = new SubQueue<TElement, TPriority>(comparer, i, _occupancy, _bufferCapacity);
+            _emptyStripe = new(comparer, 0, _occupancy, _bufferCapacity);
+            Array.Fill(_queues, _emptyStripe);
+        }
+        else
+        {
+            for (int i = 0; i < count; i++)
+            {
+                _queues[i] = new(comparer, i, _occupancy, _bufferCapacity);
+            }
         }
     }
 

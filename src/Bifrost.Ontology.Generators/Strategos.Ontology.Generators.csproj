@@ -9,7 +9,7 @@
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <EnableNETAnalyzers>false</EnableNETAnalyzers>
     <NoWarn>$(NoWarn);RS2008;CS8602;CS8604;NU5128</NoWarn>
-    <PackageId>LevelUp.Strategos.Ontology.Generators</PackageId>
+    <IsPackable>false</IsPackable>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Roslyn diagnostic analyzers for Strategos ontology definitions. Validates domain ontology declarations at compile time with AONT001-AONT035 diagnostics covering core, preconditions, lifecycle, derivation, interface actions, and extension points.</Description>
     <DevelopmentDependency>true</DevelopmentDependency>
@@ -58,4 +58,13 @@
     <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <_BifrostAnalyzerDependsOn Condition="'$(NoBuild)' != 'true'">Build</_BifrostAnalyzerDependsOn>
+    <_BifrostAnalyzerDependsOn Condition="'$(NoBuild)' == 'true'">ResolveReferences</_BifrostAnalyzerDependsOn>
+  </PropertyGroup>
+  <Target Name="GetBifrostAnalyzerFiles" DependsOnTargets="$(_BifrostAnalyzerDependsOn)" Returns="@(_BifrostAnalyzerFile)">
+    <ItemGroup>
+      <_BifrostAnalyzerFile Include="$(TargetPath)" />
+    </ItemGroup>
+  </Target>
 </Project>

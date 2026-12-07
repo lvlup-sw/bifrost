@@ -12,15 +12,20 @@ using Strategos.Services.Compilation;
 
 namespace Strategos.Services.Tests;
 
-public sealed class LocalFairnessTests
+public sealed partial class LocalFairnessTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     [Test]
+    [Arguments(PoolOrdering.TenantRotation, 0)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority, 1)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority, 8)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority, 1024)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority, 16)]
     [NotInParallel]
-    public async Task AFullKeyLeavesTheOtherWorkerFreeAndPreservesPerKeyOrder()
+    public async Task AFullKeyLeavesTheOtherWorkerFreeAndRanksOnlyEligibleWork(PoolOrdering ordering, int stripes)
     {
-        var (compiled, job, fairness) = Compile();
+        var (compiled, job, fairness) = Compile(ordering);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -43,11 +48,12 @@ public sealed class LocalFairnessTests
             }).Build();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosKeyedLocalExecution(compiled, worker, Limits(), fairness: [fairness]);
+        builder.Services.AddStrategosKeyedLocalExecution(compiled, worker, Limits(stripes == 0 ? null : stripes), fairness: [fairness]);
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
         await host.StartAsync();
         var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+        await Assert.That(dispatcher.GetRelaxedTopology("documents")?.StripeCount).IsEqualTo(stripes == 0 ? (int?)null : stripes);
         long? blocked = null;
         using var listener = new MeterListener
         {
@@ -69,7 +75,7 @@ public sealed class LocalFairnessTests
             await firstStarted.Task.WaitAsync(Timeout);
             for (int number = 2; number <= 4; number++)
             {
-                completed.Add(Submit("A", number));
+                completed.Add(Submit("A", number, workClass: number == 4 ? PoolWorkClass.Interactive : PoolWorkClass.Batch));
             }
 
             await Assert.That(Submit("A", 5).Outcome).IsEqualTo(LocalAdmissionOutcome.FairnessKeyFull);
@@ -94,7 +100,15 @@ public sealed class LocalFairnessTests
                 await item.Ticket!.Completion.WaitAsync(Timeout);
             }
 
-            await Assert.That(sameKey.SequenceEqual(new[] { 1, 2, 3, 4 })).IsTrue();
+            if (stripes <= 1)
+            {
+                await Assert.That(sameKey.ToArray().SequenceEqual([1, 4, 2, 3])).IsTrue();
+            }
+            else
+            {
+                await Assert.That(sameKey.ToArray()).IsEquivalentTo([1, 2, 3, 4]);
+            }
+
             listener.RecordObservableInstruments();
             await Assert.That(blocked).IsEqualTo(0L);
         }
@@ -104,9 +118,10 @@ public sealed class LocalFairnessTests
             await host.StopAsync();
         }
 
-        LocalAdmission<int> Submit(string key, int number, bool holds = false, string tenant = "first-tenant") =>
+        LocalAdmission<int> Submit(string key, int number, bool holds = false, string tenant = "first-tenant",
+            PoolWorkClass workClass = PoolWorkClass.Default) =>
             dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(), new($"{key}-{number}"), DateTimeOffset.UtcNow.AddMinutes(1),
-                new Turn(key, number, holds)));
+                new Turn(key, number, holds)) { Class = workClass });
     }
 
     [Test]
@@ -218,19 +233,19 @@ public sealed class LocalFairnessTests
         await Assert.That(failure!.Message).Contains("matching fairness projection");
     }
 
-    private static (CompiledService Service, TypedJob<Turn, int> Job, LocalFairnessBinding Fairness) Compile()
+    private static (CompiledService Service, TypedJob<Turn, int> Job, LocalFairnessBinding Fairness) Compile(PoolOrdering ordering = PoolOrdering.TenantRotation, int capacity = 64, int tenantLimit = 2)
     {
         var definition = Service.Create("arbitrary-key");
         var input = new Schema<Turn>("turn.input");
-        var pool = definition.Pool("documents").PerTenantConcurrency(2).FairnessKey("document.key", input, KeyOf);
+        var pool = definition.Pool("documents").OrderBy(ordering).PendingCapacity(capacity, 1, capacity).PerTenantConcurrency(tenantLimit).FairnessKey("document.key", input, KeyOf);
         var job = definition.Job("turn", 1, input, new Schema<int>("turn.output")).In(pool).Handler("keyed.worker");
         return (ServiceCompiler.Compile(definition.Build()).Service!, TypedJob<Turn, int>.From(job),
             LocalFairnessBinding.Create(pool.Key, "document.key", input, KeyOf));
     }
 
-    private static IReadOnlyDictionary<string, LocalPoolLimits> Limits() => new Dictionary<string, LocalPoolLimits>
+    private static IReadOnlyDictionary<string, LocalPoolLimits> Limits(int? stripes = null) => new Dictionary<string, LocalPoolLimits>
     {
-        ["documents"] = new(16, 16, 2, TimeSpan.Zero) { FairnessKey = new(3, 1) },
+        ["documents"] = new(16, 16, 2, TimeSpan.FromMinutes(1)) { FairnessKey = new(3, 1), RelaxedStripeCount = stripes },
     };
 
     private static string KeyOf(Turn item) => item.Key;

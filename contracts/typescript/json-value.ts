@@ -30,6 +30,8 @@ export function isJsonValue(value: unknown, depth = 0): value is JsonValue {
   }
 
   const prototype = Object.getPrototypeOf(value);
-  return (prototype === Object.prototype || prototype === null)
-    && Object.values(value).every((member) => isJsonValue(member, depth + 1));
+  return (
+    (prototype === Object.prototype || prototype === null) &&
+    Object.values(value).every((member) => isJsonValue(member, depth + 1))
+  );
 }

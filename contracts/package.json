@@ -1,6 +1,6 @@
 {
   "name": "@lvlup-sw/bifrost-contracts",
-  "version": "0.2.0",
+  "version": "0.20.0",
   "description": "Versioned Bifrost wire contracts, validators, and JSON Schema.",
   "license": "Apache-2.0",
   "repository": {
@@ -15,11 +15,19 @@
       "default": "./dist/index.js"
     },
     "./schemas/*": "./schemas/*",
-    "./workflow": {
-      "types": "./dist/workflow.d.ts",
-      "default": "./dist/workflow.js"
+    "./platform": {
+      "types": "./dist/platform/index.d.ts",
+      "default": "./dist/platform/index.js"
     },
-    "./design-units/*.json": "./dist/design-units/*.json"
+    "./platform/*": {
+      "types": "./dist/platform/*.d.ts",
+      "default": "./dist/platform/*.js"
+    },
+    "./design-units/*.json": "./dist/platform/design-units/*.json",
+    "./workflow": {
+      "types": "./dist/platform/index.d.ts",
+      "default": "./dist/platform/index.js"
+    }
   },
   "files": [
     "dist",
@@ -28,9 +36,9 @@
   "scripts": {
     "generate": "tsp compile . --output-dir .schema-build && node scripts/generate.mjs --write",
     "check:generated": "tsp compile . --output-dir .schema-build && node scripts/generate.mjs --check",
-    "build": "tsc --project tsconfig.json && node scripts/copy-design-units.mjs",
+    "build": "tsc --project tsconfig.json && npm --prefix ../src/Bifrost.Platform.Contracts run build:package && node scripts/stage-platform.mjs",
     "test": "npm run conventions:comments && npm run check:generated && npm run build && node --test tests/wire.test.mjs tests/workflow.test.mjs",
-    "prepack": "npm run check:generated && npm run build",
+    "prepack": "npm run check:generated 1>&2 && npm run build 1>&2",
     "conventions:check": "node ../tools/conventions/typescript/run.mjs check --project bifrost-wire",
     "conventions:fix": "node ../tools/conventions/typescript/run.mjs fix --project bifrost-wire",
     "conventions:comments": "node ../tools/conventions/typescript/check-comments.mjs --root .. --typescript ./contracts/node_modules/typescript --enrollment tools/conventions/enrollment.json --project bifrost-wire",
@@ -38,8 +46,7 @@
   },
   "dependencies": {
     "ajv": "8.20.0",
-    "ajv-formats": "3.0.1",
-    "@lvlup-sw/strategos-contracts": "0.19.1"
+    "ajv-formats": "3.0.1"
   },
   "devDependencies": {
     "@typespec/compiler": "1.12.0",
@@ -48,5 +55,8 @@
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "tsrs": "7.1.0-beta.tsrs9"
+  },
+  "peerDependencies": {
+    "zod": "^4.4.3"
   }
 }

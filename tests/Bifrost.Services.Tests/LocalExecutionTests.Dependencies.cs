@@ -8,15 +8,23 @@ namespace Strategos.Services.Tests;
 public sealed partial class LocalExecutionTests
 {
     [Test]
-    [Arguments(PoolOrdering.FirstInFirstOut)]
-    [Arguments(PoolOrdering.PoolWidePriority)]
-    [Arguments(PoolOrdering.TenantRotation)]
-    [Arguments(PoolOrdering.TenantRotationRelaxedPriority)]
-    public async Task NamedDependencySkipsBlockedWorkAndWakesTheNextPoolOnHandlerExit(PoolOrdering ordering)
+    [Arguments(PoolOrdering.FirstInFirstOut, false)]
+    [Arguments(PoolOrdering.PoolWidePriority, false)]
+    [Arguments(PoolOrdering.TenantRotation, false)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority, false)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority, true)]
+    public async Task NamedDependencySkipsBlockedWorkAndWakesTheNextPoolOnHandlerExit(PoolOrdering ordering, bool keyed)
     {
         var service = Service.Create("dependencies");
         var a = service.Pool("a").OrderBy(ordering);
         var b = service.Pool("b").OrderBy(ordering);
+        static string Group(string value) => "shared";
+        if (keyed)
+        {
+            a.FairnessKey("group", ValueSchema, Group);
+            b.FairnessKey("group", ValueSchema, Group);
+        }
+
         var first = service.Job("first", 1, ValueSchema, ValueSchema).In(a).Handler("first").RequiresDependency("renderer");
         var second = service.Job("second", 1, ValueSchema, ValueSchema).In(b).Handler("second").RequiresDependency("renderer");
         var plain = service.Job("plain", 1, ValueSchema, ValueSchema).In(b).Handler("plain");
@@ -24,6 +32,7 @@ public sealed partial class LocalExecutionTests
         var firstJob = TypedJob<string, string>.From(first);
         var secondJob = TypedJob<string, string>.From(second);
         var plainJob = TypedJob<string, string>.From(plain);
+        var otherPoolStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var clock = new FakeTimeProvider(Start);
@@ -32,18 +41,30 @@ public sealed partial class LocalExecutionTests
         var worker = new WorkerBindings(graph.Worker, graph.Digest)
             .Bind(firstJob, "first", async (_, value, _) =>
             {
+                if (value == "reacquire")
+                {
+                    if (!otherPoolStarted.Task.IsCompleted) throw new InvalidOperationException("The releasing pool stole the only permit.");
+                    return value;
+                }
+
                 entered.TrySetResult();
                 await release.Task.WaitAsync(deadline.Token);
                 throw new InvalidOperationException(value);
             })
-            .Bind(secondJob, "second", (_, value, _) => ValueTask.FromResult(value))
+            .Bind(secondJob, "second", (_, value, _) =>
+            {
+                if (value == "blocked") otherPoolStarted.TrySetResult();
+                return ValueTask.FromResult(value);
+            })
             .Bind(plainJob, "plain", (_, value, _) => ValueTask.FromResult(value)).Build();
         var limits = new LocalPoolLimits(4, 4, 1, TimeSpan.Zero)
         {
             DependencyLimits = new Dictionary<string, int> { ["renderer"] = 1 },
+            FairnessKey = keyed ? new(4, 1) : null,
         };
         var both = new Dictionary<string, LocalPoolLimits> { ["a"] = limits, ["b"] = limits };
-        LocalDispatcher Open() => new(graph.Dispatcher, worker, graph.Digest, both, clock);
+        LocalDispatcher Open() => new(graph.Dispatcher, worker, graph.Digest, both, clock, null, null,
+            keyed ? [LocalFairnessBinding.Create("a", "group", ValueSchema, Group), LocalFairnessBinding.Create("b", "group", ValueSchema, Group)] : []);
         both["b"] = limits with { DependencyLimits = null };
         Assert.Throws<ArgumentException>(() => Open());
         both["b"] = limits with { DependencyLimits = new Dictionary<string, int> { ["renderer"] = 2 } };
@@ -64,7 +85,9 @@ public sealed partial class LocalExecutionTests
             var independent = isolated.TryDispatch(secondJob, Request("tenant", "isolated", clock)).Ticket!;
             await Assert.That(await independent.Completion.WaitAsync(deadline.Token)).IsEqualTo("isolated");
             await Assert.That(blocked.Completion.IsCompleted).IsFalse();
+            var samePool = host.TryDispatch(firstJob, Request("tenant", "reacquire", clock)).Ticket!;
             release.TrySetResult();
+            await Assert.That(await samePool.Completion.WaitAsync(deadline.Token)).IsEqualTo("reacquire");
             await Assert.That(await blocked.Completion.WaitAsync(deadline.Token)).IsEqualTo("blocked");
             await Assert.That(holding.Completion.IsFaulted).IsTrue();
         }
@@ -75,10 +98,18 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
-    public async Task SharedDependencyHonorsCapacityUntilCanceledHandlersActuallyExit()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SharedDependencyHonorsCapacityUntilCanceledHandlersActuallyExit(bool keyed)
     {
         var service = Service.Create("dependency-capacity");
         var pool = service.Pool("work").PerTenantConcurrency(4);
+        static string Group(string value) => "shared";
+        if (keyed)
+        {
+            pool.OrderBy(PoolOrdering.TenantRotationRelaxedPriority).FairnessKey("group", ValueSchema, Group);
+        }
+
         var def = service.Job("render", 1, ValueSchema, ValueSchema).In(pool).Handler("render").RequiresDependency("renderer");
         var graph = ServiceCompiler.Compile(service.Build()).Service!;
         var job = TypedJob<string, string>.From(def);
@@ -104,9 +135,14 @@ public sealed partial class LocalExecutionTests
         var clock = new FakeTimeProvider(Start);
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["work"] = new(4, 4, 4, TimeSpan.Zero) { DependencyLimits = new Dictionary<string, int> { ["renderer"] = 2 } },
+            ["work"] = new(4, 4, 4, TimeSpan.Zero)
+            {
+                DependencyLimits = new Dictionary<string, int> { ["renderer"] = 2 },
+                FairnessKey = keyed ? new(4, 4) : null,
+            },
         };
-        await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock);
+        await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, null, null,
+            keyed ? [LocalFairnessBinding.Create(pool.Key, "group", ValueSchema, Group)] : []);
         var first = host.TryDispatch(job, Request("a", "first", clock), cancel.Token).Ticket!;
         var second = host.TryDispatch(job, Request("b", "second", clock)).Ticket!;
         try

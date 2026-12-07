@@ -10,7 +10,7 @@ using System.Text.Json;
 namespace Strategos.Contracts.Tests;
 
 /// <summary>
-/// Packaging-level tests for the <c>LevelUp.Strategos.Contracts</c> NuGet package:
+/// Packaging-level tests for the <c>LevelUp.Bifrost.Contracts</c> NuGet package:
 /// the assembly identity (T1) and the JSON Schema content-file wiring (T4).
 /// </summary>
 [Property("Category", "Unit")]
@@ -19,9 +19,9 @@ public class PackagingTests
 {
     /// <summary>
     /// Verifies the contracts assembly is identifiable as the project that backs
-    /// the <c>LevelUp.Strategos.Contracts</c> package. The assembly name is the
+    /// the <c>LevelUp.Bifrost.Contracts</c> package. The assembly name is the
     /// in-repo project name (<c>Strategos.Contracts</c>); the NuGet PackageId is
-    /// <c>LevelUp.Strategos.Contracts</c> (asserted at pack time in T4).
+    /// <c>LevelUp.Bifrost.Contracts</c> (asserted at pack time in T4).
     /// </summary>
     [Test]
     public async Task Package_Identity_IsLevelUpStrategosContracts()
@@ -33,32 +33,32 @@ public class PackagingTests
 
     /// <summary>
     /// Packs the contracts project and asserts the emitted JSON Schema files are
-    /// embedded under <c>contentFiles/any/any/schemas/</c> so language-neutral
+    /// embedded under <c>contentFiles/any/any/schemas/platform/</c> so language-neutral
     /// consumers (Exarchos) receive them with the NuGet package.
     /// </summary>
     [Test]
     [Property("Category", "Pack")]
     public async Task Nupkg_Contains_SchemasUnderContentFiles()
     {
-        var projectDir = RepoLayout.ContractsProjectDir;
+        var projectDir = Path.Combine(RepoLayout.RepoRoot, "contracts");
         var outputDir = Directory.CreateTempSubdirectory("contracts-pack-").FullName;
 
         try
         {
             var pack = await Cli.RunAsync(
                 "dotnet",
-                $"pack \"{Path.Combine(projectDir, "Strategos.Contracts.csproj")}\" -c Release -o \"{outputDir}\"");
+                $"pack \"{Path.Combine(projectDir, "Bifrost.Contracts.csproj")}\" -c Release -o \"{outputDir}\"");
 
             await Assert.That(pack.ExitCode).IsEqualTo(0).Because(pack.Output);
 
-            var nupkg = Directory.GetFiles(outputDir, "LevelUp.Strategos.Contracts.*.nupkg")
+            var nupkg = Directory.GetFiles(outputDir, "LevelUp.Bifrost.Contracts.*.nupkg")
                 .FirstOrDefault(p => !p.EndsWith(".symbols.nupkg", StringComparison.Ordinal));
 
             await Assert.That(nupkg).IsNotNull();
 
             using var archive = ZipFile.OpenRead(nupkg!);
             var schemaEntries = archive.Entries
-                .Where(e => e.FullName.StartsWith("contentFiles/any/any/schemas/", StringComparison.Ordinal)
+                .Where(e => e.FullName.StartsWith("contentFiles/any/any/schemas/platform/", StringComparison.Ordinal)
                     && e.FullName.EndsWith(".json", StringComparison.Ordinal))
                 .ToList();
 
@@ -92,12 +92,12 @@ public class PackagingTests
     [Property("Category", "Pack")]
     public async Task Package_MatchesNpmVersionAndIncludesKernelSlotsAndExistingContent()
     {
-        var projectDir = RepoLayout.ContractsProjectDir;
+        var projectDir = Path.Combine(RepoLayout.RepoRoot, "contracts");
         await using var npmManifest = File.OpenRead(Path.Combine(projectDir, "package.json"));
         using var npmMetadata = await JsonDocument.ParseAsync(npmManifest);
         var expectedVersion = npmMetadata.RootElement.GetProperty("version").GetString();
         await Assert.That(expectedVersion).IsNotNullOrWhiteSpace();
-        await Assert.That(expectedVersion).IsEqualTo("0.19.1");
+        await Assert.That(expectedVersion).IsEqualTo("0.20.0");
 
         await EnsureFixturesExportedAsync();
 
@@ -107,16 +107,16 @@ public class PackagingTests
         {
             var pack = await Cli.RunAsync(
                 "dotnet",
-                $"pack \"{Path.Combine(projectDir, "Strategos.Contracts.csproj")}\" -c Release -o \"{outputDir}\"");
+                $"pack \"{Path.Combine(projectDir, "Bifrost.Contracts.csproj")}\" -c Release -o \"{outputDir}\"");
 
             await Assert.That(pack.ExitCode).IsEqualTo(0).Because(pack.Output);
 
-            var nupkg = Directory.GetFiles(outputDir, "LevelUp.Strategos.Contracts.*.nupkg")
+            var nupkg = Directory.GetFiles(outputDir, "LevelUp.Bifrost.Contracts.*.nupkg")
                 .FirstOrDefault(p => !p.EndsWith(".symbols.nupkg", StringComparison.Ordinal));
             await Assert.That(nupkg).IsNotNull();
 
             var fileName = Path.GetFileName(nupkg!);
-            await Assert.That(fileName).IsEqualTo($"LevelUp.Strategos.Contracts.{expectedVersion}.nupkg")
+            await Assert.That(fileName).IsEqualTo($"LevelUp.Bifrost.Contracts.{expectedVersion}.nupkg")
                 .Because($"the package must version at exactly {expectedVersion}. Found {fileName}.");
 
             using var archive = ZipFile.OpenRead(nupkg!);
@@ -136,7 +136,7 @@ public class PackagingTests
                 await Assert.That(entries).Contains("contentFiles/any/any/invariant-fixtures/" + fixture);
             }
 
-            const string schemaPath = "contentFiles/any/any/schemas/";
+            const string schemaPath = "contentFiles/any/any/schemas/platform/";
             await Assert.That(entries).Contains(schemaPath + "json-schema/AgwfEntryForkFrameConflict.json");
             await Assert.That(entries).Contains(schemaPath + "json-schema/AgwfEntryInvalidStepIdentifier.json");
             await Assert.That(entries).Contains(schemaPath + "json-schema/AgwfEntryRetryMaxAttemptsAboveLimit.json");
@@ -232,25 +232,25 @@ public class PackagingTests
     /// <summary>
     /// S1–S4 (#63–#66) — the SMQ schemas are embedded as NuGet content. Packs the
     /// project and asserts the four new top-level schemas (and the union arm
-    /// schemas) land under <c>contentFiles/any/any/schemas/</c> so language-neutral
+    /// schemas) land under <c>contentFiles/any/any/schemas/platform/</c> so language-neutral
     /// consumers (Exarchos) receive them with the package and can derive Zod.
     /// </summary>
     [Test]
     [Property("Category", "Pack")]
     public async Task Packaging_SmqSchemas_EmbeddedAsContent()
     {
-        var projectDir = RepoLayout.ContractsProjectDir;
+        var projectDir = Path.Combine(RepoLayout.RepoRoot, "contracts");
         var outputDir = Directory.CreateTempSubdirectory("contracts-pack-smq-").FullName;
 
         try
         {
             var pack = await Cli.RunAsync(
                 "dotnet",
-                $"pack \"{Path.Combine(projectDir, "Strategos.Contracts.csproj")}\" -c Release -o \"{outputDir}\"");
+                $"pack \"{Path.Combine(projectDir, "Bifrost.Contracts.csproj")}\" -c Release -o \"{outputDir}\"");
 
             await Assert.That(pack.ExitCode).IsEqualTo(0).Because(pack.Output);
 
-            var nupkg = Directory.GetFiles(outputDir, "LevelUp.Strategos.Contracts.*.nupkg")
+            var nupkg = Directory.GetFiles(outputDir, "LevelUp.Bifrost.Contracts.*.nupkg")
                 .FirstOrDefault(p => !p.EndsWith(".symbols.nupkg", StringComparison.Ordinal));
             await Assert.That(nupkg).IsNotNull();
 
@@ -261,7 +261,7 @@ public class PackagingTests
                 await Assert.That(entries).Contains("contentFiles/any/any/invariant-fixtures/" + fixture);
             }
 
-            const string schemaPath = "contentFiles/any/any/schemas/";
+            const string schemaPath = "contentFiles/any/any/schemas/platform/";
             string[] required =
             [
                 "MergeGateDecision.json",

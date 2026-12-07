@@ -1,0 +1,36 @@
+<Project>
+  <PropertyGroup>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);IncludeRoleAssemblies</TargetsForTfmSpecificBuildOutput>
+    <BundleAnalyzerPath Condition="'$(BundleAnalyzerPath)' == ''">analyzers/dotnet/cs/</BundleAnalyzerPath>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);IncludeRoleAnalyzer</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+  <!-- These assemblies build separately to retain their public assembly identities.
+       Restore missing bundle members when a developer packs only the owning project. -->
+  <Target Name="RestoreMissingBundleProjects" Condition="'$(NoBuild)' != 'true' and '$(NoRestore)' != 'true'">
+    <ItemGroup>
+      <_BundleMember Include="@(BundleProject);@(BundleAnalyzer)" />
+      <_MissingBundle Include="@(_BundleMember)" />
+    </ItemGroup>
+    <MSBuild Projects="@(_MissingBundle)" Targets="Restore" RemoveProperties="TargetFramework;RuntimeIdentifier" />
+  </Target>
+  <Target DependsOnTargets="RestoreMissingBundleProjects" Name="IncludeRoleAssemblies" Condition="'@(BundleProject)' != ''">
+    <MSBuild Projects="@(BundleProject)" Targets="Build" RemoveProperties="TargetFramework;RuntimeIdentifier" Condition="'$(NoBuild)' != 'true'">
+      <Output TaskParameter="TargetOutputs" ItemName="_RoleAssembly" />
+    </MSBuild>
+    <MSBuild Projects="@(BundleProject)" Targets="GetTargetPath" RemoveProperties="TargetFramework;RuntimeIdentifier" Condition="'$(NoBuild)' == 'true'">
+      <Output TaskParameter="TargetOutputs" ItemName="_RoleAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <BuildOutputInPackage Include="@(_RoleAssembly)" />
+      <BuildOutputInPackage Include="@(_RoleAssembly->'%(RootDir)%(Directory)%(Filename).pdb')" />
+    </ItemGroup>
+  </Target>
+  <Target DependsOnTargets="RestoreMissingBundleProjects" Name="IncludeRoleAnalyzer" Condition="'@(BundleAnalyzer)' != ''">
+    <MSBuild Projects="@(BundleAnalyzer)" Targets="GetBifrostAnalyzerFiles" Properties="NoBuild=$(NoBuild)" RemoveProperties="TargetFramework;RuntimeIdentifier">
+      <Output TaskParameter="TargetOutputs" ItemName="_RoleAnalyzerFile" />
+    </MSBuild>
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_RoleAnalyzerFile)" PackagePath="$(BundleAnalyzerPath)" />
+    </ItemGroup>
+  </Target>
+</Project>

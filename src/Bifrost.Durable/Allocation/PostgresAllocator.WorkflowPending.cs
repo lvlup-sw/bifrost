@@ -60,20 +60,15 @@ public sealed partial class PostgresAllocator
         var topology = limits.RelaxedPriority?.Bind();
         var fairness = limits.FairnessKey;
         var rank = limits.VirtualPriority;
-        if (topology is not null && fairness is not null)
-        {
-            throw new ArgumentException("Relaxed priority and arbitrary fairness keys are separate pool policies.", nameof(limits));
-        }
-
         await CheckFairnessPolicyAsync(transaction, request, fairness, cancellationToken).ConfigureAwait(false);
         await using (var configure = Command(transaction, """
             UPDATE strategos_allocation.pool
             SET workflow_capacity = $2, workflow_tenant_capacity = $3,
                 relaxed_version = $4, relaxed_sizing_input = $5, relaxed_explicit = $6, relaxed_stripes = $7, virtual_policy = NULLIF($8, '')
             WHERE pool = $1 AND (
-                (workflow_capacity IS NULL AND ($4 = 0 OR (fairness_pending IS NULL AND NOT EXISTS (
+                (workflow_capacity IS NULL AND ($4 = 0 OR NOT EXISTS (
                     SELECT 1 FROM strategos_allocation.intent AS i
-                    WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL))))
+                    WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)))
                 OR (workflow_capacity = $2 AND workflow_tenant_capacity = $3 AND COALESCE(virtual_policy, '') = $8 AND
                     (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($4, $5, $6, $7)))
             """, request.Pool, pending.Pool, pending.PerTenant, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion,
@@ -140,35 +135,47 @@ public sealed partial class PostgresAllocator
     }
 
     // All dispatchers under the pool lock use the same samples until an admission advances the cursor.
+    // A key starts at its oldest reservation and moves behind waiting keys after a grant. Exact ranking
+    // selects the best row. Relaxed ranking finds the best row in each sampled stripe of the winning
+    // turn. FIFO and pool-wide priority retain their global order.
     private static async Task<bool> IsNextWorkflowAsync(
         NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits,
         RelaxedDispatchTopology? topology, long lastPosition, CancellationToken cancellationToken)
     {
-        const string tenantTurn = "CASE WHEN pool.last_workflow_tenant IS NULL OR p.tenant > pool.last_workflow_tenant THEN 0 ELSE 1 END, p.tenant, ";
-        string orderBy = limits switch
+        const string tenantTurn = "CASE WHEN pool.last_workflow_tenant IS NULL OR p.tenant > pool.last_workflow_tenant THEN 0 ELSE 1 END, p.tenant";
+        bool rotateKeys = limits.RotatesFairnessKeys;
+        string turn = rotateKeys
+            ? tenantTurn + ", min(greatest(p.position, p.key_turn)) OVER (PARTITION BY p.tenant, i.fairness_key)"
+            : tenantTurn;
+        string orderBy = topology is not null ? turn : limits switch
         {
             { FirstInFirstOut: true } => "p.position",
-            { VirtualPriority: null } => tenantTurn + "p.priority DESC, p.position",
+            { VirtualPriority: null } => turn + ", p.priority DESC, p.position",
             { VirtualPriority.PoolWide: true } => "p.virtual_time, p.position",
-            _ => tenantTurn + "p.virtual_time, p.position",
+            _ => turn + ", p.virtual_time, p.position",
         };
+        string fetch = topology is null ? "FETCH FIRST 1 ROW ONLY" : "FETCH FIRST 1 ROW WITH TIES";
         await using var select = Command(transaction, $"""
-            SELECT p.tenant, p.invocation_id, COALESCE(p.virtual_time, -p.priority::bigint), p.position
+            WITH activity AS MATERIALIZED (
+                SELECT tenant, fairness_key, count(*) AS key_active,
+                       sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
+                FROM strategos_allocation.intent
+                WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
+                GROUP BY tenant, fairness_key
+            )
+            SELECT p.tenant, p.invocation_id, COALESCE(p.virtual_time, -p.priority::bigint), p.position, i.fairness_key
             FROM strategos_allocation.workflow_pending AS p
             JOIN strategos_allocation.intent AS i ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
             JOIN strategos_allocation.generation AS g
                 ON g.tenant = i.tenant AND g.scope = i.scope AND g.generation = i.generation
             JOIN strategos_allocation.pool AS pool ON pool.pool = p.pool
+            LEFT JOIN activity ON activity.tenant = p.tenant AND activity.fairness_key IS NOT DISTINCT FROM i.fairness_key
             WHERE p.pool = $1 AND i.work_id IS NULL AND i.deadline > clock_timestamp()
-                AND (SELECT count(*) FROM strategos_allocation.intent AS active
-                    WHERE active.pool = p.pool AND active.tenant = p.tenant
-                    AND active.work_id IS NOT NULL AND active.outcome_kind IS NULL) < $2
-                AND (i.fairness_key IS NULL OR (SELECT count(*) FROM strategos_allocation.intent AS active
-                    WHERE active.pool = p.pool AND active.tenant = p.tenant AND active.fairness_key = i.fairness_key
-                    AND active.work_id IS NOT NULL AND active.outcome_kind IS NULL) < $3)
+                AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = p.tenant AND busy.tenant_active >= $2)
+                AND (i.fairness_key IS NULL OR coalesce(activity.key_active, 0) < $3)
             ORDER BY {orderBy}
-            LIMIT (CASE WHEN $4 THEN NULL ELSE 1 END)
-            """, request.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency ?? 0, topology is not null);
+            {fetch}
+            """, request.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency ?? 0);
         await using var selected = await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await selected.ReadAsync(cancellationToken).ConfigureAwait(false) || selected.GetString(0) != request.Tenant)
         {
@@ -180,14 +187,24 @@ public sealed partial class PostgresAllocator
             return selected.GetGuid(1) == request.InvocationId;
         }
 
+        if (rotateKeys && selected.GetString(4) != request.FairnessKey)
+        {
+            return false;
+        }
+
         var heads = new PendingHead?[topology.StripeCount];
         do
         {
             long position = selected.GetInt64(3);
             int stripe = topology.GetStripe(position);
-            heads[stripe] ??= new(selected.GetGuid(1), new(selected.GetInt64(2), position));
+            var rank = new DispatchRank(selected.GetInt64(2), position);
+            if (heads[stripe] is not { } head || rank < head.Rank)
+            {
+                heads[stripe] = new(selected.GetGuid(1), rank);
+            }
         }
-        while (await selected.ReadAsync(cancellationToken).ConfigureAwait(false) && selected.GetString(0) == request.Tenant);
+        while (await selected.ReadAsync(cancellationToken).ConfigureAwait(false) && selected.GetString(0) == request.Tenant
+            && (!rotateKeys || selected.GetString(4) == request.FairnessKey));
 
         var draw = new Random(unchecked((int)(lastPosition ^ (lastPosition >> 32))));
         return topology.SelectEligible(stripe => heads[stripe], head => head.Rank, draw)?.InvocationId == request.InvocationId;
@@ -199,7 +216,7 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken)
     {
         await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
-        await ReleaseWorkflowPendingAsync(transaction, request, false, cancellationToken).ConfigureAwait(false);
+        await ReleaseWorkflowPendingAsync(transaction, request, null, cancellationToken).ConfigureAwait(false);
     }
 
     // The caller holds the occurrence locks, so a late delivery cannot reserve these rows again.
@@ -224,16 +241,30 @@ public sealed partial class PostgresAllocator
         await close.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    // New and returning keys take their turn numbers from the reservation sequence.
     private static async Task ReleaseWorkflowPendingAsync(
-        NpgsqlTransaction transaction, AllocationRequest request, bool admitted, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits? granted, CancellationToken cancellationToken)
     {
         await using var delete = Command(transaction, """
             DELETE FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2 RETURNING position
             """, request.Tenant, request.InvocationId);
         var position = await delete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
 
-        if (admitted && position is long admittedPosition)
+        if (granted is { } limits && position is long admittedPosition)
         {
+            if (limits.RotatesFairnessKeys && request.FairnessKey is { } key)
+            {
+                await using var rotate = Command(transaction, """
+                    WITH turn AS MATERIALIZED (
+                        SELECT nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position')) AS position)
+                    UPDATE strategos_allocation.workflow_pending AS p SET key_turn = turn.position
+                    FROM strategos_allocation.intent AS i, turn
+                    WHERE p.pool = $1 AND p.tenant = $2 AND i.tenant = p.tenant
+                        AND i.invocation_id = p.invocation_id AND i.fairness_key = $3
+                    """, request.Pool, request.Tenant, key);
+                await rotate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             await using var advance = Command(transaction, """
                 UPDATE strategos_allocation.pool SET last_workflow_tenant = $2, last_workflow_position = $3 WHERE pool = $1
                 """, request.Pool, request.Tenant, admittedPosition);

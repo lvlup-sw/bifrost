@@ -33,7 +33,7 @@ dotnet restore --packages "$probe/packages" -p:PrimitiveVersion="$version" \
 # Fixed-version contracts can also reside in another package feed. Compare the
 # restored bytes for each transitive product archive with the candidate feed.
 for role in LevelUp.Bifrost.Testing LevelUp.Bifrost.Quartz LevelUp.Bifrost.Durable \
-            LevelUp.Bifrost.Contracts LevelUp.Strategos.Identity.Abstractions LevelUp.Strategos.Contracts LevelUp.Strategos; do
+            LevelUp.Bifrost.Contracts LevelUp.Bifrost; do
   restored=("$probe/packages/${role,,}"/*/*.nupkg)
   if (( ${#restored[@]} != 1 )); then
     echo "Expected one installed package for $role." >&2
