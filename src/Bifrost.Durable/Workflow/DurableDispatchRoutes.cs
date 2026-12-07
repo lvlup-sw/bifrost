@@ -185,6 +185,8 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentException("A route-specific pending limit must be positive and within the shared tenant limit.", nameof(routes));
             }
 
+            route.Pending.ClassWatermarks?.Validate();
+
             var binding = bindings.GetValueOrDefault((route.GraphDigest, job.Pool));
             if ((pool.FairnessKey is null) != (route.Limits.FairnessKey is null) ||
                 (pool.FairnessKey is null) != (binding is null))

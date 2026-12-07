@@ -148,4 +148,36 @@ public sealed partial class WorkflowCoordinatorTests
         await batch.Coordinator.StartAsync(batch.NewRun("other"), Json(14), window);
         await Assert.That(await batch.CountTenantPendingAsync("other")).IsEqualTo(1L);
     }
+
+    [Test]
+    public async Task ClassWatermarksRejectBatchBeforeThePoolIsFullAndKeepHeadroomForInteractive()
+    {
+        string pool = "classes-" + Guid.NewGuid().ToString("N");
+        var limits = new WorkflowPendingLimits(4, 4) { ClassWatermarks = new(Batch: 0.5, Default: 0.75) };
+        await using var batch = await Fixture.StartAsync(pending: limits, physicalPool: pool, workClass: WorkflowWorkClass.Batch);
+        await using var interactive = await Fixture.StartAsync(pending: limits, physicalPool: pool, workClass: WorkflowWorkClass.Interactive);
+        var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var started = new List<Bifrost.Execution.Continuation.DispatchIntent?>();
+        for (int index = 0; index < 3; index++)
+        {
+            started.Add(await batch.Coordinator.StartAsync(batch.NewRun(), Json(index), window));
+        }
+
+        var observed = await Task.WhenAll(started.Select(item => batch.ReadVisitAsync(item!.InvocationId)));
+        await Assert.That(observed.Count(item => item!.PendingReserved && !item.PendingOverloaded)).IsEqualTo(2);
+        await Assert.That(observed.Count(item => item!.PendingOverloaded)).IsEqualTo(1);
+
+        await interactive.Coordinator.StartAsync(interactive.NewRun(), Json(10), window);
+        await interactive.Coordinator.StartAsync(interactive.NewRun(), Json(11), window);
+        await Assert.That(await interactive.CountTenantPendingAsync(interactive.NewRun().Tenant)).IsEqualTo(4L);
+    }
+
+    [Test]
+    public async Task ClassWatermarksMustIncreaseFromBatchToInteractive()
+    {
+        await Assert.That(new DurableClassWatermarks(Batch: 0.29).Ceiling(100, PoolWorkClass.Batch)).IsEqualTo(29);
+        await Assert.That(new DurableClassWatermarks(Batch: 0.01).Ceiling(10, PoolWorkClass.Batch)).IsEqualTo(1);
+        await Assert.That(() => new DurableClassWatermarks(Batch: 0.9, Default: 0.5).Validate()).Throws<ArgumentException>();
+        await Assert.That(() => new DurableClassWatermarks(Interactive: 1.5).Validate()).Throws<ArgumentException>();
+    }
 }
