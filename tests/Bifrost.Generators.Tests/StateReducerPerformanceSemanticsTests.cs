@@ -875,6 +875,168 @@ public sealed class StateReducerPerformanceSemanticsTests
         await Assert.That(outcome).IsEqualTo("ok");
     }
 
+    /// <summary>
+    /// Verifies that <c>ReduceBatch</c> matches sequential <c>Reduce</c> on non-default dictionary
+    /// key comparers (<see cref="StringComparer.OrdinalIgnoreCase"/>), <c>IDictionary&lt;TKey, TValue&gt;</c>
+    /// immutability and custom non-read-only dictionary implementations, empty-seed <c>IReadOnlyDictionary</c>
+    /// comparer adoption, and zero-property span null validation.
+    /// </summary>
+    [Test]
+    public async Task ReduceBatch_CustomComparersMutableInterfaceAndZeroPropertyNullGuard_MatchesSequentialReduce()
+    {
+        const string source = """
+            using System.Collections;
+            using System.Collections.Generic;
+            using System.Collections.Immutable;
+            using System.Linq;
+            using Strategos.Abstractions;
+            using Strategos.Attributes;
+
+            namespace TestNamespace;
+
+            [WorkflowState]
+            public sealed record ComparerMergeState : IWorkflowState
+            {
+                public Guid WorkflowId { get; init; }
+                [Merge]
+                public IDictionary<string, int> MutableIface { get; init; } = ImmutableDictionary<string, int>.Empty;
+                [Merge]
+                public IReadOnlyDictionary<string, int> ReadOnlyIface { get; init; } = ImmutableDictionary<string, int>.Empty;
+            }
+
+            [WorkflowState]
+            public sealed record ZeroPropertyMarkerState;
+
+            public sealed class CustomMutableOnlyDict : IDictionary<string, int>
+            {
+                private readonly Dictionary<string, int> _inner = new(StringComparer.Ordinal);
+                public int this[string key] { get => _inner[key]; set => _inner[key] = value; }
+                public ICollection<string> Keys => _inner.Keys;
+                public ICollection<int> Values => _inner.Values;
+                public int Count => _inner.Count;
+                public bool IsReadOnly => false;
+                public void Add(string key, int value) => _inner.Add(key, value);
+                public void Add(KeyValuePair<string, int> item) => _inner[item.Key] = item.Value;
+                public void Clear() => _inner.Clear();
+                public bool Contains(KeyValuePair<string, int> item) => ((ICollection<KeyValuePair<string, int>>)_inner).Contains(item);
+                public bool ContainsKey(string key) => _inner.ContainsKey(key);
+                public void CopyTo(KeyValuePair<string, int>[] array, int arrayIndex) => ((ICollection<KeyValuePair<string, int>>)_inner).CopyTo(array, arrayIndex);
+                public IEnumerator<KeyValuePair<string, int>> GetEnumerator() => _inner.GetEnumerator();
+                public bool Remove(string key) => _inner.Remove(key);
+                public bool Remove(KeyValuePair<string, int> item) => ((ICollection<KeyValuePair<string, int>>)_inner).Remove(item);
+                public bool TryGetValue(string key, out int value) => _inner.TryGetValue(key, out value);
+                IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+            }
+
+            public static class ComparerEquivalenceHarness
+            {
+                public static string Exercise()
+                {
+                    var id = Guid.NewGuid();
+                    var initial = new ComparerMergeState
+                    {
+                        WorkflowId = id,
+                        MutableIface = ImmutableDictionary.Create<string, int>(StringComparer.OrdinalIgnoreCase).Add("Key", 1),
+                        ReadOnlyIface = ImmutableDictionary<string, int>.Empty,
+                    };
+
+                    var updates = new[]
+                    {
+                        new ComparerMergeState
+                        {
+                            WorkflowId = id,
+                            MutableIface = ImmutableDictionary.Create<string, int>(StringComparer.OrdinalIgnoreCase).Add("key", 2),
+                            ReadOnlyIface = ImmutableDictionary.Create<string, int>(StringComparer.OrdinalIgnoreCase).Add("Alpha", 10),
+                        },
+                        new ComparerMergeState
+                        {
+                            WorkflowId = id,
+                            MutableIface = new Dictionary<string, int> { ["KEY"] = 3 },
+                            ReadOnlyIface = new Dictionary<string, int> { ["alpha"] = 20 },
+                        },
+                        new ComparerMergeState
+                        {
+                            WorkflowId = id,
+                            MutableIface = new Dictionary<string, int> { ["kEy"] = 4 },
+                            ReadOnlyIface = new Dictionary<string, int> { ["ALPHA"] = 30 },
+                        },
+                    };
+
+                    var seq = initial;
+                    for (var i = 0; i < updates.Length; i++)
+                    {
+                        seq = ComparerMergeStateReducer.Reduce(seq, updates[i]);
+                    }
+
+                    var spanBatch = ComparerMergeStateReducer.ReduceBatch(initial, updates.AsSpan());
+                    var enumBatch = ComparerMergeStateReducer.ReduceBatch(initial, updates.Where(static _ => true));
+
+                    if (seq.MutableIface.Count != 1
+                        || !seq.MutableIface.IsReadOnly
+                        || spanBatch.MutableIface.Count != 1
+                        || !spanBatch.MutableIface.IsReadOnly
+                        || spanBatch.MutableIface["key"] != 4
+                        || enumBatch.MutableIface.Count != 1
+                        || !enumBatch.MutableIface.IsReadOnly
+                        || enumBatch.MutableIface["KEY"] != 4)
+                    {
+                        return $"mutable-iface-mismatch:seq=({seq.MutableIface.Count},{seq.MutableIface.IsReadOnly}),span=({spanBatch.MutableIface.Count},{spanBatch.MutableIface.IsReadOnly})";
+                    }
+
+                    if (seq.ReadOnlyIface.Count != 1
+                        || spanBatch.ReadOnlyIface.Count != 1
+                        || spanBatch.ReadOnlyIface["alpha"] != 30
+                        || enumBatch.ReadOnlyIface.Count != 1
+                        || enumBatch.ReadOnlyIface["ALPHA"] != 30)
+                    {
+                        return $"readonly-iface-mismatch:seq={seq.ReadOnlyIface.Count},span={spanBatch.ReadOnlyIface.Count},enum={enumBatch.ReadOnlyIface.Count}";
+                    }
+
+                    var customSeed = new CustomMutableOnlyDict { ["a"] = 1 };
+                    var customDelta = new CustomMutableOnlyDict { ["b"] = 2 };
+                    var customInitial = new ComparerMergeState { WorkflowId = id, MutableIface = customSeed };
+                    var customUpdates = new[]
+                    {
+                        new ComparerMergeState { WorkflowId = id, MutableIface = new Dictionary<string, int> { ["c"] = 3 } },
+                        new ComparerMergeState { WorkflowId = id, MutableIface = customDelta },
+                    };
+                    var customSeq = ComparerMergeStateReducer.Reduce(
+                        ComparerMergeStateReducer.Reduce(customInitial, customUpdates[0]),
+                        customUpdates[1]);
+                    var customBatch = ComparerMergeStateReducer.ReduceBatch(customInitial, customUpdates.AsSpan());
+                    if (customBatch.MutableIface.Count != customSeq.MutableIface.Count
+                        || customBatch.MutableIface.IsReadOnly != customSeq.MutableIface.IsReadOnly
+                        || customBatch.MutableIface["a"] != 1
+                        || customBatch.MutableIface["b"] != 2
+                        || customBatch.MutableIface["c"] != 3)
+                    {
+                        return "custom-mutable-only-dict-mismatch";
+                    }
+
+                    var emptySeed = new ZeroPropertyMarkerState();
+                    var emptyArrayWithNull = new ZeroPropertyMarkerState[] { new(), null! };
+                    var threwOnSpanNull = false;
+                    try
+                    {
+                        _ = ZeroPropertyMarkerStateReducer.ReduceBatch(emptySeed, emptyArrayWithNull.AsSpan());
+                    }
+                    catch (ArgumentNullException)
+                    {
+                        threwOnSpanNull = true;
+                    }
+
+                    return threwOnSpanNull ? "ok" : "zero-property-span-did-not-throw";
+                }
+            }
+            """;
+
+        var assembly = CompileWithStateReducers(source);
+        var harness = assembly.GetType("TestNamespace.ComparerEquivalenceHarness", throwOnError: true)!;
+        var outcome = (string)harness.GetMethod("Exercise")!.Invoke(null, null)!;
+
+        await Assert.That(outcome).IsEqualTo("ok");
+    }
+
     private static System.Reflection.Assembly CompileWithStateReducers(string source)
     {
         var baseCompilation = CSharpCompilation.Create(

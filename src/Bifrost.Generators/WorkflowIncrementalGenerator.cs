@@ -695,7 +695,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         var stamp = CompilationDeclarationFingerprint.GetStamp(authoringCompilation);
         var treeMemo = WorkflowMemoTable.GetOrCreateValue(context.TargetNode.SyntaxTree);
         if (WorkflowBindingProofAnalyzer.ProofFaultInjection is null
-            && treeMemo.TryGet(context.TargetNode.Span, stamp, out var cachedResult))
+            && treeMemo.TryGet(context.TargetNode.Span, stamp, authoringCompilation, out var cachedResult))
         {
             return cachedResult;
         }
@@ -829,7 +829,10 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 
         if (finalResult.Diagnostics.IsEmpty && WorkflowBindingProofAnalyzer.ProofFaultInjection is null)
         {
-            treeMemo.Store(context.TargetNode.Span, stamp, finalResult);
+            var declaringTrees = CompilationDeclarationFingerprint.GetDeclaringTrees(
+                symbol,
+                context.TargetNode.SyntaxTree);
+            treeMemo.Store(context.TargetNode.Span, stamp, declaringTrees, finalResult);
         }
 
         return finalResult;
@@ -1845,7 +1848,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         var compilation = context.SemanticModel.Compilation;
         var stamp = CompilationDeclarationFingerprint.GetStamp(compilation);
         var memo = OntologyNodeMemoTable.GetOrCreateValue(context.Node.SyntaxTree);
-        if (memo.TryGet(context.Node.Span, stamp, out var cached))
+        if (memo.TryGet(context.Node.Span, stamp, compilation, out var cached))
         {
             return cached;
         }
@@ -1857,30 +1860,28 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 : OntologyAbsentSentinel);
         if (ReferenceEquals(presence, OntologyAbsentSentinel))
         {
-            memo.Store(context.Node.Span, stamp, EquatableArray<SyntaxTree>.Empty);
+            memo.Store(
+                context.Node.Span,
+                stamp,
+                ImmutableArray.Create(context.Node.SyntaxTree),
+                EquatableArray<SyntaxTree>.Empty);
             return EquatableArray<SyntaxTree>.Empty;
         }
 
         EquatableArray<SyntaxTree> extracted;
+        var declaringTrees = ImmutableArray.Create(context.Node.SyntaxTree);
         switch (context.Node)
         {
             case ClassDeclarationSyntax classDecl
-                when context.SemanticModel.GetDeclaredSymbol(classDecl, ct) is INamedTypeSymbol symbol
-                    && DerivesFromDomainOntology(symbol):
-                var refs = symbol.DeclaringSyntaxReferences;
-                if (refs.Length <= 1)
+                when context.SemanticModel.GetDeclaredSymbol(classDecl, ct) is INamedTypeSymbol symbol:
+                declaringTrees = CompilationDeclarationFingerprint.GetDeclaringTrees(symbol, context.Node.SyntaxTree);
+                if (DerivesFromDomainOntology(symbol))
                 {
-                    extracted = new EquatableArray<SyntaxTree>(ImmutableArray.Create(context.Node.SyntaxTree));
+                    extracted = new EquatableArray<SyntaxTree>(declaringTrees);
                 }
                 else
                 {
-                    var builder = ImmutableArray.CreateBuilder<SyntaxTree>(refs.Length);
-                    for (var i = 0; i < refs.Length; i++)
-                    {
-                        builder.Add(refs[i].SyntaxTree);
-                    }
-
-                    extracted = new EquatableArray<SyntaxTree>(builder.MoveToImmutable());
+                    extracted = EquatableArray<SyntaxTree>.Empty;
                 }
 
                 break;
@@ -1888,12 +1889,12 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             case BaseObjectCreationExpressionSyntax:
             case WithExpressionSyntax:
                 extracted = IsActionDescriptorType(context.SemanticModel.GetTypeInfo(context.Node, ct).Type)
-                    ? new EquatableArray<SyntaxTree>(ImmutableArray.Create(context.Node.SyntaxTree))
+                    ? new EquatableArray<SyntaxTree>(declaringTrees)
                     : EquatableArray<SyntaxTree>.Empty;
                 break;
 
             case InvocationExpressionSyntax:
-                extracted = new EquatableArray<SyntaxTree>(ImmutableArray.Create(context.Node.SyntaxTree));
+                extracted = new EquatableArray<SyntaxTree>(declaringTrees);
                 break;
 
             default:
@@ -1901,7 +1902,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 break;
         }
 
-        memo.Store(context.Node.Span, stamp, extracted);
+        memo.Store(context.Node.Span, stamp, declaringTrees, extracted);
         return extracted;
     }
 
@@ -2260,15 +2261,20 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     private sealed class WorkflowTreeMemo
     {
         private readonly object _sync = new();
-        private Dictionary<TextSpan, (CompilationDeclarationStamp Stamp, WorkflowGeneratorResult Result)>? _entries;
+        private Dictionary<TextSpan, (CompilationDeclarationStamp Stamp, ImmutableArray<SyntaxTree> DeclaringTrees, WorkflowGeneratorResult Result)>? _entries;
 
-        public bool TryGet(TextSpan span, CompilationDeclarationStamp stamp, out WorkflowGeneratorResult result)
+        public bool TryGet(
+            TextSpan span,
+            CompilationDeclarationStamp stamp,
+            Compilation compilation,
+            out WorkflowGeneratorResult result)
         {
             lock (_sync)
             {
                 if (_entries is not null
                     && _entries.TryGetValue(span, out var entry)
-                    && entry.Stamp.Equals(stamp))
+                    && entry.Stamp.Equals(stamp)
+                    && CompilationDeclarationFingerprint.ContainsAllTrees(compilation, entry.DeclaringTrees))
                 {
                     result = entry.Result;
                     return true;
@@ -2279,12 +2285,16 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             return false;
         }
 
-        public void Store(TextSpan span, CompilationDeclarationStamp stamp, WorkflowGeneratorResult result)
+        public void Store(
+            TextSpan span,
+            CompilationDeclarationStamp stamp,
+            ImmutableArray<SyntaxTree> declaringTrees,
+            WorkflowGeneratorResult result)
         {
             lock (_sync)
             {
-                _entries ??= new Dictionary<TextSpan, (CompilationDeclarationStamp, WorkflowGeneratorResult)>(2);
-                _entries[span] = (stamp, result);
+                _entries ??= new Dictionary<TextSpan, (CompilationDeclarationStamp, ImmutableArray<SyntaxTree>, WorkflowGeneratorResult)>(2);
+                _entries[span] = (stamp, declaringTrees, result);
             }
         }
     }
@@ -2292,15 +2302,20 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     private sealed class OntologyNodeMemo
     {
         private readonly object _sync = new();
-        private Dictionary<TextSpan, (CompilationDeclarationStamp Stamp, EquatableArray<SyntaxTree> Trees)>? _entries;
+        private Dictionary<TextSpan, (CompilationDeclarationStamp Stamp, ImmutableArray<SyntaxTree> DeclaringTrees, EquatableArray<SyntaxTree> Trees)>? _entries;
 
-        public bool TryGet(TextSpan span, CompilationDeclarationStamp stamp, out EquatableArray<SyntaxTree> trees)
+        public bool TryGet(
+            TextSpan span,
+            CompilationDeclarationStamp stamp,
+            Compilation compilation,
+            out EquatableArray<SyntaxTree> trees)
         {
             lock (_sync)
             {
                 if (_entries is not null
                     && _entries.TryGetValue(span, out var entry)
-                    && entry.Stamp.Equals(stamp))
+                    && entry.Stamp.Equals(stamp)
+                    && CompilationDeclarationFingerprint.ContainsAllTrees(compilation, entry.DeclaringTrees))
                 {
                     trees = entry.Trees;
                     return true;
@@ -2311,12 +2326,16 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             return false;
         }
 
-        public void Store(TextSpan span, CompilationDeclarationStamp stamp, EquatableArray<SyntaxTree> trees)
+        public void Store(
+            TextSpan span,
+            CompilationDeclarationStamp stamp,
+            ImmutableArray<SyntaxTree> declaringTrees,
+            EquatableArray<SyntaxTree> trees)
         {
             lock (_sync)
             {
-                _entries ??= new Dictionary<TextSpan, (CompilationDeclarationStamp, EquatableArray<SyntaxTree>)>(4);
-                _entries[span] = (stamp, trees);
+                _entries ??= new Dictionary<TextSpan, (CompilationDeclarationStamp, ImmutableArray<SyntaxTree>, EquatableArray<SyntaxTree>)>(4);
+                _entries[span] = (stamp, declaringTrees, trees);
             }
         }
     }

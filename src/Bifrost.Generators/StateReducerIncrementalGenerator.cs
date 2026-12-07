@@ -90,7 +90,7 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
         var compilation = context.SemanticModel.Compilation;
         var stamp = CompilationDeclarationFingerprint.GetStamp(compilation);
         var treeMemo = DeclarationMemoTable.GetOrCreateValue(context.TargetNode.SyntaxTree);
-        if (treeMemo.TryGet(context.TargetNode.Span, stamp, out var cachedResult))
+        if (treeMemo.TryGet(context.TargetNode.Span, stamp, compilation, out var cachedResult))
         {
             return cachedResult;
         }
@@ -121,7 +121,10 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
         var result = new StateReducerGeneratorResult(model, EquatableDiagnostic.FromDiagnostics(diagnostics));
         if (result.Diagnostics.IsEmpty)
         {
-            treeMemo.Store(context.TargetNode.Span, stamp, result);
+            var declaringTrees = CompilationDeclarationFingerprint.GetDeclaringTrees(
+                symbol,
+                context.TargetNode.SyntaxTree);
+            treeMemo.Store(context.TargetNode.Span, stamp, declaringTrees, result);
         }
 
         return result;
@@ -380,15 +383,20 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
     private sealed class StateTreeMemo
     {
         private readonly object _sync = new();
-        private Dictionary<TextSpan, (CompilationDeclarationStamp Stamp, StateReducerGeneratorResult Result)>? _entries;
+        private Dictionary<TextSpan, (CompilationDeclarationStamp Stamp, ImmutableArray<SyntaxTree> DeclaringTrees, StateReducerGeneratorResult Result)>? _entries;
 
-        public bool TryGet(TextSpan span, CompilationDeclarationStamp stamp, out StateReducerGeneratorResult result)
+        public bool TryGet(
+            TextSpan span,
+            CompilationDeclarationStamp stamp,
+            Compilation compilation,
+            out StateReducerGeneratorResult result)
         {
             lock (_sync)
             {
                 if (_entries is not null
                     && _entries.TryGetValue(span, out var entry)
-                    && entry.Stamp.Equals(stamp))
+                    && entry.Stamp.Equals(stamp)
+                    && CompilationDeclarationFingerprint.ContainsAllTrees(compilation, entry.DeclaringTrees))
                 {
                     result = entry.Result;
                     return true;
@@ -399,12 +407,16 @@ public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
             return false;
         }
 
-        public void Store(TextSpan span, CompilationDeclarationStamp stamp, StateReducerGeneratorResult result)
+        public void Store(
+            TextSpan span,
+            CompilationDeclarationStamp stamp,
+            ImmutableArray<SyntaxTree> declaringTrees,
+            StateReducerGeneratorResult result)
         {
             lock (_sync)
             {
-                _entries ??= new Dictionary<TextSpan, (CompilationDeclarationStamp, StateReducerGeneratorResult)>(2);
-                _entries[span] = (stamp, result);
+                _entries ??= new Dictionary<TextSpan, (CompilationDeclarationStamp, ImmutableArray<SyntaxTree>, StateReducerGeneratorResult)>(2);
+                _entries[span] = (stamp, declaringTrees, result);
             }
         }
     }

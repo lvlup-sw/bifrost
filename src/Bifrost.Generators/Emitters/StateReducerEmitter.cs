@@ -187,6 +187,11 @@ internal static class StateReducerEmitter
 
         if (model.Properties.Count == 0)
         {
+            sb.AppendLine("        for (var __i = firstActive; __i < updates.Length; __i++)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            ThrowIfNullState(updates[__i], nameof(updates));");
+            sb.AppendLine("        }");
+            sb.AppendLine();
             sb.AppendLine("        return initial with { };");
         }
         else
@@ -1581,10 +1586,27 @@ internal static class StateReducerEmitter
         sb.AppendLine("                return;");
         sb.AppendLine("            }");
         sb.AppendLine();
-        sb.AppendLine("            var baseImm = _seed as ImmutableDictionary<TKey, TValue>");
-        sb.AppendLine("                ?? (_seed.Count == 0 ? ImmutableDictionary<TKey, TValue>.Empty : ImmutableDictionary.CreateRange(_seed));");
-        sb.AppendLine("            var builder = baseImm.ToBuilder();");
-        sb.AppendLine("            ApplyDictionaryDelta(builder, _pendingSingle);");
+        sb.AppendLine("            ImmutableDictionary<TKey, TValue>.Builder builder;");
+        sb.AppendLine("            if (_seed.Count == 0)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                if (_pendingSingle is ImmutableDictionary<TKey, TValue> pendingImm)");
+        sb.AppendLine("                {");
+        sb.AppendLine("                    builder = pendingImm.ToBuilder();");
+        sb.AppendLine("                }");
+        sb.AppendLine("                else");
+        sb.AppendLine("                {");
+        sb.AppendLine("                    builder = ImmutableDictionary.CreateBuilder<TKey, TValue>();");
+        sb.AppendLine("                    ApplyDictionaryDelta(builder, _pendingSingle);");
+        sb.AppendLine("                }");
+        sb.AppendLine("            }");
+        sb.AppendLine("            else");
+        sb.AppendLine("            {");
+        sb.AppendLine("                var baseImm = _seed as ImmutableDictionary<TKey, TValue>");
+        sb.AppendLine("                    ?? ImmutableDictionary.CreateRange(_seed);");
+        sb.AppendLine("                builder = baseImm.ToBuilder();");
+        sb.AppendLine("                ApplyDictionaryDelta(builder, _pendingSingle);");
+        sb.AppendLine("            }");
+        sb.AppendLine();
         sb.AppendLine("            ApplyDictionaryDelta(builder, delta);");
         sb.AppendLine("            _pendingSingle = null;");
         sb.AppendLine("            _activeRef = null;");
@@ -1647,40 +1669,39 @@ internal static class StateReducerEmitter
             sb.AppendLine("        where TKey : notnull");
             sb.AppendLine("        => new(initial);");
             sb.AppendLine();
-            sb.AppendLine("    private struct MutableInterfaceDictBatchAccumulator<TKey, TValue>(IDictionary<TKey, TValue> seed)");
+            sb.AppendLine("    private struct MutableInterfaceDictBatchAccumulator<TKey, TValue>");
             sb.AppendLine("        where TKey : notnull");
             sb.AppendLine("    {");
-            sb.AppendLine("        private readonly IDictionary<TKey, TValue> _seed = seed;");
-            sb.AppendLine("        private Dictionary<TKey, TValue>? _merged;");
+            sb.AppendLine("        private ReadOnlyDictBatchAccumulator<TKey, TValue> _readOnlyAcc;");
+            sb.AppendLine("        private IDictionary<TKey, TValue>? _fallbackCurrent;");
+            sb.AppendLine();
+            sb.AppendLine("        public MutableInterfaceDictBatchAccumulator(IDictionary<TKey, TValue> seed)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (seed is IReadOnlyDictionary<TKey, TValue> roSeed)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                _readOnlyAcc = new ReadOnlyDictBatchAccumulator<TKey, TValue>(roSeed);");
+            sb.AppendLine("                _fallbackCurrent = null;");
+            sb.AppendLine("            }");
+            sb.AppendLine("            else");
+            sb.AppendLine("            {");
+            sb.AppendLine("                _readOnlyAcc = default;");
+            sb.AppendLine("                _fallbackCurrent = seed;");
+            sb.AppendLine("            }");
+            sb.AppendLine("        }");
             sb.AppendLine();
             sb.AppendLine("        public void Add(IDictionary<TKey, TValue> delta)");
             sb.AppendLine("        {");
-            sb.AppendLine("            if (delta.Count == 0 || (_merged is null && object.ReferenceEquals(_seed, delta)))");
+            sb.AppendLine("            if (_fallbackCurrent is null && delta is IReadOnlyDictionary<TKey, TValue> roDelta)");
             sb.AppendLine("            {");
+            sb.AppendLine("                _readOnlyAcc.Add(roDelta);");
             sb.AppendLine("                return;");
             sb.AppendLine("            }");
             sb.AppendLine();
-            sb.AppendLine("            var merged = _merged ??= new Dictionary<TKey, TValue>(_seed);");
-            sb.AppendLine("            foreach (var kvp in delta)");
-            sb.AppendLine("            {");
-            sb.AppendLine("                merged[kvp.Key] = kvp.Value;");
-            sb.AppendLine("            }");
+            sb.AppendLine("            var current = _fallbackCurrent ?? _readOnlyAcc.Finish();");
+            sb.AppendLine("            _fallbackCurrent = MergeMutableDictionaryInterface(current, delta);");
             sb.AppendLine("        }");
             sb.AppendLine();
-            sb.AppendLine("        public IDictionary<TKey, TValue> Finish()");
-            sb.AppendLine("        {");
-            sb.AppendLine("            if (_merged is not null)");
-            sb.AppendLine("            {");
-            sb.AppendLine("                return _merged;");
-            sb.AppendLine("            }");
-            sb.AppendLine();
-            sb.AppendLine("            if (_seed is ImmutableDictionary<TKey, TValue> imm)");
-            sb.AppendLine("            {");
-            sb.AppendLine("                return imm;");
-            sb.AppendLine("            }");
-            sb.AppendLine();
-            sb.AppendLine("            return new Dictionary<TKey, TValue>(_seed);");
-            sb.AppendLine("        }");
+            sb.AppendLine("        public IDictionary<TKey, TValue> Finish() => _fallbackCurrent ?? _readOnlyAcc.Finish();");
             sb.AppendLine("    }");
         }
     }

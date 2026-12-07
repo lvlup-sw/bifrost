@@ -277,18 +277,24 @@ public class IncrementalGeneratorCachingBenchmarks
         }
         """;
 
+    private const int EditRingSize = 256;
+
+    private SyntaxTree[] _editTreeRing = null!;
+
     private GeneratorDriver _serviceJsonDriver = null!;
-    private CSharpCompilation _serviceJsonCompilationA = null!;
-    private CSharpCompilation _serviceJsonCompilationB = null!;
-    private bool _serviceJsonToggle;
+    private CSharpCompilation _serviceJsonRollingCompilation = null!;
+    private SyntaxTree _serviceJsonCurrentEditTree = null!;
+    private int _serviceJsonRingIndex;
 
     private GeneratorDriver _fullStackOntologyDriver = null!;
-    private CSharpCompilation _fullStackCompilationA = null!;
-    private CSharpCompilation _fullStackCompilationB = null!;
-    private bool _fullStackToggle;
+    private CSharpCompilation _fullStackRollingCompilation = null!;
+    private SyntaxTree _fullStackCurrentEditTree = null!;
+    private int _fullStackRingIndex;
 
     /// <summary>
-    /// Initializes warm <see cref="GeneratorDriver"/> pipelines and alternating unrelated method-body edits.
+    /// Initializes warm <see cref="GeneratorDriver"/> pipelines and a pre-parsed ring of unrelated
+    /// method-body <see cref="SyntaxTree"/> edits so each benchmark iteration produces a fresh
+    /// <see cref="CSharpCompilation"/> via <see cref="Compilation.ReplaceSyntaxTree"/>.
     /// </summary>
     [GlobalSetup]
     public void Setup()
@@ -300,75 +306,100 @@ public class IncrementalGeneratorCachingBenchmarks
             new InMemoryAdditionalText("Workflows/bench-imported-gate.workflow.json", ImportedWorkflowJson));
 
         var backgroundTrees = BuildBackgroundTrees(parseOptions, 24);
-        var editTreeA = CSharpSyntaxTree.ParseText(
-            "namespace BenchmarkIncrementalSuite;\npublic static class UnrelatedPricingCalculator\n{\n    public static int Calculate(int units) => (units * 17) + 3;\n}\n",
-            parseOptions,
-            path: "Services/UnrelatedPricingCalculator.cs");
-        var editTreeB = CSharpSyntaxTree.ParseText(
-            "namespace BenchmarkIncrementalSuite;\npublic static class UnrelatedPricingCalculator\n{\n    public static int Calculate(int units) => (units * 29) + 11;\n}\n",
-            parseOptions,
-            path: "Services/UnrelatedPricingCalculator.cs");
+        _editTreeRing = BuildEditTreeRing(parseOptions, EditRingSize);
+        var initialEditTree = _editTreeRing[0];
 
         var coreTree = CSharpSyntaxTree.ParseText(CoreDeclarationsSource, parseOptions, path: "CoreDeclarations.cs");
         var plainWorkflowTree = CSharpSyntaxTree.ParseText(PlainWorkflowSource, parseOptions, path: "PlainWorkflow.cs");
         var ontologyWorkflowTree = CSharpSyntaxTree.ParseText(OntologyBoundWorkflowSource, parseOptions, path: "OntologyWorkflow.cs");
 
-        _serviceJsonCompilationA = CSharpCompilation.Create(
+        _serviceJsonRollingCompilation = CSharpCompilation.Create(
             assemblyName: "BenchmarkServiceJsonSuite",
-            syntaxTrees: [coreTree, plainWorkflowTree, .. backgroundTrees, editTreeA],
+            syntaxTrees: [coreTree, plainWorkflowTree, .. backgroundTrees, initialEditTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
-        _serviceJsonCompilationB = _serviceJsonCompilationA.ReplaceSyntaxTree(editTreeA, editTreeB);
+        _serviceJsonCurrentEditTree = initialEditTree;
+        _serviceJsonRingIndex = 0;
 
         _serviceJsonDriver = CSharpGeneratorDriver.Create(
             generators: generators,
             additionalTexts: additionalTexts,
             parseOptions: parseOptions);
-        _serviceJsonDriver = _serviceJsonDriver.RunGenerators(_serviceJsonCompilationA);
+        _serviceJsonDriver = _serviceJsonDriver.RunGenerators(_serviceJsonRollingCompilation);
         VerifyInitialRun(_serviceJsonDriver.GetRunResult(), "ServiceJson");
 
-        _fullStackCompilationA = CSharpCompilation.Create(
+        _fullStackRollingCompilation = CSharpCompilation.Create(
             assemblyName: "BenchmarkFullStackOntologySuite",
-            syntaxTrees: [coreTree, ontologyWorkflowTree, .. backgroundTrees, editTreeA],
+            syntaxTrees: [coreTree, ontologyWorkflowTree, .. backgroundTrees, initialEditTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
-        _fullStackCompilationB = _fullStackCompilationA.ReplaceSyntaxTree(editTreeA, editTreeB);
+        _fullStackCurrentEditTree = initialEditTree;
+        _fullStackRingIndex = 0;
 
         _fullStackOntologyDriver = CSharpGeneratorDriver.Create(
             generators: generators,
             additionalTexts: additionalTexts,
             parseOptions: parseOptions);
-        _fullStackOntologyDriver = _fullStackOntologyDriver.RunGenerators(_fullStackCompilationA);
+        _fullStackOntologyDriver = _fullStackOntologyDriver.RunGenerators(_fullStackRollingCompilation);
         VerifyInitialRun(_fullStackOntologyDriver.GetRunResult(), "FullStackOntology");
     }
 
     /// <summary>
-    /// Runs an incremental compilation pass following an unrelated C# method-body edit in a project
-    /// containing <c>[Workflow]</c>, <c>[WorkflowState]</c>, <c>.workflow.json</c>, and <c>[Service]</c>.
+    /// Runs an incremental compilation pass on a fresh <see cref="CSharpCompilation"/> produced by
+    /// <see cref="Compilation.ReplaceSyntaxTree"/> following an unrelated C# method-body edit in a
+    /// project containing <c>[Workflow]</c>, <c>[WorkflowState]</c>, <c>.workflow.json</c>, and <c>[Service]</c>.
     /// </summary>
     /// <returns>The generated syntax tree count from the incremental pass.</returns>
     [Benchmark]
     public int IncrementalEdit_WorkflowStateJsonAndService()
     {
-        _serviceJsonToggle = !_serviceJsonToggle;
-        var nextCompilation = _serviceJsonToggle ? _serviceJsonCompilationB : _serviceJsonCompilationA;
-        _serviceJsonDriver = _serviceJsonDriver.RunGenerators(nextCompilation);
+        _serviceJsonRingIndex = (_serviceJsonRingIndex + 1) & (EditRingSize - 1);
+        var nextTree = _editTreeRing[_serviceJsonRingIndex];
+        _serviceJsonRollingCompilation = _serviceJsonRollingCompilation.ReplaceSyntaxTree(
+            _serviceJsonCurrentEditTree,
+            nextTree);
+        _serviceJsonCurrentEditTree = nextTree;
+        _serviceJsonDriver = _serviceJsonDriver.RunGenerators(_serviceJsonRollingCompilation);
         return _serviceJsonDriver.GetRunResult().GeneratedTrees.Length;
     }
 
     /// <summary>
-    /// Runs an incremental compilation pass following an unrelated C# method-body edit in a full-stack
-    /// project containing <c>[Workflow]</c>, <c>[WorkflowState]</c>, <c>.workflow.json</c>, <c>[Service]</c>,
-    /// and <c>DomainOntology</c> action-refinement proofs.
+    /// Runs an incremental compilation pass on a fresh <see cref="CSharpCompilation"/> produced by
+    /// <see cref="Compilation.ReplaceSyntaxTree"/> following an unrelated C# method-body edit in a
+    /// full-stack project containing <c>[Workflow]</c>, <c>[WorkflowState]</c>, <c>.workflow.json</c>,
+    /// <c>[Service]</c>, and <c>DomainOntology</c> action-refinement proofs.
     /// </summary>
     /// <returns>The generated syntax tree count from the incremental pass.</returns>
     [Benchmark]
     public int IncrementalEdit_FullStackWithOntologyProof()
     {
-        _fullStackToggle = !_fullStackToggle;
-        var nextCompilation = _fullStackToggle ? _fullStackCompilationB : _fullStackCompilationA;
-        _fullStackOntologyDriver = _fullStackOntologyDriver.RunGenerators(nextCompilation);
+        _fullStackRingIndex = (_fullStackRingIndex + 1) & (EditRingSize - 1);
+        var nextTree = _editTreeRing[_fullStackRingIndex];
+        _fullStackRollingCompilation = _fullStackRollingCompilation.ReplaceSyntaxTree(
+            _fullStackCurrentEditTree,
+            nextTree);
+        _fullStackCurrentEditTree = nextTree;
+        _fullStackOntologyDriver = _fullStackOntologyDriver.RunGenerators(_fullStackRollingCompilation);
         return _fullStackOntologyDriver.GetRunResult().GeneratedTrees.Length;
+    }
+
+    private static SyntaxTree[] BuildEditTreeRing(CSharpParseOptions parseOptions, int ringSize)
+    {
+        var ring = new SyntaxTree[ringSize];
+        for (var i = 0; i < ringSize; i++)
+        {
+            var factor = (17 + (i * 2)).ToString(CultureInfo.InvariantCulture);
+            var bias = (i + 3).ToString(CultureInfo.InvariantCulture);
+            var source =
+                "namespace BenchmarkIncrementalSuite;\n"
+                + "public static class UnrelatedPricingCalculator\n"
+                + "{\n"
+                + "    public static int Calculate(int units) => (units * " + factor + ") + " + bias + ";\n"
+                + "}\n";
+            ring[i] = CSharpSyntaxTree.ParseText(source, parseOptions, path: "Services/UnrelatedPricingCalculator.cs");
+        }
+
+        return ring;
     }
 
     private static void VerifyInitialRun(GeneratorDriverRunResult result, string label)

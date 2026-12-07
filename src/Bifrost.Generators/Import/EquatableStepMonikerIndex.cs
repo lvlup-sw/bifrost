@@ -22,13 +22,15 @@ namespace Strategos.Generators.Import;
 /// <param name="Namespace">Containing namespace display string.</param>
 /// <param name="StateTypeName">Inferred <c>TState</c> simple type name, if resolved.</param>
 /// <param name="StateHasPhaseProperty">Whether <c>TState</c> exposes a public instance <c>Phase</c> property.</param>
+/// <param name="OriginIdentity">Containing assembly and local/referenced origin discriminator preserving cross-assembly ambiguity detection.</param>
 internal readonly record struct EquatableStepCandidate(
     string SimpleName,
     string NamespacedTypeName,
     string FullyQualifiedDisplayName,
     string Namespace,
     string? StateTypeName,
-    bool StateHasPhaseProperty);
+    bool StateHasPhaseProperty,
+    string OriginIdentity);
 
 /// <summary>
 /// Outcome of resolving a wire step moniker against an <see cref="EquatableStepMonikerIndex"/>.
@@ -133,23 +135,31 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
         var compilation = context.SemanticModel.Compilation;
         var stamp = CompilationDeclarationFingerprint.GetStamp(compilation);
         var memo = LocalNodeMemoTable.GetOrCreateValue(context.Node.SyntaxTree);
-        if (memo.TryGet(context.Node.Span, stamp, out var cached))
+        if (memo.TryGet(context.Node.Span, stamp, compilation, out var cached))
         {
             return cached;
         }
 
         EquatableStepCandidate? extracted = null;
+        ImmutableArray<SyntaxTree> declaringTrees;
         if (context.Node is TypeDeclarationSyntax typeDecl
-            && context.SemanticModel.GetDeclaredSymbol(typeDecl, ct) is INamedTypeSymbol symbol
-            && symbol.TypeKind != TypeKind.Interface
-            && IsPrimarySyntaxDeclaration(symbol, context.Node)
-            && ImplementsWorkflowStep(symbol)
-            && compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly))
+            && context.SemanticModel.GetDeclaredSymbol(typeDecl, ct) is INamedTypeSymbol symbol)
         {
-            extracted = CreateCandidate(symbol);
+            declaringTrees = CompilationDeclarationFingerprint.GetDeclaringTrees(symbol, context.Node.SyntaxTree);
+            if (symbol.TypeKind != TypeKind.Interface
+                && IsPrimaryCandidateSyntaxDeclaration(symbol, context.Node, ct)
+                && ImplementsWorkflowStep(symbol)
+                && compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly))
+            {
+                extracted = CreateCandidate(symbol, BuildLocalOriginIdentity(symbol.ContainingAssembly));
+            }
+        }
+        else
+        {
+            declaringTrees = ImmutableArray.Create(context.Node.SyntaxTree);
         }
 
-        memo.Store(context.Node.Span, stamp, extracted);
+        memo.Store(context.Node.Span, stamp, declaringTrees, extracted);
         return extracted;
     }
 
@@ -178,10 +188,12 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
         var eligibility = new Dictionary<IAssemblySymbol, bool>(SymbolEqualityComparer.Default);
         var visiting = new HashSet<IAssemblySymbol>(SymbolEqualityComparer.Default);
         List<EquatableStepCandidate>? list = null;
+        var referencedAssemblies = compilation.SourceModule.ReferencedAssemblySymbols;
 
-        foreach (var referenced in compilation.SourceModule.ReferencedAssemblySymbols)
+        for (var refIndex = 0; refIndex < referencedAssemblies.Length; refIndex++)
         {
             ct.ThrowIfCancellationRequested();
+            var referenced = referencedAssemblies[refIndex];
             if (!MayContainWorkflowSteps(referenced, eligibility, visiting))
             {
                 continue;
@@ -190,12 +202,18 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
             var refSteps = ReferencedAssemblySymbolCache.GetValue(
                 referenced,
                 static asm => CollectAssemblySteps(asm));
+            if (refSteps.Length == 0)
+            {
+                continue;
+            }
+
+            var originIdentity = BuildReferencedOriginIdentity(referenced, refIndex);
             for (var i = 0; i < refSteps.Length; i++)
             {
                 var type = refSteps[i];
                 if (compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
                 {
-                    (list ??= new List<EquatableStepCandidate>()).Add(CreateCandidate(type));
+                    (list ??= new List<EquatableStepCandidate>()).Add(CreateCandidate(type, originIdentity));
                 }
             }
         }
@@ -229,6 +247,7 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
     public static EquatableStepMonikerIndex FromCompilation(Compilation compilation, CancellationToken ct)
     {
         var local = new List<EquatableStepCandidate>();
+        var localOriginIdentity = BuildLocalOriginIdentity(compilation.Assembly);
         var stack = new Stack<INamespaceOrTypeSymbol>(64);
         stack.Push(compilation.Assembly.GlobalNamespace);
         while (stack.Count > 0)
@@ -255,7 +274,7 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
                         && ImplementsWorkflowStep(type)
                         && compilation.IsSymbolAccessibleWithin(type, compilation.Assembly))
                     {
-                        local.Add(CreateCandidate(type));
+                        local.Add(CreateCandidate(type, localOriginIdentity));
                     }
 
                     break;
@@ -420,10 +439,19 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
             return cmp;
         }
 
-        return string.CompareOrdinal(left.FullyQualifiedDisplayName, right.FullyQualifiedDisplayName);
+        cmp = string.CompareOrdinal(left.FullyQualifiedDisplayName, right.FullyQualifiedDisplayName);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        return string.CompareOrdinal(left.OriginIdentity, right.OriginIdentity);
     }
 
-    private static bool IsPrimarySyntaxDeclaration(INamedTypeSymbol symbol, SyntaxNode node)
+    private static bool IsPrimaryCandidateSyntaxDeclaration(
+        INamedTypeSymbol symbol,
+        SyntaxNode node,
+        CancellationToken ct)
     {
         var refs = symbol.DeclaringSyntaxReferences;
         if (refs.Length <= 1)
@@ -431,11 +459,27 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
             return true;
         }
 
-        var primary = refs[0];
-        return ReferenceEquals(primary.SyntaxTree, node.SyntaxTree) && primary.Span == node.Span;
+        for (var i = 0; i < refs.Length; i++)
+        {
+            var syntaxRef = refs[i];
+            if (!IsCandidateSyntaxNode(syntaxRef.GetSyntax(ct)))
+            {
+                continue;
+            }
+
+            return ReferenceEquals(syntaxRef.SyntaxTree, node.SyntaxTree) && syntaxRef.Span == node.Span;
+        }
+
+        return false;
     }
 
-    private static EquatableStepCandidate CreateCandidate(INamedTypeSymbol symbol)
+    private static string BuildLocalOriginIdentity(IAssemblySymbol assembly) =>
+        "local:" + assembly.Identity;
+
+    private static string BuildReferencedOriginIdentity(IAssemblySymbol assembly, int referenceSlot) =>
+        "ref:" + referenceSlot.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + assembly.Identity;
+
+    private static EquatableStepCandidate CreateCandidate(INamedTypeSymbol symbol, string originIdentity)
     {
         var ns = symbol.ContainingNamespace?.ToDisplayString() ?? string.Empty;
         var stateSymbol = GetWorkflowStateType(symbol);
@@ -448,7 +492,8 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
             FullyQualifiedDisplayName: symbol.ToDisplayString(FullyQualifiedNameFormat),
             Namespace: ns,
             StateTypeName: stateTypeName,
-            StateHasPhaseProperty: stateHasPhase);
+            StateHasPhaseProperty: stateHasPhase,
+            OriginIdentity: originIdentity);
     }
 
     private static INamedTypeSymbol? GetWorkflowStateType(INamedTypeSymbol stepSymbol)
@@ -604,15 +649,20 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
     private sealed class LocalStepNodeMemo
     {
         private readonly object _sync = new();
-        private Dictionary<TextSpan, (CompilationDeclarationStamp Stamp, EquatableStepCandidate? Candidate)>? _entries;
+        private Dictionary<TextSpan, (CompilationDeclarationStamp Stamp, ImmutableArray<SyntaxTree> DeclaringTrees, EquatableStepCandidate? Candidate)>? _entries;
 
-        public bool TryGet(TextSpan span, CompilationDeclarationStamp stamp, out EquatableStepCandidate? candidate)
+        public bool TryGet(
+            TextSpan span,
+            CompilationDeclarationStamp stamp,
+            Compilation compilation,
+            out EquatableStepCandidate? candidate)
         {
             lock (_sync)
             {
                 if (_entries is not null
                     && _entries.TryGetValue(span, out var entry)
-                    && entry.Stamp.Equals(stamp))
+                    && entry.Stamp.Equals(stamp)
+                    && CompilationDeclarationFingerprint.ContainsAllTrees(compilation, entry.DeclaringTrees))
                 {
                     candidate = entry.Candidate;
                     return true;
@@ -623,12 +673,16 @@ internal sealed class EquatableStepMonikerIndex : IEquatable<EquatableStepMonike
             return false;
         }
 
-        public void Store(TextSpan span, CompilationDeclarationStamp stamp, EquatableStepCandidate? candidate)
+        public void Store(
+            TextSpan span,
+            CompilationDeclarationStamp stamp,
+            ImmutableArray<SyntaxTree> declaringTrees,
+            EquatableStepCandidate? candidate)
         {
             lock (_sync)
             {
-                _entries ??= new Dictionary<TextSpan, (CompilationDeclarationStamp, EquatableStepCandidate?)>(2);
-                _entries[span] = (stamp, candidate);
+                _entries ??= new Dictionary<TextSpan, (CompilationDeclarationStamp, ImmutableArray<SyntaxTree>, EquatableStepCandidate?)>(2);
+                _entries[span] = (stamp, declaringTrees, candidate);
             }
         }
     }

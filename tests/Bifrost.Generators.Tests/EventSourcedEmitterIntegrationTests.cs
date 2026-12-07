@@ -434,4 +434,150 @@ public class EventSourcedEmitterIntegrationTests
         await Assert.That(extSource).Contains("public static SnapshotOrderState ReplayFromCheckpoint<TEvent>(");
         await Assert.That(extSource).Contains("public static async Task<SnapshotOrderState> RehydrateFromCheckpointAsync(");
     }
+
+    /// <summary>
+    /// Verifies that value-type <c>struct</c> implementations of <c>IEventSourcedState&lt;TState&gt;</c>
+    /// execute <c>ReplayFromCheckpoint</c> with zero boxing allocations and that <c>RehydrateFromCheckpointAsync</c>
+    /// rejects both negative versions and <see cref="long.MaxValue"/> with <see cref="ArgumentOutOfRangeException"/>.
+    /// </summary>
+    [Test]
+    public async Task EventSourced_ValueStructState_CheckpointReplayAvoidsBoxingAndGuardsMaxVersionOverflow()
+    {
+        var structModel = new Strategos.Generators.Models.WorkflowModel(
+            WorkflowName: "struct-snapshot-flow",
+            PascalName: "StructSnapshotFlow",
+            Namespace: "ValueStructEventSourcedSuite",
+            StepNames: ["AdvanceStructStep"],
+            StateTypeName: "StructSnapshotState",
+            PersistenceMode: Strategos.Generators.Models.PersistenceMode.EventSourced);
+
+        var emittedExtensionsSource = Strategos.Generators.Emitters.ExtensionsEmitter.Emit(structModel);
+        await Assert.That(emittedExtensionsSource).Contains("ThrowIfNullState(checkpointState, nameof(checkpointState));");
+        await Assert.That(emittedExtensionsSource).DoesNotContain("ArgumentNullException.ThrowIfNull(checkpointState");
+
+        const string structHarnessSource = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Marten;
+            using Strategos.Abstractions;
+            using Strategos.Agents.Abstractions;
+
+            namespace ValueStructEventSourcedSuite;
+
+            public sealed class AdvanceStructStep;
+
+            public sealed class AdvanceStructStepHandler;
+
+            public sealed class StructSnapshotFlowSaga;
+
+            public static class StructSnapshotFlowWorkflowDefinition
+            {
+                public static int Definition => 0;
+            }
+
+            public readonly record struct StructSnapshotState : IEventSourcedState<StructSnapshotState>
+            {
+                public Guid Id { get; init; }
+                public Guid WorkflowId { get; init; }
+                public int StepCount { get; init; }
+
+                public StructSnapshotState ApplyEvent(IProgressEvent evt) =>
+                    this with { StepCount = StepCount + 1 };
+            }
+
+            public static class StructSnapshotRuntimeProbe
+            {
+                private static readonly Func<StructSnapshotState, int, StructSnapshotState> FoldDelta =
+                    static (state, delta) => state with { StepCount = state.StepCount + delta };
+
+                private static readonly Func<StructSnapshotState, object, StructSnapshotState> FoldObject =
+                    static (state, _) => state;
+
+                public static async Task<string> ExerciseAsync(IQuerySession dummySession)
+                {
+                    var stream = new[] { 1, 2, 3, 4, 5, 6 };
+                    var seed = new StructSnapshotState { Id = Guid.NewGuid(), WorkflowId = Guid.NewGuid(), StepCount = 10 };
+
+                    for (var w = 0; w < 32; w++)
+                    {
+                        _ = StructSnapshotFlowWorkflowExtensions.ReplayFromCheckpoint<int>(seed, 4, stream, FoldDelta);
+                    }
+
+                    var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                    var replayed = StructSnapshotFlowWorkflowExtensions.ReplayFromCheckpoint<int>(seed, 4, stream, FoldDelta);
+                    var allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+                    if (replayed.StepCount != 21)
+                    {
+                        return $"unexpected-step-count:{replayed.StepCount}";
+                    }
+
+                    if (allocDelta != 0)
+                    {
+                        return $"struct-boxed:{allocDelta}";
+                    }
+
+                    var rejectedNegative = false;
+                    try
+                    {
+                        await StructSnapshotFlowWorkflowExtensions.RehydrateFromCheckpointAsync(
+                            dummySession,
+                            seed.WorkflowId,
+                            seed,
+                            -1L,
+                            FoldObject).ConfigureAwait(false);
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        rejectedNegative = true;
+                    }
+
+                    var rejectedMaxLong = false;
+                    try
+                    {
+                        await StructSnapshotFlowWorkflowExtensions.RehydrateFromCheckpointAsync(
+                            dummySession,
+                            seed.WorkflowId,
+                            seed,
+                            long.MaxValue,
+                            FoldObject).ConfigureAwait(false);
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        rejectedMaxLong = true;
+                    }
+
+                    return rejectedNegative && rejectedMaxLong ? "ok" : $"range-guards:{rejectedNegative},{rejectedMaxLong}";
+                }
+            }
+            """;
+
+        var compilation = CSharpCompilation.Create(
+            assemblyName: "StructSnapshotRuntimeSuite_" + Guid.NewGuid().ToString("N"),
+            syntaxTrees:
+            [
+                CSharpSyntaxTree.ParseText(structHarnessSource),
+                CSharpSyntaxTree.ParseText(emittedExtensionsSource),
+            ],
+            references: GeneratorTestHelper.GetCompileGraphReferences(),
+            options: new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary,
+                optimizationLevel: OptimizationLevel.Release));
+
+        using var peStream = new System.IO.MemoryStream();
+        var emitResult = compilation.Emit(peStream);
+        if (!emitResult.Success)
+        {
+            var msg = string.Join(" | ", emitResult.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error));
+            throw new InvalidOperationException("Struct event-sourced emit failed: " + msg);
+        }
+
+        var assembly = System.Reflection.Assembly.Load(peStream.ToArray());
+        var probe = assembly.GetType("ValueStructEventSourcedSuite.StructSnapshotRuntimeProbe", throwOnError: true)!;
+        var dummySession = NSubstitute.Substitute.For<Marten.IQuerySession>();
+        var task = (Task<string>)probe.GetMethod("ExerciseAsync")!.Invoke(null, [dummySession])!;
+        var outcome = await task;
+
+        await Assert.That(outcome).IsEqualTo("ok");
+    }
 }

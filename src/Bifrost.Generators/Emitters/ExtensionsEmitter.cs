@@ -363,7 +363,7 @@ internal static class ExtensionsEmitter
         sb.AppendLine("        ReadOnlySpan<TEvent> fullStream,");
         sb.AppendLine($"        Func<{stateType}, TEvent, {stateType}> applyEvent)");
         sb.AppendLine("    {");
-        sb.AppendLine("        ArgumentNullException.ThrowIfNull(checkpointState, nameof(checkpointState));");
+        sb.AppendLine("        ThrowIfNullState(checkpointState, nameof(checkpointState));");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(applyEvent, nameof(applyEvent));");
         sb.AppendLine("        if ((uint)checkpointIndex > (uint)fullStream.Length)");
         sb.AppendLine("        {");
@@ -401,13 +401,16 @@ internal static class ExtensionsEmitter
         sb.AppendLine("        CancellationToken cancellationToken = default)");
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(session, nameof(session));");
-        sb.AppendLine("        ArgumentNullException.ThrowIfNull(checkpointState, nameof(checkpointState));");
+        sb.AppendLine("        ThrowIfNullState(checkpointState, nameof(checkpointState));");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(applyEvent, nameof(applyEvent));");
-        sb.AppendLine("        ArgumentOutOfRangeException.ThrowIfNegative(checkpointVersion, nameof(checkpointVersion));");
+        sb.AppendLine("        if (checkpointVersion < 0 || checkpointVersion == long.MaxValue)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            throw new ArgumentOutOfRangeException(nameof(checkpointVersion));");
+        sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        var tailEvents = await session.Events.FetchStreamAsync(");
         sb.AppendLine("            workflowId,");
-        sb.AppendLine("            fromVersion: checkpointVersion + 1,");
+        sb.AppendLine("            fromVersion: checked(checkpointVersion + 1),");
         sb.AppendLine("            token: cancellationToken).ConfigureAwait(false);");
         sb.AppendLine();
         sb.AppendLine("        var state = checkpointState;");
@@ -417,6 +420,15 @@ internal static class ExtensionsEmitter
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        return state;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine("    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static void ThrowIfNullState<TState>(TState state, string paramName)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (!typeof(TState).IsValueType && object.ReferenceEquals(state, null))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            throw new ArgumentNullException(paramName);");
+        sb.AppendLine("        }");
         sb.AppendLine("    }");
     }
 }

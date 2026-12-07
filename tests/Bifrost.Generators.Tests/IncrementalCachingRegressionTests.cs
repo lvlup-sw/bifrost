@@ -437,6 +437,542 @@ public sealed class IncrementalCachingRegressionTests
         await Assert.That(ambiguousErrors).IsNotEmpty();
     }
 
+    /// <summary>
+    /// Verifies that a <c>partial</c> workflow step whose first <c>DeclaringSyntaxReference</c> omits a
+    /// base list and whose second declaration declares <c>: IWorkflowStep&lt;TState&gt;</c> is indexed
+    /// without false-positive <c>AGWF025</c> errors during <c>.workflow.json</c> import.
+    /// </summary>
+    [Test]
+    public async Task JsonWorkflowImport_PartialStepWithoutBaseListOnFirstDeclaration_ResolvesWithoutAgwf025()
+    {
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+        const string stateSource = """
+            using System;
+            using Strategos.Abstractions;
+            using Strategos.Attributes;
+
+            namespace PartialStepSuite;
+
+            [WorkflowState]
+            public sealed partial record PartialImportState : IWorkflowState
+            {
+                public Guid WorkflowId { get; init; }
+                public int Count { get; init; }
+            }
+            """;
+        const string part1NoBaseList = """
+            namespace PartialStepSuite;
+
+            public sealed partial class SplitPartialStep
+            {
+                private static int Delta => 1;
+            }
+
+            public sealed partial class SplitTerminalStep
+            {
+                private static int Delta => 2;
+            }
+            """;
+        const string part2WithBaseList = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Strategos.Abstractions;
+            using Strategos.Steps;
+
+            namespace PartialStepSuite;
+
+            public sealed partial class SplitPartialStep : IWorkflowStep<PartialImportState>
+            {
+                public Task<StepResult<PartialImportState>> ExecuteAsync(
+                    PartialImportState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<PartialImportState>.FromState(state with { Count = state.Count + Delta }));
+            }
+
+            public sealed partial class SplitTerminalStep : IWorkflowStep<PartialImportState>
+            {
+                public Task<StepResult<PartialImportState>> ExecuteAsync(
+                    PartialImportState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<PartialImportState>.FromState(state with { Count = state.Count + Delta }));
+            }
+            """;
+        const string workflowJson = """
+            {
+              "schemaVersion": "1.0",
+              "name": "partial-step-import",
+              "steps": [
+                { "kind": "skill", "stepId": "s1", "stepName": "SplitPartialStep", "isTerminal": false, "stepType": "SplitPartialStep" },
+                { "kind": "skill", "stepId": "s2", "stepName": "SplitTerminalStep", "isTerminal": true, "stepType": "SplitTerminalStep" }
+              ],
+              "transitions": [
+                { "transitionId": "t1", "fromStepId": "s1", "toStepId": "s2", "isDefault": false }
+              ],
+              "branchPoints": [],
+              "loops": [],
+              "forkPoints": [],
+              "failureHandlers": [],
+              "approvalPoints": [],
+              "gates": [],
+              "entryStepId": "s1",
+              "terminalStepId": "s2"
+            }
+            """;
+
+        var compilation = CSharpCompilation.Create(
+            assemblyName: "PartialStepImportSuite",
+            syntaxTrees:
+            [
+                CSharpSyntaxTree.ParseText(stateSource, parseOptions, path: "State.cs"),
+                CSharpSyntaxTree.ParseText(part1NoBaseList, parseOptions, path: "Steps.Part1.cs"),
+                CSharpSyntaxTree.ParseText(part2WithBaseList, parseOptions, path: "Steps.Part2.cs"),
+            ],
+            references: LoadManagedReferences(),
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [new WorkflowIncrementalGenerator().AsSourceGenerator()],
+            additionalTexts: ImmutableArray.Create<AdditionalText>(
+                new InMemoryAdditionalText("Workflows/partial-step-import.workflow.json", workflowJson)),
+            parseOptions: parseOptions);
+
+        driver = driver.RunGenerators(compilation);
+        var runResult = driver.GetRunResult();
+        var errors = runResult.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error).ToArray();
+
+        await Assert.That(errors).IsEmpty();
+        await Assert.That(runResult.GeneratedTrees.Any(static t => t.FilePath.EndsWith("PartialStepImportSaga.g.cs", StringComparison.Ordinal))).IsTrue();
+    }
+
+    /// <summary>
+    /// Verifies that distinct accessible <c>IWorkflowStep&lt;TState&gt;</c> types sharing the exact same
+    /// <c>Namespace.TypeName</c> and <c>TState.Name</c> across local + referenced assemblies (and across two
+    /// referenced assemblies) are not collapsed and reliably emit <c>AGWF026</c> (<c>AmbiguousStepMoniker</c>).
+    /// </summary>
+    [Test]
+    public async Task JsonWorkflowImport_IdenticalNamespacedStepAcrossAssemblies_ReportsAgwf026Ambiguity()
+    {
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+        var baseRefs = LoadManagedReferences();
+        const string sharedStepPluginSource = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Strategos.Abstractions;
+            using Strategos.Steps;
+
+            namespace SharedPluginNamespace;
+
+            public sealed record SharedOrderState(Guid WorkflowId) : IWorkflowState;
+
+            public sealed class DuplicateStep : IWorkflowStep<SharedOrderState>
+            {
+                public Task<StepResult<SharedOrderState>> ExecuteAsync(
+                    SharedOrderState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<SharedOrderState>.FromState(state));
+            }
+
+            public sealed class UniqueTerminalStep : IWorkflowStep<SharedOrderState>
+            {
+                public Task<StepResult<SharedOrderState>> ExecuteAsync(
+                    SharedOrderState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<SharedOrderState>.FromState(state));
+            }
+            """;
+        const string secondPluginDuplicateOnly = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Strategos.Abstractions;
+            using Strategos.Steps;
+
+            namespace SharedPluginNamespace;
+
+            public sealed record SharedOrderState(Guid WorkflowId) : IWorkflowState;
+
+            public sealed class DuplicateStep : IWorkflowStep<SharedOrderState>
+            {
+                public Task<StepResult<SharedOrderState>> ExecuteAsync(
+                    SharedOrderState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<SharedOrderState>.FromState(state));
+            }
+            """;
+        const string workflowJson = """
+            {
+              "schemaVersion": "1.0",
+              "name": "cross-assembly-ambiguous",
+              "steps": [
+                { "kind": "skill", "stepId": "s1", "stepName": "DuplicateStep", "isTerminal": false, "stepType": "DuplicateStep" },
+                { "kind": "skill", "stepId": "s2", "stepName": "UniqueTerminalStep", "isTerminal": true, "stepType": "UniqueTerminalStep" }
+              ],
+              "transitions": [
+                { "transitionId": "t1", "fromStepId": "s1", "toStepId": "s2", "isDefault": false }
+              ],
+              "branchPoints": [],
+              "loops": [],
+              "forkPoints": [],
+              "failureHandlers": [],
+              "approvalPoints": [],
+              "gates": [],
+              "entryStepId": "s1",
+              "terminalStepId": "s2"
+            }
+            """;
+
+        var pluginRefA = EmitMetadataReference("SharedStepPluginA", sharedStepPluginSource, parseOptions, baseRefs);
+        var pluginRefB = EmitMetadataReference("SharedStepPluginB", secondPluginDuplicateOnly, parseOptions, baseRefs);
+
+        var localAndRefCompilation = CSharpCompilation.Create(
+            assemblyName: "HostWithLocalCollision",
+            syntaxTrees: [CSharpSyntaxTree.ParseText(secondPluginDuplicateOnly, parseOptions, path: "LocalDuplicate.cs")],
+            references: [.. baseRefs, pluginRefA],
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        GeneratorDriver localRefDriver = CSharpGeneratorDriver.Create(
+            generators: [new WorkflowIncrementalGenerator().AsSourceGenerator()],
+            additionalTexts: ImmutableArray.Create<AdditionalText>(
+                new InMemoryAdditionalText("Workflows/cross-assembly-ambiguous.workflow.json", workflowJson)),
+            parseOptions: parseOptions);
+        localRefDriver = localRefDriver.RunGenerators(localAndRefCompilation);
+        var localRefAmbiguous = localRefDriver.GetRunResult().Diagnostics.Where(static d => d.Id == "AGWF026").ToArray();
+        await Assert.That(localRefAmbiguous).IsNotEmpty();
+
+        var twoRefsCompilation = CSharpCompilation.Create(
+            assemblyName: "HostWithTwoPluginCollisions",
+            syntaxTrees: [CSharpSyntaxTree.ParseText("namespace HostOnly; public static class Marker { }", parseOptions, path: "Marker.cs")],
+            references: [.. baseRefs, pluginRefA, pluginRefB],
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        GeneratorDriver twoRefsDriver = CSharpGeneratorDriver.Create(
+            generators: [new WorkflowIncrementalGenerator().AsSourceGenerator()],
+            additionalTexts: ImmutableArray.Create<AdditionalText>(
+                new InMemoryAdditionalText("Workflows/cross-assembly-ambiguous.workflow.json", workflowJson)),
+            parseOptions: parseOptions);
+        twoRefsDriver = twoRefsDriver.RunGenerators(twoRefsCompilation);
+        var twoRefsAmbiguous = twoRefsDriver.GetRunResult().Diagnostics.Where(static d => d.Id == "AGWF026").ToArray();
+        await Assert.That(twoRefsAmbiguous).IsNotEmpty();
+    }
+
+    /// <summary>
+    /// Verifies that adding a descriptor assignment inside a static constructor in an unattributed
+    /// <c>partial</c> workflow declaration invalidates the incremental cache and reports <c>BIFPLAN001</c>,
+    /// and that shifting lines in an unattributed partial <c>StepPlan</c> file updates <c>ForkModel</c>
+    /// locations to the live <see cref="SyntaxTree"/>.
+    /// </summary>
+    [Test]
+    public async Task StepPlan_SplitPartialStaticCtorAndForkLineShift_InvalidatesCacheAndTracksLiveSyntaxTree()
+    {
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+        var refs = LoadManagedReferences();
+
+        const string coreSource = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Strategos.Abstractions;
+            using Strategos.Attributes;
+            using Strategos.Steps;
+
+            namespace SplitPartialWorkflowSuite;
+
+            [WorkflowState]
+            public sealed partial record SplitFlowState : IWorkflowState
+            {
+                public Guid WorkflowId { get; init; }
+                public int Stage { get; init; }
+            }
+
+            public sealed class SplitFlowAggregate
+            {
+                public int Stage { get; init; }
+            }
+
+            public sealed class EntryFlowStep : IWorkflowStep<SplitFlowState>
+            {
+                public Task<StepResult<SplitFlowState>> ExecuteAsync(
+                    SplitFlowState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<SplitFlowState>.FromState(state));
+            }
+
+            public sealed class ArmLeftStep : IWorkflowStep<SplitFlowState>
+            {
+                public Task<StepResult<SplitFlowState>> ExecuteAsync(
+                    SplitFlowState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<SplitFlowState>.FromState(state));
+            }
+
+            public sealed class ArmRightStep : IWorkflowStep<SplitFlowState>
+            {
+                public Task<StepResult<SplitFlowState>> ExecuteAsync(
+                    SplitFlowState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<SplitFlowState>.FromState(state));
+            }
+
+            public sealed class JoinFlowStep : IWorkflowStep<SplitFlowState>
+            {
+                public Task<StepResult<SplitFlowState>> ExecuteAsync(
+                    SplitFlowState state,
+                    StepContext context,
+                    CancellationToken cancellationToken) =>
+                    Task.FromResult(StepResult<SplitFlowState>.FromState(state));
+            }
+            """;
+
+        const string staticCtorPart1 = """
+            using Strategos.Attributes;
+            using Strategos.Steps.Declarations;
+
+            namespace SplitPartialWorkflowSuite;
+
+            [Workflow("split-static-ctor-flow")]
+            public static partial class SplitStaticCtorWorkflow
+            {
+                public static StepPlan<SplitFlowState> Plan { get; private set; } = new()
+                {
+                    Steps =
+                    [
+                        new RunStep<SplitFlowState, EntryFlowStep>(),
+                        new RunStep<SplitFlowState, JoinFlowStep>(),
+                    ],
+                };
+            }
+            """;
+
+        const string staticCtorPart1GetOnly = """
+            using Strategos.Attributes;
+            using Strategos.Steps.Declarations;
+
+            namespace SplitPartialWorkflowSuite;
+
+            [Workflow("split-static-ctor-flow")]
+            public static partial class SplitStaticCtorWorkflow
+            {
+                public static StepPlan<SplitFlowState> Plan { get; } = new()
+                {
+                    Steps =
+                    [
+                        new RunStep<SplitFlowState, EntryFlowStep>(),
+                        new RunStep<SplitFlowState, JoinFlowStep>(),
+                    ],
+                };
+            }
+            """;
+
+        const string staticCtorPart2Empty = """
+            namespace SplitPartialWorkflowSuite;
+
+            public static partial class SplitStaticCtorWorkflow
+            {
+                static SplitStaticCtorWorkflow()
+                {
+                }
+            }
+            """;
+
+        const string staticCtorPart2Reassign = """
+            using Strategos.Steps.Declarations;
+
+            namespace SplitPartialWorkflowSuite;
+
+            public static partial class SplitStaticCtorWorkflow
+            {
+                static SplitStaticCtorWorkflow()
+                {
+                    Plan = new()
+                    {
+                        Steps =
+                        [
+                            new RunStep<SplitFlowState, EntryFlowStep>(),
+                            new RunStep<SplitFlowState, JoinFlowStep>(),
+                        ],
+                    };
+                }
+            }
+            """;
+
+        var coreTree = CSharpSyntaxTree.ParseText(coreSource, parseOptions, path: "Core.cs");
+        var ctorPart1Tree = CSharpSyntaxTree.ParseText(staticCtorPart1GetOnly, parseOptions, path: "Workflow.Part1.cs");
+        var ctorPart2TreeBefore = CSharpSyntaxTree.ParseText(staticCtorPart2Empty, parseOptions, path: "Workflow.Part2.cs");
+        var ctorPart2TreeAfter = CSharpSyntaxTree.ParseText(staticCtorPart2Reassign, parseOptions, path: "Workflow.Part2.cs");
+        _ = staticCtorPart1;
+
+        var ctorCompilation1 = CSharpCompilation.Create(
+            assemblyName: "SplitStaticCtorSuite",
+            syntaxTrees: [coreTree, ctorPart1Tree, ctorPart2TreeBefore],
+            references: refs,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        GeneratorDriver ctorDriver = CSharpGeneratorDriver.Create(
+            generators: [new WorkflowIncrementalGenerator().AsSourceGenerator()],
+            parseOptions: parseOptions);
+        ctorDriver = ctorDriver.RunGenerators(ctorCompilation1);
+        await Assert.That(ctorDriver.GetRunResult().Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error)).IsEmpty();
+
+        var ctorCompilation2 = ctorCompilation1.ReplaceSyntaxTree(ctorPart2TreeBefore, ctorPart2TreeAfter);
+        ctorDriver = ctorDriver.RunGenerators(ctorCompilation2);
+        var bifplanDiags = ctorDriver.GetRunResult().Diagnostics.Where(static d => d.Id == "BIFPLAN001").ToArray();
+        await Assert.That(bifplanDiags).IsNotEmpty();
+
+        const string forkPart1 = """
+            using Strategos.Attributes;
+
+            namespace SplitPartialWorkflowSuite;
+
+            [Workflow("split-fork-location-flow")]
+            public static partial class SplitForkLocationWorkflow
+            {
+            }
+            """;
+
+        const string forkPart2V1 = """
+            using Strategos.Definitions;
+            using Strategos.Steps.Declarations;
+
+            namespace SplitPartialWorkflowSuite;
+
+            public static partial class SplitForkLocationWorkflow
+            {
+                public static StepPlan<SplitFlowState> Plan { get; } = new()
+                {
+                    Steps =
+                    [
+                        new RunStep<SplitFlowState, EntryFlowStep>
+                        {
+                            Options = new() { Action = new WorkflowActionReference("split", "Order", "entry") },
+                        },
+                        new ParallelPaths<SplitFlowState, JoinFlowStep>
+                        {
+                            Paths =
+                            [
+                                [
+                                    new RunStep<SplitFlowState, ArmLeftStep>
+                                    {
+                                        Options = new() { Action = new WorkflowActionReference("split", "Order", "left") },
+                                    },
+                                ],
+                                [
+                                    new RunStep<SplitFlowState, ArmRightStep>
+                                    {
+                                        Options = new() { Action = new WorkflowActionReference("split", "Order", "right") },
+                                    },
+                                ],
+                            ],
+                            Options = new() { Action = new WorkflowActionReference("split", "Order", "join") },
+                        },
+                        new RunStep<SplitFlowState, JoinFlowStep>(),
+                    ],
+                };
+            }
+            """;
+
+        var forkPart2V2 = "\n\n\n" + forkPart2V1;
+
+        const string conflictingForkOntology = """
+            using Strategos.Ontology;
+            using Strategos.Ontology.Builder;
+
+            namespace SplitPartialWorkflowSuite;
+
+            public sealed class SplitForkOntology : DomainOntology
+            {
+                public override string DomainName => "split";
+
+                protected override void Define(IOntologyBuilder builder)
+                {
+                    builder.Object<SplitFlowAggregate>("Order", obj =>
+                    {
+                        obj.Action("process")
+                            .Requires(order => order.Stage == 0)
+                            .Ensures(order => order.Stage == 2)
+                            .Modifies(order => order.Stage)
+                            .BoundToWorkflow("split-fork-location-flow");
+
+                        obj.Action("entry")
+                            .Requires(order => order.Stage == 0)
+                            .Ensures(order => order.Stage == 1)
+                            .Modifies(order => order.Stage);
+
+                        obj.Action("left")
+                            .Requires(order => order.Stage == 1)
+                            .Ensures(order => order.Stage == 2)
+                            .Modifies(order => order.Stage);
+
+                        obj.Action("right")
+                            .Requires(order => order.Stage == 1)
+                            .Ensures(order => order.Stage == 2)
+                            .Modifies(order => order.Stage);
+
+                        obj.Action("join")
+                            .Requires(order => order.Stage == 2)
+                            .Ensures(order => order.Stage == 2);
+                    });
+                }
+            }
+            """;
+
+        var forkPart1Tree = CSharpSyntaxTree.ParseText(forkPart1, parseOptions, path: "Fork.Part1.cs");
+        var forkPart2Tree1 = CSharpSyntaxTree.ParseText(forkPart2V1, parseOptions, path: "Fork.Part2.cs");
+        var forkPart2Tree2 = CSharpSyntaxTree.ParseText(forkPart2V2, parseOptions, path: "Fork.Part2.cs");
+        var ontologyTree = CSharpSyntaxTree.ParseText(conflictingForkOntology, parseOptions, path: "ForkOntology.cs");
+
+        var forkCompilation1 = CSharpCompilation.Create(
+            assemblyName: "SplitForkLocationSuite",
+            syntaxTrees: [coreTree, forkPart1Tree, forkPart2Tree1, ontologyTree],
+            references: refs,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        GeneratorDriver forkDriver = CSharpGeneratorDriver.Create(
+            generators: [new WorkflowIncrementalGenerator().AsSourceGenerator()],
+            parseOptions: parseOptions);
+        forkDriver = forkDriver.RunGenerators(forkCompilation1);
+        var forkDiag1 = forkDriver.GetRunResult().Diagnostics.First(d => ReferenceEquals(d.Location.SourceTree, forkPart2Tree1));
+        var initialForkLine = forkDiag1.Location.GetLineSpan().StartLinePosition.Line;
+
+        var forkCompilation2 = forkCompilation1.ReplaceSyntaxTree(forkPart2Tree1, forkPart2Tree2);
+        forkDriver = forkDriver.RunGenerators(forkCompilation2);
+        var forkDiag2 = forkDriver.GetRunResult().Diagnostics.First(d => d.Id == forkDiag1.Id);
+
+        await Assert.That(ReferenceEquals(forkDiag2.Location.SourceTree, forkPart2Tree2)).IsTrue();
+        await Assert.That(forkDiag2.Location.GetLineSpan().StartLinePosition.Line).IsEqualTo(initialForkLine + 3);
+    }
+
+    private static MetadataReference EmitMetadataReference(
+        string assemblyName,
+        string source,
+        CSharpParseOptions parseOptions,
+        List<MetadataReference> references)
+    {
+        var compilation = CSharpCompilation.Create(
+            assemblyName: assemblyName,
+            syntaxTrees: [CSharpSyntaxTree.ParseText(source, parseOptions, path: assemblyName + ".cs")],
+            references: references,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        using var peStream = new MemoryStream();
+        var emitResult = compilation.Emit(peStream);
+        if (!emitResult.Success)
+        {
+            var msg = string.Join("; ", emitResult.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error));
+            throw new InvalidOperationException("Failed to emit test reference '" + assemblyName + "': " + msg);
+        }
+
+        return MetadataReference.CreateFromImage(peStream.ToArray());
+    }
+
     private const string FullStackStateAndServiceSource = """
         using System;
         using System.Collections.Generic;

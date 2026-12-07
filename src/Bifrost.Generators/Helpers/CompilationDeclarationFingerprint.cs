@@ -120,6 +120,77 @@ internal static class CompilationDeclarationFingerprint
     public static CompilationDeclarationStamp GetStamp(Compilation compilation) =>
         CompilationCache.GetValue(compilation, static c => new CompilationStampBox(ComputeStamp(c))).Stamp;
 
+    /// <summary>
+    /// Verifies that every <see cref="SyntaxTree"/> in <paramref name="trees"/> remains live by
+    /// reference identity inside <paramref name="compilation"/>.
+    /// </summary>
+    /// <param name="compilation">The active compilation.</param>
+    /// <param name="trees">The recorded declaring syntax trees.</param>
+    /// <returns><see langword="true"/> when all recorded syntax trees are present in <paramref name="compilation"/>.</returns>
+    public static bool ContainsAllTrees(Compilation compilation, ImmutableArray<SyntaxTree> trees)
+    {
+        if (trees.IsDefaultOrEmpty)
+        {
+            return true;
+        }
+
+        for (var i = 0; i < trees.Length; i++)
+        {
+            if (!compilation.ContainsSyntaxTree(trees[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Collects the deduplicated <see cref="SyntaxTree"/> instances from <paramref name="symbol"/>'s
+    /// declaring syntax references, anchored on <paramref name="primaryTree"/>.
+    /// </summary>
+    /// <param name="symbol">The declared symbol, if resolved.</param>
+    /// <param name="primaryTree">The syntax tree hosting the primary node.</param>
+    /// <returns>Immutable array of all declaring syntax trees for the symbol.</returns>
+    public static ImmutableArray<SyntaxTree> GetDeclaringTrees(ISymbol? symbol, SyntaxTree primaryTree)
+    {
+        if (symbol is null)
+        {
+            return ImmutableArray.Create(primaryTree);
+        }
+
+        var refs = symbol.DeclaringSyntaxReferences;
+        if (refs.Length <= 1)
+        {
+            return refs.Length == 1 && !ReferenceEquals(refs[0].SyntaxTree, primaryTree)
+                ? ImmutableArray.Create(primaryTree, refs[0].SyntaxTree)
+                : ImmutableArray.Create(primaryTree);
+        }
+
+        var builder = ImmutableArray.CreateBuilder<SyntaxTree>(refs.Length + 1);
+        builder.Add(primaryTree);
+        for (var i = 0; i < refs.Length; i++)
+        {
+            var tree = refs[i].SyntaxTree;
+            var exists = false;
+            for (var j = 0; j < builder.Count; j++)
+            {
+                if (ReferenceEquals(builder[j], tree))
+                {
+                    exists = true;
+                    break;
+                }
+            }
+
+            if (!exists)
+            {
+                builder.Add(tree);
+            }
+        }
+
+        return builder.ToImmutable();
+    }
+
     private static CompilationDeclarationStamp ComputeStamp(Compilation compilation)
     {
         var h1 = FnvOffset1;
@@ -180,7 +251,9 @@ internal static class CompilationDeclarationFingerprint
 
         if (node is TypeDeclarationSyntax typeDeclaration)
         {
-            var attributed = insideAttributedType || typeDeclaration.AttributeLists.Count > 0;
+            var preserveBodies = insideAttributedType
+                || typeDeclaration.AttributeLists.Count > 0
+                || typeDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword);
             foreach (var child in typeDeclaration.ChildNodesAndTokens())
             {
                 if (child.IsToken)
@@ -189,7 +262,7 @@ internal static class CompilationDeclarationFingerprint
                 }
                 else if (child.AsNode() is { } childNode)
                 {
-                    AppendNodeSkeleton(childNode, attributed, ref h1, ref h2);
+                    AppendNodeSkeleton(childNode, preserveBodies, ref h1, ref h2);
                 }
             }
 
@@ -281,6 +354,11 @@ internal static class CompilationDeclarationFingerprint
 
     private static bool CanElideConstructorBody(ConstructorDeclarationSyntax constructor)
     {
+        if (constructor.Modifiers.Any(SyntaxKind.StaticKeyword))
+        {
+            return false;
+        }
+
         if (constructor.Body is null && constructor.ExpressionBody is null)
         {
             return false;

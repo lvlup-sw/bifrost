@@ -132,7 +132,8 @@ internal static partial class ServiceDeclarationPipeline
                 && memo.Stamp.Equals(stamp)
                 && memo.Options.Equals(options)
                 && CandidatesEqual(memo.Declarations, declarations)
-                && ServiceFilesEqual(memo.AdditionalFiles, additionalFiles))
+                && ServiceFilesEqual(memo.AdditionalFiles, additionalFiles)
+                && CompilationDeclarationFingerprint.ContainsAllTrees(compilation, memo.DeclaringTrees))
             {
                 return memo.Output;
             }
@@ -143,6 +144,7 @@ internal static partial class ServiceDeclarationPipeline
         var modules = ReadModules(diagnostics, additionalFiles, ct);
         var declaredKeys = new HashSet<string>(StringComparer.Ordinal);
         var emitted = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        List<SyntaxTree>? declaringTreeList = null;
 
         if (!declarations.IsEmpty)
         {
@@ -169,6 +171,15 @@ internal static partial class ServiceDeclarationPipeline
                 if (semanticModel.GetDeclaredSymbol(node, ct) is not INamedTypeSymbol catalog)
                 {
                     continue;
+                }
+
+                foreach (var syntaxRef in catalog.DeclaringSyntaxReferences)
+                {
+                    declaringTreeList ??= new List<SyntaxTree>();
+                    if (!declaringTreeList.Contains(syntaxRef.SyntaxTree))
+                    {
+                        declaringTreeList.Add(syntaxRef.SyntaxTree);
+                    }
                 }
 
                 var location = catalog.Locations.FirstOrDefault() ?? Location.None;
@@ -219,6 +230,9 @@ internal static partial class ServiceDeclarationPipeline
 
         if (output.Diagnostics.IsEmpty)
         {
+            var declaringTrees = declaringTreeList is null
+                ? ImmutableArray<SyntaxTree>.Empty
+                : declaringTreeList.ToImmutableArray();
             lock (OutputMemoSync)
             {
                 s_lastOutputMemo = new ServiceOutputMemoEntry(
@@ -226,6 +240,7 @@ internal static partial class ServiceDeclarationPipeline
                     declarations,
                     additionalFiles,
                     options,
+                    declaringTrees,
                     output);
             }
         }
@@ -510,5 +525,6 @@ internal static partial class ServiceDeclarationPipeline
         ImmutableArray<ServiceCatalogCandidate> Declarations,
         ImmutableArray<ServiceAdditionalFile> AdditionalFiles,
         ServiceGlobalOptions Options,
+        ImmutableArray<SyntaxTree> DeclaringTrees,
         ServicePipelineOutput Output);
 }
