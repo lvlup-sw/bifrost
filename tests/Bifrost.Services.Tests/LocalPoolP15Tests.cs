@@ -85,8 +85,6 @@ public sealed class LocalPoolP15Tests
         await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits);
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
 
-        // 1. Trigger >64 distinct idle tenants so FastPoolEngine compacts and retires idle tenants,
-        //    then re-admit to a retired tenant name.
         for (int i = 0; i < 80; i++)
         {
             var res = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>($"tenant-{i}", Guid.NewGuid(), new($"op-{i}"), deadline, i));
@@ -95,19 +93,15 @@ public sealed class LocalPoolP15Tests
             await Assert.That(val).IsEqualTo(i + 1);
         }
 
-        // Re-use an earlier tenant after compaction/retirement.
         var reused = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("tenant-0", Guid.NewGuid(), new("op-reused"), deadline, 10));
         await Assert.That(reused.Accepted).IsTrue();
         await Assert.That(await reused.Ticket.Completion).IsEqualTo(11);
 
-        // 2. Saturate single-tenant concurrency (1 active) + tenant pending cap (2 pending) -> TenantFull.
         var active = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-hold"), deadline, -1));
         await Assert.That(active.Accepted).IsTrue();
 
         try
         {
-            // The blocking handler must hold the tenant's only slot before its pending queue is filled;
-            // otherwise op-hold itself could still be queued and take a pending place.
             await blockingHandlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
             var p1 = dispatcher.TryDispatchValue(job, new LocalDispatchRequest<int>("busy-t", Guid.NewGuid(), new("op-p1"), deadline, 1));
@@ -125,7 +119,6 @@ public sealed class LocalPoolP15Tests
         }
         finally
         {
-            // Never leave the blocking handler parked: dispatcher disposal drains without cancelling it.
             gate.TrySetResult();
         }
     }
