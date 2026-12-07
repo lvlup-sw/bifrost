@@ -118,6 +118,7 @@ public enum IsolatedWorkerState
     Missing,
 
     /// <summary>The provider cannot establish whether the launch exists.</summary>
+    /// <remarks>The supervisor keeps the reservation and looks again later. It never stops or retries on this state.</remarks>
     Unknown,
 
     /// <summary>A CPU worker is active.</summary>
@@ -130,6 +131,13 @@ public enum IsolatedWorkerState
     Succeeded,
 
     /// <summary>The worker terminated without a successful result.</summary>
+    /// <remarks>
+    /// The supervisor stops the launch. Once the stop is confirmed with the actual spend, the worker effect reconciler
+    /// decides. When it reports the effects safe to retry, the attempt fails and a new launch with the same effect identity
+    /// starts after the authored delay while authored attempts remain and the retry falls before the external deadline;
+    /// after the last attempt the work ends Failed. Otherwise the work ends ReviewRequired. Report Unknown instead when the
+    /// provider cannot tell whether the worker is still running.
+    /// </remarks>
     Failed,
 
     /// <summary>The runner confirmed termination and prevents delayed starts for this id.</summary>
@@ -152,6 +160,12 @@ public sealed record IsolatedWorkerObservation(
 
     /// <summary>The epoch independently verified by the runner.</summary>
     public RecoveryEpoch? RecoveryEpoch { get; init; }
+
+    /// <summary>
+    /// The provider's opaque identity for this launch, such as an external job ID, at most 512 UTF-8 bytes.
+    /// The supervisor stores the first one a start or lookup reports and passes it back to every later lookup and stop.
+    /// </summary>
+    public string? ExternalReference { get; init; }
 }
 
 /// <summary>Controls isolated launches by durable caller-supplied id.</summary>
@@ -186,6 +200,55 @@ public interface IIsolatedWorkerLauncher
     ValueTask<IsolatedWorkerObservation> StopRetiredAsync(
         Guid launchId, RecoveryScope scope, RecoveryEpoch epoch, CancellationToken cancellationToken) =>
         throw new RecoveryGateException("The isolated runner cannot verify the issued recovery epoch at retirement.");
+
+    /// <summary>Reads the existing launch with the provider reference the supervisor stored, or null before one was reported.</summary>
+    /// <remarks>The supervisor always calls the overloads that carry the reference. Their defaults ignore it.</remarks>
+    ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, string? externalReference, CancellationToken cancellationToken) =>
+        this.LookupAsync(launchId, cancellationToken);
+
+    /// <summary>Stops the launch with its stored provider reference and records a tombstone.</summary>
+    ValueTask<IsolatedWorkerObservation> StopAsync(
+        Guid launchId, string? externalReference, SupervisedClaim authority, CancellationToken cancellationToken) =>
+        this.StopAsync(launchId, authority, cancellationToken);
+
+    /// <summary>Stops a claimed launch with its stored provider reference after checking the current independent epoch.</summary>
+    ValueTask<IsolatedWorkerObservation> StopAsync(
+        Guid launchId, string? externalReference, SupervisedClaim authority, RecoveryEpoch epoch, CancellationToken cancellationToken) =>
+        this.StopAsync(launchId, authority, epoch, cancellationToken);
+
+    /// <summary>Stops an irreversibly fenced launch with its stored provider reference.</summary>
+    ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, string? externalReference, CancellationToken cancellationToken) =>
+        this.StopRetiredAsync(launchId, cancellationToken);
+
+    /// <summary>Stops a retired launch with its stored provider reference using the current independent epoch.</summary>
+    ValueTask<IsolatedWorkerObservation> StopRetiredAsync(
+        Guid launchId, string? externalReference, RecoveryScope scope, RecoveryEpoch epoch, CancellationToken cancellationToken) =>
+        this.StopRetiredAsync(launchId, scope, epoch, cancellationToken);
+}
+
+/// <summary>The launchers a dispatcher host routes to by job name, in addition to its default launcher.</summary>
+/// <remarks>Register entries with <c>AddBifrostIsolatedWorkerLauncher</c>. A job without an entry uses the default launcher.</remarks>
+public sealed class IsolatedWorkerLaunchers
+{
+    private readonly Dictionary<string, IIsolatedWorkerLauncher> byJob;
+
+    /// <summary>Creates the routing table from job names to launchers.</summary>
+    public IsolatedWorkerLaunchers(IReadOnlyDictionary<string, IIsolatedWorkerLauncher> byJob)
+    {
+        ArgumentNullException.ThrowIfNull(byJob);
+        this.byJob = new(byJob, StringComparer.Ordinal);
+        foreach (var (job, launcher) in this.byJob)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(job, nameof(byJob));
+            ArgumentNullException.ThrowIfNull(launcher, nameof(byJob));
+        }
+    }
+
+    /// <summary>The routed launchers, for validation at supervisor construction.</summary>
+    public IEnumerable<IIsolatedWorkerLauncher> All => this.byJob.Values;
+
+    /// <summary>Returns the launcher registered for the job name, or null when the default launcher applies.</summary>
+    public IIsolatedWorkerLauncher? Find(string job) => this.byJob.GetValueOrDefault(job);
 }
 
 /// <summary>A runner response was lost after a launch or termination may have started.</summary>

@@ -107,6 +107,14 @@ Enable `SupervisorLimits.IncludeHandlerProgress` after every runner serving that
 
 The workflow storage migration owner provisions the dependency transition journal before supervisors start. The authenticated `dependency-history` route returns receipt-scoped current ownership and stored transitions in revision order. Old work reports whether recording covered its first launch.
 
+### Isolated worker launchers
+
+A launcher reports `IsolatedWorkerObservation.ExternalReference` (at most 512 UTF-8 bytes) from `StartAsync` or a lookup when its provider assigns its own job ID. The supervisor stores the first reference with the launch and passes it to every later `LookupAsync`, `StopAsync` and `StopRetiredAsync` through the overloads that take `externalReference`, including after a dispatcher takeover. Their default implementations ignore it, so existing launchers keep working and a launcher no longer needs its own launch-to-job table.
+
+A dispatcher host can route jobs to different launchers with `services.AddBifrostIsolatedWorkerLauncher(jobName, factory)` (or the generic `AddBifrostIsolatedWorkerLauncher<TLauncher>(jobName)`). A launch uses the launcher registered for `Executable.Job.Name` and otherwise the host's default `IIsolatedWorkerLauncher`. Each routed launcher must enforce launch authority, and the recovery epoch on a recovery-protected host.
+
+A launcher chooses between `Failed` and `Unknown` as follows. `Unknown` keeps the reservation and looks again later. `Failed` makes the supervisor stop the launch; once the stop is confirmed with its actual spend, the worker effect reconciler decides. When it reports the effects safe to retry, the attempt fails and a new launch with the same effect identity starts after the authored delay while attempts remain and before the external deadline, and the last attempt ends the work `Failed`. Otherwise the work ends `ReviewRequired`.
+
 A job can declare a standalone retry limit with `RetryDurableStandaloneAttempts(maxAttempts, delay)`. The limit includes the first attempt. The dispatcher pins it with the invocation. The supervisor requires confirmed termination and application evidence that the previous effect can safely be retried. An unknown effect goes to review. Existing standalone declarations execute once, and workflow dispatch nodes keep their authored policies.
 
 

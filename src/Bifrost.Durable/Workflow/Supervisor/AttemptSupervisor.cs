@@ -18,7 +18,9 @@ public sealed class AttemptSupervisor
     private readonly SupervisorStore store;
     private readonly IWorkerHandlerReentryPlan? reentry;
     private readonly DurableOutcomeWriter outcomes;
+    private const int MaxExternalReferenceBytes = 512;
     private readonly IIsolatedWorkerLauncher launcher;
+    private readonly IsolatedWorkerLaunchers? launchers;
     private readonly IWorkerArtifactVerifier artifacts;
     private readonly IDurableResultReader readers;
     private readonly IWorkerEffectReconciler effects;
@@ -41,7 +43,7 @@ public sealed class AttemptSupervisor
         IDocumentStore documents, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts,
         IDurableResultReader readers, IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan = null,
         RecoveryRuntimeSession? recovery = null, DurableInferenceCompletion? inference = null, IIsolatedInferenceArtifactStore? inferenceStore = null,
-        RecoveryWorkerArtifactRegistrar? recoveryArtifacts = null)
+        RecoveryWorkerArtifactRegistrar? recoveryArtifacts = null, IsolatedWorkerLaunchers? launchers = null)
     {
         ArgumentNullException.ThrowIfNull(transactions);
         ArgumentNullException.ThrowIfNull(allocator);
@@ -55,6 +57,7 @@ public sealed class AttemptSupervisor
         ArgumentNullException.ThrowIfNull(documents);
         this.outcomes = outcomes ?? throw new ArgumentNullException(nameof(outcomes));
         this.launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
+        this.launchers = launchers;
         this.artifacts = artifacts ?? throw new ArgumentNullException(nameof(artifacts));
         this.readers = readers ?? throw new ArgumentNullException(nameof(readers));
         this.effects = effects ?? throw new ArgumentNullException(nameof(effects));
@@ -65,7 +68,8 @@ public sealed class AttemptSupervisor
         this.inferenceArtifact = inferenceStore is null ? null : new(inferenceStore);
         this.reentry = effectPlan as IWorkerHandlerReentryPlan;
         this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery?.Epoch, recoveryArtifacts);
-        if (recovery is not null && !launcher.EnforcesRecoveryEpoch)
+        IIsolatedWorkerLauncher[] runners = [launcher, .. launchers?.All ?? []];
+        if (recovery is not null && runners.Any(runner => !runner.EnforcesRecoveryEpoch))
         {
             throw new RecoveryGateException("The isolated runner must enforce the independent recovery epoch before accepting a launch or stop.");
         }
@@ -75,7 +79,7 @@ public sealed class AttemptSupervisor
             throw new RecoveryGateException("The recovery-protected supervisor requires an independent worker artifact registrar.");
         }
 
-        if (!launcher.EnforcesLaunchAuthority)
+        if (runners.Any(runner => !runner.EnforcesLaunchAuthority))
         {
             throw new InvalidOperationException("The runner must enforce the current launch authority and pinned worker identity.");
         }
@@ -150,10 +154,12 @@ public sealed class AttemptSupervisor
                     continue;
                 }
 
+                var runner = this.LauncherFor(launch);
                 var stopped = await this.CallRunnerAsync(launch, ct => DurableTracing.TraceRunnerAsync(DurableTracing.Stop, launch,
                         () => this.recovery is { } session
-                            ? this.launcher.StopRetiredAsync(launch.Id, SupervisorStore.Scope(launch.Request.Address), session.Epoch, ct)
-                            : this.launcher.StopRetiredAsync(launch.Id, ct), retired: true),
+                            ? runner.StopRetiredAsync(launch.Id, launch.ExternalReference, SupervisorStore.Scope(launch.Request.Address),
+                                session.Epoch, ct)
+                            : runner.StopRetiredAsync(launch.Id, launch.ExternalReference, ct), retired: true),
                     observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken);
                 if (stopped is { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } &&
                     await this.store.SettleRetiredAsync(launch, spend, cancellationToken) &&
@@ -230,8 +236,9 @@ public sealed class AttemptSupervisor
             return await this.StopAsync(claim, launch, cancellationToken);
         }
 
+        var runner = this.LauncherFor(launch);
         var seen = await DurableTracing.TraceRunnerAsync(DurableTracing.Recheck, launch,
-            () => this.launcher.LookupAsync(launch.Id, cancellationToken));
+            () => runner.LookupAsync(launch.Id, launch.ExternalReference, cancellationToken));
         if (this.recovery is { } current && seen.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown) &&
             seen.RecoveryEpoch != current.Epoch)
         {
@@ -246,11 +253,17 @@ public sealed class AttemptSupervisor
             }
 
             seen = await this.CallRunnerAsync(launch, ct => DurableTracing.TraceRunnerAsync(DurableTracing.Launch, launch,
-                    () => this.launcher.StartAsync(launch.Request, claim, ct)),
+                    () => runner.StartAsync(launch.Request, claim, ct)),
                 observed => observed.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown),
                 cancellationToken);
         }
 
+        if (await this.KeepExternalReferenceAsync(claim, launch, seen, cancellationToken) is not { } kept)
+        {
+            return new(SupervisorDisposition.LeaseLost, launch.Id);
+        }
+
+        launch = kept;
         switch (seen.State)
         {
             case IsolatedWorkerState.Running when launch.Phase == SupervisorLaunchPhase.ExternalWait:
@@ -393,9 +406,10 @@ public sealed class AttemptSupervisor
             return new(SupervisorDisposition.LeaseLost, launch.Id);
         }
 
+        var runner = this.LauncherFor(launch);
         var seen = await this.CallRunnerAsync(launch, ct => this.recovery is { } session
-                ? this.launcher.StopAsync(launch.Id, claim, session.Epoch, ct)
-                : this.launcher.StopAsync(launch.Id, claim, ct),
+                ? runner.StopAsync(launch.Id, launch.ExternalReference, claim, session.Epoch, ct)
+                : runner.StopAsync(launch.Id, launch.ExternalReference, claim, ct),
             observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken);
         return seen.State == IsolatedWorkerState.Stopped
             ? await this.RecordStoppedAsync(claim, launch, seen, cancellationToken)
@@ -472,6 +486,22 @@ public sealed class AttemptSupervisor
 
         return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
             ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
+    }
+
+    private IIsolatedWorkerLauncher LauncherFor(WorkflowSupervisorLaunch launch) =>
+        this.launchers?.Find(launch.Request.Executable.Job.Name) ?? this.launcher;
+
+    // A reference that is empty or longer than the bound is not stored, so lookups and stops receive the launch ID alone.
+    private async Task<WorkflowSupervisorLaunch?> KeepExternalReferenceAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch,
+        IsolatedWorkerObservation seen, CancellationToken cancellationToken)
+    {
+        if (launch.ExternalReference is not null || seen.ExternalReference is not { Length: > 0 } reference ||
+            System.Text.Encoding.UTF8.GetByteCount(reference) > MaxExternalReferenceBytes)
+        {
+            return launch;
+        }
+
+        return await this.store.RecordExternalReferenceAsync(claim, launch.Id, reference, cancellationToken);
     }
 
     private bool RequiresInference(WorkflowSupervisorLaunch launch) =>

@@ -481,6 +481,24 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address),
             (context, ct) => RenewAsync(context, claim, null, ct), cancellationToken);
 
+    internal Task<WorkflowSupervisorLaunch?> RecordExternalReferenceAsync(
+        SupervisedClaim claim, Guid launchId, string reference, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, ct) =>
+        {
+            var now = await RenewAsync(context, claim, null, ct);
+            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct);
+            if (launch is null || launch.WorkId != claim.WorkId || launch.Phase == SupervisorLaunchPhase.Closed ||
+                launch.ExternalReference is not null)
+            {
+                return launch;
+            }
+
+            var recorded = launch with { ExternalReference = reference };
+            context.Documents.Store(recorded);
+            await context.ObserveWriteAsync("supervisor-external-reference", ct);
+            return recorded;
+        }, cancellationToken);
+
     internal sealed record CompletedYield(long Spend, WorkerResultArtifact Artifact, RecoveryArtifactRegistration? Registration);
 
     internal Task<bool> WaitAsync(SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken,
