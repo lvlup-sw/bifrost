@@ -1540,8 +1540,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                 }
                 catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.DeadlockDetected && attempt < 3)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(2, 12) * (attempt + 1)), cancellationToken)
-                        ;
+                    await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(2, 12) * (attempt + 1)), cancellationToken);
                 }
             }
         }

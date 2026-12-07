@@ -15,6 +15,13 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.21.0]
+
+### Changed
+
+- Use `bifrost` in the step runtime field. Replace `strategos` before validating existing workflows against 0.21.0.
+- Resolve the 0.21.0 workflow bundle at the `bifrost` schema URI. Use the prior URI when validating workflows against earlier releases.
+
 ## [0.19.1]
 
 The publisher now gives npm the full path to the certified tarball. The wire format matches 0.19.0.

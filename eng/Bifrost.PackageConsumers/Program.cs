@@ -254,7 +254,7 @@ internal static class Program
             }
         }
 
-        Require(!closure.Any(p => p.StartsWith("LevelUp.Bifrost", StringComparison.OrdinalIgnoreCase)), $"{role} restored a retired package.");
+        Require(!closure.Any(p => p.StartsWith("LevelUp.Strategos", StringComparison.OrdinalIgnoreCase)), $"{role} restored a retired package.");
 
         if (!pilot)
         {
