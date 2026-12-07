@@ -10,6 +10,7 @@ public sealed class ValidateAndPriceHandler(ILogger<ValidateAndPriceHandler> log
 {
     public const decimal HighValueThreshold = 5_000m;
 
+    // Simulate heavier batch work when ItemCount > 10 so interactive tenant turns visibly leapfrog queued batches.
     public async ValueTask<PricedOrder> HandleAsync(
         OrderRequest request,
         JobAttemptContext context,
@@ -17,7 +18,6 @@ public sealed class ValidateAndPriceHandler(ILogger<ValidateAndPriceHandler> log
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        // Simulate heavier batch work when ItemCount > 10 so interactive tenant turns visibly leapfrog queued batches.
         int simulatedMs = request.ItemCount > 10 ? 35 : 5;
         await Task.Delay(simulatedMs, cancellationToken);
 

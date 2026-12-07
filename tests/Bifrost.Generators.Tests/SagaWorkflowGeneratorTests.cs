@@ -261,6 +261,11 @@ public sealed class SagaWorkflowGeneratorTests
         await Assert.That(definition.ApprovalPoints.Count).IsEqualTo(1);
     }
 
+    // RepeatWhile("drain", ..., state => state.Amount > 0, ...):
+    // WorkflowConditionRegistry stores exit condition: false while Amount > 0, true once Amount <= 0.
+    //
+    // RepeatUntil("settle", ..., state => state.Amount >= 10, ...):
+    // Exits when Amount >= 10.
     [Test]
     public async Task RepeatWhileAndRepeatUntilEvaluateExpectedRuntimeLoopExitPolarity()
     {
@@ -269,13 +274,9 @@ public sealed class SagaWorkflowGeneratorTests
 
         await Assert.That(definition.Loops.Count).IsEqualTo(2);
 
-        // RepeatWhile("drain", ..., state => state.Amount > 0, ...):
-        // WorkflowConditionRegistry stores exit condition: false while Amount > 0, true once Amount <= 0.
         await Assert.That(WorkflowConditionRegistry.Evaluate("polarity-check-drain", new RuntimeClaimState(Guid.Empty, 5))).IsFalse();
         await Assert.That(WorkflowConditionRegistry.Evaluate("polarity-check-drain", new RuntimeClaimState(Guid.Empty, 0))).IsTrue();
 
-        // RepeatUntil("settle", ..., state => state.Amount >= 10, ...):
-        // Exits when Amount >= 10.
         await Assert.That(WorkflowConditionRegistry.Evaluate("polarity-check-settle", new RuntimeClaimState(Guid.Empty, 5))).IsFalse();
         await Assert.That(WorkflowConditionRegistry.Evaluate("polarity-check-settle", new RuntimeClaimState(Guid.Empty, 10))).IsTrue();
     }

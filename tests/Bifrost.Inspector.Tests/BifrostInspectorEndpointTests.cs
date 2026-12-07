@@ -24,13 +24,21 @@ public sealed class BifrostInspectorEndpointTests
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    // 1. HTML + strict CSP header + static assets.
+    //
+    // 2. Dispatch work across tenant-a (batch) and tenant-b (interactive) and verify /api/pools.
+    //
+    // 3. Park a high-value workflow run at approve-high-value and inspect /api/workflows, /svg, and /api/approvals.
+    //
+    // 4. Invalid decision returns 400; unknown approval returns 404.
+    //
+    // 5. Commit Approved decision, verify receipt, idempotent replay, conflict on opposite decision, and run transition to 'fulfilled'.
     [Test]
     public async Task DevelopmentAutoEnablesUiSvgPoolsAndApprovalDecisionLifecycle()
     {
         await using var host = await StartHostAsync(Environments.Development, enableTestAuth: true);
         using var client = new HttpClient { BaseAddress = host.BaseAddress };
 
-        // 1. HTML + strict CSP header + static assets.
         var htmlResponse = await client.GetAsync("/bifrost");
         await Assert.That(htmlResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(htmlResponse.Content.Headers.ContentType?.MediaType).IsEqualTo("text/html");
@@ -52,7 +60,6 @@ public sealed class BifrostInspectorEndpointTests
         var jsResponse = await client.GetAsync("/bifrost/assets/inspector.js");
         await Assert.That(jsResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        // 2. Dispatch work across tenant-a (batch) and tenant-b (interactive) and verify /api/pools.
         var dispatcher = host.App.Services.GetRequiredService<LocalDispatcher>();
         var state = host.App.Services.GetRequiredService<InMemoryInspectorStateProvider>();
         var job = OrderFulfillmentCatalog.ValidateAndPrice.ToTypedJob();
@@ -82,7 +89,6 @@ public sealed class BifrostInspectorEndpointTests
         await Assert.That(pool.Slices.Any(s => s.Tenant == "tenant-a" && s.FairnessKey == "cust-batch-1" && s.Completed == 1))
             .IsTrue();
 
-        // 3. Park a high-value workflow run at approve-high-value and inspect /api/workflows, /svg, and /api/approvals.
         var workflowKey = new VersionedKey(FulfillOrder.WorkflowId, 1);
         state.ParkForApproval(
             runId: "run-hv-1",
@@ -120,7 +126,6 @@ public sealed class BifrostInspectorEndpointTests
         await Assert.That(withoutGrant.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test", "approver");
-        // 4. Invalid decision returns 400; unknown approval returns 404.
         var badDecision = await client.PostAsJsonAsync(
             "/bifrost/api/approvals/apr-hv-1/decide",
             new InspectorApprovalDecisionRequest("Maybe"),
@@ -133,7 +138,6 @@ public sealed class BifrostInspectorEndpointTests
             Json);
         await Assert.That(missingDecision.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
 
-        // 5. Commit Approved decision, verify receipt, idempotent replay, conflict on opposite decision, and run transition to 'fulfilled'.
         var approveResponse = await client.PostAsJsonAsync(
             "/bifrost/api/approvals/apr-hv-1/decide",
             new InspectorApprovalDecisionRequest("Approved", "alice@acme.test", "Verified budget PO"),
@@ -170,6 +174,7 @@ public sealed class BifrostInspectorEndpointTests
         await Assert.That(updatedRun.Status).IsEqualTo("Completed");
     }
 
+    // Background LocalDispatcher job execution continues normally even while Inspector routes fail closed.
     [Test]
     public async Task ProductionFailsClosedByDefaultWithoutDisruptingBackgroundExecution()
     {
@@ -189,7 +194,6 @@ public sealed class BifrostInspectorEndpointTests
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         }
 
-        // Background LocalDispatcher job execution continues normally even while Inspector routes fail closed.
         var dispatcher = host.App.Services.GetRequiredService<LocalDispatcher>();
         var job = OrderFulfillmentCatalog.ValidateAndPrice.ToTypedJob();
         var invocation = Guid.NewGuid();

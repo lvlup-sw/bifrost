@@ -114,6 +114,7 @@ public sealed class UnifiedFlowParityTests
         await Assert.That(review.DecisionFor("hold")).IsEqualTo(ApprovalDecision.Rejected);
     }
 
+    // The published route fixture predates required flow merges. Certify the same graph with an explicit merge.
     [Test]
     [Arguments("Coordinator")]
     [Arguments("Dispatcher")]
@@ -128,7 +129,6 @@ public sealed class UnifiedFlowParityTests
             .Replace("internal static class ExportFlow\n{", "internal static class ExportFlow\n{\n" + MetadataMerge,
                 StringComparison.Ordinal));
 
-        // The published route fixture predates required flow merges. Certify the same graph with an explicit merge.
         var graph = JsonNode.Parse(Fixture("order-export.service.json"))!;
         var workflow = graph["workflows"]!.AsArray().Single(entry => entry!["key"]!["name"]!.GetValue<string>() == "prepare-export")!;
         var join = workflow["nodes"]!.AsArray().Single(node => node!["key"]!.GetValue<string>() == "metadata-ready")!;

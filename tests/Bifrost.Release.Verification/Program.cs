@@ -99,13 +99,17 @@ internal static class Program
         Require(Release.Program.Main(["version", "bifrost-contracts", "bifrost-contracts-v1.2.3-01"]) == 1, "Accepted leading-zero prerelease.");
     }
 
+    // Restore clean roster first, then test negative core & client license mismatches against both record and verify.
+    //
+    // Restore valid core package, break Client with LICENSE.md instead of Apache-2.0.
+    //
+    // Re-record valid product baseline, then prove verify also rejects core package downgraded to Apache-2.0.
     private static void VerifyMultiRingLicenseGates(string profile, string tag, DirectoryInfo folder)
     {
         var manifest = Path.Combine(folder.FullName, "bifrost-packages.json");
         string[] options = ["--profile", profile, "--tag", tag, "--directory", folder.FullName, "--commit", Revision];
         if (profile == "product")
         {
-            // Restore clean roster first, then test negative core & client license mismatches against both record and verify.
             File.Delete(manifest);
             WriteNuget(folder, "LevelUp.Bifrost", "nuget", licenseOverride: ("expression", "Apache-2.0"), embeddedLicenseOverride: null);
             Require(Release.Program.Main(["record", .. options]) == 1, "Core BSL package packed as Apache-2.0 passed record.");
@@ -116,12 +120,10 @@ internal static class Program
             WriteNuget(folder, "LevelUp.Bifrost", "nuget", licenseOverride: ("file", "LICENSE.md"), embeddedLicenseOverride: ("LICENSE.md", "Apache License 2.0"));
             Require(Release.Program.Main(["record", .. options]) == 1, "Core BSL package with non-BSL LICENSE.md text passed record.");
 
-            // Restore valid core package, break Client with LICENSE.md instead of Apache-2.0.
             WriteNuget(folder, "LevelUp.Bifrost", "nuget");
             WriteNuget(folder, "LevelUp.Bifrost.Client", "nuget", licenseOverride: ("file", "LICENSE.md"), embeddedLicenseOverride: ("LICENSE.md", "# Business Source License 1.1"));
             Require(Release.Program.Main(["record", .. options]) == 1, "LevelUp.Bifrost.Client packed with LICENSE.md passed record.");
 
-            // Re-record valid product baseline, then prove verify also rejects core package downgraded to Apache-2.0.
             WriteNuget(folder, "LevelUp.Bifrost.Client", "nuget");
             Require(Release.Program.Main(["record", .. options]) == 0, "Clean product re-record failed.");
             WriteNuget(folder, "LevelUp.Bifrost", "nuget", licenseOverride: ("expression", "Apache-2.0"), embeddedLicenseOverride: null);

@@ -95,6 +95,18 @@ public static class WorkflowSvgGraphLayout
     private const double PaddingY = 56.0;
     private const double LoopBottomMargin = 72.0;
 
+    // 1. Deterministic DFS from table.Entry to classify cycle-closing back-edges.
+    //
+    // 2. Longest-path topological layering over the acyclic forward DAG.
+    //
+    // Defensive fallback if an unexpected cycle remained.
+    //
+    // 3. Group by rank and run deterministic barycenter crossing minimization.
+    //
+    // 4. Coordinate assignment (left-to-right columns, vertically centered arms).
+    //
+    // 5. Edge path geometry (smooth cubic Bezier curves + non-overlapping loop back-arcs).
+
     /// <summary>
     /// Computes deterministic node ranks, vertical ordering, and curved SVG edge paths for a workflow transition table.
     /// </summary>
@@ -116,7 +128,6 @@ public static class WorkflowSvgGraphLayout
             return new WorkflowGraphLayout(table.Key, table.Entry, 320, 180, [], []);
         }
 
-        // 1. Deterministic DFS from table.Entry to classify cycle-closing back-edges.
         var discovery = new Dictionary<string, int>(sortedNodes.Length, StringComparer.Ordinal);
         var visiting = new HashSet<string>(StringComparer.Ordinal);
         var visited = new HashSet<string>(StringComparer.Ordinal);
@@ -165,7 +176,6 @@ public static class WorkflowSvgGraphLayout
             }
         }
 
-        // 2. Longest-path topological layering over the acyclic forward DAG.
         var forwardOutgoing = new Dictionary<string, List<string>>(sortedNodes.Length, StringComparer.Ordinal);
         var forwardIncoming = new Dictionary<string, List<string>>(sortedNodes.Length, StringComparer.Ordinal);
         var inDegree = new Dictionary<string, int>(sortedNodes.Length, StringComparer.Ordinal);
@@ -238,7 +248,6 @@ public static class WorkflowSvgGraphLayout
             }
         }
 
-        // Defensive fallback if an unexpected cycle remained.
         foreach (var node in sortedNodes)
         {
             if (!processed.Contains(node.Key))
@@ -249,7 +258,6 @@ public static class WorkflowSvgGraphLayout
 
         int maxRank = rank.Values.Max();
 
-        // 3. Group by rank and run deterministic barycenter crossing minimization.
         var layers = new List<string>[maxRank + 1];
         for (int r = 0; r <= maxRank; r++)
         {
@@ -281,7 +289,6 @@ public static class WorkflowSvgGraphLayout
             }
         }
 
-        // 4. Coordinate assignment (left-to-right columns, vertically centered arms).
         int maxLayerCount = layers.Max(l => Math.Max(1, l.Count));
         double maxColumnHeight = (maxLayerCount * NodeHeight) + ((maxLayerCount - 1) * VerticalGap);
         double centerY = PaddingY + (maxColumnHeight / 2.0);
@@ -326,7 +333,6 @@ public static class WorkflowSvgGraphLayout
             }
         }
 
-        // 5. Edge path geometry (smooth cubic Bezier curves + non-overlapping loop back-arcs).
         var outgoingTotals = rawEdges
             .GroupBy(e => (e.Source, e.IsBackEdge))
             .ToDictionary(g => g.Key, g => g.Count());
@@ -419,6 +425,20 @@ public static class WorkflowSvgGraphLayout
         InspectorWorkflowRuntimeSnapshot? runtime = null) =>
         RenderSvg(Compute(table, runtime));
 
+    // Render edges beneath nodes.
+    //
+    // Render nodes with distinct NodeKind visuals, glyphs, and live visit/parked/cursor indicators.
+    //
+    // Kind glyph icon in top-left badge.
+    //
+    // Kind uppercase tag + Entry pill.
+    //
+    // Primary node key title.
+    //
+    // Subtitle / contract detail.
+    //
+    // Live visit / parked / active counter pill in top-right corner.
+
     /// <summary>
     /// Renders a precomputed <see cref="WorkflowGraphLayout"/> into CSP-clean SVG markup.
     /// </summary>
@@ -441,7 +461,6 @@ public static class WorkflowSvgGraphLayout
         sb.Append("</marker>");
         sb.Append("</defs>");
 
-        // Render edges beneath nodes.
         sb.Append("<g class=\"bf-edges\">");
         foreach (var edge in layout.Edges)
         {
@@ -472,7 +491,6 @@ public static class WorkflowSvgGraphLayout
 
         sb.Append("</g>");
 
-        // Render nodes with distinct NodeKind visuals, glyphs, and live visit/parked/cursor indicators.
         sb.Append("<g class=\"bf-nodes\">");
         foreach (var node in layout.Nodes)
         {
@@ -496,23 +514,18 @@ public static class WorkflowSvgGraphLayout
             sb.Append(Fmt(
                 $"<rect class=\"bf-node-accent\" fill=\"#64748b\" x=\"{node.X:0.##}\" y=\"{node.Y:0.##}\" width=\"6\" height=\"{node.Height:0.##}\" rx=\"3\" />"));
 
-            // Kind glyph icon in top-left badge.
             sb.Append(RenderKindGlyph(node.Kind, node.X + 16.0, node.Y + 14.0));
 
-            // Kind uppercase tag + Entry pill.
             string kindLabel = node.IsEntry ? $"{node.Kind.ToString().ToUpperInvariant()} · ENTRY" : node.Kind.ToString().ToUpperInvariant();
             sb.Append(Fmt(
                 $"<text class=\"bf-node-kind\" x=\"{node.X + 36:0.##}\" y=\"{node.Y + 25:0.##}\">{Escape(kindLabel)}</text>"));
 
-            // Primary node key title.
             sb.Append(Fmt(
                 $"<text class=\"bf-node-title\" x=\"{node.X + 16:0.##}\" y=\"{node.Y + 47:0.##}\">{Escape(Truncate(node.Key, 24))}</text>"));
 
-            // Subtitle / contract detail.
             sb.Append(Fmt(
                 $"<text class=\"bf-node-detail\" x=\"{node.X + 16:0.##}\" y=\"{node.Y + 66:0.##}\">{Escape(Truncate(node.Detail, 26))}</text>"));
 
-            // Live visit / parked / active counter pill in top-right corner.
             if (node.ParkedCount > 0)
             {
                 sb.Append(Fmt(
