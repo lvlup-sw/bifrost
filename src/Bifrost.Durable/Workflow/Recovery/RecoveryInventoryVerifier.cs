@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 
@@ -96,26 +97,50 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
             return [new("restored-references-mismatch")];
         }
 
+        var ordered = new RecoveryReference[references.Count];
+        references.CopyTo(ordered);
+        Array.Sort(ordered, CompareReferences);
+
         var failures = ImmutableArray.CreateBuilder<RecoveryVerificationFailure>();
-        var buffer = new byte[64 * 1024];
-        foreach (var reference in references.OrderBy(entry => entry.Scope, StringComparer.Ordinal)
-            .ThenBy(entry => entry.Kind).ThenBy(entry => entry.Location, StringComparer.Ordinal).ThenBy(entry => entry.Version, StringComparer.Ordinal))
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        try
         {
-            var verification = await this.VerifyReferenceAsync(reference, buffer, requiredRetention, cancellationToken).ConfigureAwait(false);
-            if (verification.Failure is { } failure)
+            for (int index = 0; index < ordered.Length; index++)
             {
-                failures.Add(failure);
+                var verification = await this.VerifyReferenceAsync(ordered[index], buffer, hash, requiredRetention, cancellationToken)
+                    .ConfigureAwait(false);
+                if (verification.Failure is { } failure)
+                {
+                    failures.Add(failure);
+                }
             }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         return failures.ToImmutable();
     }
 
-    internal Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(RecoveryReference reference, DateTimeOffset requiredRetention,
-        CancellationToken ct) => this.VerifyReferenceAsync(reference, new byte[64 * 1024], requiredRetention, ct);
+    internal async Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(
+        RecoveryReference reference, DateTimeOffset requiredRetention, CancellationToken ct)
+    {
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        try
+        {
+            return await this.VerifyReferenceAsync(reference, buffer, hash, requiredRetention, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
 
-    private async Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(RecoveryReference reference, byte[] buffer,
-        DateTimeOffset? requiredRetention, CancellationToken ct)
+    private async Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(
+        RecoveryReference reference, byte[] buffer, IncrementalHash hash, DateTimeOffset? requiredRetention, CancellationToken ct)
     {
         (RecoveryVerificationFailure, DateTimeOffset?) Failure(string code) => (new(code, reference.Scope, reference.Kind), null);
 
@@ -139,7 +164,7 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
                             retainedThrough = retention.RetainedThrough;
                         }
 
-                        return await MatchesAsync(content, reference, buffer, ct).ConfigureAwait(false)
+                        return await MatchesAsync(content, reference, buffer, hash, ct).ConfigureAwait(false)
                             ? (null, retainedThrough)
                             : Failure("artifact-integrity-mismatch");
                     }
@@ -154,6 +179,7 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
         }
         catch (Exception error) when (error is IOException or CryptographicException)
         {
+            ResetHash(hash);
             return Failure("artifact-unreadable");
         }
     }
@@ -189,15 +215,34 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
         return (null, keyUntil < retention.VersionRetainUntil ? keyUntil : retention.VersionRetainUntil);
     }
 
-    private static async Task<bool> MatchesAsync(Stream content, RecoveryReference reference, byte[] buffer, CancellationToken ct)
+    private static int CompareReferences(RecoveryReference left, RecoveryReference right)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        int cmp = string.CompareOrdinal(left.Scope, right.Scope);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        cmp = left.Kind.CompareTo(right.Kind);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        cmp = string.CompareOrdinal(left.Location, right.Location);
+        return cmp != 0 ? cmp : string.CompareOrdinal(left.Version, right.Version);
+    }
+
+    private static async Task<bool> MatchesAsync(
+        Stream content, RecoveryReference reference, byte[] buffer, IncrementalHash hash, CancellationToken ct)
+    {
         long remaining = reference.Size;
         int count;
         while ((count = await content.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) != 0)
         {
             if (count > remaining)
             {
+                ResetHash(hash);
                 return false;
             }
 
@@ -205,6 +250,35 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
             remaining -= count;
         }
 
-        return remaining == 0 && Convert.ToHexStringLower(hash.GetHashAndReset()) == reference.Sha256;
+        Span<byte> digest = stackalloc byte[32];
+        hash.GetHashAndReset(digest);
+        return remaining == 0 && MatchesLowercaseHex(digest, reference.Sha256);
+    }
+
+    private static void ResetHash(IncrementalHash hash)
+    {
+        Span<byte> discard = stackalloc byte[32];
+        _ = hash.TryGetHashAndReset(discard, out _);
+    }
+
+    private static bool MatchesLowercaseHex(ReadOnlySpan<byte> hash, string expectedHex)
+    {
+        if (expectedHex.Length != 64)
+        {
+            return false;
+        }
+
+        const string hexAlphabet = "0123456789abcdef";
+        for (int i = 0; i < 32; i++)
+        {
+            byte b = hash[i];
+            if (expectedHex[i * 2] != hexAlphabet[b >> 4]
+                || expectedHex[(i * 2) + 1] != hexAlphabet[b & 0xF])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

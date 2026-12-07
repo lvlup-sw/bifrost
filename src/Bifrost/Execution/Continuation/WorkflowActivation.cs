@@ -6,6 +6,7 @@
 
 using System.Collections.Frozen;
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Strategos.Services;
 using Strategos.Services.Compilation;
@@ -43,6 +44,9 @@ public interface IActivatedContinuationBindings
 /// <summary>A verified coordinator executable and readers for an immutable activation.</summary>
 public sealed class WorkflowActivation
 {
+    private static readonly JsonDocumentOptions StrictFactsOptions = new() { AllowDuplicateProperties = false };
+    private static readonly JsonElement EmptyObjectFacts = ParseClonedLiteral("{}");
+    private static readonly JsonElement NullFacts = ParseClonedLiteral("null");
     private readonly IActivatedContinuationBindings binding;
     private readonly FrozenDictionary<VersionedKey, WorkflowTransitionTable> tables;
 
@@ -77,12 +81,31 @@ public sealed class WorkflowActivation
     public WorkflowTransitionTable? FindWorkflow(VersionedKey workflow) => tables.GetValueOrDefault(workflow);
 
     /// <summary>Attaches recorded input and optional committed-outcome time to the verified bindings.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public IContinuationBindings Bind(WorkflowActivationInputs input, DateTimeOffset? outcomeAt = null)
     {
         ArgumentNullException.ThrowIfNull(input);
-        using var facts = JsonDocument.Parse(input.FactsJson, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        JsonElement parsedFacts = input.FactsJson switch
+        {
+            "{}" => EmptyObjectFacts,
+            "null" => NullFacts,
+            var rawJson => ParseFacts(rawJson),
+        };
         return new CapturedBindings(binding, new(Manifest.Identity, input.CapturedAt.ToUniversalTime(),
-            facts.RootElement.Clone(), Manifest.EffectiveSettings, outcomeAt?.ToUniversalTime()));
+            parsedFacts, Manifest.EffectiveSettings, outcomeAt?.ToUniversalTime()));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static JsonElement ParseFacts(string rawJson)
+    {
+        using var facts = JsonDocument.Parse(rawJson, StrictFactsOptions);
+        return facts.RootElement.Clone();
+    }
+
+    private static JsonElement ParseClonedLiteral(string literal)
+    {
+        using var document = JsonDocument.Parse(literal, StrictFactsOptions);
+        return document.RootElement.Clone();
     }
 
     private static bool Matches(ImmutableArray<ActivationComponent> registered, ImmutableArray<ActivationComponent> deployed) =>

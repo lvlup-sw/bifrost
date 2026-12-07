@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Data;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Npgsql;
@@ -76,7 +77,7 @@ internal static partial class RecoveryPostgresSnapshot
                 const string digestDiagnostic = "result-digest-mismatch";
                 string json = ReadText(payload.RootElement, "Json", digestDiagnostic, insensitive: true);
                 string digest = ReadText(payload.RootElement, "Digest", digestDiagnostic, insensitive: true);
-                if (Digest(json) != digest)
+                if (!DigestEquals(json, digest))
                 {
                     throw new RecoveryAssemblyFailure(digestDiagnostic, address.Tenant);
                 }
@@ -121,8 +122,28 @@ internal static partial class RecoveryPostgresSnapshot
 
     private static async Task VerifyResultReceiptsAsync(NpgsqlTransaction tx, List<ResultReceipt> receipts, CancellationToken ct)
     {
-        foreach (var batch in receipts.Chunk(512))
+        for (int offset = 0; offset < receipts.Count; offset += 512)
         {
+            int count = Math.Min(512, receipts.Count - offset);
+            var tenants = new string[count];
+            var workIds = new Guid[count];
+            var revisions = new long[count];
+            var digests = new string[count];
+            var scopes = new string[count];
+            var generations = new long[count];
+            var invocationIds = new Guid[count];
+            for (int i = 0; i < count; i++)
+            {
+                var row = receipts[offset + i];
+                tenants[i] = row.Address.Tenant;
+                workIds[i] = row.WorkId;
+                revisions[i] = row.Revision;
+                digests[i] = row.Digest;
+                scopes[i] = row.Address.Scope;
+                generations[i] = row.Address.Generation;
+                invocationIds[i] = row.Address.InvocationId;
+            }
+
             await using var command = Command(tx, """
                 SELECT count(*)
                 FROM unnest($1::text[], $2::uuid[], $3::bigint[], $4::text[], $5::text[], $6::bigint[], $7::uuid[])
@@ -134,15 +155,15 @@ internal static partial class RecoveryPostgresSnapshot
                   ON intent.tenant = expected.tenant AND intent.work_id = expected.work_id AND intent.scope = expected.scope
                  AND intent.generation = expected.generation AND intent.invocation_id = expected.invocation_id
                 """);
-            command.Parameters.AddWithValue(batch.Select(row => row.Address.Tenant).ToArray());
-            command.Parameters.AddWithValue(batch.Select(row => row.WorkId).ToArray());
-            command.Parameters.AddWithValue(batch.Select(row => row.Revision).ToArray());
-            command.Parameters.AddWithValue(batch.Select(row => row.Digest).ToArray());
-            command.Parameters.AddWithValue(batch.Select(row => row.Address.Scope).ToArray());
-            command.Parameters.AddWithValue(batch.Select(row => row.Address.Generation).ToArray());
-            command.Parameters.AddWithValue(batch.Select(row => row.Address.InvocationId).ToArray());
+            command.Parameters.AddWithValue(tenants);
+            command.Parameters.AddWithValue(workIds);
+            command.Parameters.AddWithValue(revisions);
+            command.Parameters.AddWithValue(digests);
+            command.Parameters.AddWithValue(scopes);
+            command.Parameters.AddWithValue(generations);
+            command.Parameters.AddWithValue(invocationIds);
             command.Parameters.AddWithValue((short)AllocationOutcomeKind.Succeeded);
-            if (await command.ExecuteScalarAsync(ct).ConfigureAwait(false) is not long matched || matched != batch.Length)
+            if (await command.ExecuteScalarAsync(ct).ConfigureAwait(false) is not long matched || matched != count)
             {
                 throw new RecoveryAssemblyFailure("result-outcome-uncovered");
             }
@@ -202,7 +223,7 @@ internal static partial class RecoveryPostgresSnapshot
         JsonElement value = default;
         foreach (var field in root.EnumerateObject())
         {
-            if (!field.Name.Equals(name, insensitive ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            if (!MatchesPropertyName(field, name, insensitive))
             {
                 continue;
             }
@@ -216,6 +237,49 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         return value;
+    }
+
+    private static bool MatchesPropertyName(JsonProperty field, string name, bool insensitive)
+    {
+        if (!insensitive)
+        {
+            return field.NameEquals(name);
+        }
+
+        ReadOnlySpan<byte> raw = JsonMarshal.GetRawUtf8PropertyName(field);
+        if (raw.Length != name.Length)
+        {
+            if (raw.IndexOfAnyInRange((byte)0x80, (byte)0xFF) < 0 && raw.IndexOf((byte)'\\') < 0)
+            {
+                return false;
+            }
+
+            return field.Name.Equals(name, StringComparison.OrdinalIgnoreCase);
+        }
+
+        for (int i = 0; i < raw.Length; i++)
+        {
+            byte utf8Byte = raw[i];
+            char expected = name[i];
+            if (utf8Byte == (byte)'\\' || utf8Byte >= 0x80 || expected >= 0x80)
+            {
+                return field.Name.Equals(name, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (utf8Byte == expected)
+            {
+                continue;
+            }
+
+            int lowerByte = utf8Byte | 0x20;
+            int lowerExpected = expected | 0x20;
+            if ((uint)(lowerExpected - 'a') > ('z' - 'a') || lowerByte != lowerExpected)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string ReadText(JsonElement root, string name, string diagnostic, bool insensitive = false)

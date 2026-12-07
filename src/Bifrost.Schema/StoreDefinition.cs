@@ -31,6 +31,10 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000016_FirstGrantEligibility", "9252c4c0d0c807e8846aa0fb216570fab58676a52ba418ea80146c701bb45db6"),
                 ("20261204000017_WorkHistory", "efc02c5549846cf04df7386192dbd76948d7af7a055c6f5fd621f672d0a20d36"),
                 ("20261204000018_KeyedPriority", "632362bd87083704700eb683d327d44a1d87d7645afca2f195ddc67664479b02"),
+                ("20261204000019_IndexedKeyTurns", "21b0af0d2340011a3115d2a0b240fba5ac715d13a1daa9257f8a748cf7f1b064"),
+                ("20261204000020_SetBasedWorkflowDispatch", "97bc5338de397bef55aefdbbdb4f2f53b24dca7c1ac6c352987f727891aa954b"),
+                ("20261204000021_StripeShardedRelaxedDispatch", "21f00caeff88d5e427843407c2a7404dc251f80a44c7127929f719f8b53a788a"),
+                ("20261204000022_CompactDispatchWal", "9ed700d9d64562342587456441375b2afa1da703045c94b301739141e81b1f58"),
             ]),
         "effects" => new("effects", "strategos_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()

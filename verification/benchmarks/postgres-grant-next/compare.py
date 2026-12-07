@@ -11,6 +11,7 @@ import tempfile
 import time
 
 WARP = "128ac1bbc9cf67f121446175766ab0557001d1e7"
+PROTOTYPE = "465bf23f3599fa9af901556f65b185e1767b39ea"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 TEST_PROJECT = Path("tests/Bifrost.Durable.Tests")
@@ -62,10 +63,14 @@ def main():
         bifrost, warp = Path(tmp) / "bifrost", Path(tmp) / "warp"
         subprocess.run(["git", "clone", "--quiet", "--local", ROOT, bifrost], check=True)
         bifrost_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bifrost, text=True).strip()
-        (out / "commits.txt").write_text(f"Bifrost {bifrost_commit}\nWarp {WARP}\n")
+        hosted = Path(tmp) / "hosted"
+        subprocess.run(["git", "clone", "--quiet", "--local", bifrost, hosted], check=True)
+        build(dotnet, hosted, TEST_PROJECT, out / "hosted-build.log")
+        subprocess.run(["git", "checkout", "--quiet", "--detach", PROTOTYPE], cwd=bifrost, check=True)
+        (out / "commits.txt").write_text(f"Bifrost hosted {bifrost_commit}\nBifrost prototype {PROTOTYPE}\nWarp {WARP}\n")
         subprocess.run(["git", "apply", HERE / "indexed.patch", HERE / "indexed-tests.patch"], cwd=bifrost, check=True)
         for filename in ("GrantDepthExperiment.cs", "GrantDepthExperiment.Refill.cs", "GrantBatchRecovery.cs",
-                         "SqlBatchRecovery.cs", "HostedGrantExperiment.cs"):
+                         "SqlBatchRecovery.cs"):
             shutil.copy(HERE / filename, bifrost / TEST_PROJECT)
         build(dotnet, bifrost, TEST_PROJECT, out / "bifrost-build.log")
         cases = ["IndexedGrantAndCompletionBatchesRecoverTogether"]
@@ -148,7 +153,7 @@ def main():
                 for stage in (("seed", "drain") if size > 64 else (None,)):
                     log_path = out / (name + (".seed.log" if stage == "seed" else ".log"))
                     with log_path.open("w") as log:
-                        subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
+                        subprocess.run([dotnet, hosted / TEST_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
                                        stdout=log, stderr=subprocess.STDOUT, check=True,
                                        env={**config, "BENCH_HOST_STAGE": stage} if stage else config)
                     require_passes(log_path, 1)

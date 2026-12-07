@@ -17,6 +17,7 @@ namespace Strategos.Durable.Workflow;
 public sealed class WorkflowTransactionContext : IAsyncDisposable
 {
     private List<(Guid RunId, WorkflowHistoryEntry Entry)>? history;
+    private List<(Supervisor.SupervisorRefillSlot Slot, Supervisor.SupervisedClaim Claim)>? refills;
     private readonly ExecutionTransaction step;
     private readonly string invocationId;
     private readonly ITransactionObserver? observer;
@@ -92,6 +93,15 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
             this.childScopes.Remove(permit);
             await permit.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    internal void StageRefill(Supervisor.SupervisorRefillSlot slot, Supervisor.SupervisedClaim claim) =>
+        (this.refills ??= []).Add((slot, claim));
+
+    internal void ConfirmRefills()
+    {
+        if (this.refills is null) return;
+        foreach (var (slot, claim) in this.refills) slot.Replacement = claim;
     }
 
     internal async Task StageChildScopeReceiptsAsync(CancellationToken cancellationToken)

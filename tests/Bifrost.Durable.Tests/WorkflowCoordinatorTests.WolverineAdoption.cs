@@ -77,6 +77,7 @@ public sealed partial class WorkflowCoordinatorTests
             long reviewCheck;
             using (var producer = StartProducer("producer-fixture", "approve-invoice", dbFile, address, requestFile, "--foreground"))
             {
+                var drained = DrainProducerOutputAsync(producer);
                 try
                 {
                     await WaitForInvoiceAsync(sqlite, ApprovedInvoicePhase.Waiting, 0, ct);
@@ -91,6 +92,7 @@ public sealed partial class WorkflowCoordinatorTests
                 finally
                 {
                     await KillProducerAsync(producer);
+                    await drained;
                 }
             }
 
@@ -136,6 +138,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That((await supervisor.AdvanceAsync(childClaim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
             using (var restarted = StartProducer("producer-fixture", "run", dbFile, address))
             {
+                var drained = DrainProducerOutputAsync(restarted);
                 try
                 {
                     await WaitForInvoiceAsync(sqlite, ApprovedInvoicePhase.Sent, 1, ct, reviewCheck + 1);
@@ -145,6 +148,7 @@ public sealed partial class WorkflowCoordinatorTests
                 finally
                 {
                     await KillProducerAsync(restarted);
+                    await drained;
                 }
             }
 

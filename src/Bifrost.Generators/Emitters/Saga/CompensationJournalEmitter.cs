@@ -156,7 +156,8 @@ internal static class CompensationJournalEmitter
         sb.AppendLine($"{indent}    {inverseAction},");
         sb.AppendLine($"{indent}    {usesIdentityInverse},");
         sb.AppendLine($"{indent}    {inverseTimeoutTicks}L,");
-        sb.AppendLine($"{indent}    evt.UpdatedState);");
+        sb.AppendLine($"{indent}    evt.UpdatedState,");
+        sb.AppendLine($"{indent}    journalAlreadyValidated: true);");
         sb.AppendLine();
     }
 

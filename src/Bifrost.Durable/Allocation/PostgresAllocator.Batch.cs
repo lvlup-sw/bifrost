@@ -1,0 +1,608 @@
+using System.Buffers;
+using System.Data;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+using Npgsql;
+using NpgsqlTypes;
+
+using Strategos.Execution;
+
+namespace Strategos.Durable.Allocation;
+
+/// <summary>An admitted workflow allocation and its optional initial worker lease.</summary>
+/// <param name="Tenant">Authorized tenant that owns the work.</param>
+/// <param name="InvocationId">Visit that owns the allocation.</param>
+/// <param name="WorkId">Allocated work identifier.</param>
+/// <param name="AdmittedAt">Database admission timestamp.</param>
+/// <param name="Lease">Initial worker lease when claimed together with admission.</param>
+/// <param name="Rank">persisted dispatch rank used by relaxed priority queues.</param>
+public sealed record AllocatedWorkGrant(
+    string Tenant,
+    Guid InvocationId,
+    Guid WorkId,
+    DateTimeOffset AdmittedAt,
+    AllocationLease? Lease = null,
+    long Rank = 0);
+
+/// <summary>One leased work outcome submitted in a completion or handoff batch.</summary>
+/// <param name="Tenant">Authorized tenant that owns the work.</param>
+/// <param name="WorkId">Allocated work identifier.</param>
+/// <param name="LeaseId">Active worker lease fence token.</param>
+/// <param name="Outcome">Terminal worker disposition.</param>
+public readonly record struct AllocationCompletionItem(
+    string Tenant,
+    Guid WorkId,
+    Guid LeaseId,
+    AllocationOutcome Outcome);
+
+/// <summary>A newly applied outcome recorded by a batch completion or handoff.</summary>
+/// <param name="Tenant">Authorized tenant that owns the work.</param>
+/// <param name="WorkId">Allocated work identifier.</param>
+/// <param name="Revision">Committed outcome revision.</param>
+/// <param name="RecordedAt">Database timestamp of the outcome.</param>
+public sealed record AppliedOutcomeItem(
+    string Tenant,
+    Guid WorkId,
+    long Revision,
+    DateTimeOffset RecordedAt);
+
+/// <summary>Outcomes applied and replacement workflow allocations granted in one atomic handoff.</summary>
+/// <param name="Completed">Lease completions newly applied by the batch.</param>
+/// <param name="Granted">Replacement workflow allocations admitted in the same commit.</param>
+public sealed record AllocationHandoffResult(
+    IReadOnlyList<AppliedOutcomeItem> Completed,
+    IReadOnlyList<AllocatedWorkGrant> Granted);
+
+public sealed partial class PostgresAllocator
+{
+    internal const string GrantBatchSql = """
+        SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at
+        FROM strategos_allocation.grant_workflow_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        """;
+
+    internal const string CompleteBatchSql = """
+        SELECT tenant, work_id, revision, recorded_at
+        FROM strategos_allocation.complete_workflow_batch($1, $2, $3, $4, $5, $6)
+        """;
+
+    internal const string HandoffBatchSql = """
+        SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at
+        FROM strategos_allocation.handoff_workflow_batch(
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+        """;
+
+    internal const string EnsurePoolShardsSql = """
+        SELECT strategos_allocation.ensure_pool_shards($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        """;
+
+    internal const string GrantRelaxedShardSql = """
+        SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at, dispatch_rank, assigned_shard
+        FROM strategos_allocation.grant_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8)
+        """;
+
+    internal const string CompleteRelaxedShardSql = """
+        SELECT tenant, work_id, revision, recorded_at
+        FROM strategos_allocation.complete_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7)
+        """;
+
+    internal const string HandoffRelaxedShardSql = """
+        SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at, dispatch_rank, assigned_shard
+        FROM strategos_allocation.handoff_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        """;
+
+    /// <summary>Grants up to <paramref name="maxCount"/> eligible workflow reservations in policy order.</summary>
+    /// <param name="transaction">The caller's active read-committed transaction.</param>
+    /// <param name="pool">Execution pool.</param>
+    /// <param name="maxCount">Maximum allocations to grant.</param>
+    /// <param name="limits">Configured pool limits and dispatch policy.</param>
+    /// <param name="leaseDuration">Optional initial worker lease duration when claiming together with admission.</param>
+    /// <param name="cancellationToken">Cancellation for the batch grant.</param>
+    /// <returns>The ordered prefix of granted workflow allocations.</returns>
+    public Task<IReadOnlyList<AllocatedWorkGrant>> GrantBatchAsync(
+        NpgsqlTransaction transaction,
+        string pool,
+        int maxCount,
+        AllocationLimits limits,
+        TimeSpan? leaseDuration = null,
+        CancellationToken cancellationToken = default)
+    {
+        var connection = RequireReadCommittedConnection(transaction);
+        return ExecuteGrantBatchAsync(connection, transaction, pool, maxCount, limits, leaseDuration, cancellationToken);
+    }
+
+    /// <summary>Grants up to <paramref name="maxCount"/> eligible workflow reservations in a single autocommit round-trip.</summary>
+    /// <param name="connection">An open PostgreSQL connection; executes in autocommit mode unless an ambient transaction is already active on the connection.</param>
+    /// <param name="pool">Execution pool.</param>
+    /// <param name="maxCount">Maximum allocations to grant.</param>
+    /// <param name="limits">Configured pool limits and dispatch policy.</param>
+    /// <param name="leaseDuration">Optional initial worker lease duration when claiming together with admission.</param>
+    /// <param name="cancellationToken">Cancellation for the batch grant.</param>
+    /// <returns>The ordered prefix of granted workflow allocations.</returns>
+    public Task<IReadOnlyList<AllocatedWorkGrant>> GrantBatchAsync(
+        NpgsqlConnection connection,
+        string pool,
+        int maxCount,
+        AllocationLimits limits,
+        TimeSpan? leaseDuration = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        return ExecuteGrantBatchAsync(connection, null, pool, maxCount, limits, leaseDuration, cancellationToken);
+    }
+
+    /// <summary>Applies a batch of unexpired worker lease completions in one set-based write.</summary>
+    /// <param name="transaction">The caller's active read-committed transaction.</param>
+    /// <param name="completions">Candidate worker completions.</param>
+    /// <param name="cancellationToken">Cancellation for the batch completion.</param>
+    /// <returns>The completions that matched an active generation and unexpired lease.</returns>
+    public Task<IReadOnlyList<AppliedOutcomeItem>> CompleteBatchAsync(
+        NpgsqlTransaction transaction,
+        IReadOnlyList<AllocationCompletionItem> completions,
+        CancellationToken cancellationToken = default)
+    {
+        var connection = RequireReadCommittedConnection(transaction);
+        return ExecuteCompleteBatchAsync(connection, transaction, completions, cancellationToken);
+    }
+
+    /// <summary>Applies a batch of unexpired worker lease completions in a single round-trip (autocommit unless an ambient transaction is active on <paramref name="connection"/>).</summary>
+    /// <param name="connection">An open PostgreSQL connection; joins an active transaction on the connection if one is open.</param>
+    /// <param name="completions">Candidate worker completions.</param>
+    /// <param name="cancellationToken">Cancellation for the batch completion.</param>
+    /// <returns>The completions that matched an active generation and unexpired lease.</returns>
+    public Task<IReadOnlyList<AppliedOutcomeItem>> CompleteBatchAsync(
+        NpgsqlConnection connection,
+        IReadOnlyList<AllocationCompletionItem> completions,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        return ExecuteCompleteBatchAsync(connection, null, completions, cancellationToken);
+    }
+
+    /// <summary>Completes finished worker leases and grants replacement workflow allocations in the same commit.</summary>
+    /// <param name="transaction">The caller's active read-committed transaction.</param>
+    /// <param name="completions">Candidate worker completions for <paramref name="pool"/>.</param>
+    /// <param name="pool">Execution pool.</param>
+    /// <param name="maxGrants">Upper bound on replacement workflow grants.</param>
+    /// <param name="limits">Configured pool limits and dispatch policy.</param>
+    /// <param name="leaseDuration">Optional initial worker lease duration for replacement grants.</param>
+    /// <param name="replaceAcceptedOnly">When true, caps replacement grants to the number of newly applied completions.</param>
+    /// <param name="cancellationToken">Cancellation for the handoff.</param>
+    /// <returns>Applied outcomes and replacement workflow grants.</returns>
+    public Task<AllocationHandoffResult> HandoffBatchAsync(
+        NpgsqlTransaction transaction,
+        IReadOnlyList<AllocationCompletionItem> completions,
+        string pool,
+        int maxGrants,
+        AllocationLimits limits,
+        TimeSpan? leaseDuration = null,
+        bool replaceAcceptedOnly = true,
+        CancellationToken cancellationToken = default)
+    {
+        var connection = RequireReadCommittedConnection(transaction);
+        return ExecuteHandoffBatchAsync(
+            connection, transaction, completions, pool, maxGrants, limits, leaseDuration, replaceAcceptedOnly, cancellationToken);
+    }
+
+    /// <summary>Completes finished worker leases and grants replacement workflow allocations in a single round-trip (autocommit unless an ambient transaction is active on <paramref name="connection"/>).</summary>
+    /// <param name="connection">An open PostgreSQL connection; joins an active transaction on the connection if one is open.</param>
+    /// <param name="completions">Candidate worker completions for <paramref name="pool"/>.</param>
+    /// <param name="pool">Execution pool.</param>
+    /// <param name="maxGrants">Upper bound on replacement workflow grants.</param>
+    /// <param name="limits">Configured pool limits and dispatch policy.</param>
+    /// <param name="leaseDuration">Optional initial worker lease duration for replacement grants.</param>
+    /// <param name="replaceAcceptedOnly">When true, caps replacement grants to the number of newly applied completions.</param>
+    /// <param name="cancellationToken">Cancellation for the handoff.</param>
+    /// <returns>Applied outcomes and replacement workflow grants.</returns>
+    public Task<AllocationHandoffResult> HandoffBatchAsync(
+        NpgsqlConnection connection,
+        IReadOnlyList<AllocationCompletionItem> completions,
+        string pool,
+        int maxGrants,
+        AllocationLimits limits,
+        TimeSpan? leaseDuration = null,
+        bool replaceAcceptedOnly = true,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        return ExecuteHandoffBatchAsync(
+            connection, null, completions, pool, maxGrants, limits, leaseDuration, replaceAcceptedOnly, cancellationToken);
+    }
+
+    internal static void ValidateBatchGrantInputs(
+        string pool, int maxCount, AllocationLimits limits, TimeSpan? leaseDuration, out RelaxedDispatchTopology? topology)
+    {
+        ValidateKey(pool, nameof(pool));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCount);
+        ValidateLimits(limits);
+        if (leaseDuration is { } duration)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.FromMicroseconds(1));
+        }
+
+        topology = limits.RelaxedPriority?.Bind();
+    }
+
+    internal static void PackCompletions(
+        IReadOnlyList<AllocationCompletionItem> completions,
+        out string[] tenants,
+        out Guid[] workIds,
+        out Guid[] leaseIds,
+        out short[] kinds,
+        out string[] results,
+        out string[] reasons)
+    {
+        ArgumentNullException.ThrowIfNull(completions);
+        int count = completions.Count;
+        tenants = new string[count];
+        workIds = new Guid[count];
+        leaseIds = new Guid[count];
+        kinds = new short[count];
+        results = new string[count];
+        reasons = new string[count];
+        PackCompletionsInto(completions, tenants, workIds, leaseIds, kinds, results, reasons);
+    }
+
+    internal static void PackCompletionsInto(
+        IReadOnlyList<AllocationCompletionItem> completions,
+        Span<string> tenants,
+        Span<Guid> workIds,
+        Span<Guid> leaseIds,
+        Span<short> kinds,
+        Span<string> results,
+        Span<string> reasons)
+    {
+        ArgumentNullException.ThrowIfNull(completions);
+        if (completions is AllocationCompletionItem[] array)
+        {
+            PackCompletionsSpan(array, tenants, workIds, leaseIds, kinds, results, reasons);
+            return;
+        }
+
+        if (completions is List<AllocationCompletionItem> list)
+        {
+            PackCompletionsSpan(CollectionsMarshal.AsSpan(list), tenants, workIds, leaseIds, kinds, results, reasons);
+            return;
+        }
+
+        int count = completions.Count;
+        for (int i = 0; i < count; i++)
+        {
+            UnpackAndValidateCompletion(
+                completions[i],
+                out tenants[i],
+                out workIds[i],
+                out leaseIds[i],
+                out kinds[i],
+                out results[i],
+                out reasons[i]);
+        }
+    }
+
+    internal static AllocatedWorkGrant ReadBatchGrantRow(NpgsqlDataReader reader, int offset, bool hasLease)
+    {
+        string tenant = reader.GetString(offset);
+        Guid invocationId = reader.GetGuid(offset + 1);
+        Guid workId = reader.GetGuid(offset + 2);
+        DateTimeOffset admittedAt = AsUtc(reader.GetDateTime(offset + 3));
+        AllocationLease? lease = !hasLease
+            ? null
+            : new AllocationLease(
+                workId,
+                reader.GetGuid(offset + 4),
+                AsUtc(reader.GetDateTime(offset + 6)),
+                reader.GetString(offset + 5));
+        return new AllocatedWorkGrant(tenant, invocationId, workId, admittedAt, lease);
+    }
+
+    private static void PackCompletionsSpan(
+        ReadOnlySpan<AllocationCompletionItem> items,
+        Span<string> tenants,
+        Span<Guid> workIds,
+        Span<Guid> leaseIds,
+        Span<short> kinds,
+        Span<string> results,
+        Span<string> reasons)
+    {
+        for (int i = 0; i < items.Length; i++)
+        {
+            UnpackAndValidateCompletion(
+                items[i],
+                out tenants[i],
+                out workIds[i],
+                out leaseIds[i],
+                out kinds[i],
+                out results[i],
+                out reasons[i]);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void UnpackAndValidateCompletion(
+        in AllocationCompletionItem item,
+        out string tenant,
+        out Guid workId,
+        out Guid leaseId,
+        out short kind,
+        out string result,
+        out string reason)
+    {
+        ValidateKey(item.Tenant, "completions");
+        ValidateId(item.WorkId, "completions");
+        ValidateId(item.LeaseId, "completions");
+        var outcome = item.Outcome;
+        ValidateOutcome(outcome);
+        if (outcome.Kind is AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.Superseded)
+        {
+            throw new ArgumentException("Worker leases cannot record cancellation or supersession.", "completions");
+        }
+
+        tenant = item.Tenant;
+        workId = item.WorkId;
+        leaseId = item.LeaseId;
+        kind = (short)outcome.Kind;
+        result = outcome.ResultReference ?? string.Empty;
+        reason = outcome.Reason ?? string.Empty;
+    }
+
+    private static NpgsqlConnection RequireReadCommittedConnection(NpgsqlTransaction transaction)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        var connection = transaction.Connection ?? throw new InvalidOperationException("The transaction must be active.");
+        if (transaction.IsolationLevel != IsolationLevel.ReadCommitted)
+        {
+            throw new InvalidOperationException("Allocation requires a read-committed transaction.");
+        }
+
+        return connection;
+    }
+
+    private static async Task<IReadOnlyList<AllocatedWorkGrant>> ExecuteGrantBatchAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        string pool,
+        int maxCount,
+        AllocationLimits limits,
+        TimeSpan? leaseDuration,
+        CancellationToken cancellationToken)
+    {
+        ValidateBatchGrantInputs(pool, maxCount, limits, leaseDuration, out var topology);
+        await using var command = new NpgsqlCommand(GrantBatchSql, connection, transaction);
+        AddGrantParameters(command, pool, maxCount, limits, topology, leaseDuration);
+        try
+        {
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            var grants = new List<AllocatedWorkGrant>(Math.Min(maxCount, 64));
+            bool hasLease = leaseDuration.HasValue;
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                grants.Add(ReadBatchGrantRow(reader, 0, hasLease));
+            }
+
+            return grants;
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.RaiseException)
+        {
+            throw new InvalidOperationException(exception.MessageText, exception);
+        }
+    }
+
+    private static async Task<IReadOnlyList<AppliedOutcomeItem>> ExecuteCompleteBatchAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        IReadOnlyList<AllocationCompletionItem> completions,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(completions);
+        int count = completions.Count;
+        if (count == 0)
+        {
+            return [];
+        }
+
+        string[] tenants = ArrayPool<string>.Shared.Rent(count);
+        Guid[] workIds = ArrayPool<Guid>.Shared.Rent(count);
+        Guid[] leaseIds = ArrayPool<Guid>.Shared.Rent(count);
+        short[] kinds = ArrayPool<short>.Shared.Rent(count);
+        string[] results = ArrayPool<string>.Shared.Rent(count);
+        string[] reasons = ArrayPool<string>.Shared.Rent(count);
+        try
+        {
+            PackCompletionsInto(
+                completions,
+                tenants.AsSpan(0, count),
+                workIds.AsSpan(0, count),
+                leaseIds.AsSpan(0, count),
+                kinds.AsSpan(0, count),
+                results.AsSpan(0, count),
+                reasons.AsSpan(0, count));
+            await using var command = new NpgsqlCommand(CompleteBatchSql, connection, transaction);
+            AddCompletionSegmentParameters(command, count, tenants, workIds, leaseIds, kinds, results, reasons);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            var applied = new List<AppliedOutcomeItem>(count);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                applied.Add(new AppliedOutcomeItem(
+                    reader.GetString(0),
+                    reader.GetGuid(1),
+                    reader.GetInt64(2),
+                    AsUtc(reader.GetDateTime(3))));
+            }
+
+            return applied;
+        }
+        finally
+        {
+            ReturnPooledCompletionArrays(count, tenants, workIds, leaseIds, kinds, results, reasons);
+        }
+    }
+
+    private static async Task<AllocationHandoffResult> ExecuteHandoffBatchAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        IReadOnlyList<AllocationCompletionItem> completions,
+        string pool,
+        int maxGrants,
+        AllocationLimits limits,
+        TimeSpan? leaseDuration,
+        bool replaceAcceptedOnly,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(completions);
+        ValidateKey(pool, nameof(pool));
+        ArgumentOutOfRangeException.ThrowIfNegative(maxGrants);
+        ValidateLimits(limits);
+        if (leaseDuration is { } duration)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.FromMicroseconds(1));
+        }
+
+        int count = completions.Count;
+        if (count == 0)
+        {
+            return new AllocationHandoffResult([], []);
+        }
+
+        var topology = limits.RelaxedPriority?.Bind();
+        string[] tenants = ArrayPool<string>.Shared.Rent(count);
+        Guid[] workIds = ArrayPool<Guid>.Shared.Rent(count);
+        Guid[] leaseIds = ArrayPool<Guid>.Shared.Rent(count);
+        short[] kinds = ArrayPool<short>.Shared.Rent(count);
+        string[] results = ArrayPool<string>.Shared.Rent(count);
+        string[] reasons = ArrayPool<string>.Shared.Rent(count);
+        try
+        {
+            PackCompletionsInto(
+                completions,
+                tenants.AsSpan(0, count),
+                workIds.AsSpan(0, count),
+                leaseIds.AsSpan(0, count),
+                kinds.AsSpan(0, count),
+                results.AsSpan(0, count),
+                reasons.AsSpan(0, count));
+            await using var command = new NpgsqlCommand(HandoffBatchSql, connection, transaction);
+            AddCompletionSegmentParameters(command, count, tenants, workIds, leaseIds, kinds, results, reasons);
+            AddTextParam(command, pool);
+            AddIntParam(command, maxGrants);
+            AddBoolParam(command, replaceAcceptedOnly);
+            AddPoolPolicyParameters(command, limits, topology, leaseDuration);
+            try
+            {
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var completed = new List<AppliedOutcomeItem>(count);
+                var granted = new List<AllocatedWorkGrant>(Math.Min(maxGrants, 64));
+                bool hasLease = leaseDuration.HasValue;
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    if (reader.GetBoolean(0))
+                    {
+                        completed.Add(new AppliedOutcomeItem(
+                            reader.GetString(1),
+                            reader.GetGuid(3),
+                            reader.GetInt64(4),
+                            AsUtc(reader.GetDateTime(5))));
+                    }
+                    else
+                    {
+                        Guid workId = reader.GetGuid(3);
+                        AllocationLease? lease = !hasLease
+                            ? null
+                            : new AllocationLease(
+                                workId,
+                                reader.GetGuid(6),
+                                AsUtc(reader.GetDateTime(8)),
+                                reader.GetString(7));
+                        granted.Add(new AllocatedWorkGrant(
+                            reader.GetString(1),
+                            reader.GetGuid(2),
+                            workId,
+                            AsUtc(reader.GetDateTime(5)),
+                            lease));
+                    }
+                }
+
+                return new AllocationHandoffResult(completed, granted);
+            }
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.RaiseException)
+            {
+                throw new InvalidOperationException(exception.MessageText, exception);
+            }
+        }
+        finally
+        {
+            ReturnPooledCompletionArrays(count, tenants, workIds, leaseIds, kinds, results, reasons);
+        }
+    }
+
+    private static void AddGrantParameters(
+        NpgsqlCommand command,
+        string pool,
+        int maxCount,
+        AllocationLimits limits,
+        RelaxedDispatchTopology? topology,
+        TimeSpan? leaseDuration)
+    {
+        AddTextParam(command, pool);
+        AddIntParam(command, maxCount);
+        AddPoolPolicyParameters(command, limits, topology, leaseDuration);
+    }
+
+    private static void AddPoolPolicyParameters(
+        NpgsqlCommand command,
+        AllocationLimits limits,
+        RelaxedDispatchTopology? topology,
+        TimeSpan? leaseDuration)
+    {
+        AddIntParam(command, limits.Pool);
+        AddIntParam(command, limits.PerTenant);
+        AddIntParam(command, limits.FairnessKey?.Concurrency ?? 0);
+        AddIntParam(command, limits.FairnessKey?.Pending ?? 0);
+        AddTextParam(command, limits.OrderingIdentity);
+        AddIntParam(command, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion);
+        AddIntParam(command, topology?.SizingInput ?? 0);
+        AddBoolParam(command, topology?.ExplicitSizing ?? false);
+        AddIntParam(command, topology?.StripeCount ?? 0);
+        AddIntervalParam(command, limits.ReceiptRetention ?? TimeSpan.Zero);
+        AddNullableIntervalParam(command, limits.MaximumAdmissionWindow);
+        AddBoolParam(command, leaseDuration.HasValue);
+        AddIntervalParam(command, leaseDuration ?? TimeSpan.Zero);
+    }
+
+    private static void AddCompletionSegmentParameters(
+        NpgsqlCommand command,
+        int count,
+        string[] tenants,
+        Guid[] workIds,
+        Guid[] leaseIds,
+        short[] kinds,
+        string[] results,
+        string[] reasons)
+    {
+        AddArraySegmentParam(command, NpgsqlDbType.Text, new ArraySegment<string>(tenants, 0, count));
+        AddArraySegmentParam(command, NpgsqlDbType.Uuid, new ArraySegment<Guid>(workIds, 0, count));
+        AddArraySegmentParam(command, NpgsqlDbType.Uuid, new ArraySegment<Guid>(leaseIds, 0, count));
+        AddArraySegmentParam(command, NpgsqlDbType.Smallint, new ArraySegment<short>(kinds, 0, count));
+        AddArraySegmentParam(command, NpgsqlDbType.Text, new ArraySegment<string>(results, 0, count));
+        AddArraySegmentParam(command, NpgsqlDbType.Text, new ArraySegment<string>(reasons, 0, count));
+    }
+
+    private static void ReturnPooledCompletionArrays(
+        int count,
+        string[] tenants,
+        Guid[] workIds,
+        Guid[] leaseIds,
+        short[] kinds,
+        string[] results,
+        string[] reasons)
+    {
+        tenants.AsSpan(0, count).Clear();
+        results.AsSpan(0, count).Clear();
+        reasons.AsSpan(0, count).Clear();
+        ArrayPool<string>.Shared.Return(tenants);
+        ArrayPool<Guid>.Shared.Return(workIds);
+        ArrayPool<Guid>.Shared.Return(leaseIds);
+        ArrayPool<short>.Shared.Return(kinds);
+        ArrayPool<string>.Shared.Return(results);
+        ArrayPool<string>.Shared.Return(reasons);
+    }
+}

@@ -3,7 +3,7 @@ set -euo pipefail
 
 case "${1:-}" in
   memory|postgres) provider=$1 ;;
-  *) echo "Usage: bash verify.sh memory|postgres" >&2; exit 2 ;;
+  *) echo "Usage: bash verify.sh memory|postgres [--no-build]" >&2; exit 2 ;;
 esac
 
 if [[ $provider == postgres ]]; then
@@ -11,7 +11,11 @@ if [[ $provider == postgres ]]; then
 fi
 
 sample=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-dotnet build "$sample/Strategos.RuntimeParity.csproj" -c Release -m:1
+case "${2:-}" in
+    "") dotnet build "$sample/Strategos.RuntimeParity.csproj" -c Release -m:1 ;;
+    --no-build) ;;
+    *) echo "Usage: bash verify.sh memory|postgres [--no-build]" >&2; exit 2 ;;
+esac
 dll="$sample/bin/Release/net10.0/Strategos.RuntimeParity.dll"
 export STRATEGOS_PARITY_REQUEST_ID="${STRATEGOS_PARITY_REQUEST_ID:-verify-${RANDOM}-${RANDOM}-$$}"
 first=$(dotnet "$dll" "$provider")

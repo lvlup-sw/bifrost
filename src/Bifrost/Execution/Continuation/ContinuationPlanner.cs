@@ -5,6 +5,9 @@
 // -----------------------------------------------------------------------
 
 using System.Collections.Frozen;
+using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Strategos.Services;
@@ -16,6 +19,8 @@ namespace Strategos.Execution.Continuation;
 public sealed class ContinuationPlanner
 {
     private const long MaxWireInteger = 9_007_199_254_740_991;
+    private static readonly ConditionalWeakTable<CoordinatorManifest, CachedCoordinatorManifest> ManifestCache = new();
+    private static readonly object VerifiedSentinel = new();
     private readonly WorkflowTransitionTable transitions;
     private readonly string graphDigest;
     private readonly ActivationManifest? activation;
@@ -47,8 +52,13 @@ public sealed class ContinuationPlanner
         ArgumentNullException.ThrowIfNull(transitions);
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(bindings);
-        if (manifest.Header.Role != ServiceRole.Coordinator
-            || !manifest.Workflows.Any(transitions.Matches))
+        if (manifest.Header.Role != ServiceRole.Coordinator)
+        {
+            throw new ArgumentException("The transition table must come from this coordinator manifest.", nameof(transitions));
+        }
+
+        var cached = ManifestCache.GetValue(manifest, CreateManifestCache);
+        if (!cached.IsVerified(manifest, transitions))
         {
             throw new ArgumentException("The transition table must come from this coordinator manifest.", nameof(transitions));
         }
@@ -63,7 +73,7 @@ public sealed class ContinuationPlanner
         this.activation = activation;
         this.bindings = bindings;
         this.nextId = nextId ?? Guid.NewGuid;
-        this.jobs = manifest.Jobs.ToFrozenDictionary(job => job.Key);
+        this.jobs = cached.GetJobs(manifest);
     }
 
     /// <summary>Projects an immutable request for a new visit to a dispatch node.</summary>
@@ -79,7 +89,8 @@ public sealed class ContinuationPlanner
         ArgumentException.ThrowIfNullOrWhiteSpace(node);
         _ = new OperationKey(run.Tenant);
         ArgumentException.ThrowIfNullOrWhiteSpace(run.Scope);
-        if (!this.Matches(run) || run.Generation is < 1 or > MaxWireInteger || Encoding.UTF8.GetByteCount(run.Scope) > 512
+        if (!this.Matches(run) || run.Generation is < 1 or > MaxWireInteger
+            || (run.Scope.Length > 128 && Encoding.UTF8.GetByteCount(run.Scope) > 512)
             || cursorId == Guid.Empty || state.ValueKind == JsonValueKind.Undefined)
         {
             throw new ArgumentException("The visit must match the pinned workflow, generation and cursor.", nameof(run));
@@ -91,19 +102,21 @@ public sealed class ContinuationPlanner
             throw new ArgumentException("The node must be a compiled dispatch with a registered job contract.", nameof(node));
         }
 
-        JsonElement request = this.bindings.Invoke(dispatch.Request!, [state]);
+        ImmutableArray<JsonElement> stateArgument = [state];
+        JsonElement request = this.bindings.Invoke(dispatch.Request!, stateArgument);
         var invocationId = this.CreateId();
         string operationKey = dispatch.Operation is { } operation
-            ? new OperationKey(this.bindings.Invoke(operation, [state]).GetString()!).Value
+            ? new OperationKey(this.bindings.Invoke(operation, stateArgument).GetString()!).Value
             : invocationId.ToString("N");
-        var deadline = this.bindings.Invoke(dispatch.Deadline!, [state]).GetDateTimeOffset().ToUniversalTime();
+        var deadline = this.bindings.Invoke(dispatch.Deadline!, stateArgument).GetDateTimeOffset().ToUniversalTime();
         if (request.ValueKind == JsonValueKind.Undefined)
         {
             throw new InvalidOperationException("The request binding did not return its declared JSON value.");
         }
 
+        byte[] rawBytes = JsonMarshal.GetRawUtf8Value(request).ToArray();
         return new DispatchIntent(run, node, cursorId, invocationId, job.Key, job.InputSchema, job.ResultSchema,
-            operationKey, deadline, [.. Encoding.UTF8.GetBytes(request.GetRawText())])
+            operationKey, deadline, ImmutableCollectionsMarshal.AsImmutableArray(rawBytes))
         {
             Executable = this.activation?.GetExecutable(job.Key),
             ExecutionTimeout = definition.Timeout,
@@ -257,5 +270,36 @@ public sealed class ContinuationPlanner
     {
         var id = this.nextId();
         return id != Guid.Empty ? id : throw new InvalidOperationException("A visit identity must not be empty.");
+    }
+
+    private static CachedCoordinatorManifest CreateManifestCache(CoordinatorManifest _) =>
+        new();
+
+    private sealed class CachedCoordinatorManifest
+    {
+        private readonly ConditionalWeakTable<WorkflowTransitionTable, object> verifiedTables = new();
+        private FrozenDictionary<VersionedKey, CoordinatorJobContract>? jobs;
+
+        public FrozenDictionary<VersionedKey, CoordinatorJobContract> GetJobs(CoordinatorManifest manifest) =>
+            this.jobs ??= manifest.Jobs.ToFrozenDictionary(static job => job.Key);
+
+        public bool IsVerified(CoordinatorManifest manifest, WorkflowTransitionTable transitions)
+        {
+            if (this.verifiedTables.TryGetValue(transitions, out _))
+            {
+                return true;
+            }
+
+            foreach (var workflow in manifest.Workflows)
+            {
+                if (transitions.Matches(workflow))
+                {
+                    this.verifiedTables.TryAdd(transitions, VerifiedSentinel);
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 }

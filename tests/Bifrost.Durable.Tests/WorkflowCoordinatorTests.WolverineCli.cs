@@ -194,6 +194,10 @@ public sealed partial class WorkflowCoordinatorTests
         return Process.Start(start) ?? throw new InvalidOperationException("The fixture could not start the producer console.");
     }
 
+    private static Task DrainProducerOutputAsync(Process child) =>
+        Task.WhenAll(child.StandardOutput.BaseStream.CopyToAsync(Stream.Null),
+            child.StandardError.BaseStream.CopyToAsync(Stream.Null));
+
     private static async Task KillProducerAsync(Process child)
     {
         if (!child.HasExited)

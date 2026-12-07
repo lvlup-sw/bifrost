@@ -149,10 +149,13 @@ internal sealed class ForkDispatchHandlerEmitter
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.Forking_{sanitizedId};");
         sb.AppendLine();
 
-        sb.AppendLine($"        logger.LogDebug(");
-        sb.AppendLine($"            \"Dispatching {{PathCount}} fork paths for workflow {{WorkflowId}}\",");
-        sb.AppendLine($"            {fork.Paths.Count},");
-        sb.AppendLine("            WorkflowId);");
+        sb.AppendLine("        if (logger.IsEnabled(LogLevel.Debug))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            logger.LogDebug(");
+        sb.AppendLine("                \"Dispatching {PathCount} fork paths for workflow {WorkflowId}\",");
+        sb.AppendLine($"                {fork.Paths.Count},");
+        sb.AppendLine("                WorkflowId);");
+        sb.AppendLine("        }");
         sb.AppendLine();
 
         if (fork.HasConfidenceGate)

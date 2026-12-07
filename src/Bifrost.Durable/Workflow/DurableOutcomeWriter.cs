@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -28,6 +30,8 @@ public sealed class DurableOutcomeWriter(
     IDurableResultReader readers,
     WorkflowActivationCatalog? activations)
 {
+    private readonly DurableDispatcher dispatcher = new(transactions, allocator);
+
     /// <summary>Creates a writer for a host without an activation catalog.</summary>
     public DurableOutcomeWriter(WorkflowTransactions transactions, PostgresAllocator allocator, IDurableResultReader readers)
         : this(transactions, allocator, readers, null)
@@ -39,14 +43,16 @@ public sealed class DurableOutcomeWriter(
         DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome, DurableTypedResult? result = null,
         CancellationToken cancellationToken = default) =>
         this.WriteAsync(address, workId, outcome, result,
-            (context, staged, ct) => allocator.CompleteAsync(context.Transaction, address.Tenant, workId, leaseId, staged, ct),
-            cancellationToken);
+            (context, activeGeneration, staged, ct) => allocator.CompleteLockedScopeAsync(
+                context.Transaction, address, activeGeneration, workId, leaseId, staged, ct),
+            cancellationToken, batchLeaseCompletion: true);
 
     internal Task<OutcomeResult> CompleteWithEffectAsync(
         DispatchAddress address, Guid workId, Guid leaseId, DurableTypedResult result, WorkflowEffectIntent effect,
         CancellationToken cancellationToken) =>
         this.WriteAsync(address, workId, new AllocationOutcome(AllocationOutcomeKind.Succeeded), result,
-            (context, staged, ct) => allocator.CompleteAsync(context.Transaction, address.Tenant, workId, leaseId, staged, ct),
+            (context, activeGeneration, staged, ct) => allocator.CompleteLockedScopeAsync(
+                context.Transaction, address, activeGeneration, workId, leaseId, staged, ct),
             cancellationToken, effect);
 
     internal Task<OutcomeResult> CompleteInferenceAsync(
@@ -55,8 +61,8 @@ public sealed class DurableOutcomeWriter(
         var admission = inference.Admission;
         return this.WriteAsync(admission.Address, admission.WorkId, new(AllocationOutcomeKind.Succeeded),
             new(admission.ResultSchema, inference.Candidate.Output),
-            (context, staged, ct) => allocator.CompleteAsync(
-                context.Transaction, admission.Address.Tenant, admission.WorkId, admission.LeaseId, staged, ct),
+            (context, activeGeneration, staged, ct) => allocator.CompleteLockedScopeAsync(
+                context.Transaction, admission.Address, activeGeneration, admission.WorkId, admission.LeaseId, staged, ct),
             cancellationToken, effect, inference);
     }
 
@@ -67,7 +73,8 @@ public sealed class DurableOutcomeWriter(
     {
         ArgumentNullException.ThrowIfNull(decision);
         return this.WriteAsync(address, workId, decision.Outcome, result,
-            (context, staged, ct) => allocator.DecideAsync(context.Transaction, address.Tenant, workId, decision with { Outcome = staged }, ct),
+            (context, activeGeneration, staged, ct) => allocator.DecideLockedScopeAsync(
+                context.Transaction, address, activeGeneration, workId, decision with { Outcome = staged }, ct),
             cancellationToken);
     }
 
@@ -75,30 +82,130 @@ public sealed class DurableOutcomeWriter(
         WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationDecision decision,
         DurableTypedResult? result, CancellationToken cancellationToken) =>
         this.WriteInTransactionAsync(context, address, workId, decision.Outcome, result,
-            (current, staged, ct) => allocator.DecideAsync(
-                current.Transaction, address.Tenant, workId, decision with { Outcome = staged }, ct),
+            (current, activeGeneration, staged, ct) => allocator.DecideLockedScopeAsync(
+                current.Transaction, address, activeGeneration, workId, decision with { Outcome = staged }, ct),
             cancellationToken);
 
-    internal static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    internal static string Digest(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        if (maxBytes <= 1024)
+        {
+            Span<byte> utf8 = stackalloc byte[maxBytes];
+            int written = Encoding.UTF8.GetBytes(value, utf8);
+            SHA256.HashData(utf8[..written], hash);
+            return Convert.ToHexStringLower(hash);
+        }
+
+        byte[] rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+        try
+        {
+            int written = Encoding.UTF8.GetBytes(value, rented);
+            SHA256.HashData(rented.AsSpan(0, written), hash);
+            return Convert.ToHexStringLower(hash);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    internal static void EnsureUniqueJsonProperties(ReadOnlySpan<byte> utf8, ReadOnlyMemory<byte> rentedMemory = default)
+    {
+        Span<int> scopeStarts = stackalloc int[64];
+        Span<(int Offset, int Length)> props = stackalloc (int Offset, int Length)[256];
+        int depth = 0;
+        int propCount = 0;
+        bool anyToken = false;
+
+        var reader = new Utf8JsonReader(
+            utf8,
+            new JsonReaderOptions
+            {
+                CommentHandling = JsonCommentHandling.Disallow,
+                AllowTrailingCommas = false,
+                MaxDepth = 64,
+            });
+
+        while (reader.Read())
+        {
+            anyToken = true;
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.StartObject:
+                    if (depth >= scopeStarts.Length)
+                    {
+                        FallbackParseCheck(utf8, rentedMemory);
+                        return;
+                    }
+
+                    scopeStarts[depth++] = propCount;
+                    break;
+
+                case JsonTokenType.EndObject:
+                    propCount = scopeStarts[--depth];
+                    break;
+
+                case JsonTokenType.PropertyName:
+                    if (reader.ValueIsEscaped || propCount >= props.Length)
+                    {
+                        FallbackParseCheck(utf8, rentedMemory);
+                        return;
+                    }
+
+                    int offset = (int)reader.TokenStartIndex + 1;
+                    ReadOnlySpan<byte> current = reader.ValueSpan;
+                    int len = current.Length;
+                    int scopeStart = scopeStarts[depth - 1];
+                    for (int i = scopeStart; i < propCount; i++)
+                    {
+                        var prev = props[i];
+                        if (prev.Length == len && utf8.Slice(prev.Offset, prev.Length).SequenceEqual(current))
+                        {
+                            ThrowDuplicateJsonProperty();
+                        }
+                    }
+
+                    props[propCount++] = (offset, len);
+                    break;
+            }
+        }
+
+        if (!anyToken)
+        {
+            FallbackParseCheck(utf8, rentedMemory);
+        }
+    }
 
     private Task<OutcomeResult> WriteAsync(
         DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
-        Func<WorkflowTransactionContext, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
-        CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null)
+        Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
+        CancellationToken cancellationToken, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null,
+        bool batchLeaseCompletion = false)
     {
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
 
+        Task<OutcomeResult> Stage(WorkflowTransactionContext context, CancellationToken ct) =>
+            this.WriteInTransactionAsync(context, address, workId, outcome, result, write, ct, effect, inference);
+
+        if (batchLeaseCompletion && transactions.CompletionBatch is { } batch)
+        {
+            return DurableExecutionTelemetry.ObserveOutcomeAsync(() => batch.SubmitAsync(transactions, address, Stage, cancellationToken));
+        }
+
         return DurableExecutionTelemetry.ObserveOutcomeAsync(() => transactions.ExecuteScopedAsync(
             ExecutionTransaction.Outcome, address.InvocationId, null, new RecoveryScope(address.Tenant, address.Scope),
-            (context, ct) => this.WriteInTransactionAsync(context, address, workId, outcome, result, write, ct, effect, inference),
+            Stage,
             cancellationToken));
     }
 
     private async Task<OutcomeResult> WriteInTransactionAsync(
         WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationOutcome outcome,
-        DurableTypedResult? result, Func<WorkflowTransactionContext, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
+        DurableTypedResult? result, Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken ct, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null)
     {
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
@@ -138,11 +245,12 @@ public sealed class DurableOutcomeWriter(
             }
         }
 
-        string? resultJson = this.ValidateResult(intent, outcome, result);
-        var staged = outcome with { ResultReference = resultJson is null ? null : Digest(resultJson) };
+        string? resultJson = this.ValidateAndDigestResult(intent, outcome, result, out string? resultDigest);
+        var staged = outcome with { ResultReference = resultDigest };
+        long activeGeneration = observed.ActiveGeneration;
         var committed = effect is null
-            ? await write(context, staged, ct).ConfigureAwait(false)
-            : await CompleteEffectOutcomeAsync(context, address, workId, staged, effect, write, ct).ConfigureAwait(false);
+            ? await write(context, activeGeneration, staged, ct).ConfigureAwait(false)
+            : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged, effect, write, ct).ConfigureAwait(false);
         if (committed.Receipt?.Outcome.Kind != AllocationOutcomeKind.Succeeded)
         {
             resultJson = null;
@@ -194,9 +302,9 @@ public sealed class DurableOutcomeWriter(
             await context.ObserveWriteAsync("workflow-result", ct).ConfigureAwait(false);
         }
 
-        if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && transactions.CapacityWakes is { } wakes)
+        if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && observed.ActiveGeneration == address.Generation && transactions.CapacityWakes is { } wakes)
         {
-            await wakes.NotifyAsync(context, address, workId, document.Route.Pool, ct).ConfigureAwait(false);
+            await wakes.NotifyAsync(context, document, workId, this.dispatcher, allocator, transactions.RefillSlot, ct).ConfigureAwait(false);
         }
 
         if (document.Origin is not null)
@@ -236,13 +344,13 @@ public sealed class DurableOutcomeWriter(
     }
 
     private static async Task<OutcomeResult> CompleteEffectOutcomeAsync(
-        WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationOutcome outcome,
-        WorkflowEffectIntent effect, Func<WorkflowTransactionContext, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
+        WorkflowTransactionContext context, DispatchAddress address, long activeGeneration, Guid workId, AllocationOutcome outcome,
+        WorkflowEffectIntent effect, Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken ct)
     {
         const string savepoint = "outcome_effect_evidence";
         await context.Transaction.SaveAsync(savepoint, ct).ConfigureAwait(false);
-        var staged = await write(context, outcome, ct).ConfigureAwait(false);
+        var staged = await write(context, activeGeneration, outcome, ct).ConfigureAwait(false);
         if (staged.Receipt is not { } receipt || staged.Status is not (OutcomeStatus.Applied or OutcomeStatus.Duplicate))
         {
             return staged;
@@ -257,12 +365,20 @@ public sealed class DurableOutcomeWriter(
         await context.Transaction.RollbackAsync(savepoint, ct).ConfigureAwait(false);
         return staged.Status == OutcomeStatus.Duplicate
             ? new OutcomeResult(OutcomeStatus.Conflict)
-            : await write(context, new(AllocationOutcomeKind.ReviewRequired,
+            : await write(context, activeGeneration, new(AllocationOutcomeKind.ReviewRequired,
                 Reason: "The activation's selected effect does not have an exact applied journal event."), ct).ConfigureAwait(false);
     }
 
-    private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result)
+    private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result) =>
+        this.ValidateAndDigestResult(intent, outcome, result, out _);
+
+    private string? ValidateAndDigestResult(
+        DispatchIntent intent,
+        AllocationOutcome outcome,
+        DurableTypedResult? result,
+        out string? computedDigest)
     {
+        computedDigest = null;
         if (outcome.Kind != AllocationOutcomeKind.Succeeded)
         {
             return result is not null || outcome.ResultReference is not null
@@ -278,13 +394,50 @@ public sealed class DurableOutcomeWriter(
         }
 
         string json = result.Value.GetRawText();
-        using var checkedJson = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
-        if (!readers.Accepts(result.Schema, executable.ResultReaderDigest, checkedJson.RootElement) ||
-            (outcome.ResultReference is not null && outcome.ResultReference != Digest(json)))
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(json.Length);
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        if (maxBytes <= 1024)
+        {
+            Span<byte> utf8 = stackalloc byte[maxBytes];
+            int written = Encoding.UTF8.GetBytes(json, utf8);
+            ReadOnlySpan<byte> slice = utf8[..written];
+            EnsureUniqueJsonProperties(slice, rentedMemory: default);
+            SHA256.HashData(slice, hash);
+            computedDigest = Convert.ToHexStringLower(hash);
+        }
+        else
+        {
+            byte[] rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+            try
+            {
+                int written = Encoding.UTF8.GetBytes(json, rented);
+                ReadOnlySpan<byte> slice = rented.AsSpan(0, written);
+                EnsureUniqueJsonProperties(slice, rented.AsMemory(0, written));
+                SHA256.HashData(slice, hash);
+                computedDigest = Convert.ToHexStringLower(hash);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        if (!readers.Accepts(result.Schema, executable.ResultReaderDigest, result.Value) ||
+            (outcome.ResultReference is not null && outcome.ResultReference != computedDigest))
         {
             throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(result));
         }
 
         return json;
     }
+
+    private static void FallbackParseCheck(ReadOnlySpan<byte> utf8, ReadOnlyMemory<byte> rentedMemory)
+    {
+        ReadOnlyMemory<byte> mem = rentedMemory.IsEmpty ? utf8.ToArray() : rentedMemory;
+        using var checkedJson = JsonDocument.Parse(mem, new JsonDocumentOptions { AllowDuplicateProperties = false });
+    }
+
+    [DoesNotReturn]
+    private static void ThrowDuplicateJsonProperty() =>
+        throw new JsonException("Duplicate JSON object property names are not permitted.");
 }

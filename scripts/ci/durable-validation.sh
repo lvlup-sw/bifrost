@@ -200,7 +200,11 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll
     dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll 16
   fi
-  bash samples/Bifrost.RuntimeParity/verify.sh memory
+  parity_options=()
+  if [[ "$mode" == source-with-coverage ]]; then
+    parity_options=(--no-build)
+  fi
+  bash samples/Bifrost.RuntimeParity/verify.sh memory "${parity_options[@]}"
   if [[ "$mode" == source-with-coverage ]]; then
     replay_status=0
     wait "$replay_pid" || replay_status=$?
@@ -220,7 +224,7 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
       dotnet "tests/$test_folder/bin/Release/net10.0/Strategos.$suite.Tests.dll" "${parallel[@]}"
     done
   fi
-  bash samples/Bifrost.RuntimeParity/verify.sh postgres
+  bash samples/Bifrost.RuntimeParity/verify.sh postgres "${parity_options[@]}"
   # The PR installed check runs these same pilots against the actual package artifacts.
   if [[ "$mode" == source ]]; then
     "$engine" exec "$workload" createdb -U postgres order_export
@@ -238,8 +242,6 @@ else
 
   echo "--- Verifying release profiles and rejecting archive substitution"
   dotnet run -c Release --project tests/Bifrost.Release.Verification
-  echo "--- Rehearsing physical restore with the installed WAL hook"
-  CONTAINER_ENGINE="$engine" bash scripts/ci/recovery-hook.sh "$native_image"
   wait_postgres "$workload"
   wait_postgres "$witness"
   echo "--- Verifying the installed package consumers"
@@ -276,7 +278,9 @@ else
   export UseSharedCompilation=false
 
   # Each lane reads the same immutable archives and uses its own probe directories and databases.
-  checks=(public-consumers role-pilots installed-recovery)
+  checks=(physical-recovery public-consumers role-pilots installed-recovery)
+  CONTAINER_ENGINE="$engine" bash scripts/ci/recovery-hook.sh "$native_image" "$packages" >"$work/physical-recovery.log" 2>&1 &
+  background+=($!)
   verify_public_consumers >"$work/public-consumers.log" 2>&1 &
   background+=($!)
   bash scripts/verify-bifrost-role-packages.sh "$packages" --pilots >"$work/role-pilots.log" 2>&1 &

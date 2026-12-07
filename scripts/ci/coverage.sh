@@ -146,7 +146,9 @@ reportgenerator() {
 
 run_project() {
   local index=$1 results=$2
-  local project=${PROJECTS[$index]} output
+  local project=${PROJECTS[$index]} output assembly
+  assembly=${project##*/}
+  assembly="${project%/*}/bin/Release/net10.0/${assembly%.csproj}.dll"
   output=$(printf '%s/project-%02d' "$results" "$index")
   mkdir "$output" || return
   echo "--- Testing $project"
@@ -158,7 +160,7 @@ run_project() {
     */Strategos.Generators.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
     */Strategos.Architecture.Tests.csproj) allow_empty=(--allow-empty) ;;
   esac
-  dotnet run --project "$project" -c Release --no-build --no-restore -- \
+  dotnet "$assembly" \
     --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
     --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
     --report-trx --report-trx-filename tests.trx --results-directory "$output" "${parallel[@]}" || return

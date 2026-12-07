@@ -77,20 +77,67 @@ internal sealed partial class SupervisorPollingService(
         var provider = scope.ServiceProvider;
         var supervisor = provider.GetRequiredService<AttemptSupervisor>();
         await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken).ConfigureAwait(false);
-        foreach (var (claim, _) in this.claims.Values.ToArray())
+        var graphs = this.roles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
+        var pools = provider.GetRequiredService<DurableDispatchRoutes>().PoolsFor(graphs);
+        var owned = this.claims.Values.ToArray();
+        var duration = provider.GetRequiredService<SupervisorLimits>().HeartbeatLease;
+        var targets = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var pool in owned.Select(item => item.Pool).Distinct(StringComparer.Ordinal))
         {
+            if (provider.GetKeyedService<IWorkerTarget>(pool) is { } scaler)
+            {
+                try
+                {
+                    targets[pool] = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    targets[pool] = -1;
+                    LogPollFailure(logger, error);
+                }
+            }
+        }
+
+        foreach (var group in owned.Chunk(4))
+        {
+            var advances = group.Select(item => AdvanceAsync(item.Lease, item.Pool)).ToArray();
             try
             {
-                var advanced = await supervisor.AdvanceAsync(claim, cancellationToken).ConfigureAwait(false);
-                if (advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost
-                    or SupervisorDisposition.ScheduledRecheck or SupervisorDisposition.Throttled)
+                await Task.WhenAll(advances).ConfigureAwait(false);
+            }
+            finally
+            {
+                foreach (var advance in advances.Where(task => task.IsCompletedSuccessfully))
                 {
-                    this.claims.Remove(claim.WorkId);
+                    var result = await advance.ConfigureAwait(false);
+                    if (result.Release) this.claims.Remove(result.Previous.WorkId);
+                    if (result.Next is { } next) this.claims.Add(next.WorkId, (next, result.Pool));
                 }
+            }
+        }
+
+        async Task<(SupervisedClaim Previous, string Pool, bool Release, SupervisedClaim? Next)> AdvanceAsync(SupervisedClaim claim, string pool)
+        {
+            await using var worker = scopes.CreateAsyncScope();
+            var slot = worker.ServiceProvider.GetRequiredService<SupervisorRefillSlot>();
+            if (owned.Count(item => item.Pool == pool) <= targets.GetValueOrDefault(pool, policy.MaxOwned))
+            {
+                slot.ReleasingWork = claim.WorkId;
+                slot.Duration = duration;
+                slot.Pools = pools;
+            }
+
+            try
+            {
+                var advanced = await worker.ServiceProvider.GetRequiredService<AttemptSupervisor>()
+                    .AdvanceAsync(claim, cancellationToken).ConfigureAwait(false);
+                bool release = slot.Replacement is not null || advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost
+                    or SupervisorDisposition.ScheduledRecheck or SupervisorDisposition.Throttled;
+                return (claim, pool, release, slot.Replacement);
             }
             catch (RecoveryGateException)
             {
-                this.claims.Remove(claim.WorkId);
+                return (claim, pool, true, slot.Replacement);
             }
         }
 
@@ -99,8 +146,6 @@ internal sealed partial class SupervisorPollingService(
             return;
         }
 
-        var graphs = this.roles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
-        var pools = provider.GetRequiredService<DurableDispatchRoutes>().PoolsFor(graphs);
         if (pools.Length == 0)
         {
             return;
@@ -111,8 +156,16 @@ internal sealed partial class SupervisorPollingService(
         {
             if (provider.GetKeyedService<IWorkerTarget>(pool) is { } scaler)
             {
-                var target = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
-                remaining[pool] = Math.Max(0, target - this.claims.Values.Count(owned => owned.Pool == pool));
+                try
+                {
+                    var target = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
+                    remaining[pool] = Math.Max(0, target - this.claims.Values.Count(owned => owned.Pool == pool));
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    remaining[pool] = 0;
+                    LogPollFailure(logger, error);
+                }
             }
         }
 
@@ -156,6 +209,26 @@ internal sealed partial class SupervisorPollingService(
             }
             catch (RecoveryGateException)
             {
+            }
+        }
+
+        var dispatcher = provider.GetRequiredService<DurableDispatcher>();
+        var leaseDuration = provider.GetRequiredService<SupervisorLimits>().HeartbeatLease;
+        foreach (string pool in available)
+        {
+            int slots = Math.Min(policy.MaxOwned - this.claims.Count, remaining.GetValueOrDefault(pool, policy.MaxOwned));
+            for (int slot = 0; slot < slots; slot++)
+            {
+                try
+                {
+                    var claim = await dispatcher.GrantAndClaimAsync(pool, this.roles, leaseDuration, cancellationToken).ConfigureAwait(false);
+                    if (claim is null) break;
+                    this.claims.Add(claim.WorkId, (claim, pool));
+                }
+                catch (RecoveryGateException)
+                {
+                    break;
+                }
             }
         }
     }

@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Text;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -165,7 +167,40 @@ public sealed partial class DurableCoordinator
         }, cancellationToken);
     }
 
-    private static Guid CompensationIdentity(string kind, string tenant, Guid identity) =>
-        new(SHA256.HashData(Encoding.UTF8.GetBytes(
-            string.Create(CultureInfo.InvariantCulture, $"strategos-compensation:{kind}:{tenant.Length}:{tenant}:{identity:N}"))).AsSpan(0, 16));
+    private static Guid CompensationIdentity(string kind, string tenant, Guid identity)
+    {
+        const string prefix = "strategos-compensation:";
+        int maxBytes = prefix.Length + Encoding.UTF8.GetMaxByteCount(kind.Length) + 1 + 11 + 1
+            + Encoding.UTF8.GetMaxByteCount(tenant.Length) + 1 + 32;
+        byte[]? rented = null;
+        Span<byte> buffer = maxBytes <= 512
+            ? stackalloc byte[512]
+            : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
+        try
+        {
+            int offset = 0;
+            "strategos-compensation:"u8.CopyTo(buffer);
+            offset += prefix.Length;
+            offset += Encoding.UTF8.GetBytes(kind.AsSpan(), buffer[offset..]);
+            buffer[offset++] = (byte)':';
+            _ = Utf8Formatter.TryFormat(tenant.Length, buffer[offset..], out int lengthWritten);
+            offset += lengthWritten;
+            buffer[offset++] = (byte)':';
+            offset += Encoding.UTF8.GetBytes(tenant.AsSpan(), buffer[offset..]);
+            buffer[offset++] = (byte)':';
+            _ = Utf8Formatter.TryFormat(identity, buffer[offset..], out int guidWritten, new StandardFormat('N'));
+            offset += guidWritten;
+
+            Span<byte> hash = stackalloc byte[32];
+            SHA256.HashData(buffer[..offset], hash);
+            return new Guid(hash[..16]);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+    }
 }
