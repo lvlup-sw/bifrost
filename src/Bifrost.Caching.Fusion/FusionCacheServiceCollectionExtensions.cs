@@ -32,7 +32,14 @@ public static class FusionCacheServiceCollectionExtensions
     /// jittered TTLs, and optional Redis pub/sub backplane invalidation.
     /// </summary>
     /// <param name="services">The service collection.</param>
-    /// <param name="configure">Optional action to configure <see cref="BifrostFusionCacheOptions"/>.</param>
+    /// <param name="configure">
+    /// Optional action to configure <see cref="BifrostFusionCacheOptions"/>. This delegate is the
+    /// authoritative source for registration-time decisions (L1 size limit, Redis L2 and backplane
+    /// wiring), because those services must be added before the container is built. It is also
+    /// registered with the options pipeline so <c>IOptions&lt;BifrostFusionCacheOptions&gt;</c>
+    /// reflects it; a separate <c>services.Configure</c> or <c>PostConfigure</c> call changes only
+    /// that resolved view and does not add or remove Redis or size-limit registrations.
+    /// </param>
     /// <param name="configureBuilder">Optional callback for advanced <see cref="IFusionCacheBuilder"/> customization.</param>
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddBifrostFusionCache(
