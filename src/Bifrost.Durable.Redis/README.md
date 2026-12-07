@@ -20,3 +20,26 @@ services.AddBifrostDurableRedisWake(options =>
     options.CoalesceWindow = TimeSpan.FromMilliseconds(2);
 });
 ```
+
+Register Redis on the workers that consume the hints. Producers must also opt into remote pool
+notifications, or a committed reservation only pulses the local process and remote workers wait for
+their PostgreSQL poll:
+
+```csharp
+// Producer: opt into remote pool notifications in the durable workflow registration.
+opts.UseBifrostDurableWorkflow(
+    connectionString,
+    documentSchema,
+    messageSchema,
+    queueSchema,
+    new DurableWorkflowOptions { EnableRemotePoolNotify = true },
+    roles);
+opts.Services.AddBifrostDurableRedisWake(options =>
+{
+    options.ConnectionString = configuration.GetConnectionString("Redis");
+});
+```
+
+Connection precedence is `ConnectionMultiplexerFactory`, then a registered `IConnectionMultiplexer`,
+then `ConnectionString`; registration fails when none is configured. `NotifyAsync` completion does not
+confirm that a hint was published (Redis may be unavailable); PostgreSQL polling remains the fallback.

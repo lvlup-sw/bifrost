@@ -18,6 +18,9 @@ namespace Bifrost.Durable.Redis;
 /// </remarks>
 public sealed class BifrostDurableRedisWakeOptions
 {
+    // The largest delay .NET timers accept (uint.MaxValue - 1 milliseconds, about 49.7 days).
+    private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1d);
+
     private string channelPrefix = "bifrost:wake:";
     private TimeSpan coalesceWindow = TimeSpan.FromMilliseconds(2);
     private TimeSpan reconnectDelay = TimeSpan.FromMilliseconds(250);
@@ -26,6 +29,11 @@ public sealed class BifrostDurableRedisWakeOptions
     /// Gets or sets the optional <c>StackExchange.Redis</c> connection string used when neither
     /// <see cref="ConnectionMultiplexerFactory"/> nor a registered <see cref="IConnectionMultiplexer"/> is provided.
     /// </summary>
+    /// <remarks>
+    /// Connection precedence: <see cref="ConnectionMultiplexerFactory"/>, then a registered
+    /// <see cref="IConnectionMultiplexer"/> (so producers and workers share it), then this string.
+    /// Registration fails when none of the three is available.
+    /// </remarks>
     public string? ConnectionString { get; set; }
 
     /// <summary>
@@ -52,13 +60,14 @@ public sealed class BifrostDurableRedisWakeOptions
     /// Gets or sets the per-pool burst coalescing window before emitting a Redis <c>PUBLISH</c> wake hint.
     /// Defaults to 2 milliseconds. Set to <see cref="TimeSpan.Zero"/> to coalesce only across in-flight publishes.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is negative.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is negative or exceeds the .NET timer limit.</exception>
     public TimeSpan CoalesceWindow
     {
         get => this.coalesceWindow;
         set
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, MaxTimerDelay);
             this.coalesceWindow = value;
         }
     }
@@ -67,13 +76,14 @@ public sealed class BifrostDurableRedisWakeOptions
     /// Gets or sets the backoff applied before retrying a failed Redis connection or subscription attempt.
     /// Defaults to 250 milliseconds.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive or exceeds the .NET timer limit.</exception>
     public TimeSpan ReconnectDelay
     {
         get => this.reconnectDelay;
         set
         {
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(value, TimeSpan.Zero);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, MaxTimerDelay);
             this.reconnectDelay = value;
         }
     }

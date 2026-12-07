@@ -65,7 +65,7 @@ internal static class SuspendedProcessLauncher
                 }
                 catch
                 {
-                    TryKillSuspended(process);
+                    TryKill(process);
                     throw;
                 }
             }
@@ -78,6 +78,9 @@ internal static class SuspendedProcessLauncher
         }
         catch
         {
+            // Dispose releases handles only; a started child would keep running outside the
+            // isolation the hook was meant to attach, so terminate it first.
+            TryKill(process);
             process.Dispose();
             throw;
         }
@@ -96,14 +99,16 @@ internal static class SuspendedProcessLauncher
         }
         catch
         {
+            // Dispose releases handles only; a started child would keep running outside the
+            // isolation the hook was meant to attach, so terminate it first.
+            TryKill(process);
             process.Dispose();
             throw;
         }
 #endif
     }
 
-#if NET11_0_OR_GREATER
-    private static void TryKillSuspended(Process process)
+    private static void TryKill(Process process)
     {
         try
         {
@@ -119,5 +124,4 @@ internal static class SuspendedProcessLauncher
         {
         }
     }
-#endif
 }

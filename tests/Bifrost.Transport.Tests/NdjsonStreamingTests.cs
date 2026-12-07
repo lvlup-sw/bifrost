@@ -281,6 +281,26 @@ public sealed partial class NdjsonStreamingTests
             await CollectAsync(new BifrostClient(tamperedHttp).StreamScopeAsync(query)));
     }
 
+    [Test]
+    public async Task ClientNdjsonReader_RejectsOversizedUnterminatedRecordDeliveredInChunks()
+    {
+        // An unterminated JSON string with no line feed, larger than the record limit.
+        var oversized = new byte[(8 * 1024 * 1024) + 4096];
+        Array.Fill(oversized, (byte)'a');
+        "{\"name\":\""u8.CopyTo(oversized);
+
+        using var handler = new ChunkedNdjsonHandler(oversized, chunkSize: 64 * 1024, "application/x-ndjson");
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.invalid/") };
+        var client = new BifrostClient(http);
+
+        await Assert.ThrowsAsync<HttpRequestException>(async () =>
+            await CollectAsync(client.StreamNdjsonAsync(
+                "custom/stream",
+                new NdjsonPayload("req", 1),
+                NdjsonTestJsonContext.Default.NdjsonPayload,
+                NdjsonTestJsonContext.Default.NdjsonPayload)));
+    }
+
     private static async Task<List<T>> CollectAsync<T>(IAsyncEnumerable<T> source)
     {
         var list = new List<T>();

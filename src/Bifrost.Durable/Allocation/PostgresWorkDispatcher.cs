@@ -60,6 +60,9 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
     private readonly int flushThreshold;
     private long completedCount;
 
+    /// <summary>Gets the wake notifier this dispatcher waits through, if any.</summary>
+    internal IPoolWakeNotifier? ActiveWakeNotifier => this.wakeNotifier;
+
     /// <summary>Initializes a dispatcher bound to one physical PostgreSQL pool and policy configuration.</summary>
     /// <param name="dataSource">Data source for the allocator PostgreSQL database.</param>
     /// <param name="pool">Execution pool identifier.</param>

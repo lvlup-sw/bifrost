@@ -124,10 +124,16 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
         }
 
         using var buffer = new ArrayPoolBufferWriter<byte>();
+        // Mirror every byte-affecting writer setting the serializer derives from the options, so the
+        // staged payload equals the envelope body Wolverine serializes with the same options.
+        var serializerOptions = codec.Json.Options;
         using (var json = new Utf8JsonWriter(buffer, new JsonWriterOptions
         {
-            Encoder = codec.Json.Options.Encoder,
-            Indented = codec.Json.Options.WriteIndented,
+            Encoder = serializerOptions.Encoder,
+            Indented = serializerOptions.WriteIndented,
+            IndentCharacter = serializerOptions.IndentCharacter,
+            IndentSize = serializerOptions.IndentSize,
+            NewLine = serializerOptions.NewLine,
         }))
         {
             JsonSerializer.Serialize(json, message, codec.Json);

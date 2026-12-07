@@ -73,14 +73,49 @@ public sealed class DurableP22Tests
         {
             UseShellExecute = false,
         };
+        int failedPid = 0;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
         {
             SuspendedProcessLauncher.TryStart(
                 failingStart,
-                _ => throw new InvalidOperationException("simulated cgroup/job attach failure"),
+                started =>
+                {
+                    failedPid = started.Id;
+                    throw new InvalidOperationException("simulated cgroup/job attach failure");
+                },
                 out _);
             return Task.CompletedTask;
         });
+
+        await Assert.That(failedPid).IsNotEqualTo(0);
+        await Assert.That(await HasExitedAsync(failedPid)).IsTrue();
+    }
+
+    private static async Task<bool> HasExitedAsync(int pid)
+    {
+        Process candidate;
+        try
+        {
+            candidate = Process.GetProcessById(pid);
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
+
+        using (candidate)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                await candidate.WaitForExitAsync(timeout.Token);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
     }
 
     [Test]

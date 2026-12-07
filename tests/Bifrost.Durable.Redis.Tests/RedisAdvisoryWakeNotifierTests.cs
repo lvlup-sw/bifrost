@@ -26,7 +26,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
     {
         var bus = new InMemoryRedisBus();
         var node = bus.CreateNode();
-        var fakeTime = new FakeTimeProvider();
+        var fakeTime = new TimerCountingTimeProvider();
         await using var notifier = new RedisAdvisoryWakeNotifier(
             node.Multiplexer,
             new BifrostDurableRedisWakeOptions
@@ -42,16 +42,14 @@ public sealed class RedisAdvisoryWakeNotifierTests
             notifier.ScheduleNotify("pool-beta");
         }
 
-        await Task.Delay(25);
+        // Advance only once both pools' coalescing timers exist; otherwise a late flush would register its
+        // timer after the advance and never fire.
+        await Assert.That(await WaitUntilAsync(() => fakeTime.TimersCreated >= 2)).IsTrue();
         await Assert.That(bus.PublishCount).IsEqualTo(0L);
 
         fakeTime.Advance(TimeSpan.FromMilliseconds(5));
 
-        var deadline = DateTime.UtcNow.AddSeconds(2);
-        while (notifier.SentNotifyCommandCount < 2 && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(5);
-        }
+        await WaitUntilAsync(() => notifier.SentNotifyCommandCount >= 2);
 
         await Assert.That(notifier.SentNotifyCommandCount).IsEqualTo(2L);
         await Assert.That(bus.PublishCount).IsEqualTo(2L);
@@ -63,10 +61,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
     [Test]
     public async Task ConcurrentNotifyAsyncCoalescesAndTriggersTrailingPublishWhenWakeArrivesMidFlight()
     {
-        var bus = new InMemoryRedisBus
-        {
-            PublishDelay = TimeSpan.FromMilliseconds(15),
-        };
+        var bus = new InMemoryRedisBus();
         var node = bus.CreateNode();
         await using var notifier = new RedisAdvisoryWakeNotifier(
             node.Multiplexer,
@@ -75,14 +70,24 @@ public sealed class RedisAdvisoryWakeNotifierTests
                 CoalesceWindow = TimeSpan.Zero,
             });
 
-        var burst = Enumerable.Range(0, 64)
+        // Hold the first publish open inside Redis.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstPublishEntered = bus.GateNextPublish(release.Task);
+        var first = notifier.NotifyAsync("pool-concurrent").AsTask();
+        await firstPublishEntered.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Wakes submitted while that publish is in flight must not join it: they share one trailing publish.
+        var trailing = Enumerable.Range(0, 63)
             .Select(_ => notifier.NotifyAsync("pool-concurrent").AsTask())
             .ToArray();
+        await Assert.That(trailing.Any(static task => task.IsCompleted)).IsFalse();
 
-        await Task.WhenAll(burst);
+        release.SetResult();
+        await first;
+        await Task.WhenAll(trailing);
 
-        await Assert.That(notifier.SentNotifyCommandCount).IsLessThanOrEqualTo(2L);
-        await Assert.That(bus.PublishCount).IsLessThanOrEqualTo(2L);
+        await Assert.That(notifier.SentNotifyCommandCount).IsEqualTo(2L);
+        await Assert.That(bus.PublishCount).IsEqualTo(2L);
         await Assert.That(notifier.PublishFailureCount).IsEqualTo(0L);
     }
 
@@ -118,11 +123,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
         var wait2 = worker2.WaitForWakeAsync("gpu-pool", epoch2, TimeSpan.FromSeconds(5)).AsTask();
         var unrelatedWait = unrelatedWorker.WaitForWakeAsync("cpu-pool", unrelatedEpoch, TimeSpan.FromMilliseconds(40)).AsTask();
 
-        var subWaitDeadline = DateTime.UtcNow.AddSeconds(2);
-        while (bus.SubscribeCount < 3 && DateTime.UtcNow < subWaitDeadline)
-        {
-            await Task.Delay(5);
-        }
+        await WaitUntilAsync(() => bus.SubscribeCount >= 3);
 
         await Assert.That(bus.SubscribeCount).IsEqualTo(3L);
 
@@ -218,10 +219,22 @@ public sealed class RedisAdvisoryWakeNotifierTests
 
         long beforeDisconnectEpoch = notifier.ReadEpoch("pool-recover");
         node.Disconnect();
+        await Assert.That(bus.HandlerCount("bifrost:wake:pool-recover")).IsEqualTo(0);
         node.Reconnect();
 
         bool restoreCatchUp = await notifier.WaitForWakeAsync("pool-recover", beforeDisconnectEpoch, TimeSpan.FromSeconds(2));
         await Assert.That(restoreCatchUp).IsTrue();
+
+        // The catch-up pulse alone is not enough: Redis delivery itself must be restored, with exactly one
+        // handler registration (no duplicate callbacks after the reconnect).
+        await Assert.That(await WaitUntilAsync(() => bus.HandlerCount("bifrost:wake:pool-recover") == 1)).IsTrue();
+        var otherNode = bus.CreateNode();
+        await using var producer = new RedisAdvisoryWakeNotifier(
+            otherNode.Multiplexer,
+            new BifrostDurableRedisWakeOptions { CoalesceWindow = TimeSpan.Zero });
+        long notificationsBefore = notifier.NotificationCount;
+        await producer.NotifyAsync("pool-recover");
+        await Assert.That(notifier.NotificationCount).IsEqualTo(notificationsBefore + 1);
     }
 
     [Test]
@@ -230,6 +243,9 @@ public sealed class RedisAdvisoryWakeNotifierTests
         var bus = new InMemoryRedisBus();
         var node = bus.CreateNode();
         int attempts = 0;
+
+        // The retry stays pending until the startup failure has been observed.
+        var secondAttempt = new TaskCompletionSource<IConnectionMultiplexer>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using var notifier = new RedisAdvisoryWakeNotifier(
             new BifrostDurableRedisWakeOptions
@@ -244,19 +260,19 @@ public sealed class RedisAdvisoryWakeNotifierTests
                             new RedisConnectionException(ConnectionFailureType.UnableToConnect, "Startup Redis down"));
                     }
 
-                    return Task.FromResult(node.Multiplexer);
+#pragma warning disable VSTHRD003 // test-controlled gate task
+                    return secondAttempt.Task;
+#pragma warning restore VSTHRD003
                 },
             });
 
         long epoch = notifier.ReadEpoch("pool-startup");
         await notifier.NotifyAsync("pool-startup");
         await Assert.That(notifier.PublishFailureCount).IsEqualTo(1L);
+        await Assert.That(notifier.SentNotifyCommandCount).IsEqualTo(0L);
 
-        var deadline = DateTime.UtcNow.AddSeconds(2);
-        while (!notifier.IsConnected && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(10);
-        }
+        secondAttempt.SetResult(node.Multiplexer);
+        await WaitUntilAsync(() => notifier.IsConnected);
 
         await Assert.That(notifier.IsConnected).IsTrue();
         await notifier.NotifyAsync("pool-startup");
@@ -284,51 +300,78 @@ public sealed class RedisAdvisoryWakeNotifierTests
 
             await using (notifier.AcquireScope())
             {
+                // Release the scope only once the subscription exists, so the unsubscribe fault path runs.
+                long subscribesBefore = bus.SubscribeCount;
                 long epoch = notifier.ReadEpoch("pool-dispose");
-                var waitTask = notifier.WaitForWakeAsync("pool-dispose", epoch, TimeSpan.FromMilliseconds(5)).AsTask();
+                var waitTask = notifier.WaitForWakeAsync("pool-dispose", epoch, TimeSpan.FromSeconds(30)).AsTask();
+                await Assert.That(await WaitUntilAsync(() => bus.SubscribeCount > subscribesBefore)).IsTrue();
+                notifier.PulseLocal("pool-dispose");
                 await waitTask;
             }
 
-            using var barrier = new ManualResetEventSlim(false);
-            var callers = new Task[16];
-            for (int i = 0; i < 8; i++)
-            {
-                callers[i] = Task.Run(async () =>
-                {
-                    barrier.Wait();
-                    try
-                    {
-                        await notifier.NotifyAsync("pool-dispose");
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                    }
-                    catch (OperationCanceledException)
-                    {
-                    }
-                });
-            }
+            // Start disposal while a publish is in flight inside Redis, with more wakes queued behind it.
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var publishEntered = bus.GateNextPublish(release.Task);
+            var inFlight = notifier.NotifyAsync("pool-dispose").AsTask();
+            await publishEntered.WaitAsync(TimeSpan.FromSeconds(10));
+            var queued = Enumerable.Range(0, 8).Select(_ => NotifyIgnoringShutdownAsync(notifier, "pool-dispose")).ToArray();
+            notifier.ScheduleNotify("pool-dispose");
+            long startedBeforeDispose = bus.PublishStartedCount;
 
-            for (int i = 8; i < 16; i++)
-            {
-                callers[i] = Task.Run(() =>
-                {
-                    barrier.Wait();
-                    notifier.ScheduleNotify("pool-dispose");
-                });
-            }
+            var disposal = notifier.DisposeAsync().AsTask();
+            release.SetResult();
+            await disposal;
+            await NotifyIgnoringShutdownAsync(inFlight);
+            await Task.WhenAll(queued);
 
-            barrier.Set();
-            await Task.Delay(2);
-            await notifier.DisposeAsync();
-
-            long countAtDispose = bus.PublishCount;
-            await Task.WhenAll(callers);
-            await Task.Delay(15);
-            await Assert.That(bus.PublishCount).IsEqualTo(countAtDispose);
+            // No queued publish starts after disposal began.
+            await Assert.That(bus.PublishStartedCount).IsEqualTo(startedBeforeDispose);
             await Assert.That(() => notifier.NotifyAsync("pool-dispose").AsTask()).Throws<ObjectDisposedException>();
             notifier.ScheduleNotify("pool-dispose");
         }
+    }
+
+    private static async Task NotifyIgnoringShutdownAsync(RedisAdvisoryWakeNotifier notifier, string pool)
+    {
+        try
+        {
+            await notifier.NotifyAsync(pool);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private static async Task NotifyIgnoringShutdownAsync(Task pending)
+    {
+        try
+        {
+#pragma warning disable VSTHRD003 // test-controlled gate task
+            await pending;
+#pragma warning restore VSTHRD003
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private static async Task<bool> WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition())
+            {
+                return true;
+            }
+
+            await Task.Yield();
+        }
+
+        return condition();
     }
 
     [Test]
@@ -372,12 +415,12 @@ public sealed class RedisAdvisoryWakeNotifierTests
         {
             options.CoalesceWindow = TimeSpan.Zero;
         });
-        // Simulate DurableWorkflowRegistration's TryAddSingleton<IPoolWakeNotifier>(...) fallback
-        services.AddSingleton<IPoolWakeNotifier>(sp => sp.GetRequiredService<RedisAdvisoryWakeNotifier>());
+        // The real fallback registration UseBifrostDurableWorkflow performs.
+        DurableWorkflowRegistration.AddDefaultPoolWakeNotifier(services);
 
         await using var provider = services.BuildServiceProvider();
         var wakeNotifier = provider.GetRequiredService<IPoolWakeNotifier>();
-        await Assert.That(wakeNotifier).IsTypeOf<RedisAdvisoryWakeNotifier>();
+        await Assert.That(wakeNotifier).IsSameReferenceAs(provider.GetRequiredService<RedisAdvisoryWakeNotifier>());
     }
 
     [Test]
@@ -406,6 +449,7 @@ public sealed class RedisAdvisoryWakeNotifierTests
 
         await Assert.That(dispatcher).IsNotNull();
         await Assert.That(wakeNotifier).IsTypeOf<RedisAdvisoryWakeNotifier>();
+        await Assert.That(dispatcher.ActiveWakeNotifier).IsSameReferenceAs(wakeNotifier);
     }
 
     [Test]
@@ -418,5 +462,50 @@ public sealed class RedisAdvisoryWakeNotifierTests
         await Assert.That(() => options.CoalesceWindow = TimeSpan.FromMilliseconds(-1)).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => options.ReconnectDelay = TimeSpan.Zero).Throws<ArgumentOutOfRangeException>();
         await Assert.That(() => options.ReconnectDelay = TimeSpan.FromMilliseconds(-1)).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.CoalesceWindow = TimeSpan.FromDays(60)).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => options.ReconnectDelay = TimeSpan.FromDays(60)).Throws<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
+    public async Task AddBifrostDurableRedisWakeRejectsMissingConnectionAndPrefersRegisteredMultiplexer()
+    {
+        var missing = new ServiceCollection();
+        missing.AddLogging();
+        missing.AddBifrostDurableRedisWake();
+        await using (var provider = missing.BuildServiceProvider())
+        {
+            await Assert.That(() => provider.GetRequiredService<IPoolWakeNotifier>()).Throws<InvalidOperationException>();
+        }
+
+        var bus = new InMemoryRedisBus();
+        var node = bus.CreateNode();
+        var both = new ServiceCollection();
+        both.AddLogging();
+        both.AddSingleton(node.Multiplexer);
+        both.AddBifrostDurableRedisWake(options =>
+        {
+            options.ConnectionString = "unused.invalid:6379";
+            options.CoalesceWindow = TimeSpan.Zero;
+        });
+        await using (var provider = both.BuildServiceProvider())
+        {
+            var notifier = provider.GetRequiredService<RedisAdvisoryWakeNotifier>();
+            await notifier.NotifyAsync("shared");
+            await Assert.That(bus.PublishedMessages.Select(m => m.Channel)).Contains("bifrost:wake:shared");
+        }
+    }
+
+    private sealed class TimerCountingTimeProvider : FakeTimeProvider
+    {
+        private int timersCreated;
+
+        public int TimersCreated => Volatile.Read(ref this.timersCreated);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            Interlocked.Increment(ref this.timersCreated);
+            return timer;
+        }
     }
 }

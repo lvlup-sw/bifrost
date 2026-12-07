@@ -15,6 +15,7 @@
     <PackageReference Include="WolverineFx.RuntimeCompilation" />
     <InternalsVisibleTo Include="Bifrost.Quartz" />
     <InternalsVisibleTo Include="Bifrost.Durable.Tests" />
+    <InternalsVisibleTo Include="Bifrost.Durable.Redis.Tests" />
     <ProjectReference Include="..\..\contracts\Bifrost.Contracts.csproj" />
     <ProjectReference Include="..\Bifrost\Bifrost.csproj" />
   </ItemGroup>

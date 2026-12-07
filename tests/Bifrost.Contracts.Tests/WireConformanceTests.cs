@@ -191,19 +191,29 @@ public sealed class WireConformanceTests
         ExpectJsonException(
             () => WireJson.Serialize(validRequest with { Input = escapedDupDoc.RootElement }),
             "escaped duplicate JSON property inside opaque input on write");
+
+        // A caller-built element nested past the limit is refused with a managed exception, not a stack overflow.
+        var deep = string.Concat(Enumerable.Repeat("[", 5000)) + string.Concat(Enumerable.Repeat("]", 5000));
+        using var deepDoc = JsonDocument.Parse(deep, new JsonDocumentOptions { MaxDepth = 6000 });
+        ExpectJsonExceptionMessage(
+            () => WireJson.Serialize(validRequest with { Input = deepDoc.RootElement }),
+            "Opaque JSON value exceeds the maximum nesting depth of 64.");
     }
 
     [Test]
     public void WireJson_Deserialize_RejectsOpaqueDuplicatesTrailingTokensAndUnsupportedContracts()
     {
-        ExpectJsonException(
+        // Otherwise-valid requests (admissionDeadline included), so only the opaque duplicate check can reject them.
+        _ = WireJson.Deserialize<JobRequestV1>(
+            """{"schemaVersion":1,"job":{"service":"orders","job":"send","version":1},"tenantId":"t","invocationId":"v","operationKey":"o","generation":1,"inputSchema":"s","input":{"a":1,"b":2,"nested":[{"k":1,"j":2}]},"admissionDeadline":"2028-02-29T12:00:00Z"}"""u8.ToArray());
+        ExpectJsonExceptionMessage(
             () => WireJson.Deserialize<JobRequestV1>(
-                """{"schemaVersion":1,"job":{"service":"orders","job":"send","version":1},"tenantId":"t","invocationId":"v","operationKey":"o","generation":1,"inputSchema":"s","input":{"a":1,"a":2}}"""u8.ToArray()),
-            "duplicate JSON property inside opaque input");
-        ExpectJsonException(
+                """{"schemaVersion":1,"job":{"service":"orders","job":"send","version":1},"tenantId":"t","invocationId":"v","operationKey":"o","generation":1,"inputSchema":"s","input":{"a":1,"a":2},"admissionDeadline":"2028-02-29T12:00:00Z"}"""u8.ToArray()),
+            "Duplicate JSON property 'a'.");
+        ExpectJsonExceptionMessage(
             () => WireJson.Deserialize<JobRequestV1>(
-                """{"schemaVersion":1,"job":{"service":"orders","job":"send","version":1},"tenantId":"t","invocationId":"v","operationKey":"o","generation":1,"inputSchema":"s","input":{"nested":[{"k":1,"k":2}]}}"""u8.ToArray()),
-            "nested duplicate JSON property inside opaque input");
+                """{"schemaVersion":1,"job":{"service":"orders","job":"send","version":1},"tenantId":"t","invocationId":"v","operationKey":"o","generation":1,"inputSchema":"s","input":{"nested":[{"k":1,"k":2}]},"admissionDeadline":"2028-02-29T12:00:00Z"}"""u8.ToArray()),
+            "Duplicate JSON property 'k'.");
         ExpectJsonException(
             () => WireJson.Deserialize<JobKeyV1>(
                 """{"service":"orders","job":"send","version":1} 123"""u8.ToArray()),

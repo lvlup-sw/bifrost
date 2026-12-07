@@ -21,9 +21,20 @@ namespace Bifrost.Client;
 public sealed partial class BifrostClient
 {
     private const string NdjsonMediaType = "application/x-ndjson";
+
+    /// <summary>
+    /// The largest NDJSON record the client retains, complete or not. A response that sends a longer
+    /// record (for example, an unterminated string without a line feed) is rejected before parsing.
+    /// </summary>
+    internal const int MaxNdjsonRecordBytes = 8 * 1024 * 1024;
     private static readonly MediaTypeWithQualityHeaderValue NdjsonAcceptHeader = new(NdjsonMediaType);
 
     /// <summary>Streams authorized retained work from one exact scope and generation as newline-delimited JSON.</summary>
+    /// <remarks>
+    /// The stream carries one page of at most <c>query.Limit</c> records, each checked against its wire
+    /// contract like the JSON search. It does not expose the continuation cursor; page through larger
+    /// result sets with the matching JSON search method, which returns the cursor.
+    /// </remarks>
     /// <param name="query">The bounded scope search query.</param>
     /// <param name="cancellationToken">Cancels the HTTP request or stream enumeration.</param>
     /// <returns>An asynchronous sequence of validated work status records.</returns>
@@ -39,6 +50,11 @@ public sealed partial class BifrostClient
     }
 
     /// <summary>Streams authorized retained work from one native physical allocation pool as newline-delimited JSON.</summary>
+    /// <remarks>
+    /// The stream carries one page of at most <c>query.Limit</c> records, each checked against its wire
+    /// contract like the JSON search. It does not expose the continuation cursor; page through larger
+    /// result sets with the matching JSON search method, which returns the cursor.
+    /// </remarks>
     /// <param name="query">The bounded pool search query.</param>
     /// <param name="cancellationToken">Cancels the HTTP request or stream enumeration.</param>
     /// <returns>An asynchronous sequence of validated work status records.</returns>
@@ -46,6 +62,11 @@ public sealed partial class BifrostClient
         this.StreamPoolCoreEntry(query, JobHttpProtocol.PoolSearch, cancellationToken);
 
     /// <summary>Streams visible retained work whose original route recorded the requested class as newline-delimited JSON.</summary>
+    /// <remarks>
+    /// The stream carries one page of at most <c>query.Limit</c> records, each checked against its wire
+    /// contract like the JSON search. It does not expose the continuation cursor; page through larger
+    /// result sets with the matching JSON search method, which returns the cursor.
+    /// </remarks>
     /// <param name="query">The bounded pool search query.</param>
     /// <param name="workClass">The work class filter segment.</param>
     /// <param name="cancellationToken">Cancels the HTTP request or stream enumeration.</param>
@@ -57,6 +78,11 @@ public sealed partial class BifrostClient
         this.StreamPoolCoreEntry(query, JobHttpProtocol.PoolSearch + JobHttpProtocol.ClassSearchSegment(workClass), cancellationToken);
 
     /// <summary>Streams discovered work in one host-bound original ledger as newline-delimited JSON.</summary>
+    /// <remarks>
+    /// The stream carries one page of at most <c>query.Limit</c> records, each checked against its wire
+    /// contract like the JSON search. It does not expose the continuation cursor; page through larger
+    /// result sets with the matching JSON search method, which returns the cursor.
+    /// </remarks>
     /// <param name="query">The bounded archive discovery query.</param>
     /// <param name="cancellationToken">Cancels the HTTP request or stream enumeration.</param>
     /// <returns>An asynchronous sequence of validated archived work summaries.</returns>
@@ -147,7 +173,7 @@ public sealed partial class BifrostClient
             WireJsonContext.Default.JobStatusV1,
             cancellationToken))
         {
-            if (count >= query.Limit || !JobHttpProtocol.IsValidScopeSearchItem(query, item, seen, ref previous))
+            if (count >= query.Limit || !IsWireValid(item) || !JobHttpProtocol.IsValidScopeSearchItem(query, item, seen, ref previous))
             {
                 throw new HttpRequestException("The server returned invalid scoped work search results.");
             }
@@ -173,7 +199,7 @@ public sealed partial class BifrostClient
             WireJsonContext.Default.JobStatusV1,
             cancellationToken))
         {
-            if (count >= query.Limit || !JobHttpProtocol.IsValidPoolSearchItem(query, item, seen, ref previous))
+            if (count >= query.Limit || !IsWireValid(item) || !JobHttpProtocol.IsValidPoolSearchItem(query, item, seen, ref previous))
             {
                 throw new HttpRequestException("The server returned invalid pool work search results.");
             }
@@ -198,13 +224,30 @@ public sealed partial class BifrostClient
             WireJsonContext.Default.ArchivedWorkSummaryV1,
             cancellationToken))
         {
-            if (count >= query.Limit || !JobHttpProtocol.IsValidArchiveSearchItem(query, item, seen, ref previous))
+            if (count >= query.Limit || !IsWireValid(item) || !JobHttpProtocol.IsValidArchiveSearchItem(query, item, seen, ref previous))
             {
                 throw new HttpRequestException("The archive returned invalid search results.");
             }
 
             count++;
             yield return item;
+        }
+    }
+
+    /// <summary>
+    /// Applies the generated wire contract to a typed record, as <see cref="WireJson.Deserialize{T}"/>
+    /// does on the JSON path (the serializer validates the record before writing it).
+    /// </summary>
+    private static bool IsWireValid<T>(T item)
+    {
+        try
+        {
+            _ = WireJson.Serialize(item);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 
@@ -244,30 +287,18 @@ public sealed partial class BifrostClient
             throw new HttpRequestException("The server did not return the expected Bifrost NDJSON response.");
         }
 
+        // One line reader on every target: it bounds the bytes retained for one record, which a
+        // top-level-values deserializer cannot do for an unterminated record.
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-#if NET11_0_OR_GREATER
-        await foreach (var item in JsonSerializer.DeserializeAsyncEnumerable(
-            stream, itemTypeInfo, topLevelValues: true, cancellationToken))
-        {
-            if (item is null)
-            {
-                throw new HttpRequestException("The server returned a null NDJSON item.");
-            }
-
-            yield return item;
-        }
-#else
         await foreach (var item in ReadNdjsonLinesAsync(stream, itemTypeInfo, cancellationToken))
         {
             yield return item;
         }
-#endif
     }
 
     private static bool HasNdjsonContent(HttpContent content) =>
         string.Equals(content.Headers.ContentType?.MediaType, NdjsonMediaType, StringComparison.OrdinalIgnoreCase);
 
-#if !NET11_0_OR_GREATER
     private static async IAsyncEnumerable<TItem> ReadNdjsonLinesAsync<TItem>(
         Stream stream,
         JsonTypeInfo<TItem> itemTypeInfo,
@@ -283,11 +314,15 @@ public sealed partial class BifrostClient
 
                 while (TryReadNdjsonLine(ref buffer, out ReadOnlySequence<byte> line))
                 {
+                    ThrowIfRecordTooLarge(line.Length);
                     if (TryDeserializeNdjsonLine(line, itemTypeInfo, out TItem? item))
                     {
                         yield return item!;
                     }
                 }
+
+                // Whatever remains is one incomplete record; never retain more than the limit.
+                ThrowIfRecordTooLarge(buffer.Length);
 
                 if (result.IsCompleted)
                 {
@@ -306,6 +341,15 @@ public sealed partial class BifrostClient
         finally
         {
             await reader.CompleteAsync();
+        }
+    }
+
+    private static void ThrowIfRecordTooLarge(long length)
+    {
+        if (length > MaxNdjsonRecordBytes)
+        {
+            throw new HttpRequestException(
+                $"The server sent an NDJSON record longer than {MaxNdjsonRecordBytes} bytes.");
         }
     }
 
@@ -396,5 +440,4 @@ public sealed partial class BifrostClient
 
     private static bool IsAsciiLineWhitespace(byte value) =>
         value is (byte)' ' or (byte)'\t' or (byte)'\r';
-#endif
 }

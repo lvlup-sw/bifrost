@@ -113,6 +113,12 @@ public sealed partial class PostgresRecoveryCatalog
         var rawPayload = JsonSerializer.SerializeToUtf8Bytes(
             persisted, DurableDefaultJsonContext.Default.CatalogPayload);
         var digest = Convert.ToHexStringLower(SHA256.HashData(rawPayload));
+        if (this.ExceedsReadLimit(rawPayload.Length))
+        {
+            // Readers would reject the decoded payload, so never seal a point nobody can read back.
+            return Failure("recovery-payload-too-large");
+        }
+
         var storedPayload = this.EncodeCatalogBlob(rawPayload);
 
         await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
@@ -190,6 +196,23 @@ public sealed partial class PostgresRecoveryCatalog
 
     internal byte[] DecodeCatalogBlob(ReadOnlySpan<byte> storedPayload) =>
         VersionedBlobCodec.DecodeCatalogBlob(storedPayload, this.compression);
+
+    /// <summary>Decodes a stored blob, reporting a corrupt or unsupported encoding as <see langword="null"/>.</summary>
+    internal byte[]? TryDecodeCatalogBlob(ReadOnlySpan<byte> storedPayload)
+    {
+        try
+        {
+            return this.DecodeCatalogBlob(storedPayload);
+        }
+        catch (Exception error) when (error is InvalidDataException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether a raw payload is larger than the configured decoded-size limit readers enforce.</summary>
+    internal bool ExceedsReadLimit(int rawLength) =>
+        this.compression.Enabled && rawLength > this.compression.MaxDecompressedBytes;
 
     private static RecoveryCatalogResult Failure(string code) => new(null, [new(code)]);
 

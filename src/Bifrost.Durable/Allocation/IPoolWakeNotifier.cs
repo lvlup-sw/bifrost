@@ -25,7 +25,11 @@ public interface IPoolWakeNotifier : IAsyncDisposable
     /// <summary>Pulses local waiters and emits or coalesces onto an asynchronous remote wake hint for <paramref name="pool"/>.</summary>
     /// <param name="pool">Physical pool name.</param>
     /// <param name="cancellationToken">Cancellation token for awaiting the coalesced notification.</param>
-    /// <returns>A task that completes once a notification started after this call completes.</returns>
+    /// <returns>
+    /// A task that completes once a notification attempt started after this call has finished. Completion does
+    /// not confirm that a remote hint was published: a best-effort backplane may skip or fail the publish (for
+    /// example, while disconnected), in which case remote waiters fall back to polling.
+    /// </returns>
     ValueTask NotifyAsync(string pool, CancellationToken cancellationToken = default);
 
     /// <summary>Waits until <paramref name="pool"/> advances past <paramref name="observedEpoch"/> or <paramref name="fallbackDelay"/> elapses.</summary>

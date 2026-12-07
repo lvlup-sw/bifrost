@@ -128,8 +128,21 @@ public static class WireJson
         return JsonElement.ParseValue(ref reader);
     }
 
-    internal static void ValidateOpaqueElement(JsonElement element)
+    /// <summary>
+    /// The deepest nesting an opaque element may have: the serializer's default 64-level limit,
+    /// checked before recursing so a caller-built element can never exhaust the stack.
+    /// </summary>
+    internal const int MaxOpaqueDepth = 64;
+
+    internal static void ValidateOpaqueElement(JsonElement element) => ValidateOpaqueElement(element, depth: 1);
+
+    private static void ValidateOpaqueElement(JsonElement element, int depth)
     {
+        if (depth > MaxOpaqueDepth)
+        {
+            throw new JsonException($"Opaque JSON value exceeds the maximum nesting depth of {MaxOpaqueDepth}.");
+        }
+
         if (element.ValueKind == JsonValueKind.Object)
         {
             string? firstKey = null;
@@ -158,7 +171,7 @@ public static class WireJson
 
                 if (property.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
                 {
-                    ValidateOpaqueElement(property.Value);
+                    ValidateOpaqueElement(property.Value, depth + 1);
                 }
             }
         }
@@ -168,7 +181,7 @@ public static class WireJson
             {
                 if (item.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
                 {
-                    ValidateOpaqueElement(item);
+                    ValidateOpaqueElement(item, depth + 1);
                 }
             }
         }

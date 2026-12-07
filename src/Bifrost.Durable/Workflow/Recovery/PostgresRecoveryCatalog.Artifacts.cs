@@ -43,6 +43,11 @@ public sealed partial class PostgresRecoveryCatalog
 
         var rawPayload = JsonSerializer.SerializeToUtf8Bytes(
             reference, DurableDefaultJsonContext.Default.RecoveryReference);
+        if (this.ExceedsReadLimit(rawPayload.Length))
+        {
+            return new(null, new("artifact-payload-too-large", reference.Scope, reference.Kind));
+        }
+
         var storedPayload = this.EncodeCatalogBlob(rawPayload);
         var id = ArtifactRegistrationId(workload, reference);
         await using (var command = new NpgsqlCommand("""
@@ -74,8 +79,8 @@ public sealed partial class PostgresRecoveryCatalog
         }
 
         var savedReference = await row.GetFieldValueAsync<byte[]>(0, cancellationToken);
-        var decodedReference = this.DecodeCatalogBlob(savedReference);
-        if (!rawPayload.AsSpan().SequenceEqual(decodedReference))
+        var decodedReference = this.TryDecodeCatalogBlob(savedReference);
+        if (decodedReference is null || !rawPayload.AsSpan().SequenceEqual(decodedReference))
         {
             return new(null, new("artifact-registration-conflict", reference.Scope, reference.Kind));
         }
@@ -115,8 +120,9 @@ public sealed partial class PostgresRecoveryCatalog
         }
 
         var storedPayload = await row.GetFieldValueAsync<byte[]>(0, ct);
-        var decodedPayload = this.DecodeCatalogBlob(storedPayload);
-        return decodedPayload.AsSpan().SequenceEqual(
+        // A corrupt registration row must not throw through supervisor polling: it simply does not match.
+        var decodedPayload = this.TryDecodeCatalogBlob(storedPayload);
+        return decodedPayload is not null && decodedPayload.AsSpan().SequenceEqual(
                 JsonSerializer.SerializeToUtf8Bytes(
                     expected.Reference, DurableDefaultJsonContext.Default.RecoveryReference))
             && row.GetDateTime(1) == expected.RetainUntil.UtcDateTime && row.GetDateTime(2) == expected.RegisteredAt.UtcDateTime;

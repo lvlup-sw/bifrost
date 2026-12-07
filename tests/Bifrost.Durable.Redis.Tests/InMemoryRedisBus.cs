@@ -21,6 +21,9 @@ internal sealed class InMemoryRedisBus
     private long publishCount;
     private long subscribeCount;
     private long unsubscribeCount;
+    private long publishStartedCount;
+    private TaskCompletionSource? pendingGate;
+    private TaskCompletionSource? pendingGateEntered;
 
     public long PublishCount => Interlocked.Read(ref this.publishCount);
 
@@ -28,9 +31,28 @@ internal sealed class InMemoryRedisBus
 
     public long UnsubscribeCount => Interlocked.Read(ref this.unsubscribeCount);
 
+    /// <summary>Gets the number of publish calls that have started (entered the fake server).</summary>
+    public long PublishStartedCount => Interlocked.Read(ref this.publishStartedCount);
+
     public IReadOnlyCollection<(string Channel, string Payload)> PublishedMessages => this.published.ToArray();
 
-    public TimeSpan PublishDelay { get; set; }
+    /// <summary>Gets the number of handlers registered on <paramref name="channel"/>.</summary>
+    public int HandlerCount(string channel) =>
+        this.subscriptions.TryGetValue(channel, out var handlers) ? handlers.Count : 0;
+
+    /// <summary>
+    /// Holds the next publish open: the returned task completes when that publish has entered the fake
+    /// server, and the publish proceeds only after <paramref name="release"/> completes.
+    /// </summary>
+    public Task GateNextPublish(Task release)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = release.ContinueWith(static (_, state) => ((TaskCompletionSource)state!).TrySetResult(), gate, TaskScheduler.Default);
+        Volatile.Write(ref this.pendingGateEntered, entered);
+        Volatile.Write(ref this.pendingGate, gate);
+        return entered.Task;
+    }
 
     public Func<Exception?>? PublishFault { get; set; }
 
@@ -41,6 +63,7 @@ internal sealed class InMemoryRedisBus
     public NodeHandle CreateNode(bool initiallyConnected = true)
     {
         bool connected = initiallyConnected;
+        var nodeHandlers = new ConcurrentDictionary<(string Channel, Action<RedisChannel, RedisValue> Handler), byte>();
         var subscriber = Substitute.For<ISubscriber>();
         var multiplexer = Substitute.For<IConnectionMultiplexer>();
 
@@ -67,6 +90,7 @@ internal sealed class InMemoryRedisBus
                     channelName,
                     static _ => new ConcurrentDictionary<Action<RedisChannel, RedisValue>, byte>());
                 handlers[handler] = 0;
+                nodeHandlers[(channelName, handler)] = 0;
                 Interlocked.Increment(ref this.subscribeCount);
                 return Task.CompletedTask;
             });
@@ -90,6 +114,8 @@ internal sealed class InMemoryRedisBus
                     handlers.TryRemove(handler, out _);
                 }
 
+                nodeHandlers.TryRemove((channel.ToString(), handler), out _);
+
                 Interlocked.Increment(ref this.unsubscribeCount);
                 return Task.CompletedTask;
             });
@@ -101,9 +127,13 @@ internal sealed class InMemoryRedisBus
                 Arg.Any<CommandFlags>())
             .Returns(async call =>
             {
-                if (this.PublishDelay > TimeSpan.Zero)
+                Interlocked.Increment(ref this.publishStartedCount);
+                if (Interlocked.Exchange(ref this.pendingGate, null) is { } gate)
                 {
-                    await Task.Delay(this.PublishDelay);
+                    Interlocked.Exchange(ref this.pendingGateEntered, null)?.TrySetResult();
+#pragma warning disable VSTHRD003 // test-controlled gate task
+                    await gate.Task;
+#pragma warning restore VSTHRD003
                 }
 
                 if (this.PublishFault?.Invoke() is { } fault)
@@ -133,13 +163,27 @@ internal sealed class InMemoryRedisBus
         return new NodeHandle(
             multiplexer,
             subscriber,
-            setConnected: value => Volatile.Write(ref connected, value));
+            setConnected: value => Volatile.Write(ref connected, value),
+            dropServerSubscriptions: () =>
+            {
+                // A broken connection loses this node's server-side subscriptions.
+                foreach (var (channelName, handler) in nodeHandlers.Keys)
+                {
+                    if (this.subscriptions.TryGetValue(channelName, out var handlers))
+                    {
+                        handlers.TryRemove(handler, out _);
+                    }
+                }
+
+                nodeHandlers.Clear();
+            });
     }
 
     internal sealed class NodeHandle(
         IConnectionMultiplexer multiplexer,
         ISubscriber subscriber,
-        Action<bool> setConnected)
+        Action<bool> setConnected,
+        Action dropServerSubscriptions)
     {
         public IConnectionMultiplexer Multiplexer { get; } = multiplexer;
 
@@ -148,6 +192,7 @@ internal sealed class InMemoryRedisBus
         public void Disconnect(Exception? reason = null)
         {
             setConnected(false);
+            dropServerSubscriptions();
             this.Multiplexer.ConnectionFailed += Raise.Event<EventHandler<ConnectionFailedEventArgs>>(
                 this.Multiplexer,
                 new ConnectionFailedEventArgs(
