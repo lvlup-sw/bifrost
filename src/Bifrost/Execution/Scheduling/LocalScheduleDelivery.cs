@@ -1,3 +1,9 @@
+// =============================================================================
+// <copyright file="LocalScheduleDelivery.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 
@@ -10,8 +16,12 @@ namespace Strategos.Execution.Scheduling;
 /// <summary>One typed admission and named occurrence projection for a local schedule.</summary>
 public sealed class LocalScheduleBinding
 {
-    private LocalScheduleBinding(string schedule, string projection, VersionedKey job, string schema,
-        Func<WorkflowOccurrence, LocalDispatcher, Func<(ScheduleSettlement Settlement, Guid? WorkId, string? Reason)>> prepare) =>
+    private LocalScheduleBinding(
+        string schedule,
+        string projection,
+        VersionedKey job,
+        string schema,
+        Func<WorkflowOccurrence, LocalDispatcher, Func<WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId, string? Reason)>> prepare) =>
         (this.Schedule, this.Projection, this.Job, this.Schema, this.Prepare) = (schedule, projection, job, schema, prepare);
 
     internal string Schedule { get; }
@@ -22,7 +32,7 @@ public sealed class LocalScheduleBinding
 
     internal string Schema { get; }
 
-    internal Func<WorkflowOccurrence, LocalDispatcher, Func<(ScheduleSettlement Settlement, Guid? WorkId, string? Reason)>> Prepare { get; }
+    internal Func<WorkflowOccurrence, LocalDispatcher, Func<WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId, string? Reason)>> Prepare { get; }
 
     /// <summary>Creates a binding for the exact compiled schedule key, job and named projection.</summary>
     public static LocalScheduleBinding Create<TRequest, TResult>(
@@ -44,21 +54,23 @@ public sealed class LocalScheduleBinding
         ArgumentNullException.ThrowIfNull(project);
         return new(schedule, projection, job.Key, job.Input.Id, (occurrence, dispatcher) =>
         {
-            var invocation = new Guid(Convert.FromHexString(occurrence.Id.AsSpan(0, 32)));
+            Span<byte> guidBytes = stackalloc byte[16];
+            _ = Convert.FromHexString(occurrence.Id.AsSpan(0, 32), guidBytes, out _, out _);
+            var invocation = new Guid(guidBytes);
             var request = new LocalDispatchRequest<TRequest>(occurrence.Scope.Tenant, invocation, new(occurrence.Id),
                 occurrence.AdmissionDeadline, project(occurrence.Projection), workClass)
             {
                 Scope = occurrence.Scope.Key,
                 Generation = occurrence.Generation,
             };
-            return () =>
+            return candidate =>
             {
                 var admission = dispatcher.TryDispatch(job, request);
                 return admission.Outcome switch
                 {
                     LocalAdmissionOutcome.Accepted => (ScheduleSettlement.Delivered, admission.Ticket?.WorkId, null),
                     LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or LocalAdmissionOutcome.WatermarkExceeded
-                        when occurrence.RejectOnFull =>
+                        when candidate.RejectOnFull =>
                         (ScheduleSettlement.Rejected, null, "Full"),
                     LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or LocalAdmissionOutcome.WatermarkExceeded or
                         LocalAdmissionOutcome.Stopped =>
@@ -73,7 +85,7 @@ public sealed class LocalScheduleBinding
 /// <summary>The complete set of local deliveries for one compiled dispatcher manifest.</summary>
 public sealed class LocalScheduleBindings
 {
-    private readonly FrozenDictionary<string, LocalScheduleBinding> bindings;
+    private readonly FrozenDictionary<string, (LocalScheduleBinding Binding, ScheduleDefinition Schedule)> resolvedBindings;
     private readonly DispatcherManifest manifest;
 
     /// <summary>Validates each registered projection and versioned job against the compiled schedules.</summary>
@@ -82,16 +94,24 @@ public sealed class LocalScheduleBindings
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(bindings);
         this.manifest = manifest;
-        this.bindings = bindings.ToFrozenDictionary(binding => binding.Schedule, StringComparer.Ordinal);
+        var bySchedule = bindings.ToFrozenDictionary(binding => binding.Schedule, StringComparer.Ordinal);
         var jobs = manifest.Jobs.ToDictionary(job => job.Key);
-        if (manifest.Schedules.Length == 0 || manifest.Schedules.Length != this.bindings.Count ||
-            manifest.Schedules.Any(schedule => !this.bindings.TryGetValue(schedule.Key, out var binding) ||
+        if (manifest.Schedules.Length == 0 || manifest.Schedules.Length != bySchedule.Count ||
+            manifest.Schedules.Any(schedule => !bySchedule.TryGetValue(schedule.Key, out var binding) ||
                 !jobs.TryGetValue(schedule.Job, out var job) || schedule.Job != binding.Job || job.InputSchema != binding.Schema ||
                 schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } projection ||
                 projection.Id != binding.Projection || projection.OutputSchema != binding.Schema))
         {
             throw new ArgumentException("The local schedules need one exact typed delivery binding each.", nameof(bindings));
         }
+
+        var pairs = new Dictionary<string, (LocalScheduleBinding Binding, ScheduleDefinition Schedule)>(manifest.Schedules.Length, StringComparer.Ordinal);
+        foreach (var schedule in manifest.Schedules)
+        {
+            pairs[schedule.Key] = (bySchedule[schedule.Key], schedule);
+        }
+
+        this.resolvedBindings = pairs.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     internal ImmutableArray<BindingReference> Projections => [.. this.manifest.Schedules.Select(schedule => schedule.Input!)];
@@ -111,12 +131,40 @@ public sealed class LocalScheduleBindings
 
     internal LocalScheduleBinding? Resolve(WorkflowOccurrence occurrence)
     {
-        var schedule = this.manifest.Schedules.FirstOrDefault(candidate => candidate.Key == occurrence.Scope.Key);
-        return occurrence.Scope.Service == this.Service && occurrence.GraphDigest == this.manifest.Header.GraphDigest &&
-            schedule?.Generation == occurrence.Generation && schedule.Job == occurrence.Job &&
-            schedule.Input is { } input && occurrence.Input.Id == input.Id && occurrence.Input.OutputSchema == input.OutputSchema &&
-            occurrence.Input.InputSchemas.SequenceEqual(input.InputSchemas, StringComparer.Ordinal)
-                ? this.bindings.GetValueOrDefault(occurrence.Scope.Key) : null;
+        if (!string.Equals(occurrence.Scope.Service, this.Service, StringComparison.Ordinal)
+            || !string.Equals(occurrence.GraphDigest, this.manifest.Header.GraphDigest, StringComparison.Ordinal)
+            || !this.resolvedBindings.TryGetValue(occurrence.Scope.Key, out var entry))
+        {
+            return null;
+        }
+
+        var schedule = entry.Schedule;
+        return schedule.Generation == occurrence.Generation
+            && schedule.Job == occurrence.Job
+            && schedule.Input is { } input
+            && string.Equals(occurrence.Input.Id, input.Id, StringComparison.Ordinal)
+            && string.Equals(occurrence.Input.OutputSchema, input.OutputSchema, StringComparison.Ordinal)
+            && InputSchemasEqual(occurrence.Input.InputSchemas, input.InputSchemas)
+                ? entry.Binding
+                : null;
+    }
+
+    private static bool InputSchemasEqual(ImmutableArray<string> left, ImmutableArray<string> right)
+    {
+        if (left.Length != right.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (!string.Equals(left[i], right[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
 
@@ -128,7 +176,9 @@ public sealed class LocalScheduleDelivery(
     private readonly TimeProvider clock = clock ?? TimeProvider.System;
     private readonly WorkflowScheduleRunner runner = new(journal, clock);
 
+#pragma warning disable CA2213 // SemaphoreSlim without AvailableWaitHandle holds no unmanaged handle
     private readonly SemaphoreSlim pass = new(1, 1);
+#pragma warning restore CA2213
 
     internal TimeProvider Clock => this.clock;
 
@@ -201,7 +251,7 @@ public sealed class LocalScheduleDelivery(
                 }
 
                 var offer = binding.Prepare(claim.Occurrence, dispatcher);
-                if (journal.OfferLocal(claim, this.clock.GetUtcNow(), TimeSpan.FromSeconds(1), _ => offer(), cancellationToken) is { } settlement)
+                if (journal.OfferLocal(claim, this.clock.GetUtcNow(), TimeSpan.FromSeconds(1), offer, cancellationToken) is { } settlement)
                 {
                     health?.RecordOffer(settlement == ScheduleSettlement.Delivered);
                 }

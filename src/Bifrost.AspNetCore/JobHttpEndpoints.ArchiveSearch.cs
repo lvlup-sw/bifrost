@@ -30,22 +30,29 @@ public static partial class JobHttpEndpoints
         }
 
         var ct = context.RequestAborted;
-        var body = await ReadRequestAsync(context.Request, 4096, ct).ConfigureAwait(false);
-        if (body is null)
-        {
-            response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-            return;
-        }
-
         ArchivedWorkSearchV1 search;
+        var pooledBody = await ReadPooledRequestAsync(context.Request, 4096, ct).ConfigureAwait(false);
         try
         {
-            search = WireJson.Deserialize<ArchivedWorkSearchV1>(body);
+            if (pooledBody.IsTooLarge)
+            {
+                response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+
+            try
+            {
+                search = WireJson.Deserialize<ArchivedWorkSearchV1>(pooledBody.Memory);
+            }
+            catch (JsonException)
+            {
+                response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
         }
-        catch (JsonException)
+        finally
         {
-            response.StatusCode = StatusCodes.Status400BadRequest;
-            return;
+            pooledBody.Dispose();
         }
 
         if (!ArchivedWorkDiscovery.IsValid(search))

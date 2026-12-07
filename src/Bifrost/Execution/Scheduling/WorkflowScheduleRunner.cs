@@ -67,7 +67,7 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
 
         try
         {
-            Settlements.Add(count, new KeyValuePair<string, object?>("outcome", status.ToString()));
+            Settlements.Add(count, new KeyValuePair<string, object?>("outcome", OutcomeName(status)));
             if (status == WorkflowOccurrenceStatus.Delivered && lag is { } elapsed)
             {
                 DeliveryLag.Record(Math.Max(0, elapsed.TotalSeconds));
@@ -77,6 +77,17 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
         {
         }
     }
+
+    private static string OutcomeName(WorkflowOccurrenceStatus status) => status switch
+    {
+        WorkflowOccurrenceStatus.Pending => nameof(WorkflowOccurrenceStatus.Pending),
+        WorkflowOccurrenceStatus.Delivered => nameof(WorkflowOccurrenceStatus.Delivered),
+        WorkflowOccurrenceStatus.NeedsReview => nameof(WorkflowOccurrenceStatus.NeedsReview),
+        WorkflowOccurrenceStatus.Superseded => nameof(WorkflowOccurrenceStatus.Superseded),
+        WorkflowOccurrenceStatus.Rejected => nameof(WorkflowOccurrenceStatus.Rejected),
+        WorkflowOccurrenceStatus.Throttled => nameof(WorkflowOccurrenceStatus.Throttled),
+        _ => status.ToString(),
+    };
 
     // Measurement listeners are independent of the archived occurrence.
     internal static void RecordArchive(int count)

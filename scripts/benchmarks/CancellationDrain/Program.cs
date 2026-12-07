@@ -11,9 +11,33 @@ CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 int block = int.Parse(args[0], CultureInfo.InvariantCulture), rounds = int.Parse(args[1], CultureInfo.InvariantCulture);
 string label = args[2];
 bool activeCancellation = args.Length >= 4 && args[3] == "active";
+bool contendedCancellation = args.Length >= 4 && args[3] == "contended";
 bool profileGc = args.Any(static arg => arg == "--profile-gc");
 if (GCSettings.IsServerGC || GCSettings.LatencyMode == GCLatencyMode.NoGCRegion)
     throw new InvalidOperationException("Use normal workstation GC");
+if (contendedCancellation)
+{
+    Console.WriteLine("build,block,round,scenario,threads,workers,jobs,elapsed_ms,allocated_bytes,bytes_per_op");
+    var contendedCases = new[]
+    {
+        ("contended-cancel-fifo-16t", PoolOrdering.FirstInFirstOut, 16, 4),
+        ("contended-cancel-relaxed-16t", PoolOrdering.TenantRotationRelaxedPriority, 16, 4),
+        ("contended-abort-fifo-16t", PoolOrdering.FirstInFirstOut, 16, 4),
+        ("contended-abort-relaxed-16t", PoolOrdering.TenantRotationRelaxedPriority, 16, 4),
+    };
+    for (int round = 0; round < rounds; ++round)
+    {
+        var random = new Random(block * 1987 + round * 113);
+        foreach (var (scenario, ordering, threads, workers) in contendedCases.OrderBy(_ => random.Next()))
+        {
+            var row = await ContendedCancel(scenario, ordering, threads, workers).ConfigureAwait(false);
+            Console.WriteLine($"{label},{block},{round},{scenario},{threads},{workers},{row.Ops},{row.ElapsedMs:F6},{row.Bytes},{row.BytesPerOp:F2}");
+        }
+    }
+
+    return;
+}
+
 if (activeCancellation)
 {
     Console.WriteLine("build,block,round,mode,policy,workers,jobs,cancel_ms,cancel_bytes,cancel_gc_pause_ms,gc0,gc1,gc2,survivors,drain_ms,drain_bytes");
@@ -273,6 +297,106 @@ static async Task<ActiveTiming> ActiveCancel(string mode, ActivePolicy policy, i
     }
 }
 
+static async Task<ContendedCancelTiming> ContendedCancel(string scenario, PoolOrdering ordering, int threads, int workers)
+{
+    const int totalOps = 16_384;
+    int perThread = totalOps / threads;
+    int ops = perThread * threads;
+    bool abortMode = scenario.Contains("abort", StringComparison.Ordinal);
+    var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+    var requests = new LocalDispatchRequest<int>[ops];
+    for (int i = 0; i < ops; ++i)
+    {
+        requests[i] = new($"tenant-{i & 7}", Guid.NewGuid(), new($"op-{i}"), deadline, i, ClassFor(i));
+    }
+
+    var schema = new Schema<int>("bench.int");
+    var job = new TypedJob<int, int>(new("dispatch", 1), schema, new("bench.result"));
+    var pool = new PoolDefinition("work", ordering, ops, workers, 1, ops);
+    var definition = new ServiceDefinition("contended-cancel", 1, [pool],
+        [new(job.Key, pool.Key, schema.Id, job.Result.Id, JobRecovery.Reconcile, null, null,
+            new("bench.worker", [schema.Id], job.Result.Id))], [], [], [], [], []);
+    var compiled = ServiceCompiler.Compile(definition).Service!;
+    var bindings = new WorkerBindings(compiled.Worker, compiled.Digest)
+        .Bind(job, "bench.worker", static (_, i, _) => ValueTask.FromResult(i + 17)).Build();
+    var limits = new Dictionary<string, LocalPoolLimits>
+    {
+        [pool.Key] = new(ops, ops, workers, ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromMinutes(1)),
+    };
+    await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, bindings, compiled.Digest, limits, null, null, null, []);
+    dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
+    var sources = abortMode ? null : Enumerable.Range(0, ops / 2).Select(_ => new CancellationTokenSource()).ToArray();
+    var tickets = new Task<int>[ops];
+
+    try
+    {
+        using var ready = new CountdownEvent(threads);
+        using var go = new ManualResetEventSlim();
+        var producerTasks = Enumerable.Range(0, threads).Select(t => Task.Factory.StartNew(() =>
+        {
+            int startIdx = t * perThread;
+            int endIdx = startIdx + perThread;
+            ready.Signal();
+            go.Wait();
+            for (int i = startIdx; i < endIdx; ++i)
+            {
+                var ct = sources is not null && (i & 1) == 0 ? sources[i >> 1].Token : CancellationToken.None;
+                var a = dispatcher.TryDispatch(job, requests[i], ct);
+                if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Unexpected {a.Outcome}");
+                tickets[i] = a.Ticket!.Completion;
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+
+        ready.Wait();
+        long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
+        long start = Stopwatch.GetTimestamp();
+        go.Set();
+        await Task.WhenAll(producerTasks).ConfigureAwait(false);
+        if (abortMode)
+        {
+            await dispatcher.AbortAsync().ConfigureAwait(false);
+            for (int i = 0; i < ops; ++i)
+            {
+                if (!tickets[i].IsCanceled) throw new InvalidOperationException("Expected aborted ticket.");
+            }
+        }
+        else
+        {
+#pragma warning disable VSTHRD103
+            Parallel.For(0, sources!.Length, idx => sources[idx].Cancel());
+#pragma warning restore VSTHRD103
+            dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
+            var survivors = new List<Task<int>>(ops / 2);
+            for (int i = 0; i < ops; ++i)
+            {
+                if ((i & 1) == 0)
+                {
+                    if (!tickets[i].IsCanceled) throw new InvalidOperationException("Expected cancelled ticket.");
+                }
+                else
+                {
+                    survivors.Add(tickets[i]);
+                }
+            }
+
+#pragma warning disable VSTHRD003
+            await Task.WhenAll(survivors).ConfigureAwait(false);
+#pragma warning restore VSTHRD003
+        }
+
+        double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        long bytes = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;
+        return new(ops, elapsedMs, bytes, (double)bytes / ops);
+    }
+    finally
+    {
+        if (sources is not null)
+        {
+            foreach (var s in sources) s.Dispose();
+        }
+    }
+}
+
 enum ActivePolicy
 {
     Relaxed,
@@ -321,6 +445,8 @@ readonly record struct GcSnapshot(int Gen0, int Gen1, int Gen2, TimeSpan Paused,
         detailed ? GC.GetTotalPauseDuration() : default,
         detailed ? GC.GetTotalAllocatedBytes(precise: true) : 0);
 }
+
+sealed record ContendedCancelTiming(int Ops, double ElapsedMs, long Bytes, double BytesPerOp);
 
 sealed record Timing(double Drain, double Total, int Gen0, int Gen1, int Gen2, double PauseMs, long Bytes)
 {

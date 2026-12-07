@@ -1,3 +1,9 @@
+// =============================================================================
+// <copyright file="InMemoryWorkflowScheduleJournal.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
 using Strategos.Services;
 using Strategos.Services.Scheduling;
 
@@ -6,12 +12,18 @@ namespace Strategos.Execution.Scheduling;
 /// <summary>A process-local journal that uses the same cursor and delivery rules as a durable scheduler.</summary>
 public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleAdministration, IWorkflowScheduleHistory, IWorkflowScheduleArchive
 {
+    private static readonly Comparison<ScheduleWake> WakeComparison = CompareWakes;
+    private static readonly Comparison<WorkflowScheduleState> ScheduleKeyComparison =
+        static (a, b) => string.CompareOrdinal(a.Schedule.Scope.Key, b.Schedule.Scope.Key);
+    private static readonly Comparison<WorkflowOccurrenceReceipt> ReceiptComparison = CompareReceipts;
+    private static readonly Comparison<Delivery> ConfirmedDeliveryComparison = CompareConfirmedDeliveries;
+
     private readonly Lock gate = new();
     private readonly WorkflowScheduleLimits limits;
     private readonly WorkflowScheduleCadences? cadences;
     private readonly TimeProvider archiveClock;
     private readonly LocalScheduleEventLog? events;
-    private readonly Dictionary<ScheduleScope, (WorkflowScheduleState State, string Fingerprint)> schedules = [];
+    private readonly Dictionary<ScheduleScope, ScheduleEntry> schedules = [];
     private readonly Dictionary<string, Delivery> deliveries = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WorkflowOccurrenceReceipt> archive = new(StringComparer.Ordinal);
 
@@ -79,12 +91,25 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         CancellationToken cancellationToken, bool createOnly = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var proposed = this.cadences?.Initialize(schedule) ?? ScheduleOccurrenceCalculator.Initialize(schedule);
+        if (this.cadences is null && expected is null && !createOnly && schedule?.Scope is { } fastScope)
+        {
+            lock (this.gate)
+            {
+                if (this.schedules.TryGetValue(fastScope, out var fastCurrent)
+                    && ReferenceEquals(fastCurrent.InstalledInput, schedule))
+                {
+                    return ValueTask.FromResult(ScheduleRegistrationOutcome.Duplicate);
+                }
+            }
+        }
+
+        var proposed = this.cadences?.Initialize(schedule!) ?? ScheduleOccurrenceCalculator.Initialize(schedule!);
         this.limits.ValidateInterval(proposed.Schedule.Definition.Cadence);
-        var fingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
+        string? computedFingerprint = null;
+
         lock (this.gate)
         {
-            var exists = this.schedules.TryGetValue(schedule.Scope, out var current);
+            var exists = this.schedules.TryGetValue(schedule!.Scope, out var current);
             if (createOnly && exists && (current.State.Lifecycle == ScheduleLifecycle.Removed
                 ? current.State.Schedule.Definition.Generation >= schedule.Definition.Generation
                 : current.State.Schedule.Definition.Generation != schedule.Definition.Generation))
@@ -100,41 +125,74 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
                 }
 
                 var scope = schedule.Scope;
-                var prior = this.DiscoverLocked(scope.Service, scope.Tenant, scope.Key, null, 1).Single();
+                var prior = this.DiscoverSingleLocked(scope.Service, scope.Tenant, scope.Key)!;
                 proposed = proposed with { Lifecycle = current.State.Lifecycle, PreviousGenerationCheckpoint = prior.LastFiredAt };
             }
 
             if (exists)
             {
                 var generation = current.State.Schedule.Definition.Generation;
-                if (generation >= schedule.Definition.Generation)
+                if (generation > schedule.Definition.Generation)
                 {
-                    return ValueTask.FromResult(generation > schedule.Definition.Generation
-                        ? ScheduleRegistrationOutcome.Superseded
-                        : current.Fingerprint == fingerprint ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict);
+                    return ValueTask.FromResult(ScheduleRegistrationOutcome.Superseded);
+                }
+
+                if (generation == schedule.Definition.Generation)
+                {
+                    if (ReferenceEquals(current.InstalledInput, schedule)
+                        || ReferenceEquals(current.State.Schedule, proposed.Schedule))
+                    {
+                        return ValueTask.FromResult(ScheduleRegistrationOutcome.Duplicate);
+                    }
+
+                    computedFingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
+                    return ValueTask.FromResult(string.Equals(current.Fingerprint, computedFingerprint, StringComparison.Ordinal)
+                        ? ScheduleRegistrationOutcome.Duplicate
+                        : ScheduleRegistrationOutcome.Conflict);
                 }
             }
 
-            if (!exists || current.State!.Lifecycle == ScheduleLifecycle.Removed)
+            if (!exists || current.State.Lifecycle == ScheduleLifecycle.Removed)
             {
-                var installed = this.schedules.Values.Where(entry => entry.State.Schedule.Scope.Service == schedule.Scope.Service &&
-                    entry.State.Lifecycle != ScheduleLifecycle.Removed).Select(entry => entry.State.Schedule.Scope).ToArray();
-                if (installed.Length >= this.limits.SchedulesPerService ||
-                    installed.Count(scope => scope.Tenant == schedule.Scope.Tenant) >= this.limits.SchedulesPerTenant)
+                int serviceInstalled = 0;
+                int tenantInstalled = 0;
+                foreach (var entry in this.schedules.Values)
+                {
+                    var entryState = entry.State;
+                    if (entryState.Lifecycle == ScheduleLifecycle.Removed
+                        || !string.Equals(entryState.Schedule.Scope.Service, schedule.Scope.Service, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    serviceInstalled++;
+                    if (string.Equals(entryState.Schedule.Scope.Tenant, schedule.Scope.Tenant, StringComparison.Ordinal))
+                    {
+                        tenantInstalled++;
+                    }
+                }
+
+                if (serviceInstalled >= this.limits.SchedulesPerService || tenantInstalled >= this.limits.SchedulesPerTenant)
                 {
                     return ValueTask.FromResult(ScheduleRegistrationOutcome.Capacity);
                 }
             }
 
-            foreach (var retired in this.deliveries.Values.Where(delivery => delivery.Pending && delivery.Occurrence.Scope == schedule.Scope))
+            computedFingerprint ??= ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
+            DateTimeOffset? retiredAt = null;
+            foreach (var candidate in this.deliveries.Values)
             {
-                retired.Status = WorkflowOccurrenceStatus.Superseded;
-                this.NotifyDelivery(retired, this.archiveClock.GetUtcNow());
+                if (candidate.Pending && candidate.Occurrence.Scope == schedule.Scope)
+                {
+                    candidate.Status = WorkflowOccurrenceStatus.Superseded;
+                    retiredAt ??= this.archiveClock.GetUtcNow();
+                    this.NotifyDelivery(candidate, retiredAt.Value);
+                }
             }
 
-            this.schedules[schedule.Scope] = (proposed, fingerprint);
+            this.schedules[schedule.Scope] = new ScheduleEntry(proposed, computedFingerprint, schedule, proposed.Wake);
             this.events?.Record(new(exists ? LocalScheduleChange.Replaced : LocalScheduleChange.Registered,
-                this.archiveClock.GetUtcNow(), schedule.Scope.Service, schedule.Scope, schedule.Definition.Generation, proposed.Revision));
+                retiredAt ?? this.archiveClock.GetUtcNow(), schedule.Scope.Service, schedule.Scope, schedule.Definition.Generation, proposed.Revision));
             return ValueTask.FromResult(ScheduleRegistrationOutcome.Registered);
         }
     }
@@ -148,11 +206,52 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
         lock (this.gate)
         {
-            IReadOnlyList<ScheduleWake> wakes = this.schedules.Values.Select(entry => entry.State.Wake)
-                .OfType<ScheduleWake>().Where(wake => wake.Scope.Service == service && wake.DueAt <= now)
-                .OrderBy(wake => wake.DueAt).ThenBy(wake => wake.Scope.Tenant, StringComparer.Ordinal)
-                .ThenBy(wake => wake.Scope.Key, StringComparer.Ordinal).Take(limit).ToArray();
-            return ValueTask.FromResult(wakes);
+            if (limit == 1)
+            {
+                ScheduleWake? best = null;
+                foreach (var entry in this.schedules.Values)
+                {
+                    if (entry.Wake is not { } wake
+                        || wake.DueAt > now
+                        || !string.Equals(wake.Scope.Service, service, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (best is null || CompareWakes(wake, best) < 0)
+                    {
+                        best = wake;
+                    }
+                }
+
+                IReadOnlyList<ScheduleWake> singleResult = best is null ? Array.Empty<ScheduleWake>() : [best];
+                return ValueTask.FromResult(singleResult);
+            }
+
+            List<ScheduleWake>? matching = null;
+            foreach (var entry in this.schedules.Values)
+            {
+                if (entry.Wake is { } wake
+                    && wake.DueAt <= now
+                    && string.Equals(wake.Scope.Service, service, StringComparison.Ordinal))
+                {
+                    matching ??= new List<ScheduleWake>(Math.Min(limit, 8));
+                    matching.Add(wake);
+                }
+            }
+
+            if (matching is null)
+            {
+                return ValueTask.FromResult<IReadOnlyList<ScheduleWake>>(Array.Empty<ScheduleWake>());
+            }
+
+            matching.Sort(WakeComparison);
+            if (matching.Count > limit)
+            {
+                matching.RemoveRange(limit, matching.Count - limit);
+            }
+
+            return ValueTask.FromResult<IReadOnlyList<ScheduleWake>>(matching);
         }
     }
 
@@ -163,7 +262,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         cancellationToken.ThrowIfCancellationRequested();
         lock (this.gate)
         {
-            if (!schedules.TryGetValue(wake.Scope, out var current) || current.State.Wake != wake || wake.DueAt > now)
+            if (!this.schedules.TryGetValue(wake.Scope, out var current) || current.Wake != wake || wake.DueAt > now)
             {
                 return ValueTask.FromResult(0);
             }
@@ -171,9 +270,10 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
             var plan = this.cadences?.Reconcile(current.State, now) ?? ScheduleOccurrenceCalculator.Reconcile(current.State, now);
             var capacity = this.AvailableDeliveries(wake.Scope, out _);
             var recorded = 0;
+            var canonicalNow = ScheduleOccurrenceCalculator.CanonicalUtc(now);
             foreach (var occurrence in plan.Occurrences)
             {
-                var delivery = new Delivery(occurrence, ScheduleOccurrenceCalculator.CanonicalUtc(now))
+                var delivery = new Delivery(occurrence, canonicalNow)
                 {
                     Status = capacity > 0 ? WorkflowOccurrenceStatus.Pending : WorkflowOccurrenceStatus.Throttled,
                 };
@@ -185,7 +285,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
                 }
             }
 
-            this.schedules[wake.Scope] = (plan.State, current.Fingerprint);
+            this.schedules[wake.Scope] = new ScheduleEntry(plan.State, current.Fingerprint, current.InstalledInput, plan.State.Wake);
             if (plan.NewlyMissed > 0)
             {
                 this.events?.Record(new(LocalScheduleChange.Missed, now, wake.Scope.Service, wake.Scope, wake.Generation, wake.Revision)
@@ -208,27 +308,38 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         ScheduleDeliveryClaim? claim = null;
         lock (this.gate)
         {
-            foreach (var expired in this.deliveries.Values.Where(delivery => delivery.Pending &&
-                         delivery.Occurrence.Scope.Service == service && delivery.Occurrence.AdmissionDeadline <= now))
+            Delivery? best = null;
+            foreach (var delivery in this.deliveries.Values)
             {
-                expired.Reason = "DeadlineElapsed";
-                expired.Status = WorkflowOccurrenceStatus.NeedsReview;
-                this.NotifyDelivery(expired, now);
-                expiredCount++;
+                if (!delivery.Pending
+                    || !string.Equals(delivery.Occurrence.Scope.Service, service, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (delivery.Occurrence.AdmissionDeadline <= now)
+                {
+                    delivery.Reason = "DeadlineElapsed";
+                    delivery.Status = WorkflowOccurrenceStatus.NeedsReview;
+                    this.NotifyDelivery(delivery, now);
+                    expiredCount++;
+                    continue;
+                }
+
+                if (delivery.AvailableAt <= now
+                    && delivery.LeaseExpiresAt <= now
+                    && this.IsCurrent(delivery.Occurrence)
+                    && (best is null || CompareDeliveries(delivery, best) < 0))
+                {
+                    best = delivery;
+                }
             }
 
-            var next = this.deliveries.Values.Where(delivery => delivery.Pending && delivery.AvailableAt <= now &&
-                        delivery.LeaseExpiresAt <= now && delivery.Occurrence.Scope.Service == service
-                        && this.IsCurrent(delivery.Occurrence))
-                .OrderBy(delivery => delivery.Occurrence.NominalAt)
-                .ThenBy(delivery => delivery.Occurrence.Scope.Tenant, StringComparer.Ordinal)
-                .ThenBy(delivery => delivery.Occurrence.Scope.Key, StringComparer.Ordinal)
-                .FirstOrDefault();
-            if (next is not null)
+            if (best is not null)
             {
-                next.Lease = Guid.NewGuid();
-                next.LeaseExpiresAt = expiresAt;
-                claim = new(next.Occurrence, next.Lease, expiresAt);
+                best.Lease = Guid.NewGuid();
+                best.LeaseExpiresAt = expiresAt;
+                claim = new(best.Occurrence, best.Lease, expiresAt);
             }
         }
 
@@ -336,10 +447,33 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         cancellationToken.ThrowIfCancellationRequested();
         lock (this.gate)
         {
-            return ValueTask.FromResult<IReadOnlyList<WorkflowScheduleState>>(this.schedules.Values.Select(entry => entry.State)
-                .Where(state => state.Schedule.Scope.Service == service && state.Schedule.Scope.Tenant == tenant &&
-                    state.Lifecycle != ScheduleLifecycle.Removed && string.CompareOrdinal(state.Schedule.Scope.Key, afterKey) > 0)
-                .OrderBy(state => state.Schedule.Scope.Key, StringComparer.Ordinal).Take(limit).ToArray());
+            List<WorkflowScheduleState>? matching = null;
+            foreach (var entry in this.schedules.Values)
+            {
+                var state = entry.State;
+                var scope = state.Schedule.Scope;
+                if (state.Lifecycle != ScheduleLifecycle.Removed
+                    && string.Equals(scope.Service, service, StringComparison.Ordinal)
+                    && string.Equals(scope.Tenant, tenant, StringComparison.Ordinal)
+                    && string.CompareOrdinal(scope.Key, afterKey) > 0)
+                {
+                    matching ??= new List<WorkflowScheduleState>();
+                    matching.Add(state);
+                }
+            }
+
+            if (matching is null)
+            {
+                return ValueTask.FromResult<IReadOnlyList<WorkflowScheduleState>>(Array.Empty<WorkflowScheduleState>());
+            }
+
+            matching.Sort(ScheduleKeyComparison);
+            if (matching.Count > limit)
+            {
+                matching.RemoveRange(limit, matching.Count - limit);
+            }
+
+            return ValueTask.FromResult<IReadOnlyList<WorkflowScheduleState>>(matching);
         }
     }
 
@@ -355,15 +489,16 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
             var result = ScheduleOccurrenceCalculator.ChangeLifecycle(found ? current.State : null, expected, control);
             if (result.Outcome == ScheduleControlOutcome.Updated)
             {
-                this.schedules[scope] = (result.State!, current.Fingerprint);
-                _ = this.cadences?.IsFaulted(result.State!);
+                var updated = result.State!;
+                this.schedules[scope] = new ScheduleEntry(updated, current.Fingerprint, current.InstalledInput, updated.Wake);
+                _ = this.cadences?.IsFaulted(updated);
                 var change = control switch
                 {
                     ScheduleControl.Pause => LocalScheduleChange.Paused,
                     ScheduleControl.Resume => LocalScheduleChange.Resumed,
                     _ => LocalScheduleChange.Removed,
                 };
-                this.events?.Record(new(change, this.archiveClock.GetUtcNow(), scope.Service, scope, expected.Generation, result.State!.Revision));
+                this.events?.Record(new(change, this.archiveClock.GetUtcNow(), scope.Service, scope, expected.Generation, updated.Revision));
             }
 
             return ValueTask.FromResult(result);
@@ -431,19 +566,44 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         cancellationToken.ThrowIfCancellationRequested();
         lock (this.gate)
         {
-            var matches = this.deliveries.Values.Where(delivery => Matches(delivery.Occurrence, delivery.Status)).Select(Receipt)
-                .Concat(this.archive.Values.Where(receipt => Matches(receipt.Occurrence, receipt.Status)))
-                .OrderBy(receipt => receipt.Occurrence.NominalAt)
-                .ThenBy(receipt => receipt.Occurrence.Id, StringComparer.Ordinal)
-                .Take(limit + 1).ToList();
+            var matches = new List<WorkflowOccurrenceReceipt>();
+            foreach (var delivery in this.deliveries.Values)
+            {
+                if (MatchesHistoryFilter(delivery.Occurrence, delivery.Status, scope, status, after))
+                {
+                    matches.Add(Receipt(delivery));
+                }
+            }
+
+            foreach (var receipt in this.archive.Values)
+            {
+                if (MatchesHistoryFilter(receipt.Occurrence, receipt.Status, scope, status, after))
+                {
+                    matches.Add(receipt);
+                }
+            }
+
+            matches.Sort(ReceiptComparison);
+            if (matches.Count > limit + 1)
+            {
+                matches.RemoveRange(limit + 1, matches.Count - (limit + 1));
+            }
+
             return ValueTask.FromResult(ScheduleDeliveryRules.HistoryPage(scope, status, matches, limit));
         }
-
-        bool Matches(WorkflowOccurrence occurrence, WorkflowOccurrenceStatus actual) =>
-            occurrence.Scope == scope && (!status.HasValue || actual == status) &&
-            (after is null || occurrence.NominalAt > after.NominalAt ||
-                (occurrence.NominalAt == after.NominalAt && string.CompareOrdinal(occurrence.Id, after.OccurrenceId) > 0));
     }
+
+    private static bool MatchesHistoryFilter(
+        WorkflowOccurrence occurrence,
+        WorkflowOccurrenceStatus actual,
+        ScheduleScope scope,
+        WorkflowOccurrenceStatus? status,
+        WorkflowOccurrenceHistoryCursor? after) =>
+        occurrence.Scope == scope
+        && (!status.HasValue || actual == status.Value)
+        && (after is null
+            || occurrence.NominalAt > after.NominalAt
+            || (occurrence.NominalAt == after.NominalAt && string.CompareOrdinal(occurrence.Id, after.OccurrenceId) > 0));
 
     /// <inheritdoc />
     public ValueTask<IReadOnlyList<string>> ArchiveDeliveredAsync(ScheduleScope scope, IReadOnlyCollection<string> occurrenceIds,
@@ -488,21 +648,41 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
         int archived = 0;
         lock (this.gate)
         {
-            var confirmed = this.deliveries.Values.Where(delivery => delivery.Occurrence.Scope == policy.Scope &&
-                    delivery.Status == WorkflowOccurrenceStatus.Delivered && delivery.WorkId.HasValue && delivery.DeliveredAt.HasValue)
-                .OrderBy(delivery => delivery.DeliveredAt).ThenBy(delivery => delivery.Occurrence.Id, StringComparer.Ordinal).ToArray();
-            int excess = confirmed.Count(delivery => !delivery.IsManual) - policy.AutomaticHistoryLimit;
-            foreach (var delivery in confirmed)
+            List<Delivery>? confirmed = null;
+            int automaticCount = 0;
+            foreach (var delivery in this.deliveries.Values)
             {
-                bool eligible = delivery.IsManual
-                    ? now - delivery.DeliveredAt!.Value >= policy.ManualReceiptRetention
-                    : excess-- > 0;
-                if (eligible && delivery.Occurrence.AdmissionDeadline <= now)
+                if (delivery.Occurrence.Scope == policy.Scope
+                    && delivery.Status == WorkflowOccurrenceStatus.Delivered
+                    && delivery.WorkId.HasValue
+                    && delivery.DeliveredAt.HasValue)
                 {
-                    this.Archive(delivery);
-                    if (++archived == batchSize)
+                    confirmed ??= new List<Delivery>();
+                    confirmed.Add(delivery);
+                    if (!delivery.IsManual)
                     {
-                        break;
+                        automaticCount++;
+                    }
+                }
+            }
+
+            if (confirmed is not null)
+            {
+                confirmed.Sort(ConfirmedDeliveryComparison);
+                int excess = automaticCount - policy.AutomaticHistoryLimit;
+                for (int i = 0; i < confirmed.Count; i++)
+                {
+                    var delivery = confirmed[i];
+                    bool eligible = delivery.IsManual
+                        ? now - delivery.DeliveredAt!.Value >= policy.ManualReceiptRetention
+                        : excess-- > 0;
+                    if (eligible && delivery.Occurrence.AdmissionDeadline <= now)
+                    {
+                        this.Archive(delivery);
+                        if (++archived == batchSize)
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -540,11 +720,30 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
 
     private int AvailableDeliveries(ScheduleScope scope, out int manual)
     {
-        var pending = this.deliveries.Values.Where(delivery => delivery.Pending &&
-            delivery.Occurrence.Scope.Service == scope.Service).ToArray();
-        manual = pending.Count(delivery => delivery.IsManual);
-        return ScheduleDeliveryRules.AvailableDeliveries(this.limits, pending.Length,
-            pending.Count(delivery => delivery.Occurrence.Scope.Tenant == scope.Tenant));
+        int servicePending = 0;
+        int tenantPending = 0;
+        manual = 0;
+        foreach (var delivery in this.deliveries.Values)
+        {
+            if (!delivery.Pending
+                || !string.Equals(delivery.Occurrence.Scope.Service, scope.Service, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            servicePending++;
+            if (delivery.IsManual)
+            {
+                manual++;
+            }
+
+            if (string.Equals(delivery.Occurrence.Scope.Tenant, scope.Tenant, StringComparison.Ordinal))
+            {
+                tenantPending++;
+            }
+        }
+
+        return ScheduleDeliveryRules.AvailableDeliveries(this.limits, servicePending, tenantPending);
     }
 
     private Delivery? FindLiveDelivery(ScheduleDeliveryClaim claim, DateTimeOffset now)
@@ -577,6 +776,50 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
 
     private bool IsCurrent(WorkflowOccurrence occurrence) =>
         this.schedules.TryGetValue(occurrence.Scope, out var schedule) && schedule.State.Schedule.Definition.Generation == occurrence.Generation;
+
+    private static int CompareWakes(ScheduleWake left, ScheduleWake right)
+    {
+        int cmp = left.DueAt.CompareTo(right.DueAt);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        cmp = string.CompareOrdinal(left.Scope.Tenant, right.Scope.Tenant);
+        return cmp != 0 ? cmp : string.CompareOrdinal(left.Scope.Key, right.Scope.Key);
+    }
+
+    private static int CompareDeliveries(Delivery left, Delivery right)
+    {
+        var lo = left.Occurrence;
+        var ro = right.Occurrence;
+        int cmp = lo.NominalAt.CompareTo(ro.NominalAt);
+        if (cmp != 0)
+        {
+            return cmp;
+        }
+
+        cmp = string.CompareOrdinal(lo.Scope.Tenant, ro.Scope.Tenant);
+        return cmp != 0 ? cmp : string.CompareOrdinal(lo.Scope.Key, ro.Scope.Key);
+    }
+
+    private static int CompareReceipts(WorkflowOccurrenceReceipt left, WorkflowOccurrenceReceipt right)
+    {
+        int cmp = left.Occurrence.NominalAt.CompareTo(right.Occurrence.NominalAt);
+        return cmp != 0 ? cmp : string.CompareOrdinal(left.Occurrence.Id, right.Occurrence.Id);
+    }
+
+    private static int CompareConfirmedDeliveries(Delivery left, Delivery right)
+    {
+        int cmp = Nullable.Compare(left.DeliveredAt, right.DeliveredAt);
+        return cmp != 0 ? cmp : string.CompareOrdinal(left.Occurrence.Id, right.Occurrence.Id);
+    }
+
+    private readonly record struct ScheduleEntry(
+        WorkflowScheduleState State,
+        string Fingerprint,
+        WorkflowSchedule? InstalledInput,
+        ScheduleWake? Wake);
 
     private sealed class Delivery(WorkflowOccurrence occurrence, DateTimeOffset availableAt)
     {
@@ -636,7 +879,7 @@ public static class ScheduleDeliveryRules
 
         if (after is not null && (after.Scope != scope || after.Status != status ||
             after.NominalAt.Offset != TimeSpan.Zero || after.NominalAt != ScheduleOccurrenceCalculator.CanonicalUtc(after.NominalAt) ||
-            after.OccurrenceId is not { Length: 64 } || !after.OccurrenceId.All(char.IsAsciiHexDigitLower)))
+            !IsCanonicalHex64(after.OccurrenceId)))
         {
             throw new ArgumentException("Use a history cursor for the same schedule scope and status filter.", nameof(after));
         }
@@ -663,16 +906,38 @@ public static class ScheduleDeliveryRules
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(occurrenceIds);
-        var ids = occurrenceIds.Take(101).ToArray();
+        int take = Math.Min(occurrenceIds.Count, 101);
+        var ids = new string[take];
+        int index = 0;
+        foreach (var id in occurrenceIds)
+        {
+            if (index == take)
+            {
+                break;
+            }
+
+            ids[index++] = id;
+        }
+
         ValidateSchedulePage(scope.Service, scope.Tenant, scope.Key, ids.Length);
 
-        if (ids.Any(id => id is not { Length: 64 } || !id.All(char.IsAsciiHexDigitLower)) ||
-            ids.Distinct(StringComparer.Ordinal).Count() != ids.Length)
+        for (int i = 0; i < ids.Length; i++)
         {
-            throw new ArgumentException("Select distinct canonical occurrence IDs.", nameof(occurrenceIds));
+            if (!IsCanonicalHex64(ids[i]))
+            {
+                throw new ArgumentException("Select distinct canonical occurrence IDs.", nameof(occurrenceIds));
+            }
         }
 
         Array.Sort(ids, StringComparer.Ordinal);
+        for (int i = 1; i < ids.Length; i++)
+        {
+            if (string.Equals(ids[i - 1], ids[i], StringComparison.Ordinal))
+            {
+                throw new ArgumentException("Select distinct canonical occurrence IDs.", nameof(occurrenceIds));
+            }
+        }
+
         return ids;
     }
 
@@ -700,5 +965,23 @@ public static class ScheduleDeliveryRules
         }
 
         return null;
+    }
+
+    private static bool IsCanonicalHex64(string? value)
+    {
+        if (value is not { Length: 64 })
+        {
+            return false;
+        }
+
+        for (int i = 0; i < 64; i++)
+        {
+            if (!char.IsAsciiHexDigitLower(value[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

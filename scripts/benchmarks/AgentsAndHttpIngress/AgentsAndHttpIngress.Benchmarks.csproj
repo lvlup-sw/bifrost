@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../../contracts/Bifrost.Contracts.csproj" />
+    <ProjectReference Include="../../../src/Bifrost/Strategos.csproj" />
+    <ProjectReference Include="../../../src/Bifrost.Agents/Strategos.Agents.csproj" />
+    <ProjectReference Include="../../../src/Bifrost.Agents.Mcp/Strategos.Agents.Mcp.csproj" />
+    <ProjectReference Include="../../../src/Bifrost.AspNetCore/Strategos.AspNetCore.csproj" />
+  </ItemGroup>
+</Project>

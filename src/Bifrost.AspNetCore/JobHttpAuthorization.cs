@@ -1,3 +1,9 @@
+// =============================================================================
+// <copyright file="JobHttpAuthorization.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
 using System.Security.Claims;
 
 namespace Bifrost.AspNetCore;
@@ -21,21 +27,80 @@ public sealed class JobHttpClaimsResolver : IJobHttpPrincipalResolver
     public JobHttpPrincipal? Resolve(ClaimsPrincipal principal)
     {
         ArgumentNullException.ThrowIfNull(principal);
-        var identities = principal.Identities.Where(identity => identity.IsAuthenticated).Take(2).ToArray();
-        if (identities.Length != 1)
+
+        ClaimsIdentity? authenticatedIdentity = null;
+        foreach (var identity in principal.Identities)
+        {
+            if (!identity.IsAuthenticated)
+            {
+                continue;
+            }
+
+            if (authenticatedIdentity is not null)
+            {
+                return null;
+            }
+
+            authenticatedIdentity = identity;
+        }
+
+        if (authenticatedIdentity is null)
         {
             return null;
         }
 
-        var claims = identities[0].Claims.ToLookup(claim => claim.Type, claim => claim.Value, StringComparer.Ordinal);
-        var tenant = claims[TenantClaim].Take(2).ToArray();
-        var mapped = claims[ClaimTypes.NameIdentifier].Take(2).ToArray();
-        var subject = claims["sub"].Take(2).ToArray();
-        if (mapped.Length > 1 || subject.Length > 1 || (mapped.Length == 1 && subject.Length == 1 && mapped[0] != subject[0]))
+        string? tenant = null;
+        int tenantCount = 0;
+        string? mapped = null;
+        int mappedCount = 0;
+        string? subject = null;
+        int subjectCount = 0;
+
+        foreach (var claim in authenticatedIdentity.Claims)
+        {
+            var claimType = claim.Type;
+            if (string.Equals(claimType, TenantClaim, StringComparison.Ordinal))
+            {
+                if (++tenantCount > 1)
+                {
+                    return null;
+                }
+
+                tenant = claim.Value;
+            }
+            else if (string.Equals(claimType, ClaimTypes.NameIdentifier, StringComparison.Ordinal))
+            {
+                if (++mappedCount > 1)
+                {
+                    return null;
+                }
+
+                mapped = claim.Value;
+            }
+            else if (string.Equals(claimType, "sub", StringComparison.Ordinal))
+            {
+                if (++subjectCount > 1)
+                {
+                    return null;
+                }
+
+                subject = claim.Value;
+            }
+        }
+
+        if (tenantCount != 1 || string.IsNullOrWhiteSpace(tenant))
+        {
             return null;
-        var actor = mapped.FirstOrDefault() ?? subject.FirstOrDefault();
-        return tenant.Length == 1 && !string.IsNullOrWhiteSpace(tenant[0]) && !string.IsNullOrWhiteSpace(actor)
-            ? new JobHttpPrincipal(tenant[0], actor)
+        }
+
+        if (mappedCount == 1 && subjectCount == 1 && !string.Equals(mapped, subject, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var actor = mapped ?? subject;
+        return !string.IsNullOrWhiteSpace(actor)
+            ? new JobHttpPrincipal(tenant, actor)
             : null;
     }
 }

@@ -7,7 +7,8 @@ internal sealed partial class LocalPool
 {
     // Observed/journaled transitions and shared dependency permits use their existing authority.
     private readonly WorkerReuse? workerReuse = topology is not null && dependencies.Count == 0 &&
-        limits.Observation is null && limits.TerminalHistoryCapacity == 0 ? new() : null;
+        limits.Observation is null && limits.TerminalHistoryCapacity == 0 &&
+        (limits.FairnessKey is not null || limits.Autoscaling is not null || topology.StripeCount == 1) ? new() : null;
 
     private const int MaximumWorkerCredits = 16;
 
@@ -105,6 +106,7 @@ internal sealed partial class LocalPool
     private sealed class WorkerReuse
     {
         internal WorkerWindow? Window;
+        internal uint Epoch;
         internal List<WorkerGrant> Workers { get; } = [];
         internal int Depth;
         internal TenantQueue[]? TenantsBuffer;
@@ -139,142 +141,146 @@ internal sealed partial class LocalPool
     private PoolScope EnterPool()
     {
         this.gate.Enter();
-        if (this.workerReuse is { } reuse && reuse.Depth++ == 0 &&
-            Interlocked.Exchange(ref reuse.Window, null) is { } window)
+        this.GetFast()?.EnterGate();
+        if (this.workerReuse is { } reuse && reuse.Depth++ == 0)
         {
-            int unused = 0;
-            foreach (var worker in reuse.Workers)
+            Volatile.Write(ref reuse.Epoch, reuse.Epoch + 1);
+            if (Interlocked.Exchange(ref reuse.Window, null) is { } window)
             {
-                SpinWait spinner = default;
-                while (Volatile.Read(ref worker.State.InClaim) != 0) spinner.SpinOnce();
-                unused += worker.State.Credits;
-                worker.State.Credits = 0;
-            }
-
-            foreach (var worker in reuse.Workers)
-            {
-                if (worker.WindowStartTenant != worker.ActiveTenant || worker.WindowStartKey != worker.ActiveKey)
+                int unused = 0;
+                foreach (var worker in reuse.Workers)
                 {
-                    var previousTenant = worker.WindowStartTenant;
-                    var previousKey = worker.WindowStartKey;
-                    --previousTenant.Active;
-                    --previousKey.Active;
-                    ++worker.ActiveTenant.Active;
-                    ++worker.ActiveKey.Active;
-                    worker.WindowStartTenant = worker.ActiveTenant;
-                    worker.WindowStartKey = worker.ActiveKey;
-                    if (previousKey.Active == 0 && previousKey.Count == 0)
+                    SpinWait spinner = default;
+                    while (Volatile.Read(ref worker.State.InClaim) != 0) spinner.SpinOnce();
+                    unused += worker.State.Credits;
+                    worker.State.Credits = 0;
+                }
+
+                foreach (var worker in reuse.Workers)
+                {
+                    if (worker.WindowStartTenant != worker.ActiveTenant || worker.WindowStartKey != worker.ActiveKey)
                     {
-                        this.UpdateTurn(previousTenant, previousKey);
+                        var previousTenant = worker.WindowStartTenant;
+                        var previousKey = worker.WindowStartKey;
+                        --previousTenant.Active;
+                        --previousKey.Active;
+                        ++worker.ActiveTenant.Active;
+                        ++worker.ActiveKey.Active;
+                        worker.WindowStartTenant = worker.ActiveTenant;
+                        worker.WindowStartKey = worker.ActiveKey;
+                        if (previousKey.Active == 0 && previousKey.Count == 0)
+                        {
+                            this.UpdateTurn(previousTenant, previousKey);
+                        }
                     }
                 }
-            }
 
-            if (window.SoleLane is { } soleLane)
-            {
-                var tenant = window.Tenant!;
-                int claims = window.InitialGrants - Volatile.Read(ref window.Remaining) - unused;
-                var key = window.Key!;
-                key.Concurrent!.CommitReusedClaims(claims);
-                soleLane.Count -= claims;
-                tenant.Pending -= claims;
-                this.pending -= claims;
-                if (window.Blocked)
+                if (window.SoleLane is { } soleLane)
                 {
-                    tenant.Blocked -= claims;
-                    this.blocked -= claims;
-                }
-
-                this.UpdateTurn(tenant, key);
-            }
-            else if (window.Tenants is { } tenants)
-            {
-                var slices = window.TenantSlices!;
-                var keys = window.Keys!;
-                var lanes = window.Lanes!;
-                var grants = window.Grants!;
-                int tenantCount = window.TenantCount;
-                int totalKeys = window.KeyCount;
-                for (int t = 0; t < tenantCount; t++)
-                {
-                    var tenant = tenants[t];
-                    ref var slice = ref slices[t];
-                    int totalClaims = 0;
-                    for (int k = 0; k < slice.KeyCount; k++)
+                    var tenant = window.Tenant!;
+                    int claims = window.InitialGrants - Volatile.Read(ref window.Remaining) - unused;
+                    var key = window.Key!;
+                    key.Concurrent!.CommitReusedClaims(claims);
+                    soleLane.Count -= claims;
+                    tenant.Pending -= claims;
+                    this.pending -= claims;
+                    if (window.Blocked)
                     {
-                        int idx = slice.KeyStart + k;
-                        int keyClaims = grants[idx].Claims;
+                        tenant.Blocked -= claims;
+                        this.blocked -= claims;
+                    }
+
+                    this.UpdateTurn(tenant, key);
+                }
+                else if (window.Tenants is { } tenants)
+                {
+                    var slices = window.TenantSlices!;
+                    var keys = window.Keys!;
+                    var lanes = window.Lanes!;
+                    var grants = window.Grants!;
+                    int tenantCount = window.TenantCount;
+                    int totalKeys = window.KeyCount;
+                    for (int t = 0; t < tenantCount; t++)
+                    {
+                        var tenant = tenants[t];
+                        ref var slice = ref slices[t];
+                        int totalClaims = 0;
+                        for (int k = 0; k < slice.KeyCount; k++)
+                        {
+                            int idx = slice.KeyStart + k;
+                            int keyClaims = grants[idx].Claims;
+                            if (keyClaims == 0) continue;
+                            keys[idx].Concurrent!.CommitReusedClaims(keyClaims);
+                            lanes[idx].Count -= keyClaims;
+                            totalClaims += keyClaims;
+                        }
+
+                        tenant.Pending -= totalClaims;
+                        this.pending -= totalClaims;
+                        if (slice.Blocked != 0)
+                        {
+                            tenant.Blocked -= totalClaims;
+                            this.blocked -= totalClaims;
+                        }
+                    }
+
+                    int nextTenant = (int)((ulong)Volatile.Read(ref window.NextTurn) % (uint)tenantCount);
+                    this.turns.Clear();
+                    for (int tStep = 0; tStep < tenantCount; tStep++)
+                    {
+                        int t = (nextTenant + tStep) % tenantCount;
+                        var tenant = tenants[t];
+                        ref var slice = ref slices[t];
+                        int kCount = slice.KeyCount;
+                        int nextKey = kCount == 1 ? 0 : (int)((ulong)Volatile.Read(ref slice.NextKeyTurn) % (uint)kCount);
+                        tenant.ReadyKeys.Clear();
+                        for (int kStep = 0; kStep < kCount; kStep++)
+                        {
+                            var key = keys[slice.KeyStart + ((nextKey + kStep) % kCount)];
+                            this.UpdateTurn(tenant, key);
+                        }
+                    }
+
+                    Array.Clear(tenants, 0, tenantCount);
+                    Array.Clear(keys, 0, totalKeys);
+                    Array.Clear(lanes, 0, totalKeys);
+                }
+                else
+                {
+                    var tenant = window.Tenant!;
+                    var keys = window.Keys!;
+                    var lanes = window.Lanes!;
+                    var grants = window.Grants!;
+                    int keyCount = window.KeyCount;
+                    int totalClaims = 0;
+                    for (int i = 0; i < keyCount; i++)
+                    {
+                        int keyClaims = grants[i].Claims;
                         if (keyClaims == 0) continue;
-                        keys[idx].Concurrent!.CommitReusedClaims(keyClaims);
-                        lanes[idx].Count -= keyClaims;
+                        keys[i].Concurrent!.CommitReusedClaims(keyClaims);
+                        lanes[i].Count -= keyClaims;
                         totalClaims += keyClaims;
                     }
 
                     tenant.Pending -= totalClaims;
                     this.pending -= totalClaims;
-                    if (slice.Blocked != 0)
+                    if (window.Blocked)
                     {
                         tenant.Blocked -= totalClaims;
                         this.blocked -= totalClaims;
                     }
-                }
 
-                int nextTenant = (int)((ulong)Volatile.Read(ref window.NextTurn) % (uint)tenantCount);
-                this.turns.Clear();
-                for (int tStep = 0; tStep < tenantCount; tStep++)
-                {
-                    int t = (nextTenant + tStep) % tenantCount;
-                    var tenant = tenants[t];
-                    ref var slice = ref slices[t];
-                    int kCount = slice.KeyCount;
-                    int nextKey = kCount == 1 ? 0 : (int)((ulong)Volatile.Read(ref slice.NextKeyTurn) % (uint)kCount);
+                    int next = (int)((ulong)Volatile.Read(ref window.NextTurn) % (uint)keyCount);
                     tenant.ReadyKeys.Clear();
-                    for (int kStep = 0; kStep < kCount; kStep++)
+                    for (int step = 0; step < keyCount; step++)
                     {
-                        var key = keys[slice.KeyStart + ((nextKey + kStep) % kCount)];
+                        var key = keys[(next + step) % keyCount];
                         this.UpdateTurn(tenant, key);
                     }
-                }
 
-                Array.Clear(tenants, 0, tenantCount);
-                Array.Clear(keys, 0, totalKeys);
-                Array.Clear(lanes, 0, totalKeys);
-            }
-            else
-            {
-                var tenant = window.Tenant!;
-                var keys = window.Keys!;
-                var lanes = window.Lanes!;
-                var grants = window.Grants!;
-                int keyCount = window.KeyCount;
-                int totalClaims = 0;
-                for (int i = 0; i < keyCount; i++)
-                {
-                    int keyClaims = grants[i].Claims;
-                    if (keyClaims == 0) continue;
-                    keys[i].Concurrent!.CommitReusedClaims(keyClaims);
-                    lanes[i].Count -= keyClaims;
-                    totalClaims += keyClaims;
+                    Array.Clear(keys, 0, keyCount);
+                    Array.Clear(lanes, 0, keyCount);
                 }
-
-                tenant.Pending -= totalClaims;
-                this.pending -= totalClaims;
-                if (window.Blocked)
-                {
-                    tenant.Blocked -= totalClaims;
-                    this.blocked -= totalClaims;
-                }
-
-                int next = (int)((ulong)Volatile.Read(ref window.NextTurn) % (uint)keyCount);
-                tenant.ReadyKeys.Clear();
-                for (int step = 0; step < keyCount; step++)
-                {
-                    var key = keys[(next + step) % keyCount];
-                    this.UpdateTurn(tenant, key);
-                }
-
-                Array.Clear(keys, 0, keyCount);
-                Array.Clear(lanes, 0, keyCount);
             }
         }
 
@@ -290,7 +296,10 @@ internal sealed partial class LocalPool
                 if (pool.workerReuse is { } reuse && --reuse.Depth == 0)
                 {
                     pool.PublishWorkerGrants(reuse);
+                    Volatile.Write(ref reuse.Epoch, reuse.Epoch + 1);
                 }
+
+                pool.GetFast()?.ExitGate(!pool.stopped && !pool.aborting && pool.waitingProducers == 0);
             }
             finally
             {

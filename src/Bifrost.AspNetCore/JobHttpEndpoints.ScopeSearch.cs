@@ -28,22 +28,29 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        byte[]? body = await ReadRequestAsync(context.Request, maxBodyBytes, context.RequestAborted).ConfigureAwait(false);
-        if (body is null)
-        {
-            response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-            return;
-        }
-
         JobScopeSearchV1 search;
+        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, context.RequestAborted).ConfigureAwait(false);
         try
         {
-            search = WireJson.Deserialize<JobScopeSearchV1>(body);
+            if (pooledBody.IsTooLarge)
+            {
+                response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+
+            try
+            {
+                search = WireJson.Deserialize<JobScopeSearchV1>(pooledBody.Memory);
+            }
+            catch (JsonException)
+            {
+                response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
         }
-        catch (JsonException)
+        finally
         {
-            response.StatusCode = StatusCodes.Status400BadRequest;
-            return;
+            pooledBody.Dispose();
         }
 
         if (!CanReadRegisteredJob(context, principal, principal.TenantId == search.TenantId ? search.Job : null))

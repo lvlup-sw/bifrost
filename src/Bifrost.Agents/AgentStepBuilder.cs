@@ -183,12 +183,10 @@ public sealed class AgentStepBuilder<TState, TResult>
             throw new AgentBuilderValidationException("ApplyResult");
         }
 
-        var firstDuplicate = _tools
-            .GroupBy(t => t.Name)
-            .FirstOrDefault(g => g.Count() > 1);
-        if (firstDuplicate is not null)
+        var duplicateName = FindFirstDuplicateToolName(_tools);
+        if (duplicateName is not null)
         {
-            throw new AgentDuplicateToolException(firstDuplicate.Key);
+            throw new AgentDuplicateToolException(duplicateName);
         }
 
         var toolList = _tools.ToArray();
@@ -255,5 +253,43 @@ public sealed class AgentStepBuilder<TState, TResult>
             configure: client => client.MaximumIterationsPerRequest = maxIterations);
 
         return builder.Build();
+    }
+
+    private static string? FindFirstDuplicateToolName(List<AIFunction> tools)
+    {
+        int count = tools.Count;
+        if (count <= 1)
+        {
+            return null;
+        }
+
+        if (count <= 8)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var name = tools[i].Name;
+                for (int j = i + 1; j < count; j++)
+                {
+                    if (string.Equals(name, tools[j].Name, StringComparison.Ordinal))
+                    {
+                        return name;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        var seen = new HashSet<string>(count, StringComparer.Ordinal);
+        for (int i = 0; i < count; i++)
+        {
+            var name = tools[i].Name;
+            if (!seen.Add(name))
+            {
+                return name;
+            }
+        }
+
+        return null;
     }
 }

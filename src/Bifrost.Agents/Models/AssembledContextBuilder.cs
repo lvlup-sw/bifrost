@@ -68,5 +68,5 @@ public sealed class AssembledContextBuilder
     /// if no segments were added.
     /// </returns>
     public AssembledContext Build() =>
-        _segments.Count == 0 ? AssembledContext.Empty : new AssembledContext(_segments.ToList());
+        _segments.Count == 0 ? AssembledContext.Empty : new AssembledContext(_segments.ToArray());
 }

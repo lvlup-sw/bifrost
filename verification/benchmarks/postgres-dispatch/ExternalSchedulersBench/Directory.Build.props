@@ -1,0 +1,7 @@
+<!--
+  Stops the MSBuild directory walk here. ExternalSchedulersBench is deliberately
+  outside the library build tree: it references third-party job schedulers
+  (TickerQ 10.3.0 and Hangfire 1.8.25) solely for head-to-head benchmark
+  comparisons and must not inherit root central package management.
+-->
+<Project />

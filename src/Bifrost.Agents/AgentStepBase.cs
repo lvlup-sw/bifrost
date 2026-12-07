@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using Microsoft.Extensions.AI;
 using Strategos.Abstractions;
 using Strategos.Agents.Abstractions;
@@ -24,6 +25,8 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
 {
     /// <summary>Default upper bound on tool-call iterations per request (DR-8).</summary>
     public const int DefaultMaxToolIterations = 8;
+
+    private const int InitialCharPoolCapacity = 256;
 
     private readonly IChatClient _chatClient;
     private readonly AgentStepConfiguration<TState, TResult> _configuration;
@@ -74,8 +77,8 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                     messages,
                     _configuration.StreamingHandler,
                     context,
-                    cancellationToken);
-            return await FinalizeAsync(streamedResponse, state, cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
+            return await FinalizeAsync(streamedResponse, state, cancellationToken).ConfigureAwait(false);
         }
 
         ChatResponse<TResult>? response;
@@ -84,7 +87,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             response = await _chatClient.GetResponseAsync<TResult>(
                     messages,
                     _configuration.ChatOptions,
-                    cancellationToken: cancellationToken);
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -102,7 +105,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                 "Chat client returned a null response.");
         }
 
-        return await FinalizeAsync(response, state, cancellationToken);
+        return await FinalizeAsync(response, state, cancellationToken).ConfigureAwait(false);
     }
 
     // DR-8: detect the FunctionInvokingChatClient iteration cap. MEAI 10.5 does not
@@ -138,7 +141,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         if (response.FinishReason == ChatFinishReason.ToolCalls)
         {
             var maxIterations = _configuration.MaxToolIterations ?? DefaultMaxToolIterations;
-            var partialTrace = response.Messages.ToArray();
+            var partialTrace = SnapshotMessages(response.Messages);
             throw new AgentToolLoopException(maxIterations, partialTrace);
         }
 
@@ -154,7 +157,20 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             throw new AgentStructuredOutputException(response.Text);
         }
 
-        return await _configuration.ApplyResult(state, typedResult!, cancellationToken);
+        return await _configuration.ApplyResult(state, typedResult!, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static ChatMessage[] SnapshotMessages(IList<ChatMessage> messages)
+    {
+        int count = messages.Count;
+        if (count == 0)
+        {
+            return [];
+        }
+
+        var snapshot = new ChatMessage[count];
+        messages.CopyTo(snapshot, 0);
+        return snapshot;
     }
 
     // Enumerate the streaming response. OperationCanceledException is NOT a domain failure
@@ -165,9 +181,10 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
     //
     // Cancellation flowing through the handler is still cancellation — unwrapped.
     //
-    // Materialize the accumulated updates into a typed response, mirroring the buffered
-    // GetResponseAsync<TResult> path (which wraps a ChatResponse via the AIJsonUtilities
-    // default serializer options).
+    // Accumulates pure single-message text updates into a pooled ArrayPool<char> buffer
+    // to eliminate List<ChatResponseUpdate> resizing and ToChatResponse() re-allocation
+    // on the common path, while seamlessly falling back to ToChatResponse() when updates
+    // carry multi-message metadata, tool calls, usage payloads, or additional properties.
 
     /// <summary>
     /// Drives the streaming chat path (DR-1/DR-3/DR-4). Each update with non-empty text is
@@ -188,66 +205,289 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         StepContext context,
         CancellationToken cancellationToken)
     {
-        var updates = new List<ChatResponseUpdate>();
+        char[]? charBuffer = null;
+        int charLength = 0;
+        List<ChatResponseUpdate>? fallbackUpdates = null;
+        bool canFastMaterialize = true;
+        bool anyUpdate = false;
+        ChatRole? role = null;
+        string? authorName = null;
+        string? responseId = null;
+        string? messageId = null;
+        string? modelId = null;
+        DateTimeOffset? createdAt = null;
+        ChatFinishReason? finishReason = null;
+
+        var workflowId = context.WorkflowId;
+        var stepName = context.StepName;
 
         var enumerator = _chatClient
             .GetStreamingResponseAsync(messages, _configuration.ChatOptions, cancellationToken)
             .GetAsyncEnumerator(cancellationToken);
         try
         {
-            while (true)
+            try
             {
-                if (!await enumerator.MoveNextAsync())
+                while (await enumerator.MoveNextAsync().ConfigureAwait(false))
                 {
-                    break;
-                }
+                    var update = enumerator.Current;
+                    var chunkText = ExtractUpdateText(update, out bool hasRichContent);
 
-                var update = enumerator.Current;
-                updates.Add(update);
+                    if (canFastMaterialize)
+                    {
+                        if (hasRichContent
+                            || update.AdditionalProperties is not null
+                            || update.RawRepresentation is not null
+                            || (anyUpdate && update.Role is not null && update.Role != (role ?? ChatRole.Assistant))
+                            || (!string.IsNullOrEmpty(authorName) && !string.IsNullOrEmpty(update.AuthorName) && !string.Equals(update.AuthorName, authorName, StringComparison.Ordinal))
+                            || (anyUpdate && update.MessageId is not null && !string.Equals(update.MessageId, messageId, StringComparison.Ordinal)))
+                        {
+                            canFastMaterialize = false;
+                            fallbackUpdates = new List<ChatResponseUpdate>(4);
+                            if (anyUpdate)
+                            {
+                                var prefixText = charLength == 0 ? null : new string(charBuffer!, 0, charLength);
+                                fallbackUpdates.Add(new ChatResponseUpdate(role, prefixText)
+                                {
+                                    AuthorName = authorName,
+                                    ResponseId = responseId,
+                                    MessageId = messageId,
+                                    ModelId = modelId,
+                                    CreatedAt = createdAt,
+                                    FinishReason = finishReason,
+                                });
+                            }
 
-                if (!string.IsNullOrEmpty(update.Text))
-                {
-                    try
-                    {
-                        await handler
-                            .OnTokenReceivedAsync(update.Text, context.WorkflowId, context.StepName, cancellationToken);
+                            fallbackUpdates.Add(update);
+                        }
+                        else
+                        {
+                            anyUpdate = true;
+                            role ??= update.Role;
+                            if (update.AuthorName is not null)
+                            {
+                                authorName = update.AuthorName;
+                            }
+
+                            messageId ??= update.MessageId;
+                            if (update.ResponseId is not null)
+                            {
+                                responseId = update.ResponseId;
+                            }
+
+                            if (update.ModelId is not null)
+                            {
+                                modelId = update.ModelId;
+                            }
+
+                            if (update.CreatedAt is not null)
+                            {
+                                createdAt = update.CreatedAt;
+                            }
+
+                            if (update.FinishReason is not null)
+                            {
+                                finishReason = update.FinishReason;
+                            }
+
+                            if (!string.IsNullOrEmpty(chunkText))
+                            {
+                                AppendChars(ref charBuffer, ref charLength, chunkText.AsSpan());
+                            }
+                        }
                     }
-                    catch (OperationCanceledException)
+                    else
                     {
-                        throw;
+                        fallbackUpdates!.Add(update);
                     }
-                    catch (Exception ex)
+
+                    if (!string.IsNullOrEmpty(chunkText))
                     {
-                        throw new AgentStreamingException(
-                            "Streaming token handler failed mid-stream.", ex);
+                        try
+                        {
+                            var tokenTask = handler.OnTokenReceivedAsync(chunkText, workflowId, stepName, cancellationToken);
+                            if (!tokenTask.IsCompletedSuccessfully)
+                            {
+                                await tokenTask.ConfigureAwait(false);
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            throw new AgentStreamingException(
+                                "Streaming token handler failed mid-stream.", ex);
+                        }
                     }
                 }
             }
+            finally
+            {
+                await enumerator.DisposeAsync().ConfigureAwait(false);
+            }
+
+            ChatResponse aggregate;
+            string fullText;
+            if (canFastMaterialize)
+            {
+                if (!anyUpdate)
+                {
+                    aggregate = new ChatResponse();
+                    fullText = string.Empty;
+                }
+                else
+                {
+                    fullText = charLength == 0 ? string.Empty : new string(charBuffer!, 0, charLength);
+                    var message = charLength == 0
+                        ? new ChatMessage(role ?? ChatRole.Assistant, Array.Empty<AIContent>())
+                        : new ChatMessage(role ?? ChatRole.Assistant, fullText);
+                    message.AuthorName = authorName;
+                    message.MessageId = messageId;
+                    message.CreatedAt = createdAt;
+                    aggregate = new ChatResponse(message)
+                    {
+                        ResponseId = responseId,
+                        ModelId = modelId,
+                        CreatedAt = createdAt,
+                        FinishReason = finishReason,
+                    };
+                }
+            }
+            else
+            {
+                aggregate = fallbackUpdates!.ToChatResponse();
+                fullText = aggregate.Text;
+            }
+
+            try
+            {
+                var completionTask = handler.OnResponseCompletedAsync(fullText, workflowId, stepName, cancellationToken);
+                if (!completionTask.IsCompletedSuccessfully)
+                {
+                    await completionTask.ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new AgentStreamingException(
+                    "Streaming completion handler failed.", ex);
+            }
+
+            return new ChatResponse<TResult>(aggregate, AIJsonUtilities.DefaultOptions);
         }
         finally
         {
-            await enumerator.DisposeAsync();
+            if (charBuffer is not null)
+            {
+                ArrayPool<char>.Shared.Return(charBuffer);
+            }
+        }
+    }
+
+    private static string? ExtractUpdateText(ChatResponseUpdate update, out bool hasRichContent)
+    {
+        var contents = update.Contents;
+        int count = contents.Count;
+        if (count == 0)
+        {
+            hasRichContent = false;
+            return null;
         }
 
-        var aggregate = updates.ToChatResponse();
-        var fullText = aggregate.Text;
+        if (count == 1)
+        {
+            if (contents[0] is TextContent singleText)
+            {
+                hasRichContent = singleText.AdditionalProperties is not null
+                    || singleText.Annotations is not null
+                    || singleText.RawRepresentation is not null;
+                return singleText.Text;
+            }
 
+            hasRichContent = true;
+            return null;
+        }
+
+        hasRichContent = false;
+        TextContent? firstText = null;
+        int totalLength = 0;
+        int textParts = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (contents[i] is TextContent tc)
+            {
+                if (tc.AdditionalProperties is not null || tc.Annotations is not null || tc.RawRepresentation is not null)
+                {
+                    hasRichContent = true;
+                }
+
+                if (!string.IsNullOrEmpty(tc.Text))
+                {
+                    firstText ??= tc;
+                    totalLength += tc.Text.Length;
+                    textParts++;
+                }
+            }
+            else
+            {
+                hasRichContent = true;
+            }
+        }
+
+        if (textParts == 0)
+        {
+            return null;
+        }
+
+        if (textParts == 1)
+        {
+            return firstText!.Text;
+        }
+
+        var rented = ArrayPool<char>.Shared.Rent(totalLength);
         try
         {
-            await handler
-                .OnResponseCompletedAsync(fullText, context.WorkflowId, context.StepName, cancellationToken);
+            int pos = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (contents[i] is TextContent tc && !string.IsNullOrEmpty(tc.Text))
+                {
+                    tc.Text.AsSpan().CopyTo(rented.AsSpan(pos));
+                    pos += tc.Text.Length;
+                }
+            }
+
+            return new string(rented, 0, pos);
         }
-        catch (OperationCanceledException)
+        finally
         {
-            throw;
+            ArrayPool<char>.Shared.Return(rented);
         }
-        catch (Exception ex)
+    }
+
+    private static void AppendChars(ref char[]? buffer, ref int length, ReadOnlySpan<char> value)
+    {
+        if (buffer is null)
         {
-            throw new AgentStreamingException(
-                "Streaming completion handler failed.", ex);
+            buffer = ArrayPool<char>.Shared.Rent(Math.Max(InitialCharPoolCapacity, value.Length));
+        }
+        else if (length + value.Length > buffer.Length)
+        {
+            int nextSize = Math.Max(buffer.Length * 2, length + value.Length);
+            var grown = ArrayPool<char>.Shared.Rent(nextSize);
+            buffer.AsSpan(0, length).CopyTo(grown);
+            ArrayPool<char>.Shared.Return(buffer);
+            buffer = grown;
         }
 
-        return new ChatResponse<TResult>(aggregate, AIJsonUtilities.DefaultOptions);
+        value.CopyTo(buffer.AsSpan(length));
+        length += value.Length;
     }
 
     /// <summary>
@@ -259,10 +499,10 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
     {
         ArgumentNullException.ThrowIfNull(state);
 
-        return new List<ChatMessage>
-        {
-            new(ChatRole.System, _configuration.SystemPrompt(state)),
-            new(ChatRole.User, _configuration.UserPrompt(state)),
-        };
+        return
+        [
+            new ChatMessage(ChatRole.System, _configuration.SystemPrompt(state)),
+            new ChatMessage(ChatRole.User, _configuration.UserPrompt(state)),
+        ];
     }
 }

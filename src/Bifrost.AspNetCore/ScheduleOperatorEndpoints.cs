@@ -64,23 +64,33 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var body = await ReadRequestAsync(context.Request, 16 * 1024, ct).ConfigureAwait(false);
-        if (body is null)
-        {
-            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-            return;
-        }
-
         ScheduleOperatorRequestV1 command;
+        var pooledBody = await ReadPooledRequestAsync(context.Request, 16 * 1024, ct).ConfigureAwait(false);
         try
         {
-            command = WireJson.Deserialize<ScheduleOperatorRequestV1>(body);
-            if (!ScheduleOperatorRules.IsValid(command)) throw new JsonException("Invalid schedule operation.");
+            if (pooledBody.IsTooLarge)
+            {
+                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+
+            try
+            {
+                command = WireJson.Deserialize<ScheduleOperatorRequestV1>(pooledBody.Memory);
+                if (!ScheduleOperatorRules.IsValid(command))
+                {
+                    throw new JsonException("Invalid schedule operation.");
+                }
+            }
+            catch (JsonException)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
         }
-        catch (JsonException)
+        finally
         {
-            context.Response.StatusCode = StatusCodes.Status400BadRequest;
-            return;
+            pooledBody.Dispose();
         }
 
         var scope = new ScheduleScope(command.Service, actor.TenantId, command.Schedule);

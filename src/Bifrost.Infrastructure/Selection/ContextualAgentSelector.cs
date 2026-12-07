@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System.Runtime.InteropServices;
+
 using Strategos.Abstractions;
 using Strategos.Primitives;
 using Strategos.Selection;
@@ -24,19 +26,15 @@ namespace Strategos.Infrastructure.Selection;
 ///   <item><description>Rich selection diagnostics via <see cref="AgentSelection.Features"/></description></item>
 /// </list>
 /// </para>
-/// <para>
-/// Selection process:
-/// <list type="number">
-///   <item><description>Extract task features using the feature extractor</description></item>
-///   <item><description>For each candidate, get belief or create prior using factory</description></item>
-///   <item><description>Sample θ from Beta(α, β) for each candidate</description></item>
-///   <item><description>Select the candidate with highest sampled θ</description></item>
-///   <item><description>Return selection with extracted features for diagnostics</description></item>
-/// </list>
-/// </para>
 /// </remarks>
 public sealed class ContextualAgentSelector : IAgentSelector
 {
+    private static readonly Task<Result<AgentSelection>> NoCandidatesTask =
+        Task.FromResult(Result<AgentSelection>.Failure(Error.Create(
+            ErrorType.Validation,
+            "SELECTOR_NO_CANDIDATES",
+            "No available agents after applying exclusions")));
+
     private readonly IBeliefStore _beliefStore;
     private readonly ITaskFeatureExtractor _featureExtractor;
     private readonly IBeliefPriorFactory _priorFactory;
@@ -68,88 +66,41 @@ public sealed class ContextualAgentSelector : IAgentSelector
         _random = randomSeed.HasValue ? new Random(randomSeed.Value) : new Random();
     }
 
-    // 1. Extract features using the feature extractor
-    //
-    // 2. Get available agents (exclude any excluded)
-    //
-    // 3. Sample from Beta posteriors for each candidate
-    //
-    // Use existing belief if found with observations, otherwise create prior using factory
-    //
-    // Ensure we have a selection (candidates was verified non-empty above)
-    //
-    // 4. Compute confidence based on observation count
-
     /// <inheritdoc/>
-    public async Task<Result<AgentSelection>> SelectAgentAsync(
+    public Task<Result<AgentSelection>> SelectAgentAsync(
         AgentSelectionContext context,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context, nameof(context));
 
         var features = _featureExtractor.ExtractFeatures(context);
-        var categoryName = features.Category.ToString();
-
-        var candidates = context.AvailableAgents
-            .Except(context.ExcludedAgents ?? [])
-            .ToList();
-
-        if (candidates.Count == 0)
+        if (context.AvailableAgents.Count == 0)
         {
-            return Result<AgentSelection>.Failure(Error.Create(
-                ErrorType.Validation,
-                "SELECTOR_NO_CANDIDATES",
-                "No available agents after applying exclusions"));
+            return NoCandidatesTask;
         }
 
-        string? bestAgentId = null;
-        var bestTheta = double.MinValue;
-        AgentBelief? bestBelief = null;
+        var categoryName = TaskCategoryNames.ToName(features.Category);
+        BetaSampler.PrepareExclusions(context.ExcludedAgents, out var smallExcluded, out var excludedSet);
 
-        foreach (var agentId in candidates)
+        if (_beliefStore is InMemoryBeliefStore inMemoryStore)
         {
-            var beliefResult = await _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
-
-            AgentBelief belief;
-            if (beliefResult.IsSuccess && beliefResult.Value.ObservationCount > 0)
-            {
-                belief = beliefResult.Value;
-            }
-            else
-            {
-                belief = _priorFactory.CreatePrior(agentId, features);
-            }
-
-            var theta = SampleBeta(belief.Alpha, belief.Beta);
-
-            if (theta > bestTheta)
-            {
-                bestTheta = theta;
-                bestAgentId = agentId;
-                bestBelief = belief;
-            }
+            return SelectFromInMemoryStore(
+                inMemoryStore,
+                context.AvailableAgents,
+                smallExcluded,
+                excludedSet,
+                features,
+                categoryName);
         }
 
-        bestAgentId ??= candidates[0];
-        bestBelief ??= _priorFactory.CreatePrior(bestAgentId, features);
-
-        var confidence = Math.Min(1.0, bestBelief.ObservationCount / 20.0);
-
-        return Result<AgentSelection>.Success(new AgentSelection
-        {
-            SelectedAgentId = bestAgentId,
-            TaskCategory = features.Category,
-            SampledTheta = bestTheta,
-            SelectionConfidence = confidence,
-            Features = features,
-        });
+        return SelectFromGenericStoreAsync(
+            context.AvailableAgents,
+            smallExcluded,
+            excludedSet,
+            features,
+            categoryName,
+            cancellationToken);
     }
-
-    // Get existing belief or create default prior
-    //
-    // Apply outcome with partial credit support
-    //
-    // Save the updated belief
 
     /// <inheritdoc/>
     public async Task<Result<Unit>> RecordOutcomeAsync(
@@ -162,7 +113,9 @@ public sealed class ContextualAgentSelector : IAgentSelector
         ArgumentNullException.ThrowIfNull(taskCategory, nameof(taskCategory));
         ArgumentNullException.ThrowIfNull(outcome, nameof(outcome));
 
-        var beliefResult = await _beliefStore.GetBeliefAsync(agentId, taskCategory, cancellationToken);
+        var beliefResult = await _beliefStore
+            .GetBeliefAsync(agentId, taskCategory, cancellationToken)
+            .ConfigureAwait(false);
 
         var belief = beliefResult.IsSuccess
             ? beliefResult.Value
@@ -170,118 +123,235 @@ public sealed class ContextualAgentSelector : IAgentSelector
 
         var updatedBelief = belief.WithOutcome(outcome);
 
-        return await _beliefStore.SaveBeliefAsync(updatedBelief, cancellationToken);
+        return await _beliefStore
+            .SaveBeliefAsync(updatedBelief, cancellationToken)
+            .ConfigureAwait(false);
     }
 
-    // Handle edge case where both are very small
-
-    /// <summary>
-    /// Samples from a Beta(alpha, beta) distribution using the gamma distribution method.
-    /// </summary>
-    /// <param name="alpha">The alpha (success) parameter.</param>
-    /// <param name="beta">The beta (failure) parameter.</param>
-    /// <returns>A sample from Beta(alpha, beta) in the range [0, 1].</returns>
-    /// <remarks>
-    /// Uses the relationship: if X ~ Gamma(α) and Y ~ Gamma(β) are independent,
-    /// then X / (X + Y) ~ Beta(α, β).
-    /// </remarks>
-    private double SampleBeta(double alpha, double beta)
+    private Task<Result<AgentSelection>> SelectFromInMemoryStore(
+        InMemoryBeliefStore inMemoryStore,
+        IReadOnlyList<string> available,
+        IReadOnlyList<string>? smallExcluded,
+        IReadOnlySet<string>? excludedSet,
+        TaskFeatures features,
+        string categoryName)
     {
-        var x = SampleGamma(alpha);
-        var y = SampleGamma(beta);
+        string? bestAgentId = null;
+        var bestTheta = double.MinValue;
+        var bestObservationCount = 0;
+        var defaultFactory = _priorFactory as DefaultBeliefPriorFactory;
 
-        if (x + y < double.Epsilon)
+        if (smallExcluded is null && excludedSet is null)
         {
-            return 0.5;
-        }
-
-        return x / (x + y);
-    }
-
-    // For shape less than 1, boost once: shape + 1 is >= 1, so no further boosting is needed
-
-    /// <summary>
-    /// Samples from a Gamma(shape) distribution with scale=1 using Marsaglia and Tsang's method.
-    /// </summary>
-    /// <param name="shape">The shape parameter (α).</param>
-    /// <returns>A sample from Gamma(shape, 1).</returns>
-    /// <remarks>
-    /// Implements Marsaglia and Tsang's method for shape >= 1.
-    /// For shape less than 1, uses the transformation: if X ~ Gamma(shape + 1, 1),
-    /// then X * U^(1/shape) ~ Gamma(shape, 1) where U ~ Uniform(0, 1).
-    /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// Thrown when <paramref name="shape"/> is not finite and positive.
-    /// </exception>
-    private double SampleGamma(double shape)
-    {
-        if (!double.IsFinite(shape) || shape <= 0.0)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(shape),
-                shape,
-                "Belief parameters must be finite and positive.");
-        }
-
-        if (shape < 1)
-        {
-            return SampleGammaMarsagliaTsang(shape + 1) * Math.Pow(_random.NextDouble(), 1.0 / shape);
-        }
-
-        return SampleGammaMarsagliaTsang(shape);
-    }
-
-    // Quick acceptance check
-    //
-    // Full acceptance check
-
-    /// <summary>
-    /// Samples from a Gamma(shape) distribution with scale=1 using Marsaglia and Tsang's method.
-    /// </summary>
-    /// <param name="shape">The shape parameter (α), which must be finite and at least 1.</param>
-    /// <returns>A sample from Gamma(shape, 1).</returns>
-    private double SampleGammaMarsagliaTsang(double shape)
-    {
-        var d = shape - (1.0 / 3.0);
-        var c = 1.0 / Math.Sqrt(9.0 * d);
-
-        while (true)
-        {
-            double x;
-            double v;
-
-            do
+            if (available is List<string> list)
             {
-                x = SampleStandardNormal();
-                v = 1.0 + (c * x);
+                var span = CollectionsMarshal.AsSpan(list);
+                for (var i = 0; i < span.Length; i++)
+                {
+                    SampleInMemoryCandidate(
+                        inMemoryStore,
+                        defaultFactory,
+                        span[i],
+                        categoryName,
+                        features,
+                        ref bestAgentId,
+                        ref bestTheta,
+                        ref bestObservationCount);
+                }
             }
-            while (v <= 0);
-
-            v = v * v * v;
-            var u = _random.NextDouble();
-
-            if (u < 1.0 - (0.0331 * x * x * x * x))
+            else if (available is string[] array)
             {
-                return d * v;
+                for (var i = 0; i < array.Length; i++)
+                {
+                    SampleInMemoryCandidate(
+                        inMemoryStore,
+                        defaultFactory,
+                        array[i],
+                        categoryName,
+                        features,
+                        ref bestAgentId,
+                        ref bestTheta,
+                        ref bestObservationCount);
+                }
             }
-
-            if (Math.Log(u) < (0.5 * x * x) + (d * (1.0 - v + Math.Log(v))))
+            else
             {
-                return d * v;
+                var total = available.Count;
+                for (var i = 0; i < total; i++)
+                {
+                    SampleInMemoryCandidate(
+                        inMemoryStore,
+                        defaultFactory,
+                        available[i],
+                        categoryName,
+                        features,
+                        ref bestAgentId,
+                        ref bestTheta,
+                        ref bestObservationCount);
+                }
             }
         }
+        else
+        {
+            var total = available.Count;
+            for (var i = 0; i < total; i++)
+            {
+                var agentId = available[i];
+                if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
+                {
+                    continue;
+                }
+
+                SampleInMemoryCandidate(
+                    inMemoryStore,
+                    defaultFactory,
+                    agentId,
+                    categoryName,
+                    features,
+                    ref bestAgentId,
+                    ref bestTheta,
+                    ref bestObservationCount);
+            }
+        }
+
+        if (bestAgentId is null)
+        {
+            return NoCandidatesTask;
+        }
+
+        return Task.FromResult(BuildSelectionResult(bestAgentId, features, bestTheta, bestObservationCount));
     }
 
-    // Avoid log(0)
-
-    /// <summary>
-    /// Samples from a standard normal distribution using Box-Muller transform.
-    /// </summary>
-    /// <returns>A sample from N(0, 1).</returns>
-    private double SampleStandardNormal()
+    private void SampleInMemoryCandidate(
+        InMemoryBeliefStore inMemoryStore,
+        DefaultBeliefPriorFactory? defaultFactory,
+        string agentId,
+        string categoryName,
+        TaskFeatures features,
+        ref string? bestAgentId,
+        ref double bestTheta,
+        ref int bestObservationCount)
     {
-        var u1 = 1.0 - _random.NextDouble();
-        var u2 = 1.0 - _random.NextDouble();
-        return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(2.0 * Math.PI * u2);
+        double alpha;
+        double beta;
+        int obsCount;
+
+        if (inMemoryStore.TryGetBelief(agentId, categoryName, out var belief) && belief.ObservationCount > 0)
+        {
+            alpha = belief.Alpha;
+            beta = belief.Beta;
+            obsCount = belief.ObservationCount;
+        }
+        else if (defaultFactory is not null)
+        {
+            alpha = defaultFactory.Alpha;
+            beta = defaultFactory.Beta;
+            obsCount = 0;
+        }
+        else
+        {
+            var prior = _priorFactory.CreatePrior(agentId, features);
+            alpha = prior.Alpha;
+            beta = prior.Beta;
+            obsCount = prior.ObservationCount;
+        }
+
+        var theta = BetaSampler.SampleBeta(_random, alpha, beta);
+        if (theta > bestTheta || bestAgentId is null)
+        {
+            bestTheta = theta;
+            bestAgentId = agentId;
+            bestObservationCount = obsCount;
+        }
+    }
+
+    private async Task<Result<AgentSelection>> SelectFromGenericStoreAsync(
+        IReadOnlyList<string> available,
+        IReadOnlyList<string>? smallExcluded,
+        IReadOnlySet<string>? excludedSet,
+        TaskFeatures features,
+        string categoryName,
+        CancellationToken cancellationToken)
+    {
+        string? bestAgentId = null;
+        var bestTheta = double.MinValue;
+        var bestObservationCount = 0;
+        var total = available.Count;
+
+        for (var i = 0; i < total; i++)
+        {
+            var agentId = available[i];
+            if (BetaSampler.IsExcluded(agentId, smallExcluded, excludedSet))
+            {
+                continue;
+            }
+
+            var beliefResult = await _beliefStore
+                .GetBeliefAsync(agentId, categoryName, cancellationToken)
+                .ConfigureAwait(false);
+
+            SampleGenericCandidate(
+                agentId,
+                beliefResult,
+                features,
+                ref bestAgentId,
+                ref bestTheta,
+                ref bestObservationCount);
+        }
+
+        if (bestAgentId is null)
+        {
+            return Result<AgentSelection>.Failure(Error.Create(
+                ErrorType.Validation,
+                "SELECTOR_NO_CANDIDATES",
+                "No available agents after applying exclusions"));
+        }
+
+        return BuildSelectionResult(bestAgentId, features, bestTheta, bestObservationCount);
+    }
+
+    private void SampleGenericCandidate(
+        string agentId,
+        Result<AgentBelief> beliefResult,
+        TaskFeatures features,
+        ref string? bestAgentId,
+        ref double bestTheta,
+        ref int bestObservationCount)
+    {
+        AgentBelief belief;
+        if (beliefResult.IsSuccess && beliefResult.Value.ObservationCount > 0)
+        {
+            belief = beliefResult.Value;
+        }
+        else
+        {
+            belief = _priorFactory.CreatePrior(agentId, features);
+        }
+
+        var theta = BetaSampler.SampleBeta(_random, belief.Alpha, belief.Beta);
+        if (theta > bestTheta || bestAgentId is null)
+        {
+            bestTheta = theta;
+            bestAgentId = agentId;
+            bestObservationCount = belief.ObservationCount;
+        }
+    }
+
+    private static Result<AgentSelection> BuildSelectionResult(
+        string bestAgentId,
+        TaskFeatures features,
+        double bestTheta,
+        int bestObservationCount)
+    {
+        var confidence = Math.Min(1.0, bestObservationCount / 20.0);
+
+        return Result<AgentSelection>.Success(new AgentSelection
+        {
+            SelectedAgentId = bestAgentId,
+            TaskCategory = features.Category,
+            SampledTheta = bestTheta,
+            SelectionConfidence = confidence,
+            Features = features,
+        });
     }
 }

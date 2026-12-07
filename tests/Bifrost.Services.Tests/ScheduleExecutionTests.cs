@@ -43,6 +43,20 @@ public sealed class ScheduleExecutionTests
     }
 
     [Test]
+    public async Task CronFastForwardKeepsFreshDeliveryInTheNextBatch()
+    {
+        var anchor = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var state = ScheduleOccurrenceCalculator.Initialize(Spec(anchor, CadenceDefinition.CronExpression("* * * * *")));
+        var now = anchor.AddMinutes(513);
+        var missed = ScheduleOccurrenceCalculator.Reconcile(state, now);
+
+        await Assert.That(missed.Occurrences.Single().NominalAt).IsEqualTo(anchor.AddMinutes(512));
+        await Assert.That(missed.State.NextAt).IsEqualTo(now);
+        var fresh = ScheduleOccurrenceCalculator.Reconcile(missed.State, now);
+        await Assert.That(fresh.Occurrences.Single().NominalAt).IsEqualTo(now);
+    }
+
+    [Test]
     public async Task NewYorkCalendarSkipsTheGapAndUsesOnlyTheEarlierFoldInstant()
     {
         var spring = Spec(new(2026, 3, 8, 0, 0, 0, TimeSpan.Zero), CadenceDefinition.CronExpression("30 2 * * *"),

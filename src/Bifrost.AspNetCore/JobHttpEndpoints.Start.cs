@@ -1,3 +1,9 @@
+// =============================================================================
+// <copyright file="JobHttpEndpoints.Start.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
 using System.Globalization;
 using System.Text.Json;
 using Bifrost.Contracts;
@@ -10,6 +16,15 @@ namespace Bifrost.AspNetCore;
 
 public static partial class JobHttpEndpoints
 {
+    private static readonly byte[] InvalidRequestJson = "{\"code\":\"invalid_request\"}"u8.ToArray();
+    private static readonly byte[] UnauthenticatedJson = "{\"code\":\"unauthenticated\"}"u8.ToArray();
+    private static readonly byte[] ForbiddenJson = "{\"code\":\"forbidden\"}"u8.ToArray();
+    private static readonly byte[] NotFoundJson = "{\"code\":\"not_found\"}"u8.ToArray();
+    private static readonly byte[] ReceiptExpiredJson = "{\"code\":\"receipt_expired\"}"u8.ToArray();
+    private static readonly byte[] DeliveryConflictJson = "{\"code\":\"delivery_conflict\"}"u8.ToArray();
+    private static readonly byte[] CapacityExceededJson = "{\"code\":\"capacity_exceeded\"}"u8.ToArray();
+    private static readonly byte[] UnsupportedOperationJson = "{\"code\":\"unsupported_operation\"}"u8.ToArray();
+
     private static async Task HandleStandaloneAsync(HttpContext context, int maxBodyBytes, bool lookup)
     {
         if (ResolvePrincipal(context) is not { } identity)
@@ -25,24 +40,31 @@ public static partial class JobHttpEndpoints
         }
 
         var ct = context.RequestAborted;
-        var bytes = await ReadRequestAsync(context.Request, maxBodyBytes, ct).ConfigureAwait(false);
-        if (bytes is null)
-        {
-            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-            return;
-        }
-
         JobStartV1? start;
         JobStartKeyV1 key;
+        var pooledBody = await ReadPooledRequestAsync(context.Request, maxBodyBytes, ct).ConfigureAwait(false);
         try
         {
-            start = lookup ? null : WireJson.Deserialize<JobStartV1>(bytes);
-            key = start is null ? WireJson.Deserialize<JobStartKeyV1>(bytes) : new(1, start.Job, start.DeliveryKey);
+            if (pooledBody.IsTooLarge)
+            {
+                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+
+            try
+            {
+                start = lookup ? null : WireJson.Deserialize<JobStartV1>(pooledBody.Memory);
+                key = start is null ? WireJson.Deserialize<JobStartKeyV1>(pooledBody.Memory) : new(1, start.Job, start.DeliveryKey);
+            }
+            catch (JsonException)
+            {
+                await RejectStartAsync(context, JobStartFailure.InvalidRequest).ConfigureAwait(false);
+                return;
+            }
         }
-        catch (JsonException)
+        finally
         {
-            await RejectStartAsync(context, JobStartFailure.InvalidRequest).ConfigureAwait(false);
-            return;
+            pooledBody.Dispose();
         }
 
         var store = context.RequestServices.GetRequiredService<IStandaloneJobStore>();
@@ -68,13 +90,17 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The standalone store returned an inconsistent receipt.");
         }
 
-        context.Response.Headers.Location = context.Request.PathBase + JobHttpProtocol.Prefix + JobHttpProtocol.StandaloneWorkPath(key.Job, workId) + "/status";
+        context.Response.Headers.Location = string.Concat(
+            context.Request.PathBase.ToUriComponent(),
+            JobHttpProtocol.Prefix,
+            JobHttpProtocol.StandaloneWorkPath(key.Job, workId),
+            "/status");
         await WriteJsonAsync(context.Response, accepted.Replayed ? 200 : 202, WireJson.Serialize(receipt), ct).ConfigureAwait(false);
     }
 
     private static async Task ReadCapabilitiesAsync(HttpContext context, JobKeyV1 job)
     {
-        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers.CacheControl = NoStoreHeaderValue;
         if (ResolvePrincipal(context) is not { } identity)
         {
             await RejectStartAsync(context, JobStartFailure.Forbidden).ConfigureAwait(false);
@@ -147,19 +173,18 @@ public static partial class JobHttpEndpoints
 
     private static Task RejectStartAsync(HttpContext context, JobStartFailure reason)
     {
-        var (status, code) = reason switch
+        var (status, payload) = reason switch
         {
-            JobStartFailure.InvalidRequest => (400, "invalid_request"),
-            JobStartFailure.Unauthenticated => (401, "unauthenticated"),
-            JobStartFailure.Forbidden => (403, "forbidden"),
-            JobStartFailure.NotFound => (404, "not_found"),
-            JobStartFailure.Expired => (410, "receipt_expired"),
-            JobStartFailure.Conflict => (409, "delivery_conflict"),
-            JobStartFailure.Full => (429, "capacity_exceeded"),
-            JobStartFailure.Unsupported => (501, "unsupported_operation"),
+            JobStartFailure.InvalidRequest => (400, InvalidRequestJson),
+            JobStartFailure.Unauthenticated => (401, UnauthenticatedJson),
+            JobStartFailure.Forbidden => (403, ForbiddenJson),
+            JobStartFailure.NotFound => (404, NotFoundJson),
+            JobStartFailure.Expired => (410, ReceiptExpiredJson),
+            JobStartFailure.Conflict => (409, DeliveryConflictJson),
+            JobStartFailure.Full => (429, CapacityExceededJson),
+            JobStartFailure.Unsupported => (501, UnsupportedOperationJson),
             _ => throw new ArgumentOutOfRangeException(nameof(reason)),
         };
-        return WriteJsonAsync(context.Response, status,
-            System.Text.Encoding.UTF8.GetBytes("{\"code\":\"" + code + "\"}"), context.RequestAborted);
+        return WriteJsonAsync(context.Response, status, payload, context.RequestAborted);
     }
 }

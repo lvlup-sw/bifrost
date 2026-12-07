@@ -93,22 +93,29 @@ public static partial class JobHttpEndpoints
             return null;
         }
 
-        var bytes = await ReadRequestAsync(context.Request, 8192, context.RequestAborted).ConfigureAwait(false);
-        if (bytes is null)
-        {
-            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-            return null;
-        }
-
         string? reason;
+        var pooledBody = await ReadPooledRequestAsync(context.Request, 8192, context.RequestAborted).ConfigureAwait(false);
         try
         {
-            using var document = JsonDocument.Parse(bytes);
-            reason = document.RootElement.ValueKind == JsonValueKind.String ? document.RootElement.GetString() : null;
+            if (pooledBody.IsTooLarge)
+            {
+                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return null;
+            }
+
+            try
+            {
+                using var document = JsonDocument.Parse(pooledBody.Memory);
+                reason = document.RootElement.ValueKind == JsonValueKind.String ? document.RootElement.GetString() : null;
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException)
+            {
+                reason = null;
+            }
         }
-        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        finally
         {
-            reason = null;
+            pooledBody.Dispose();
         }
 
         if (!WorkActionAuditHttpProtocol.IsValidStopReason(reason))

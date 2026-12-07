@@ -1,0 +1,4 @@
+<!--
+  Stops the MSBuild directory walk here. Keep this file empty.
+-->
+<Project />

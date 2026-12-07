@@ -114,4 +114,24 @@ public class BeliefStoreAllocationBenchmarks
     {
         return await _store.UpdateBeliefAsync(_newAgentId, _newCategory, success: true);
     }
+
+    /// <summary>
+    /// Benchmarks direct ValueTask cache-hit lookup without async Task state-machine wrapping.
+    /// </summary>
+    /// <returns>A value task containing the cached belief result.</returns>
+    [Benchmark]
+    public ValueTask<Result<AgentBelief>> GetBeliefAsync_ValueTask_CacheHit()
+    {
+        return _store.GetBeliefAsync(_cachedAgentId, _cachedCategory);
+    }
+
+    /// <summary>
+    /// Benchmarks direct ValueTask belief update on an already-indexed key.
+    /// </summary>
+    /// <returns>A value task containing the update result.</returns>
+    [Benchmark]
+    public ValueTask<Result<Unit>> UpdateBeliefAsync_ExistingKey()
+    {
+        return _store.UpdateBeliefAsync(_cachedAgentId, _cachedCategory, success: true);
+    }
 }

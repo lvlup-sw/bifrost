@@ -51,7 +51,7 @@ public static class WorkflowHttpIngress
         ArgumentNullException.ThrowIfNull(start);
 
         var services = context.RequestServices;
-        var authenticated = new ClaimsPrincipal(context.User.Identities.Where(identity => identity.IsAuthenticated));
+        var authenticated = FilterAuthenticatedPrincipal(context.User);
         if (authenticated.Identity is null ||
             services.GetRequiredService<IJobHttpPrincipalResolver>().Resolve(authenticated) is not { } caller ||
             string.IsNullOrWhiteSpace(caller.ActorId) || caller.ActorId.Length > 256 ||
@@ -70,5 +70,43 @@ public static class WorkflowHttpIngress
         }
 
         return await start(principal, run, initialState, inputs, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static ClaimsPrincipal FilterAuthenticatedPrincipal(ClaimsPrincipal user)
+    {
+        bool anyUnauthenticated = false;
+        bool anyAuthenticated = false;
+        foreach (var identity in user.Identities)
+        {
+            if (identity.IsAuthenticated)
+            {
+                anyAuthenticated = true;
+            }
+            else
+            {
+                anyUnauthenticated = true;
+            }
+        }
+
+        if (!anyAuthenticated)
+        {
+            return new ClaimsPrincipal();
+        }
+
+        if (!anyUnauthenticated)
+        {
+            return user;
+        }
+
+        var filtered = new List<ClaimsIdentity>(2);
+        foreach (var identity in user.Identities)
+        {
+            if (identity.IsAuthenticated)
+            {
+                filtered.Add(identity);
+            }
+        }
+
+        return new ClaimsPrincipal(filtered);
     }
 }

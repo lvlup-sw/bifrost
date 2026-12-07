@@ -63,22 +63,29 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var bytes = await ReadRequestAsync(context.Request, 1_048_576, ct).ConfigureAwait(false);
-        if (bytes is null)
-        {
-            response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-            return;
-        }
-
         EffectReviewCommandV1 command;
+        var pooledBody = await ReadPooledRequestAsync(context.Request, 1_048_576, ct).ConfigureAwait(false);
         try
         {
-            command = WireJson.Deserialize<EffectReviewCommandV1>(bytes);
+            if (pooledBody.IsTooLarge)
+            {
+                response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+
+            try
+            {
+                command = WireJson.Deserialize<EffectReviewCommandV1>(pooledBody.Memory);
+            }
+            catch (JsonException)
+            {
+                response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
         }
-        catch (JsonException)
+        finally
         {
-            response.StatusCode = StatusCodes.Status400BadRequest;
-            return;
+            pooledBody.Dispose();
         }
 
         if (!EffectReviewCommand.IsValid(command))

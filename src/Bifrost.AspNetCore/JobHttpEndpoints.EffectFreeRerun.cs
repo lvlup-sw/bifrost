@@ -64,14 +64,23 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var bytes = await ReadRequestAsync(context.Request, 8192, context.RequestAborted).ConfigureAwait(false);
-        if (bytes is null)
+        JobEffectFreeRerunRequestV1? body;
+        var pooledBody = await ReadPooledRequestAsync(context.Request, 8192, context.RequestAborted).ConfigureAwait(false);
+        try
         {
-            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-            return;
+            if (pooledBody.IsTooLarge)
+            {
+                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
+
+            body = ReadRerunRequest(pooledBody.Memory);
+        }
+        finally
+        {
+            pooledBody.Dispose();
         }
 
-        var body = ReadRerunRequest(bytes);
         if (decisionId == Guid.Empty || (caseId.HasValue && (caseId == Guid.Empty || caseRevision < 1)) || !RerunLineageHttpProtocol.Valid(body))
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -108,7 +117,7 @@ public static partial class JobHttpEndpoints
             context.RequestAborted).ConfigureAwait(false);
     }
 
-    private static JobEffectFreeRerunRequestV1? ReadRerunRequest(byte[] bytes)
+    private static JobEffectFreeRerunRequestV1? ReadRerunRequest(ReadOnlyMemory<byte> bytes)
     {
         try
         {

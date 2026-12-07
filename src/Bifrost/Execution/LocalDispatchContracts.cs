@@ -176,3 +176,17 @@ public readonly record struct LocalAdmission<TResult>(LocalAdmissionOutcome Outc
 /// <param name="WorkId">The ephemeral allocation identity.</param>
 /// <param name="Completion">The typed handler result task. A configured attempt limit faults it with <see cref="TimeoutException"/>.</param>
 public sealed record LocalDispatchTicket<TResult>(Guid WorkId, Task<TResult> Completion);
+
+/// <summary>A locally accepted work identity and its single-consumption pooled or immediate result.</summary>
+/// <param name="WorkId">The ephemeral allocation identity.</param>
+/// <param name="Completion">The typed handler result value task. Consume at most once.</param>
+public readonly record struct LocalValueTicket<TResult>(Guid WorkId, ValueTask<TResult> Completion);
+
+/// <summary>The local admission result and typed value-task execution ticket when accepted.</summary>
+/// <param name="Outcome">The dispatch disposition.</param>
+/// <param name="Ticket">The admitted attempt value ticket, when available.</param>
+public readonly record struct LocalValueAdmission<TResult>(LocalAdmissionOutcome Outcome, LocalValueTicket<TResult> Ticket = default)
+{
+    /// <summary>Gets a value indicating whether the request was accepted.</summary>
+    public bool Accepted => this.Outcome == LocalAdmissionOutcome.Accepted && this.Ticket.WorkId != Guid.Empty;
+}

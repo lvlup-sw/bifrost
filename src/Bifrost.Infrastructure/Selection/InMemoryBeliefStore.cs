@@ -4,7 +4,9 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 
 using Microsoft.Extensions.Logging;
 
@@ -20,51 +22,35 @@ namespace Strategos.Infrastructure.Selection;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Uses a <see cref="ConcurrentDictionary{TKey, TValue}"/> for thread-safe
-/// belief storage. Beliefs are keyed by "{AgentId}_{TaskCategory}".
+/// Uses a <see cref="ConcurrentDictionary{TKey, TValue}"/> keyed by a value-tuple
+/// <c>(string AgentId, string TaskCategory)</c> with ordinal comparison to avoid
+/// composite string allocations on lookup and update hot paths.
 /// </para>
 /// <para>
 /// Secondary indices provide O(1) lookup by agent or category, avoiding
 /// O(n) scans of all beliefs for common query patterns.
 /// </para>
-/// <para>
-/// This implementation is suitable for:
-/// <list type="bullet">
-///   <item><description>Unit and integration testing</description></item>
-///   <item><description>Single-instance deployments without durability needs</description></item>
-///   <item><description>Development and prototyping</description></item>
-/// </list>
-/// </para>
-/// <para>
-/// For production use with persistence and audit trails, use the Marten-backed
-/// implementation instead.
-/// </para>
 /// </remarks>
 public sealed class InMemoryBeliefStore : IBeliefStore
 {
     private readonly ILogger<InMemoryBeliefStore> _logger;
-    private readonly ConcurrentDictionary<string, AgentBelief> _beliefs = new();
+
+    private readonly ConcurrentDictionary<(string AgentId, string TaskCategory), AgentBelief> _beliefs =
+        new(Environment.ProcessorCount, 64, AgentCategoryKeyComparer.Instance);
 
     /// <summary>
-    /// Secondary index: maps agent ID to set of composite keys for that agent's beliefs.
-    /// Uses HashSet with locking for memory efficiency (eliminates byte sentinel overhead).
+    /// Secondary index mapping agent ID to the set of task categories stored for that agent.
     /// </summary>
-    private readonly ConcurrentDictionary<string, HashSet<string>> _byAgent = new();
+    private readonly ConcurrentDictionary<string, HashSet<string>> _byAgent =
+        new(Environment.ProcessorCount, 64, StringComparer.Ordinal);
 
     /// <summary>
-    /// Secondary index: maps task category to set of composite keys for that category's beliefs.
-    /// Uses HashSet with locking for memory efficiency (eliminates byte sentinel overhead).
+    /// Secondary index mapping task category to the set of agent IDs stored for that category.
     /// </summary>
-    private readonly ConcurrentDictionary<string, HashSet<string>> _byCategory = new();
+    private readonly ConcurrentDictionary<string, HashSet<string>> _byCategory =
+        new(Environment.ProcessorCount, 16, StringComparer.Ordinal);
 
-    /// <summary>
-    /// Lock object for synchronizing access to HashSet instances in _byAgent.
-    /// </summary>
     private readonly object _agentLock = new();
-
-    /// <summary>
-    /// Lock object for synchronizing access to HashSet instances in _byCategory.
-    /// </summary>
     private readonly object _categoryLock = new();
 
     /// <summary>
@@ -89,13 +75,11 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         ArgumentNullException.ThrowIfNull(agentId);
         ArgumentNullException.ThrowIfNull(taskCategory);
 
-        var key = GetKey(agentId, taskCategory);
-        var belief = _beliefs.GetOrAdd(key, _ =>
+        var key = (agentId, taskCategory);
+        if (!_beliefs.TryGetValue(key, out var belief))
         {
-            var newBelief = AgentBelief.CreatePrior(agentId, taskCategory);
-            AddToIndices(agentId, taskCategory, key);
-            return newBelief;
-        });
+            belief = GetOrCreateCold(key);
+        }
 
         return new ValueTask<Result<AgentBelief>>(Result<AgentBelief>.Success(belief));
     }
@@ -110,16 +94,15 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         ArgumentNullException.ThrowIfNull(agentId);
         ArgumentNullException.ThrowIfNull(taskCategory);
 
-        var key = GetKey(agentId, taskCategory);
-
         _beliefs.AddOrUpdate(
-            key,
-            _ =>
+            (agentId, taskCategory),
+            static (k, state) =>
             {
-                AddToIndices(agentId, taskCategory, key);
-                return CreateUpdatedPrior(agentId, taskCategory, success);
+                state.Store.AddToIndices(k.AgentId, k.TaskCategory);
+                return CreateUpdatedPrior(k.AgentId, k.TaskCategory, state.Success);
             },
-            (_, existing) => success ? existing.WithSuccess() : existing.WithFailure());
+            static (_, existing, state) => state.Success ? existing.WithSuccess() : existing.WithFailure(),
+            (Store: this, Success: success));
 
         return new ValueTask<Result<Unit>>(Result<Unit>.Success(Unit.Value));
     }
@@ -131,29 +114,46 @@ public sealed class InMemoryBeliefStore : IBeliefStore
     {
         ArgumentNullException.ThrowIfNull(agentId);
 
-        if (!_byAgent.TryGetValue(agentId, out var keySet))
+        if (!_byAgent.TryGetValue(agentId, out var categorySet))
         {
             return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
                 Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
         }
 
-        string[] keys;
+        string[] rentedCategories;
+        int count;
         lock (_agentLock)
         {
-            keys = keySet.ToArray();
-        }
-
-        var beliefs = new List<AgentBelief>(keys.Length);
-        foreach (var key in keys)
-        {
-            if (_beliefs.TryGetValue(key, out var belief))
+            count = categorySet.Count;
+            if (count == 0)
             {
-                beliefs.Add(belief);
+                return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
+                    Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
             }
+
+            rentedCategories = ArrayPool<string>.Shared.Rent(count);
+            categorySet.CopyTo(rentedCategories, 0);
         }
 
-        return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
-            Result<IReadOnlyList<AgentBelief>>.Success(beliefs));
+        try
+        {
+            var beliefs = new List<AgentBelief>(count);
+            for (var i = 0; i < count; i++)
+            {
+                if (_beliefs.TryGetValue((agentId, rentedCategories[i]), out var belief))
+                {
+                    beliefs.Add(belief);
+                }
+            }
+
+            return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
+                Result<IReadOnlyList<AgentBelief>>.Success(beliefs));
+        }
+        finally
+        {
+            Array.Clear(rentedCategories, 0, count);
+            ArrayPool<string>.Shared.Return(rentedCategories);
+        }
     }
 
     /// <inheritdoc/>
@@ -163,29 +163,46 @@ public sealed class InMemoryBeliefStore : IBeliefStore
     {
         ArgumentNullException.ThrowIfNull(taskCategory);
 
-        if (!_byCategory.TryGetValue(taskCategory, out var keySet))
+        if (!_byCategory.TryGetValue(taskCategory, out var agentSet))
         {
             return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
                 Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
         }
 
-        string[] keys;
+        string[] rentedAgents;
+        int count;
         lock (_categoryLock)
         {
-            keys = keySet.ToArray();
-        }
-
-        var beliefs = new List<AgentBelief>(keys.Length);
-        foreach (var key in keys)
-        {
-            if (_beliefs.TryGetValue(key, out var belief))
+            count = agentSet.Count;
+            if (count == 0)
             {
-                beliefs.Add(belief);
+                return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
+                    Result<IReadOnlyList<AgentBelief>>.Success(Array.Empty<AgentBelief>()));
             }
+
+            rentedAgents = ArrayPool<string>.Shared.Rent(count);
+            agentSet.CopyTo(rentedAgents, 0);
         }
 
-        return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
-            Result<IReadOnlyList<AgentBelief>>.Success(beliefs));
+        try
+        {
+            var beliefs = new List<AgentBelief>(count);
+            for (var i = 0; i < count; i++)
+            {
+                if (_beliefs.TryGetValue((rentedAgents[i], taskCategory), out var belief))
+                {
+                    beliefs.Add(belief);
+                }
+            }
+
+            return new ValueTask<Result<IReadOnlyList<AgentBelief>>>(
+                Result<IReadOnlyList<AgentBelief>>.Success(beliefs));
+        }
+        finally
+        {
+            Array.Clear(rentedAgents, 0, count);
+            ArrayPool<string>.Shared.Return(rentedAgents);
+        }
     }
 
     /// <inheritdoc/>
@@ -197,19 +214,30 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         ThrowIfInvalidShape(belief.Alpha, "belief.Alpha");
         ThrowIfInvalidShape(belief.Beta, "belief.Beta");
 
-        var key = GetKey(belief.AgentId, belief.TaskCategory);
+        var key = (belief.AgentId, belief.TaskCategory);
+        if (!_beliefs.ContainsKey(key))
+        {
+            AddToIndices(belief.AgentId, belief.TaskCategory);
+        }
+
         _beliefs[key] = belief;
-        AddToIndices(belief.AgentId, belief.TaskCategory, key);
 
         return new ValueTask<Result<Unit>>(Result<Unit>.Success(Unit.Value));
     }
 
     /// <summary>
-    /// Rejects a Beta distribution parameter that is not finite and positive, so a
-    /// stored belief can always be sampled.
+    /// Attempts a lock-free zero-allocation lookup of an existing belief without materializing priors.
     /// </summary>
-    /// <param name="value">The Alpha or Beta parameter.</param>
-    /// <param name="paramName">The parameter name reported in the exception.</param>
+    /// <param name="agentId">The agent identifier.</param>
+    /// <param name="taskCategory">The task category.</param>
+    /// <param name="belief">Receives the stored belief if present.</param>
+    /// <returns><c>true</c> if a belief entry exists; otherwise, <c>false</c>.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryGetBelief(string agentId, string taskCategory, out AgentBelief belief)
+    {
+        return _beliefs.TryGetValue((agentId, taskCategory), out belief!);
+    }
+
     private static void ThrowIfInvalidShape(double value, string paramName)
     {
         if (!double.IsFinite(value) || value <= 0.0)
@@ -221,48 +249,66 @@ public sealed class InMemoryBeliefStore : IBeliefStore
         }
     }
 
-    /// <summary>
-    /// Creates the composite key for a belief.
-    /// </summary>
-    /// <param name="agentId">The agent identifier.</param>
-    /// <param name="taskCategory">The task category.</param>
-    /// <returns>The composite key string.</returns>
-    private static string GetKey(string agentId, string taskCategory)
-    {
-        return $"{agentId}_{taskCategory}";
-    }
-
-    /// <summary>
-    /// Adds a composite key to the secondary indices for agent and category.
-    /// </summary>
-    /// <param name="agentId">The agent identifier.</param>
-    /// <param name="taskCategory">The task category.</param>
-    /// <param name="key">The composite key.</param>
-    private void AddToIndices(string agentId, string taskCategory, string key)
-    {
-        var agentKeys = _byAgent.GetOrAdd(agentId, _ => new HashSet<string>());
-        lock (_agentLock)
-        {
-            agentKeys.Add(key);
-        }
-
-        var categoryKeys = _byCategory.GetOrAdd(taskCategory, _ => new HashSet<string>());
-        lock (_categoryLock)
-        {
-            categoryKeys.Add(key);
-        }
-    }
-
-    /// <summary>
-    /// Creates a new prior belief with a single update applied.
-    /// </summary>
-    /// <param name="agentId">The agent identifier.</param>
-    /// <param name="taskCategory">The task category.</param>
-    /// <param name="success">Whether the first observation was a success.</param>
-    /// <returns>A new belief with the update applied.</returns>
     private static AgentBelief CreateUpdatedPrior(string agentId, string taskCategory, bool success)
     {
-        var prior = AgentBelief.CreatePrior(agentId, taskCategory);
-        return success ? prior.WithSuccess() : prior.WithFailure();
+        return new AgentBelief
+        {
+            AgentId = agentId,
+            TaskCategory = taskCategory,
+            Alpha = success ? AgentBelief.DefaultPriorAlpha + 1.0 : AgentBelief.DefaultPriorAlpha,
+            Beta = success ? AgentBelief.DefaultPriorBeta : AgentBelief.DefaultPriorBeta + 1.0,
+            ObservationCount = 1,
+        };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private AgentBelief GetOrCreateCold((string AgentId, string TaskCategory) key)
+    {
+        return _beliefs.GetOrAdd(
+            key,
+            static (k, store) =>
+            {
+                store.AddToIndices(k.AgentId, k.TaskCategory);
+                return AgentBelief.CreatePrior(k.AgentId, k.TaskCategory);
+            },
+            this);
+    }
+
+    private void AddToIndices(string agentId, string taskCategory)
+    {
+        var agentCategories = _byAgent.GetOrAdd(
+            agentId,
+            static _ => new HashSet<string>(1, StringComparer.Ordinal));
+        lock (_agentLock)
+        {
+            agentCategories.Add(taskCategory);
+        }
+
+        var categoryAgents = _byCategory.GetOrAdd(
+            taskCategory,
+            static _ => new HashSet<string>(4, StringComparer.Ordinal));
+        lock (_categoryLock)
+        {
+            categoryAgents.Add(agentId);
+        }
+    }
+
+    private sealed class AgentCategoryKeyComparer : IEqualityComparer<(string AgentId, string TaskCategory)>
+    {
+        internal static readonly AgentCategoryKeyComparer Instance = new();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals((string AgentId, string TaskCategory) x, (string AgentId, string TaskCategory) y)
+        {
+            return string.Equals(x.AgentId, y.AgentId, StringComparison.Ordinal)
+                && string.Equals(x.TaskCategory, y.TaskCategory, StringComparison.Ordinal);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int GetHashCode((string AgentId, string TaskCategory) obj)
+        {
+            return unchecked((obj.AgentId.GetHashCode(StringComparison.Ordinal) * 397)
+                ^ obj.TaskCategory.GetHashCode(StringComparison.Ordinal));
+        }
     }
 }
