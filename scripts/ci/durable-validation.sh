@@ -139,7 +139,7 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   verify_migrations() {
     local feed="$work/schema-feed" tools="$work/schema-tools" version model
     version="3.0.0-ci.g$(git rev-parse --short=12 HEAD)"
-    dotnet pack src/Bifrost.Schema.Tool -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$feed"
+    dotnet pack src/Bifrost.Schema.Tool -c Release --no-build -p:MinVerVersionOverride="$version" -o "$feed"
     dotnet tool install --tool-path "$tools" --source "$feed" LevelUp.Bifrost.Schema.Tool --version "$version"
     dotnet tool install --tool-path "$tools" dotnet-ef --version 10.0.4
     for model in Allocator Effects Scheduler Catalog Control Runner; do

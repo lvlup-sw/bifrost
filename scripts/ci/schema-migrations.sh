@@ -13,10 +13,18 @@ suffix="${BASHPID}_$RANDOM"
 template_db="bifrost_schema_template_$suffix"
 candidate_db="bifrost_schema_candidate_$suffix"
 test_role="bifrost_schema_dml_$suffix"
+legacy_logs=$(mktemp -d)
+legacy_pids=()
 sql() { "${pg[@]}" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d "$1" "${@:2}"; }
 create() { "${pg[@]}" createdb -U postgres "$@"; }
 drop() { "${pg[@]}" dropdb -U postgres --if-exists "$1"; }
 cleanup() {
+    local pid
+    for pid in "${legacy_pids[@]}"; do
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+    rm -rf -- "$legacy_logs"
     drop "$candidate_db"
     drop "$template_db"
     sql postgres -c "DROP ROLE IF EXISTS $test_role"
@@ -74,7 +82,11 @@ drop "$template_db"
 bash "$root/tests/legacy-approval-drain/verify.sh" "$candidate_db"
 drop "$candidate_db"
 
-for store in allocator effects scheduler control catalog runner; do
+verify_legacy_store() (
+    store=$1
+    template_db="${template_db}_$store"
+    candidate_db="${candidate_db}_$store"
+    trap 'drop "$candidate_db"; drop "$template_db"' EXIT
     create "$template_db"
     if [[ "$store" == effects ]]; then
         for file in "$fixtures"/allocator/*.sql; do sql "$template_db" --single-transaction -f - <"$file"; done
@@ -129,8 +141,24 @@ SQL
         echo "Adopted $store $(basename "$file") and retained its data"
         drop "$candidate_db"
     done
-    drop "$template_db"
+)
+
+# The allocator has most of the fixtures. Check the other independent stores alongside it.
+verify_legacy_store allocator >"$legacy_logs/allocator.log" 2>&1 &
+legacy_pids+=($!)
+(
+    for store in effects scheduler control catalog runner; do
+        verify_legacy_store "$store"
+    done
+) >"$legacy_logs/other.log" 2>&1 &
+legacy_pids+=($!)
+legacy_status=0
+for pid in "${legacy_pids[@]}"; do
+    wait "$pid" || legacy_status=$?
 done
+legacy_pids=()
+cat "$legacy_logs/allocator.log" "$legacy_logs/other.log"
+(( legacy_status == 0 )) || exit "$legacy_status"
 
 # Pre-v10 rejections contain no recorded cause. A generic rejection must survive the scheduler upgrade as unknown.
 create "$candidate_db"
