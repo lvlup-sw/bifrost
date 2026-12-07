@@ -2,6 +2,8 @@
 
 Thank you for your interest in improving the Bifrost documentation! This guide will help you get started with local development and submitting changes.
 
+All documentation pull requests are covered by the Contributor License Agreement (CLA) grant in [CONTRIBUTING.md](../CONTRIBUTING.md#contributor-license-agreement-cla), permitting distribution under Bifrost's BSL 1.1, Apache-2.0, and Enterprise licenses.
+
 ## Prerequisites
 
 - **Node.js 20+** - Required for VitePress
