@@ -112,8 +112,6 @@ public sealed class ActionCalculusP15Tests
     [Test]
     public async Task CdclSolver_ClauseAndBinaryConflicts_ProduceDeterministicUnsat()
     {
-        // 4 pigeonhole variables into 3 distinct integer values (each var in {0,1,2} and all-different)
-        // forces both binary at-most-one conflicts and long-clause backtracking in CdclSolver.
         var clauses = new List<ActionPredicate>();
         for (int p = 0; p < 4; p++)
         {
