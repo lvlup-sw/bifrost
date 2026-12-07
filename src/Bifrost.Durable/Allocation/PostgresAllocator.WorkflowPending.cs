@@ -159,6 +159,8 @@ public sealed partial class PostgresAllocator
         => this.GrantAuthorizedWorkflowAsync(transaction, pool, limits, async (address, ct) =>
             await authorize(address, ct).ConfigureAwait(false) is { } cutoff ? new(limits, cutoff) : null, cancellationToken);
 
+    // Routes can share ordering while retaining different caps and receipt retention.
+
     // Named admissions lock generation before pool. Never wait for a generation while holding
     // the pool, and never grant a runner-up when the winning generation is busy.
     internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync(
@@ -193,7 +195,6 @@ public sealed partial class PostgresAllocator
         if (authorization is not { } owner) return (winner, new(AdmissionStatus.Full));
         if (owner.Limits != limits)
         {
-            // Routes can share ordering while retaining different caps and receipt retention.
             ValidateLimits(owner.Limits);
             if (owner.Limits.OrderingIdentity != limits.OrderingIdentity || owner.Limits.RelaxedPriority != limits.RelaxedPriority ||
                 owner.Limits.FairnessKey != limits.FairnessKey) return (winner, new(AdmissionStatus.Full));
