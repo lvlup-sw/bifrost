@@ -1200,9 +1200,24 @@ internal sealed class OntologyActionCatalog
         }
 
         var value = property.Initializer?.Value ?? property.ExpressionBody?.Expression;
-        return value is BaseObjectCreationExpressionSyntax { ArgumentList.Arguments.Count: 1 } creation
-            ? creation.ArgumentList.Arguments[0].Expression as LambdaExpressionSyntax
-            : null;
+        if (value is not BaseObjectCreationExpressionSyntax { ArgumentList.Arguments.Count: 1 } creation)
+        {
+            return null;
+        }
+
+#pragma warning disable RS1030
+        var propertyModel = creation.SyntaxTree == model.SyntaxTree
+            ? model
+            : model.Compilation.GetSemanticModel(creation.SyntaxTree);
+#pragma warning restore RS1030
+        if (propertyModel.GetSymbolInfo(creation, cancellationToken).Symbol is not IMethodSymbol ctor
+            || ctor.ContainingType.OriginalDefinition.ToDisplayString() != "Strategos.Ontology.Builder.ObjectType<T>"
+            || ctor.ContainingAssembly.Name != "Strategos.Ontology")
+        {
+            return null;
+        }
+
+        return creation.ArgumentList.Arguments[0].Expression as LambdaExpressionSyntax;
     }
 
     private static bool IsActionRoot(

@@ -57,7 +57,7 @@ public sealed partial class Choose<TState, TValue>
 {
     internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
-        if (path.Kind is not (StepPathKind.Workflow or StepPathKind.Loop))
+        if (path.Kind != StepPathKind.Workflow)
         {
             throw UnsupportedScope(path);
         }
@@ -82,24 +82,11 @@ public sealed partial class Choose<TState, TValue>
             }
 
             var branch = compiler.Path(choice.Steps, StepPathKind.Branch);
-            if (path.Kind == StepPathKind.Loop)
-            {
-                foreach (var step in branch.Steps)
-                {
-                    path.AddStep(step);
-                }
-            }
-            else
-            {
-                var description = choice.HasValue ? $"When {choice.Value}" : "Otherwise";
-                paths.Add(BranchPathDefinition.Create(description, branch.Steps, branch.IsTerminal, branch.Reviews.LastOrDefault()));
-            }
+            var description = choice.HasValue ? $"When {choice.Value}" : "Otherwise";
+            paths.Add(BranchPathDefinition.Create(description, branch.Steps, branch.IsTerminal, branch.Reviews.LastOrDefault()));
         }
 
-        if (path.Kind == StepPathKind.Workflow)
-        {
-            compiler.Graph.Branch(paths);
-        }
+        compiler.Graph.Branch(paths);
     }
 }
 

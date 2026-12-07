@@ -697,10 +697,9 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         this.UpdateTurn(tenant, key);
     }
 
-    private async Task RunAsync(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
+    private async Task RunAsync(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt, int handoffs = 0)
     {
         var abort = this.abortSignal.Token;
-        int handoffs = 0;
         while (true)
         {
             OrderedTurn? nextOrdered;
@@ -730,7 +729,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
             if (nextConcurrent is { } concurrentTurn)
             {
-                await this.DequeueAndRunAsync(concurrentTurn.Tenant, concurrentTurn.Key, concurrentTurn.Lane, concurrentTurn.Queue).ConfigureAwait(false);
+                await this.DequeueAndRunAsync(concurrentTurn.Tenant, concurrentTurn.Key, concurrentTurn.Lane, concurrentTurn.Queue, handoffs + 1).ConfigureAwait(false);
                 return;
             }
 
@@ -1386,6 +1385,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
             try
             {
+                if (abort.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+                {
+                    linkedSignal?.Dispose();
+                    linkedSignal = null;
+                    this.CompleteFastCancelled(started, measureTime);
+                    return ValueTask.CompletedTask;
+                }
+
                 var pendingTask = handler(context, request.Input, handlerToken);
                 if (!pendingTask.IsCompletedSuccessfully)
                 {

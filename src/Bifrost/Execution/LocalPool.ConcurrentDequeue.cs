@@ -8,7 +8,7 @@ internal sealed partial class LocalPool
 
     // A worker can take a competing key's newly reserved fair turn directly after release and avoid
     // another ThreadPool dispatch.
-    private async Task DequeueAndRunAsync(TenantQueue tenant, KeyQueue key, DequeueLane lane, ConcurrentPriorityQueue<int, DispatchRank> queue)
+    private async Task DequeueAndRunAsync(TenantQueue tenant, KeyQueue key, DequeueLane lane, ConcurrentPriorityQueue<int, DispatchRank> queue, int handoffs = 0)
     {
         var abort = this.abortSignal.Token;
         if (this.workerReuse is null)
@@ -16,7 +16,7 @@ internal sealed partial class LocalPool
             WorkerGrant? unused = null;
             var initial = this.ClaimReservedTurn(tenant, key, lane, queue, ref unused, registerGrant: false);
             if (initial is null) return;
-            await this.RunAsync(tenant, key, initial).ConfigureAwait(false);
+            await this.RunAsync(tenant, key, initial, handoffs).ConfigureAwait(false);
             return;
         }
 
@@ -50,7 +50,8 @@ internal sealed partial class LocalPool
                 {
                     var activeTenant = worker!.ActiveTenant;
                     var activeKey = worker.ActiveKey;
-                    next = this.ReleaseSlot(activeTenant, activeKey, lane.Dependency, Handoff.Any, out ordered);
+                    var mode = handoffs < MaximumOrderedHandoffs ? Handoff.Any : Handoff.None;
+                    next = this.ReleaseSlot(activeTenant, activeKey, lane.Dependency, mode, out ordered);
                     if (next is null)
                     {
                         this.workerReuse.Workers.Remove(worker);
@@ -60,12 +61,13 @@ internal sealed partial class LocalPool
 
                 if (ordered is { } orderedTurn)
                 {
-                    await this.RunAsync(orderedTurn.Tenant, orderedTurn.Key, orderedTurn.Attempt).ConfigureAwait(false);
+                    await this.RunAsync(orderedTurn.Tenant, orderedTurn.Key, orderedTurn.Attempt, handoffs + 1).ConfigureAwait(false);
                     return;
                 }
 
                 if (next is not { } turn) return;
                 (tenant, key, lane, queue) = turn;
+                ++handoffs;
             }
         }
         finally
@@ -78,7 +80,7 @@ internal sealed partial class LocalPool
                     var activeTenant = worker.ActiveTenant;
                     var activeKey = worker.ActiveKey;
                     this.workerReuse.Workers.Remove(worker);
-                    this.ReleaseSlot(activeTenant, activeKey, lane.Dependency, handoff: completed);
+                    this.ReleaseSlot(activeTenant, activeKey, lane.Dependency, handoff: completed && handoffs < MaximumOrderedHandoffs);
                 }
             }
         }

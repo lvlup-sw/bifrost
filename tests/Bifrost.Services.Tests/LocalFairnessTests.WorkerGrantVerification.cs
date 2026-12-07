@@ -230,7 +230,7 @@ public sealed partial class LocalFairnessTests
                 FairnessKey = new(perHotKey, 2), RelaxedStripeCount = stripes,
             },
         };
-        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
+        var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
         dispatcher.SetPoolConcurrencyTarget("documents", 0);
         var work = new List<Task<int>>(totalHot + 1);
         for (int i = 0; i < totalHot; i++)
@@ -259,6 +259,7 @@ public sealed partial class LocalFairnessTests
             await Task.WhenAll(work).WaitAsync(ct);
             await Assert.That(starts.All(count => count == 1)).IsTrue();
             await Assert.That(dispatcher.ReadTenantPending("documents", "A")).IsEqualTo(0);
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
             await Assert.That(dispatcher.ReadPoolConcurrency("documents").Active).IsEqualTo(0);
         }
         finally
@@ -267,6 +268,7 @@ public sealed partial class LocalFairnessTests
             releaseSecond.TrySetResult();
             releaseThird.TrySetResult();
             releaseCold.TrySetResult();
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
         }
 
         Task<int> Submit(string tenant, string key, int id) => dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(),
@@ -296,39 +298,47 @@ public sealed partial class LocalFairnessTests
                 FairnessKey = new(total, 4), RelaxedStripeCount = stripes,
             },
         };
-        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
-        dispatcher.SetPoolConcurrencyTarget("documents", 0);
-        using var cancelledCaller = new CancellationTokenSource();
-        using var survivingCaller = new CancellationTokenSource();
-        var cancelled = new List<Task<int>>();
-        var survivors = new List<(int Id, Task<int> Completion)>();
-        for (int i = 0; i < hotDepth; i++)
+        var dispatcher = new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest, limits, null, null, null, [fairness]);
+        try
         {
-            bool cancel = i % 5 == 0;
-            var task = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"hot-{i}"),
-                DateTimeOffset.UtcNow.AddMinutes(1), new Turn("hot", i, false)),
-                cancel ? cancelledCaller.Token : survivingCaller.Token).Ticket!.Completion;
-            if (cancel) cancelled.Add(task);
-            else survivors.Add((i, task));
-        }
+            dispatcher.SetPoolConcurrencyTarget("documents", 0);
+            using var cancelledCaller = new CancellationTokenSource();
+            using var survivingCaller = new CancellationTokenSource();
+            var cancelled = new List<Task<int>>();
+            var survivors = new List<(int Id, Task<int> Completion)>();
+            for (int i = 0; i < hotDepth; i++)
+            {
+                bool cancel = i % stripes == 0;
+                var task = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"hot-{i}"),
+                    DateTimeOffset.UtcNow.AddMinutes(1), new Turn("hot", i, false)),
+                    cancel ? cancelledCaller.Token : survivingCaller.Token).Ticket!.Completion;
+                if (cancel) cancelled.Add(task);
+                else survivors.Add((i, task));
+            }
 
-        for (int i = hotDepth; i < total; i++)
+            for (int i = hotDepth; i < total; i++)
+            {
+                var task = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"cold-{i}"),
+                    DateTimeOffset.UtcNow.AddMinutes(1), new Turn("cold", i, false)), survivingCaller.Token).Ticket!.Completion;
+                survivors.Add((i, task));
+            }
+
+            await cancelledCaller.CancelAsync();
+            await Assert.That(cancelled.All(task => task.IsCanceled)).IsTrue();
+            dispatcher.SetPoolConcurrencyTarget("documents", 4);
+            foreach (var (id, completion) in survivors)
+            {
+                await Assert.That(await completion.WaitAsync(Timeout)).IsEqualTo(id);
+                await Assert.That(starts[id]).IsEqualTo(1);
+            }
+
+            await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(0);
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
+            await Assert.That(dispatcher.ReadPoolConcurrency("documents").Active).IsEqualTo(0);
+        }
+        finally
         {
-            var task = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"cold-{i}"),
-                DateTimeOffset.UtcNow.AddMinutes(1), new Turn("cold", i, false)), survivingCaller.Token).Ticket!.Completion;
-            survivors.Add((i, task));
+            await dispatcher.DisposeAsync().AsTask().WaitAsync(Timeout);
         }
-
-        await cancelledCaller.CancelAsync();
-        await Assert.That(cancelled.All(task => task.IsCanceled)).IsTrue();
-        dispatcher.SetPoolConcurrencyTarget("documents", 4);
-        foreach (var (id, completion) in survivors)
-        {
-            await Assert.That(await completion.WaitAsync(Timeout)).IsEqualTo(id);
-            await Assert.That(starts[id]).IsEqualTo(1);
-        }
-
-        await Assert.That(dispatcher.ReadTenantPending("documents", "tenant")).IsEqualTo(0);
-        await Assert.That(dispatcher.ReadPoolConcurrency("documents").Active).IsEqualTo(0);
     }
 }

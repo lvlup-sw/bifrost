@@ -15,7 +15,26 @@ public sealed class StepPlanDependencyTests
             @"\b(?:Strategos\.Builders|Workflow(?=\s*<)|BranchCase(?=\s*<)|I?WorkflowBuilder|I?LoopBuilder|I?BranchBuilder|" +
             @"I?(?:Loop)?ForkJoinBuilder|I?ForkPathBuilder|I?FailureBuilder|I?Approval(?:Escalation|Rejection)?Builder|" +
             @"I?StepConfiguration(?:Builder)?|I?ContextBuilder|I?RetrievalBuilder|I?DiagnosticFork(?:Builder|AnchorStage|TriggerStage|Closure))\b");
-        var hits = RepoTree.Grep(sources, legacyType, SourceText.StripCSharpCommentsAndStrings);
+        var hits = new List<Hit>();
+        foreach (var file in sources)
+        {
+            var normalized = SourceText.StripCSharpCommentsAndStrings(File.ReadAllText(file));
+            var relative = RepoTree.Relative(file);
+            foreach (Match match in legacyType.Matches(normalized))
+            {
+                int line = 1;
+                for (int i = 0; i < match.Index; i++)
+                {
+                    if (normalized[i] == '\n')
+                    {
+                        line++;
+                    }
+                }
+
+                hits.Add(new Hit(relative, line, match.Value));
+            }
+        }
+
         await Assert.That(hits).IsEmpty().Because(RepoTree.Format(hits));
     }
 }
