@@ -59,9 +59,11 @@
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
   </ItemGroup>
   <!-- stylecop.json is supplied by the Lvlup.Build package; the repo does not carry its own. -->
+  <!-- Lvlup.Build sets ContinuousIntegrationBuild whenever CI=true, which includes every Buildkite job,
+       so this guard also honors the PR-probe opt-in below. -->
   <Target Name="EnforceNet11SdkForCiAndPack"
           BeforeTargets="DispatchToInnerBuilds;GenerateNuspec;Pack"
-          Condition="'$(HasNet11Sdk)' != 'true' And '$(ContinuousIntegrationBuild)' == 'true'">
+          Condition="'$(HasNet11Sdk)' != 'true' And '$(ContinuousIntegrationBuild)' == 'true' And '$(BifrostAllowNet10OnlyPack)' != 'true'">
     <Error Text="ContinuousIntegrationBuild requires .NET 11 SDK (11.0.100+) so lib/net11.0 (runtime-async=on) is built. Current NETCoreSdkVersion='$(NETCoreSdkVersion)'." />
   </Target>
   <!-- PR validation packs throwaway probe feeds; scripts/ci/lib.sh sets BifrostAllowNet10OnlyPack so
