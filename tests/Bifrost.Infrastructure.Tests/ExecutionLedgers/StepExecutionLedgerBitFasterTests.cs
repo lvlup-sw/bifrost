@@ -188,7 +188,6 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         await ledger.CacheResultAsync("step-2", "hash", new TestResult { Value = "value-2" }, null, CancellationToken.None);
         await ledger.CacheResultAsync("step-3", "hash", new TestResult { Value = "value-3" }, null, CancellationToken.None);
 
-        // Warm up step-2 and step-3 so step-1 is the coldest victim under W-TinyLFU.
         for (var i = 0; i < 4; i++)
         {
             await ledger.CacheResultAsync("step-2", "hash", new TestResult { Value = "value-2" }, null, CancellationToken.None);

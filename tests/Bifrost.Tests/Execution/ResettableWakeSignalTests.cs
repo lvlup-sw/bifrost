@@ -51,7 +51,6 @@ public sealed class ResettableWakeSignalTests
 
         await Assert.ThrowsAsync<OperationCanceledException>(async () => await signal.WaitAsync(cts.Token));
 
-        // Signal remains usable for subsequent waits.
         signal.Pulse();
         await signal.WaitAsync();
     }
@@ -68,7 +67,6 @@ public sealed class ResettableWakeSignalTests
         await cts.CancelAsync();
         await Assert.ThrowsAsync<OperationCanceledException>(async () => await waitTask.WaitAsync(TimeSpan.FromSeconds(5)));
 
-        // Subsequent wait/pulse cycle works after cancellation registration disposal.
         long ticket = signal.PrepareWait();
         var nextWait = signal.WaitAsync(ticket).AsTask();
         await Assert.That(nextWait.IsCompleted).IsFalse();
@@ -86,7 +84,6 @@ public sealed class ResettableWakeSignalTests
             long ticket = signal.PrepareWait();
             var waitTask = signal.WaitAsync(ticket).AsTask();
 
-            // Double pulse in same cycle must not fault or double-complete.
             signal.Pulse();
             signal.Pulse();
 
@@ -153,8 +150,6 @@ public sealed class ResettableWakeSignalTests
         var scope = new ScheduleScope("svc", "tenant-a", "sched-1");
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
-        // Drive both observers by hand: each MoveNextAsync must be pending (parked on the wake
-        // signal) before the notice is recorded, so only Record's pulse can complete it.
         await using var observerA = log.Observe(scope, after: 0, cts.Token).GetAsyncEnumerator(cts.Token);
         await using var observerB = log.Observe(scope, after: 0, cts.Token).GetAsyncEnumerator(cts.Token);
 

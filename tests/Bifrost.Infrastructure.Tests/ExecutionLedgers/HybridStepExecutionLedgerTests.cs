@@ -103,12 +103,10 @@ public sealed partial class HybridStepExecutionLedgerTests
         var payload = new PackedOutput { Value = "from-l1" };
         await ledger1.CacheResultAsync("step-l2", "hash-1", payload, TimeSpan.FromMinutes(2), CancellationToken.None);
 
-        // L1 hit on ledger1 completes synchronously.
         var l1Task = ledger1.TryGetCachedResultAsync<PackedOutput>("step-l2", "hash-1", CancellationToken.None);
         await Assert.That(l1Task.IsCompletedSuccessfully).IsTrue();
         await Assert.That((await l1Task)!.Value).IsEqualTo("from-l1");
 
-        // ledger2 misses its L1, fetches from HybridCache L2, and hydrates its L1.
         var fromL2 = await ledger2.TryGetCachedResultAsync<PackedOutput>("step-l2", "hash-1", CancellationToken.None);
         await Assert.That(fromL2).IsNotNull();
         await Assert.That(fromL2!.Value).IsEqualTo("from-l1");
@@ -116,7 +114,6 @@ public sealed partial class HybridStepExecutionLedgerTests
         var hydratedL1Task = ledger2.TryGetCachedResultAsync<PackedOutput>("step-l2", "hash-1", CancellationToken.None);
         await Assert.That(hydratedL1Task.IsCompletedSuccessfully).IsTrue();
 
-        // Advancing FakeTimeProvider past TTL expires both L1 and L2.
         timeProvider.Advance(TimeSpan.FromMinutes(3));
         var expired = await ledger2.TryGetCachedResultAsync<PackedOutput>("step-l2", "hash-1", CancellationToken.None);
         await Assert.That(expired).IsNull();

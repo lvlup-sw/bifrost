@@ -58,7 +58,6 @@ public static class EmbeddingServiceCollectionExtensions
         var existingIndex = -1;
         for (var i = services.Count - 1; i >= 0; i--)
         {
-            // Keyed registrations are left untouched: only the default provider is decorated.
             if (services[i].ServiceType == typeof(IEmbeddingProvider) && !services[i].IsKeyedService)
             {
                 existing = services[i];
@@ -73,14 +72,10 @@ public static class EmbeddingServiceCollectionExtensions
                 $"An {nameof(IEmbeddingProvider)} registration must exist before calling {nameof(AddEmbeddingCaching)}.");
         }
 
-        // Move the original registration to a private keyed slot with its own lifetime, so DI keeps
-        // creating (and disposing) the inner provider exactly as before. Caller-supplied instances
-        // stay caller-owned.
         var innerKey = new object();
         services.RemoveAt(existingIndex);
         services.Insert(existingIndex, ToKeyed(existing, innerKey));
 
-        // The cache itself outlives any one decorator instance, whatever the provider's lifetime.
         var sharedStateKey = new object();
         services.AddKeyedSingleton(
             sharedStateKey,

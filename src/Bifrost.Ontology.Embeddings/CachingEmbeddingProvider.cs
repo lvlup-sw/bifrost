@@ -98,9 +98,6 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
 
         ArgumentOutOfRangeException.ThrowIfLessThan(_options.Capacity, MinimumCapacity);
 
-        // Cache keys must identify the backend: two providers with the same dimensions and input
-        // must never share a vector. The inner provider's type is always part of the key, and the
-        // shared L2 is only used when a model identity is configured.
         _providerIdentity = inner.GetType().FullName ?? inner.GetType().Name;
         if (hybridCache is not null && string.IsNullOrEmpty(_options.Model))
         {
@@ -291,7 +288,6 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         var winner = await Task.WhenAny(all, firstFailure.Task).WaitAsync(ct);
         if (!ReferenceEquals(winner, all))
         {
-            // Rethrow the failed slot's own exception (or cancellation).
             await await firstFailure.Task;
         }
 
@@ -420,8 +416,6 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
         string normalizedText,
         InflightEntry entry)
     {
-        // The flight is detached before its waiters are notified, so a waiter that retries after
-        // observing the outcome starts a new flight instead of joining the completed one.
         try
         {
             var vector = await FetchThroughL2OrInnerAsync(key, normalizedText, entry.Token);
@@ -471,8 +465,6 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                             var (misses, cts) = ((List<OwnedBatchMiss>, CancellationTokenSource))state!;
                             for (var j = 0; j < misses.Count; j++)
                             {
-                                // A completed entry no longer needs the upstream call, even if a
-                                // caller that took its result never released its waiter.
                                 var candidate = misses[j].Entry;
                                 if (!candidate.Token.IsCancellationRequested
                                     && !candidate.Completion.Task.IsCompleted)
@@ -528,7 +520,6 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
             }
             else
             {
-                // Probe L2 or batch-fetch remaining misses.
                 var unresolved = new List<OwnedBatchMiss>();
                 for (var i = 0; i < ownedMisses.Count; i++)
                 {
@@ -665,7 +656,6 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                     state.Provider.ThrowIfWrongDimensions(floatVector);
                     if (!TryConvertToHalf(floatVector, out var halfVector))
                     {
-                        // Not cacheable as FP16: hand the original vector back without storing it.
                         throw new UncacheableVectorException(floatVector);
                     }
 
@@ -783,8 +773,6 @@ public sealed class CachingEmbeddingProvider : IEmbeddingProvider
                 return text;
             }
 
-            // NFC can expand valid input past the provider's length limit; keep the original text
-            // (which passed the guard) rather than sending an over-long normalized form.
             var normalized = text.Normalize(NormalizationForm.FormC);
             return normalized.Length <= EmbeddingInput.MaxCharacters ? normalized : text;
         }

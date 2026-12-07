@@ -132,8 +132,6 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
                     _logger.LogDebug("Cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
                 }
 
-                // Discard only the local copy: another ledger may have refreshed the shared entry,
-                // so probe the backing cache rather than deleting it.
                 _cacheStore.TryRemove(key);
                 return _hybridCache is null
                     ? default
@@ -196,8 +194,6 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
             return Task.CompletedTask;
         }
 
-        // A configured default TTL becomes an absolute deadline in the shared payload, so a ledger
-        // that hydrates the entry later honours the original write's deadline. An explicit TTL wins.
         var sharedExpiresAt = expiresAt
             ?? (_defaultHybridExpiration is { } defaultTtl && defaultTtl > TimeSpan.Zero
                 ? _timeProvider.GetUtcNow().Add(defaultTtl)
@@ -294,12 +290,9 @@ public sealed class InMemoryStepExecutionLedger : IStepExecutionLedger
                 _logger.LogDebug("L2 cache entry expired for step {StepName} with hash {InputHash}", stepName, inputHash);
             }
 
-            // Report a miss without deleting: a refresh may have been written after this read.
             return null;
         }
 
-        // Install the probe result only if no local write won meanwhile; otherwise return the
-        // newer local value.
         var current = _cacheStore.GetOrAdd(key, new CacheEntry(data, expiresAt));
         data = current.Data;
 

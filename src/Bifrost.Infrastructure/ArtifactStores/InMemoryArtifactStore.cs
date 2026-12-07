@@ -140,7 +140,6 @@ public sealed class InMemoryArtifactStore : IArtifactStore
         T? artifact;
         if (_compression.Enabled && storedBytes.Length > 0 && storedBytes[0] == (byte)BlobCompressionCodecKind.Raw)
         {
-            // Raw needs no scratch buffer; DecodeToSpan still enforces the decoded-size limit.
             using var noScratch = new ArrayPoolBufferWriter<byte>(1);
             artifact = JsonSerializer.Deserialize<T>(VersionedBlobCodec.DecodeToSpan(storedBytes, noScratch, _compression));
         }

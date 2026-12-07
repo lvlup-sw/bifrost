@@ -85,7 +85,6 @@ public sealed class HybridStepExecutionLedger : IStepExecutionLedger
 
         if (ttl is { } explicitTtl && explicitTtl <= TimeSpan.Zero)
         {
-            // An already-expired result must not fall back to the cache's default duration.
             return Task.CompletedTask;
         }
 

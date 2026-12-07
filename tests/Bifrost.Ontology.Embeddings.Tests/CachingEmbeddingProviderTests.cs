@@ -63,7 +63,6 @@ public class CachingEmbeddingProviderTests
         innerB.EmbedAsync("same text", Arg.Any<CancellationToken>())
             .Returns(_ => Task.FromResult(new[] { 0.0f, 1.0f }));
 
-        // One shared HybridCache: if the key ignored the model, B would read A's vector from L2.
         var services = new ServiceCollection();
         services.AddHybridCache();
         using var sp = services.BuildServiceProvider();
@@ -119,7 +118,6 @@ public class CachingEmbeddingProviderTests
             .Select(_ => sut.EmbedAsync("stampede-key"))
             .ToArray();
 
-        // Give all tasks a chance to enter single-flight wait before releasing gate.
         await Task.Delay(30);
         await Assert.That(Volatile.Read(ref upstreamCalls)).IsEqualTo(1);
 
@@ -304,10 +302,8 @@ public class CachingEmbeddingProviderTests
 
         var sut = new CachingEmbeddingProvider(inner, new CachingEmbeddingOptions { Capacity = 16, Model = "m" });
 
-        // Pre-warm "alpha"
         await sut.EmbedAsync("alpha");
 
-        // Request ["alpha", "bb", "ccc", "bb"] -> only ["bb", "ccc"] should hit upstream
         var results = await sut.EmbedBatchAsync(["alpha", "bb", "ccc", "bb"]);
 
         await Assert.That(batchCalls.Count).IsEqualTo(1);
@@ -319,7 +315,6 @@ public class CachingEmbeddingProviderTests
         await Assert.That(results[3][0]).IsEqualTo(2.0f);
         await Assert.That(results[1]).IsNotSameReferenceAs(results[3]);
 
-        // All items cached now -> zero upstream calls
         var cachedAgain = await sut.EmbedBatchAsync(["alpha", "bb", "ccc"]);
         await Assert.That(batchCalls.Count).IsEqualTo(1);
         await Assert.That(cachedAgain.Count).IsEqualTo(3);
@@ -506,7 +501,6 @@ public class CachingEmbeddingProviderTests
         await Assert.That(singleEx).IsNotNull();
         await Assert.That(batchEx).IsNotNull();
 
-        // Owned miss "B" must have its upstream CTS cancelled and be evicted from _inflight.
         await Assert.That(await bCancelled.WaitAsync(TimeSpan.FromSeconds(2))).IsTrue();
 
         var retryB = await sut.EmbedAsync("B");
@@ -584,8 +578,6 @@ public class CachingEmbeddingProviderTests
         await Assert.That(batchEx).IsNotNull();
         await Assert.That(Volatile.Read(ref bWasCancelled)).IsFalse();
 
-        // Now the sole remaining waiter on "B" cancels; because EmbedBatchAsync released its waiter ref,
-        // B's waiter count reaches 0 and its upstream CTS cancels.
         await ctsB.CancelAsync();
 
         OperationCanceledException? cancelledB = null;
